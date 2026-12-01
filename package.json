@@ -69,6 +69,7 @@
     "check:tr-settings": "electron scripts/check-tr-settings.js",
     "check:tr-inline": "node scripts/check-tr-inline.js && node scripts/check-tr-history.js && electron scripts/check-lite-tr.js",
     "check:team": "node scripts/check-team.mjs && node server/test/run.mjs && node scripts/check-crm.mjs",
+    "check:crm-bg-read": "node scripts/run-check-electron.js scripts/check-crm-bg-read.js",
     "build:mcp": "node scripts/build-mcp.js --embed"
   },
   "license": "UNLICENSED",

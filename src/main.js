@@ -2503,7 +2503,11 @@ function liteStateForShell() {
 // focus：用户自己切的号（点侧栏、Ctrl+数字、托盘或通知）才把键盘焦点交给新账号，切完就能直接打字。
 // MCP 引起的切换不给焦点，免得用户打的字落到别的号里。
 function activate(id, { focus = false } = {}) {
-  if (activeId && activeId !== id) crmReadWeb(activeId, true); // 切走前把这个号打开的对话再读一次
+  if (activeId && activeId !== id) {
+    crmReadWeb(activeId); // 切走前把这个号打开的对话再读一次
+    // 切回来的号：等它的页面显示出来 1 秒后马上读一次，不用等下一轮
+    if (id) setTimeout(() => crmReadWeb(id), CRM_SWITCH_READ_MS).unref?.();
+  }
   if (activeId && activeId !== id && views.has(activeId)) noteRecent(activeId);
   activeId = id;
   // 记住在看哪个号，下次启动直接打开它
@@ -2972,7 +2976,9 @@ let crmQueue = null;
 let crmTimer = null;
 let crmUploader = null;
 const CRM_UPLOAD_MS = 2 * 60 * 1000;
-const CRM_READ_MS = 15 * 1000;
+const CRM_READ_MS = 15 * 1000; // 定时器每 15 秒一轮；各号多久读一次见 crm/web.js 的 dueReads
+const CRM_SWITCH_READ_MS = 1000;
+const CRM_READ_STEP_MS = 5000; // 一次读最多等这么久：主进程卡过以后页面可能停在空地址上，脚本永远等不到回音
 const CRM_BACKFILL_DAYS_MS = 30 * 24 * 3600 * 1000;
 const CRM_BACKFILL_WAIT_MS = 2 * 60 * 1000; // 轻量号连上后等 2 分钟（手机把最近的聊天同步过来）再补传
 const liteOpenAt = new Map(); // 轻量号这次连上的时间
@@ -3001,31 +3007,46 @@ function crmReconcile() {
   }
   if (rebackfilled) saveAccounts();
 }
-// 网页版号：只读员工正在看的对话，条件和悬浮窗一样（账号页、窗口看得见、没锁、号正常、页面没在加载）
-// switching = 切走前最后读一次（这时它还是当前号）
-async function crmReadWeb(id, switching) {
+// 网页版号：每个号读各自打开着的那个对话的最后 50 条（只读，不点、不滚动、不改已读）。
+// 员工正在看的号每 15 秒读一次；后台号，和窗口最小化、藏到托盘、在设置等别的页面、锁着时，每 60 秒（crm/web.js 的 dueReads）。
+// 切换号时切走的和切回的各马上读一次。后台号的页面照常收消息、照常更新（待回复每分钟读后台号的对话列表也是这样）。
+// 被内存回收刷新过的号没有打开的对话，读不到就跳过，等员工再点开
+const crmReadAt = new Map(); // 号 -> 上次开始读的时间
+const crmReading = new Set(); // 正在读的号：上一次没读完不再读
+const crmLookingId = () => (page === 'account' && !locked && win && win.isVisible() && !win.isMinimized() ? activeId : null);
+async function crmReadWeb(id) {
   const acc = findAcc(id);
-  if (!crmOn(acc) || isLite(acc) || problems.has(acc.id)) return;
-  if (page !== 'account' || locked || !win || !win.isVisible() || win.isMinimized()) return;
-  if (!switching && id !== activeId) return;
+  if (!crmOn(acc) || isLite(acc) || problems.has(acc.id) || crmReading.has(acc.id)) return;
   const view = views.get(acc.id);
-  if (!view || view.webContents.isDestroyed() || view.webContents.isLoading()) return;
-  const r = await waPage.readOpenChat(view.webContents, { max: waPage.MAX_MSGS_LIMIT }); // 最后 50 条
-  if (!r.ok || !crmOn(acc)) return;
-  // 对方是隐私编号（@lid）或新版页面的编号里没有对方：按这次读到的对话编号和标题查号码（查到的记一会儿）。
-  // 查不到时这些消息跳过计数，不会没有号码或者用错号码
-  // 编号认不出时，只有断定是和标题那个人的单聊（oneToOne）才按标题找联系人的号码
-  const peer = { chat: r.chat, title: r.title, group: r.group, digits: '' };
-  if (r.msgs.length && !r.group && !crmWeb.phoneOfChat(r.chat)) {
-    peer.digits = await webPeerNumber(view.webContents, acc.id, { ...peer, oneToOne: r.oneToOne });
-    if (!crmOn(acc)) return;
+  if (!view || pendingLoad.has(acc.id)) return;
+  const wc = view.webContents;
+  if (wc.isDestroyed() || wc.isLoading() || !isWhatsAppUrl(wc.getURL())) return;
+  const looking = crmLookingId() === acc.id;
+  crmReading.add(acc.id);
+  crmReadAt.set(acc.id, Date.now());
+  try {
+    const r = await withTimeout(waPage.readOpenChat(wc, { max: waPage.MAX_MSGS_LIMIT }), CRM_READ_STEP_MS, null); // 最后 50 条
+    if (!r || !r.ok || !crmOn(acc)) return;
+    // 对方是隐私编号（@lid）或新版页面的编号里没有对方：按这次读到的对话编号和标题查号码（查到的记一会儿）。
+    // 查不到时这些消息跳过计数，不会没有号码或者用错号码
+    // 编号认不出时，只有断定是和标题那个人的单聊（oneToOne）才按标题找联系人的号码
+    const peer = { chat: r.chat, title: r.title, group: r.group, digits: '' };
+    if (r.msgs.length && !r.group && !crmWeb.phoneOfChat(r.chat)) {
+      peer.digits = await withTimeout(webPeerNumber(wc, acc.id, { ...peer, oneToOne: r.oneToOne }), CRM_READ_STEP_MS, '');
+      if (!crmOn(acc)) return;
+    }
+    const since = crmQueue.since(acc.id);
+    const now = Date.now();
+    const got = crmWebReader.collect(acc.id, r.msgs, since, now, r.title, peer); // 对话标题 = 对方的 WhatsApp 名字
+    let n = 0;
+    for (const item of got.items) if (crmQueue.add(acc.id, item)) n += 1;
+    if (got.nonumber) crmQueue.skip(acc.id, got.nonumber);
+    if (got.notime) crmQueue.skipNoTime(acc.id, got.notime);
+    // 不在看的号读到了新消息：日志里记个数（没有名字、号码和内容），用来确认后台读得到
+    if (n && !looking) console.log(`CRM 后台读到 ${acc.id}: ${n} 条进队列`);
+  } finally {
+    crmReading.delete(acc.id);
   }
-  const since = crmQueue.since(acc.id);
-  const now = Date.now();
-  const got = crmWebReader.collect(acc.id, r.msgs, since, now, r.title, peer); // 对话标题 = 对方的 WhatsApp 名字
-  for (const item of got.items) crmQueue.add(acc.id, item);
-  if (got.nonumber) crmQueue.skip(acc.id, got.nonumber);
-  if (got.notime) crmQueue.skipNoTime(acc.id, got.notime);
 }
 // 每个对话读到过哪些消息（只在内存里）：读不出时间的旧消息不收、跳过的只算一次
 const crmWebReader = new crmWeb.WebReader();
@@ -3140,7 +3161,8 @@ function setupTeam() {
   crmQueue = new CrmQueue({ dir: app.getPath('userData'), safeStorage, onError: (e) => console.warn(`CRM 队列：${e.message}`) });
   crmTimer = setInterval(() => {
     crmQueue.sweep();
-    if (activeId) crmReadWeb(activeId, false);
+    const ids = accounts.filter((acc) => !isLite(acc) && views.has(acc.id)).map((acc) => acc.id);
+    for (const id of crmWeb.dueReads(ids, crmLookingId(), crmReadAt, Date.now())) crmReadWeb(id);
   }, CRM_READ_MS);
   // 每 2 分钟（队列里有要传的时候）把本机队列传到来财；第一次在启动 60 秒后。来财回答了才从本机删
   crmUploader = new CrmUploader({ queue: crmQueue, team, accounts: () => accounts, crmOn });

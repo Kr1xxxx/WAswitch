@@ -72,7 +72,7 @@ try {
     team.state.server = 'https://team.example'; team.state.token = Buffer.from('token').toString('base64');
     // 调用实际主进程的采集撤销代码，确认队列删除和轻量采集停止，而非测试里模拟清理。
     const main = fs.readFileSync(path.join(root, 'src/main.js'), 'utf8');
-    reconcile = vm.runInNewContext(main.slice(main.indexOf('const crmOn ='), main.indexOf('// 网页版号：只读员工正在看的对话')) + '\ncrmReconcile;', {
+    reconcile = vm.runInNewContext(main.slice(main.indexOf('const crmOn ='), main.indexOf('// 网页版号：每个号读各自打开着的那个对话')) + '\ncrmReconcile;', {
       crmQueue: queue, keepQueue, team, accounts, isParked: a => team.isParked(a), isLite: () => true,
       crmWebReader: { forget() {} }, liteHost: { setCrm: (id, since) => { if (!since) stopped.push(id); } },
     });
