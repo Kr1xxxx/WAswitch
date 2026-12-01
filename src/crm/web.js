@@ -98,5 +98,13 @@ class WebReader {
   }
 }
 
-module.exports = { webItem, timeOf, phoneOfChat, WebReader };
+// 网页号多久读一次打开着的对话：员工正在看的号（looking）15 秒，别的号 60 秒。
+// lastAt：每个号上次开始读的时间。定时器每 15 秒一轮，差 1 秒以内也算到了，不然会拖到下一轮
+const READ_LOOKING_MS = 15 * 1000;
+const READ_BG_MS = 60 * 1000;
+function dueReads(ids, looking, lastAt, now) {
+  return ids.filter((id) => now - (lastAt.get(id) || 0) >= (id === looking ? READ_LOOKING_MS : READ_BG_MS) - 1000);
+}
+
+module.exports = { webItem, timeOf, phoneOfChat, WebReader, dueReads, READ_LOOKING_MS, READ_BG_MS };
 

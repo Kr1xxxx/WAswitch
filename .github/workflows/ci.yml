@@ -182,6 +182,8 @@ jobs:
         run: npm run check:notify
       - name: 待回复：列出客户最后说话、2 小时没回的对话，点一下打开
         run: npm run check:unreplied && xvfb-run -a -s "-screen 0 1920x1200x24" node scripts/run-check-electron.js scripts/check-unreplied-electron.js
+      - name: CRM 采集：后台号、窗口藏起来时也读得到打开着的对话，只读，进上传队列
+        run: xvfb-run -a npm run check:crm-bg-read
       - name: 一条新消息只响一次提示音（WAswitch 弹窗和 WhatsApp 自己的不一起响）
         run: xvfb-run -a npx electron --no-sandbox scripts/check-wa-sound.js && xvfb-run -a node scripts/check-wa-sound-app.js
       - name: 自动更新自检
