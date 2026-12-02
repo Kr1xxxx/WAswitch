@@ -68,4 +68,39 @@ function createDirectTz({ accounts, isDirectWeb, testSystem, save, viewOf, onCha
   return { sync, start, apply };
 }
 
-module.exports = { createDirectTz, POLL_MS };
+// 走代理的网页号：出口巡检（main.js watchExits，每 30 分钟）本来就测到了出口的时区，出口换到别的时区时账号时区跟着改。
+// 和直连号一样：过一会儿再测一次，两次一样才改；页面不重开。不多发请求，只在看到新时区时多测这一个号一次。
+//   follows(acc)：这个号现在还该跟（还在、没停、是网页号、走代理）
+//   test(acc)：再测一次这个号的出口，返回出口时区，测不通返回 null
+//   apply(acc, region)：改地区并给打开着的页面换时区（直连号用的同一个 apply）
+function createProxyTz({ follows, test, apply, onChange, localTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone, confirmMs = CONFIRM_MS }) {
+  const pending = new Map(); // id -> { tz, proxy, timer }：看到了、还没确认的出口时区
+  const drop = (id) => { const p = pending.get(id); if (p) clearTimeout(p.timer); pending.delete(id); };
+
+  // 测到一个号的出口时区。返回 true 表示这次改了
+  async function seen(acc, exitTz) {
+    const region = regionForTimezone(exitTz);
+    const cur = timezoneOf(acc.fingerprint.region) || localTz(); // “跟随本机”的实际时区是本机时区
+    if (!region || !follows(acc) || cur === exitTz) { drop(acc.id); return false; }
+    const p = pending.get(acc.id);
+    drop(acc.id);
+    // 第二次看到同一个时区（中间代理没被改过）才改
+    if (p && p.tz === exitTz && p.proxy === acc.proxy) {
+      await apply(acc, region);
+      onChange(acc, region);
+      return true;
+    }
+    const timer = setTimeout(async () => {
+      const tz = await Promise.resolve(follows(acc) ? test(acc) : null).catch(() => null);
+      if (!pending.has(acc.id) || pending.get(acc.id).timer !== timer) return; // 这期间巡检已经处理过
+      if (!tz) { drop(acc.id); return; }
+      await seen(acc, tz).catch((e) => console.warn('代理号时区同步失败', e));
+    }, confirmMs);
+    if (timer.unref) timer.unref();
+    pending.set(acc.id, { tz: exitTz, proxy: acc.proxy, timer });
+    return false;
+  }
+  return { seen, drop };
+}
+
+module.exports = { createDirectTz, createProxyTz, POLL_MS };

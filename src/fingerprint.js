@@ -8,8 +8,9 @@
 // - 每个账号创建时生成一次，之后保持不变。
 // - seed 字段为以后切换到独立指纹内核（fingerprint-chromium）预留，目前不使用。
 //
-// 已知局限：调试协议的覆盖只作用于页面本身，不作用于 Web Worker / Service Worker。
-// Worker 里读到的时区仍是本机时区（UA 和语言请求头不受影响，因为会话层也设置了）。
+// 时区覆盖对页面开的各种后台线程（Worker、Shared Worker、Service Worker）也生效（Electron 44.11.4 实测）。
+// UA 和语言不一样：Shared Worker、Service Worker 读不到会话和调试协议设的值，用的是全软件的默认值，
+// 所以启动时还要调一次 setupProcess，见下面。
 const { presets: regions, isValidRegion, timezoneOf } = require('./regions');
 
 // 所有网页版账号统一的界面语言
@@ -84,6 +85,14 @@ function resolve(fp) {
   };
 }
 
+// 全软件的默认 UA 和语言：Shared Worker、Service Worker 里的 navigator.userAgent、navigator.languages 用的是这两个。
+// 不设的话 UA 是 Electron 自带的（带 Electron 版本号，打包后还带软件名），语言是系统语言，和页面里的对不上。
+// --lang 必须在 app ready 之前设，所以在 main.js 一开头调用。
+function setupProcess(app) {
+  app.userAgentFallback = resolve({ region: 'auto' }).userAgent;
+  app.commandLine.appendSwitch('lang', UI_LOCALE);
+}
+
 // 通过 Chrome 调试协议设置 UA、Client Hints、语言和时区。
 // 必须在打开 WhatsApp 之前调用。
 async function attach(wc, fp) {
@@ -106,4 +115,4 @@ async function attach(wc, fp) {
   return r;
 }
 
-module.exports = { generate, normalize, resolve, attach, regions, UI_LANGUAGE_LABEL };
+module.exports = { generate, normalize, resolve, attach, setupProcess, regions, UI_LANGUAGE_LABEL };
