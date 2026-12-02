@@ -1,0 +1,20 @@
+# 临时：在真 Mac 上查 Cmd+C 复制失效（不合并，查完删掉）
+name: mac-diag
+on:
+  push:
+    branches: [claude/project-thread-p5oyz4]
+    paths: ['scripts/mac-diag/**', '.github/workflows/mac-diag.yml']
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx electron scripts/mac-diag/diag.js 2>&1 | grep -v "^\s*$" | tee diag.log
