@@ -19,6 +19,7 @@
 - 新建的 WebContentsView 在 did-start-loading 时就抢键盘焦点（隐藏的也抢），用到时才建的浮层会抢走页面的 Ctrl+C：浮层没收到 mouseDown 就把焦点还回去，用 XTest 测。
 - `sendInputEvent` 可能比后面的 executeJavaScript 晚到：等页面确实收到事件再往下。`ipcRenderer.invoke` 的回复也可能比后面的 `webContents.send` 晚到（探了 3000 次，505 次如此）：别让 invoke 结果直接盖掉推送来的状态，主进程给状态编号，留最新的（#310 工作台的 `seq`）。
 - xvfb 下查 focus-visible 要先 `win.focus()` 再 `webContents.focus()`。
+- 窗口在前台时，任何 WebContentsView 一开始加载（`loadURL`、`reload`）都会拿走键盘焦点，`setVisible(false)` 藏着的也一样（Electron 44，Linux 和 Mac 都这样）：测焦点时别让后台页面在测试中途加载，或者装上 `src/focus-guard.js`。只有 Mac 才有的焦点、快捷键问题，可以在分支上临时加一个 `runs-on: macos-latest` 的 workflow 跑 Electron：`osascript -e 'tell application "System Events" to keystroke "c" using command down'` 发真按键，用 swiftc 编一个 CGEvent 小程序发真鼠标（GitHub 的 Mac 机器两样都允许），查完把 workflow 删掉、不合并。
 - 测 `-webkit-app-region: drag`（按住能拖窗口）：开无边框窗口（`frame: false`），用 XTest 发真实点击，拖动区里页面收不到 mousedown。`sendInputEvent` 不经过系统，测不出来（`check-drag-top.js`）。
 - 主进程同步卡住约 15 秒以上（Mac 钥匙串弹窗、`Atomics.wait`），Chromium 的网络进程会被收掉重开，当时正在加载的页面永远停在 about:blank，`did-fail-load`、`did-stop-loading`、`child-process-gone` 都不来：靠事件发现不了，要自己看「卡过而且还没加载完」再重新加载（`check-shell-stall.js`，开发版 `WASWITCH_TEST_BOOT_STALL_MS`）。卡完后约 0.1 秒里发给网络进程的调用（`ses.closeAllConnections()` 等）是发给旧进程的，promise 永远不结束，`.catch` 也没用：要等结果的地方加超时再来一次（`proxy.js` 的 `closeConnections`）。重开后的网络进程仍带着各个会话的代理设置。Electron 44.9.3 和 44.11.4 都这样。
 - 自检里要证明请求走了代理：启动参数加 `--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1`，域名全部解析不了，只有经过本机代理才到得了假服务器（不加 EXCLUDE 连 127.0.0.1 的代理都连不上）。

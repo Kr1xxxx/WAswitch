@@ -61,6 +61,7 @@
     "check:container": "electron scripts/check-container-layout.js",
     "check:sel-translate": "electron scripts/check-sel-translate.js",
     "check:sel-focus": "electron scripts/check-sel-focus.js",
+    "check:focus-guard": "electron scripts/check-focus-guard.js",
     "check:copy-text": "node scripts/check-copy-text.js",
     "check:dock-select": "electron scripts/check-dock-select.js",
     "check:tp-swap": "electron scripts/check-tp-swap.js",

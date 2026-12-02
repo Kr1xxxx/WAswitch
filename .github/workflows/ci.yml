@@ -108,6 +108,8 @@ jobs:
         run: xvfb-run -a npx electron --no-sandbox scripts/check-sel-translate.js
       - name: 选中文字后小视图不抢键盘焦点（第一次 Ctrl+C 就复制得到）、译文窗复制
         run: xvfb-run -a npx electron --no-sandbox scripts/check-sel-focus.js
+      - name: 藏着的账号页面加载时抢走的键盘焦点马上还回去（Cmd/Ctrl+C、打字不落到看不见的页面）
+        run: xvfb-run -a npx electron --no-sandbox scripts/check-focus-guard.js
       - name: 复制按钮确认写进剪贴板才打对勾（写不进去重试）
         run: node scripts/check-copy-text.js
       - name: 工作台选着译文时列表重画不弄没选区
