@@ -15,7 +15,8 @@ app.on('window-all-closed', () => {});
 
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]));
-  const win = new BaseWindow({ width: 1000, height: 700, show: true });
+  const win = new BaseWindow({ width: 900, height: 600, show: true });
+  log('屏幕', JSON.stringify(require('electron').screen.getPrimaryDisplay().workArea));
   const names = new Map();
   const mk = (name, bounds, file) => {
     const v = new WebContentsView({ webPreferences: { sandbox: true } });
@@ -26,12 +27,12 @@ app.whenReady().then(async () => {
     v.webContents.on('blur', () => log(`  事件 blur: ${name}`));
     return v;
   };
-  const shell = mk('shell', { x: 0, y: 0, width: 200, height: 700 });
+  const shell = mk('shell', { x: 0, y: 0, width: 200, height: 600 });
   await shell.webContents.loadURL('data:text/html,<textarea id=t>shell text</textarea>');
-  const acc = mk('accA', { x: 200, y: 0, width: 600, height: 700 });
+  const acc = mk('accA', { x: 200, y: 0, width: 600, height: 600 });
   const wc = acc.webContents;
   await wc.loadFile(path.join(__dirname, '..', 'fixtures', 'wa-selection.html'));
-  const accB = mk('accB(hidden)', { x: 200, y: 0, width: 600, height: 700 });
+  const accB = mk('accB(hidden)', { x: 200, y: 0, width: 600, height: 600 });
   accB.setVisible(false);
   await accB.webContents.loadURL('data:text/html,<p id=b>hidden B page text</p>');
   // 账号页面在 shell 上面
@@ -96,7 +97,7 @@ app.whenReady().then(async () => {
   const wordAt = (id) => wc.executeJavaScript(`(() => { const r = document.getElementById('${id}').getBoundingClientRect(); return { x: Math.round(r.left + 8), y: Math.round(r.top + r.height / 2) }; })()`);
   const selNow = () => wc.executeJavaScript('getSelection().toString()');
   const dbl = async (id) => { const p = await wordAt(id); await realClick(acc, p.x, p.y, 2); await wait(200); return selNow(); };
-  const blank = async () => { await realClick(acc, 580, 680, 1); };
+  const blank = async () => { await wc.executeJavaScript('getSelection().removeAllRanges(); 1'); if (!win.isFocused()) { app.focus({ steal: true }); win.focus(); await wait(500); } };
   const reloadB = async () => { accB.webContents.reload(); await wait(1500); };
 
   log('== R0 基准：真双击选词，真 Cmd+C');
@@ -134,22 +135,23 @@ app.whenReady().then(async () => {
   w = await dbl('m1'); await wait(900);
   await reloadB();
   await both('R4 选好后 B 重载', w);
-  const accD = mk('accD(hidden)', { x: 200, y: 0, width: 600, height: 700 });
+  const accD = mk('accD(hidden)', { x: 200, y: 0, width: 600, height: 600 });
   accD.setVisible(false); win.contentView.addChildView(acc); giveBack(accD, 'accD');
   accD.webContents.loadURL('data:text/html,<p>D page</p>'); await wait(1500);
   await both('R4 新建 D 后', w);
 
+  await blank();
   log('== R5 打字：B 抢走焦点后真点输入框再打字，字进了哪个页面');
   await accB.webContents.executeJavaScript("document.body.innerHTML = '<textarea id=tb></textarea>'; document.getElementById('tb').focus(); 1");
-  await wc.executeJavaScript("(() => { const t = document.createElement('textarea'); t.id = 'ta'; t.style.cssText = 'position:fixed;left:10px;top:600px;width:300px;height:40px'; document.body.append(t); return 1; })()");
-  const accE = mk('accE(hidden)', { x: 200, y: 0, width: 600, height: 700 });
+  await wc.executeJavaScript("(() => { const t = document.createElement('textarea'); t.id = 'ta'; t.style.cssText = 'position:fixed;left:10px;top:300px;width:300px;height:40px'; document.body.append(t); return 1; })()");
+  const accE = mk('accE(hidden)', { x: 200, y: 0, width: 600, height: 600 });
   accE.setVisible(false); win.contentView.addChildView(acc);
   accE.webContents.loadURL('data:text/html,<textarea autofocus></textarea>'); await wait(1500);
   state('R5 E 抢走后');
   try { execFileSync('osascript', ['-e', 'tell application "System Events" to keystroke "abc"'], { timeout: 5000 }); } catch {}
   await wait(400);
   log(`  不点直接打字：accA 输入框=${JSON.stringify(await wc.executeJavaScript("document.getElementById('ta').value"))}`);
-  await realClick(acc, 100, 620, 1);
+  await realClick(acc, 100, 320, 1);
   state('R5 真点输入框后');
   try { execFileSync('osascript', ['-e', 'tell application "System Events" to keystroke "xyz"'], { timeout: 5000 }); } catch {}
   await wait(400);
