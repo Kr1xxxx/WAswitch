@@ -15,7 +15,8 @@ function createFocusGuard(deps) {
   let lastBlur = null; // { wc, at }：最近一个失去焦点的页面
 
   function watch(wc) {
-    wc.on('blur', () => { lastBlur = { wc, at: Date.now() }; });
+    // 只记不藏着的页面：两个藏着的页面同时加载时，焦点在它们之间来回过一遍，记了它们就找不回真正被抢的那个（#409 审计）
+    wc.on('blur', () => { if (!deps.hidden(wc)) lastBlur = { wc, at: Date.now() }; });
     wc.on('focus', () => {
       if (!deps.hidden(wc)) return;
       const b = lastBlur;

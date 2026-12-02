@@ -1,7 +1,7 @@
 // 自检：藏着的账号页面加载、重新加载时抢走的键盘焦点，马上还给刚才有焦点的页面（src/focus-guard.js，shen 2026-12-02「mac 复制不了」）。
 // 1. 没装的页面确实会抢（这个自检测得出来）
 // 2. 账号页面里选着字：后台的号重新加载后焦点还在账号页面，Ctrl+C 复制到选中的字
-// 3. 在工作台的输入框里打字：后台的号重新加载后焦点回到输入框
+// 3. 在工作台的输入框里打字：后台的号重新加载后焦点回到输入框；两个藏着的页面同时重新加载也一样
 // 4. 新建一个藏着的账号页面并加载（启动、页面重建）：同样不抢
 // 5. 窗口不在前台：不动（给焦点会把窗口拉到前面）
 // 6. 原来没有页面有焦点：交给 fallback
@@ -78,6 +78,39 @@ app.whenReady().then(async () => {
   check(await shell.webContents.executeJavaScript('document.activeElement && document.activeElement.id') === 'dock', '光标还在工作台的输入框里');
   shell.webContents.sendInputEvent({ type: 'char', keyCode: 'x' }); await wait(200);
   check(await shell.webContents.executeJavaScript("document.getElementById('dock').value") === 'x', '接着打的字进了输入框');
+
+  // 3b 两个藏着的页面同一刻重新加载（回收内存一轮回收几个号、一次重连所有出问题的号）：焦点仍回到输入框，不落到账号页面
+  {
+    const bg2 = await mk({ x: 200, y: 0, width: 500, height: 700 }, 'data:text/html,<p>B2</p>', { hide: true });
+    guard.watch(bg2.webContents);
+    win.contentView.addChildView(acc);
+    let ok = 0;
+    for (let i = 0; i < 10; i += 1) {
+      shell.webContents.focus(); await wait(150);
+      bg.webContents.reload(); bg2.webContents.reload();
+      await wait(600);
+      if (focused() === shell.webContents && await shell.webContents.executeJavaScript('document.activeElement && document.activeElement.id') === 'dock') ok += 1;
+    }
+    check(ok === 10, `两个藏着的页面同时重新加载：焦点回到工作台输入框（10 次里 ${ok} 次）`);
+    hiddenSet.delete(bg2.webContents);
+    win.contentView.removeChildView(bg2); bg2.webContents.close();
+  }
+
+  // 3c 同一件事用假页面按实测的事件顺序走一遍（真页面上偶尔才碰到这个顺序）：
+  //    输入框失去焦点 → H1 拿到 → H1 失去 → H2 拿到，焦点要还给输入框，不能因为最近失去焦点的是 H1 就交给 fallback
+  {
+    const { EventEmitter } = require('events');
+    const fake = (name) => Object.assign(new EventEmitter(), { name, focusedNow: false, isDestroyed: () => false, isFocused() { return this.focusedNow; }, focus() { fakeFocus.push(name); } });
+    const fakeFocus = [];
+    let fakeFallbacks = 0;
+    const S = fake('S'); const H1 = fake('H1'); const H2 = fake('H2');
+    const g = createFocusGuard({ hidden: (w) => w === H1 || w === H2, windowFocused: () => true, fallback: () => { fakeFallbacks += 1; } });
+    [S, H1, H2].forEach((w) => g.watch(w));
+    S.emit('blur'); H1.focusedNow = true; H1.emit('focus');
+    H1.emit('blur'); H1.focusedNow = false; H2.focusedNow = true; H2.emit('focus');
+    await wait(50);
+    check(fakeFocus.includes('S') && fakeFallbacks === 0, `两个藏着的页面接连拿焦点：还给原来的输入框（给了 ${fakeFocus.join(',') || '无'}，fallback ${fakeFallbacks} 次）`);
+  }
 
   // 4 新建一个藏着的账号页面并加载
   acc.webContents.focus(); await wait(200);
