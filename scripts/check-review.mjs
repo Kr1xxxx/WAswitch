@@ -303,10 +303,12 @@ try {
       test: async (url, pass) => {
         tested.push(pass);
         if (pass === 'pc') parked.add('3'); // 测 C 的时候后台把它收回了
-        return { ok: true, ip: '1.2.3.4', country: 'DE', ms: 50 };
+        return { ok: true, ip: '1.2.3.4', country: 'DE', ms: 50, timezone: 'Europe/Berlin' };
       },
     };
+    const tzSeen = [];
     const ctx = vm.createContext({ accounts, quitting: false, proxy: proxyFake, Map, Date, console: { warn() {} },
+      proxyTz: { seen: async (a, tz) => { tzSeen.push([a.id, tz]); } },
       isParked, visibleAccounts: () => accounts.filter(a => !isParked(a)),
       // 故意让 findAcc 不过滤停着的号：巡检自己必须挡住，不能只靠 findAcc
       findAcc: id => accounts.find(a => a.id === id),
@@ -324,6 +326,7 @@ try {
     assert.deepEqual(accounts[1].lastExit, { ip: '9.9.9.9', at: 1 });
     assert.deepEqual(accounts[2].lastExit, { ip: '8.8.8.8', at: 1 }, '测试中被收回的 C 不能改写记录');
     assert.equal(accounts[0].lastExit.ip, '1.2.3.4');
+    assert.deepEqual(tzSeen, [['1', 'Europe/Berlin']], '只把有效结果的出口时区交给代理号时区跟随');
   });
   console.log(`全部通过（${passed} 项）`);
 } finally {
