@@ -1,5 +1,5 @@
 // 翻译页点收到消息译文右下角的时间，弹出翻译时间、用时、模型（shen 2026-10-30）。
-// 真的 shell 页面 + 假的主进程，窗口 900×600（工作台 380 宽）。检查：
+// 真的 shell 页面 + 假的主进程，窗口 900×600（工作台 350 宽）。检查：
 // 1) 哪些时间是按钮（翻好的、记着翻译情况的）、哪些还是普通文字（老记录改过、不用翻、翻译中、出错、没翻、读不到时间）；
 // 2) 点时间出框：三行字不被裁、不换行变形，整个框在面板里面，在气泡上方 4px、右边和时间对齐，最上面那条放到下方；
 // 3) 重画（推一次状态）、来新消息、滚动：框不关，跟着那条；那条滚出去藏起来，滚回来再出现；只在第一次打开时淡入；
@@ -89,7 +89,7 @@ app.whenReady().then(async () => {
   if (await ev('document.fonts && document.fonts.ready')) await frames(2);
   await frames(3);
   const base = await P();
-  near(base.panel.r - base.panel.l, 380, 1, '工作台宽度');
+  near(base.panel.r - base.panel.l, 350, 1, '工作台宽度');
 
   // 1. 哪些时间是按钮
   const kinds = await ev(`[...document.querySelectorAll('.dk-item[data-h]')].map((r) => [r.dataset.h, r.querySelector('.dk-time').tagName])`);
