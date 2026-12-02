@@ -17,4 +17,5 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: swiftc -o scripts/mac-diag/click scripts/mac-diag/click.swift
       - run: npx electron scripts/mac-diag/diag.js 2>&1 | grep -v "^\s*$" | tee diag.log

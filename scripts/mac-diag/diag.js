@@ -86,69 +86,74 @@ app.whenReady().then(async () => {
   const click = (type) => wc.sendInputEvent({ type, x: 300, y: 60, button: 'left', clickCount: 1 });
   const pick = async (id) => { click('mouseDown'); await wait(50); const t = await select(id); click('mouseUp'); return t; };
 
-  log('== S0 基准：JS 选字，accA 有焦点');
-  let t = await select('m1');
-  await both('S0', t);
 
-  log('== S1 第一次选字，小视图新建（立刻、0.8 秒、2 秒、4 秒后各复制一次）');
-  t = await pick('m1');
-  await wait(100); await both('S1 +0.1s', t);
-  await wait(400); await both('S1 +0.8s', t);
-  await wait(1000); await both('S1 +2s', t);
-  await wait(2000); await both('S1 +4s', t);
+  const clickBin = path.join(__dirname, 'click');
+  const realClick = async (view, x, y, n = 1) => {
+    const cb = win.getContentBounds(); const vb = view.getBounds();
+    execFileSync(clickBin, [String(cb.x + vb.x + x), String(cb.y + vb.y + y), String(n)], { timeout: 5000 });
+    await wait(300);
+  };
+  const wordAt = (id) => wc.executeJavaScript(`(() => { const r = document.getElementById('${id}').getBoundingClientRect(); return { x: Math.round(r.left + 8), y: Math.round(r.top + r.height / 2) }; })()`);
+  const selNow = () => wc.executeJavaScript('getSelection().toString()');
+  const dbl = async (id) => { const p = await wordAt(id); await realClick(acc, p.x, p.y, 2); await wait(200); return selNow(); };
+  const blank = async () => { await realClick(acc, 580, 680, 1); };
+  const reloadB = async () => { accB.webContents.reload(); await wait(1500); };
 
-  log('== S2 小视图已有，再选字');
-  t = await pick('m2');
-  await wait(800); await both('S2', t);
+  log('== R0 基准：真双击选词，真 Cmd+C');
+  let w = await dbl('m1');
+  log(`  选到 ${JSON.stringify(w)}`);
+  await wait(900); await both('R0', w);
 
-  log('== S3 小视图关掉后再选（空闲 30 秒关掉的情况）');
-  selTr.close(); await wait(200);
-  t = await pick('m1');
-  await wait(100); await both('S3 +0.1s', t);
-  await wait(1500); await both('S3 +1.6s', t);
+  log('== R1 后台 B 重新加载（焦点被抢）后，真双击选词，真 Cmd+C');
+  selTr.hide(); await blank(); await wait(300);
+  await reloadB(); state('R1 抢走后');
+  w = await dbl('m2');
+  log(`  选到 ${JSON.stringify(w)}`);
+  await wait(900); await both('R1', w);
 
-  log('== S4 后台隐藏的 B 重新加载（内存回收、白屏重载、代理重连）');
-  selTr.hide(); wc.focus(); await wait(200);
-  t = await select('m2');
-  accB.webContents.reload();
-  await wait(300); await both('S4 +0.3s', t);
-  await wait(2000); await both('S4 +2.3s', t);
+  log('== R2 选好字以后，后台 B 重新加载，再按 Cmd+C');
+  selTr.hide(); await blank(); await wait(300);
+  w = await dbl('m1'); await wait(900);
+  await reloadB();
+  await both('R2', w);
 
-  log('== S5 新建一个隐藏的账号页面并加载（启动、加号、回收后重建）');
-  wc.focus(); await wait(200);
-  t = await select('m1');
-  const accC = mk('accC(hidden)', { x: 200, y: 0, width: 600, height: 700 });
-  accC.setVisible(false);
-  win.contentView.addChildView(acc); // 当前号放回最上面
-  accC.webContents.loadURL('data:text/html,<p>C page</p>');
-  await wait(300); await both('S5 +0.3s', t);
-  await wait(2000); await both('S5 +2.3s', t);
-
-  log('== S6 切号再切回（setVisible 换，切回后 focus）');
-  wc.focus(); await wait(200);
-  acc.setVisible(false); accB.setVisible(true); accB.webContents.focus(); await wait(300);
-  accB.setVisible(false); acc.setVisible(true); wc.focus(); await wait(300);
-  t = await select('m2');
-  await both('S6', t);
-
-  log('== S7 切号再切回，切回时不调 focus（MCP 切换、点侧栏以外的方式）');
+  log('== R3 切号再切回不给焦点后，真双击选词');
+  selTr.hide(); await blank(); await wait(300);
   acc.setVisible(false); accB.setVisible(true); await wait(300);
   accB.setVisible(false); acc.setVisible(true); await wait(300);
-  t = await select('m1');
-  await both('S7', t);
+  state('R3 切回后');
+  w = await dbl('m2'); await wait(900);
+  await both('R3', w);
 
-  log('== S8 shell 的 textarea 有焦点时（右侧面板）');
-  await shell.webContents.executeJavaScript("(() => { const t = document.getElementById('t'); t.focus(); t.select(); return 1; })()");
-  shell.webContents.focus(); await wait(300);
-  await both('S8 shell', 'shell text');
+  log('== R4 修法：看不见的页面拿到焦点就还给在看的页面（窗口在前台时）');
+  const giveBack = (v, name) => v.webContents.on('focus', () => setTimeout(() => {
+    if (v.getVisible() === false && win.isFocused() && v.webContents.isFocused()) { log(`  ${name} 拿到焦点，还给 accA`); wc.focus(); }
+  }, 0));
+  giveBack(accB, 'accB');
+  selTr.hide(); await blank(); await wait(300);
+  w = await dbl('m1'); await wait(900);
+  await reloadB();
+  await both('R4 选好后 B 重载', w);
+  const accD = mk('accD(hidden)', { x: 200, y: 0, width: 600, height: 700 });
+  accD.setVisible(false); win.contentView.addChildView(acc); giveBack(accD, 'accD');
+  accD.webContents.loadURL('data:text/html,<p>D page</p>'); await wait(1500);
+  await both('R4 新建 D 后', w);
 
-  log('== S9 窗口失焦再回来（切到别的软件再切回）');
-  wc.focus(); await wait(200);
-  t = await select('m2');
-  try { execFileSync('osascript', ['-e', 'tell application "Finder" to activate'], { timeout: 5000 }); } catch (e) { log('  Finder 激活失败'); }
-  await wait(1000); state('S9 在 Finder');
-  app.focus({ steal: true }); win.focus(); await wait(1000);
-  await both('S9 回来后', t);
+  log('== R5 打字：B 抢走焦点后真点输入框再打字，字进了哪个页面');
+  await accB.webContents.executeJavaScript("document.body.innerHTML = '<textarea id=tb></textarea>'; document.getElementById('tb').focus(); 1");
+  await wc.executeJavaScript("(() => { const t = document.createElement('textarea'); t.id = 'ta'; t.style.cssText = 'position:fixed;left:10px;top:600px;width:300px;height:40px'; document.body.append(t); return 1; })()");
+  const accE = mk('accE(hidden)', { x: 200, y: 0, width: 600, height: 700 });
+  accE.setVisible(false); win.contentView.addChildView(acc);
+  accE.webContents.loadURL('data:text/html,<textarea autofocus></textarea>'); await wait(1500);
+  state('R5 E 抢走后');
+  try { execFileSync('osascript', ['-e', 'tell application "System Events" to keystroke "abc"'], { timeout: 5000 }); } catch {}
+  await wait(400);
+  log(`  不点直接打字：accA 输入框=${JSON.stringify(await wc.executeJavaScript("document.getElementById('ta').value"))}`);
+  await realClick(acc, 100, 620, 1);
+  state('R5 真点输入框后');
+  try { execFileSync('osascript', ['-e', 'tell application "System Events" to keystroke "xyz"'], { timeout: 5000 }); } catch {}
+  await wait(400);
+  log(`  点了再打字：accA 输入框=${JSON.stringify(await wc.executeJavaScript("document.getElementById('ta').value"))}`);
 
   selTr.shutdown();
   log('结束');
