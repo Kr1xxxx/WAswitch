@@ -437,7 +437,7 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--slate-3); }
 
 #body { position: relative; flex: 1; min-height: 0; display: flex; }
 #body > #content, #body > #lock { flex: 1; min-width: 0; }
-#panel { flex: none; width: 380px; border-left: var(--hair) solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--slate-2); font-size: var(--fs-m); }
+#panel { flex: none; width: 350px; border-left: var(--hair) solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--slate-2); font-size: var(--fs-m); }
 #panel[hidden] { display: none; }
 .pn-tabs { display: flex; gap: 4px; padding: 8px 10px 6px; border-bottom: var(--hair) solid var(--line); align-items: center; }
 .pn-tab { border: none; background: transparent; padding: 5px 10px; border-radius: var(--r-s); font: inherit; font-weight: 600; color: var(--muted); }
@@ -607,7 +607,8 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--slate-3); }
 .dk-tool:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-s); }
 .dk-outhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; row-gap: 4px; }
 /* 语言条：左原文语言、中间 ⇄、右目标语言。两个下拉框和上面「回复」后面的模型下拉框同一个样子（.dk-lang：白底、0.5px 边、细箭头，shen 2026-10-28） */
-.dk-bar { flex: 1 1 200px; min-width: 0; display: flex; align-items: center; gap: 4px; }
+/* 190：两个下拉框各约 80 宽，刚好放下「自动检测」「自动选择」，工作台 350 宽时「纠错」「重新翻译」还在同一行 */
+.dk-bar { flex: 1 1 190px; min-width: 0; display: flex; align-items: center; gap: 4px; }
 .dk-outhead .dk-bar-sel { flex: 1 1 0; min-width: 0; }
 /* 翻译 / 重新翻译 / 纠错 / 取消：和下拉框一样高、一样的边框和圆角 */
 .dk-btn { flex: none; height: 26px; padding: 0 10px; border: var(--hair) solid var(--field); border-radius: var(--r-s); background: var(--white); font: inherit; font-size: var(--fs-s); color: var(--text); cursor: pointer; white-space: nowrap; }

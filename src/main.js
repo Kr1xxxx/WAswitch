@@ -136,7 +136,7 @@ const SIDE_COLLAPSED = 64;
 const GAP = 8; // 右侧卡片和窗口边缘的间距
 const TOPBAR = 44; // 卡片顶栏高度
 const AIBAR = 44; // “AI 想切换账号”横幅的高度
-const PANEL_W = 380; // 右侧工作台（客户资料 / 话术 / 翻译）的宽度
+const PANEL_W = 350; // 右侧工作台（客户资料 / 话术 / 翻译）的宽度；要和 shell.css 的 #panel 一致
 // 窗口窄时给 WhatsApp 让地方：小于 1200 宽侧栏自动只显示图标，小于 1000 宽工作台默认收起（设计复查第 1 条）。
 // 窄窗口里用户自己点开的，这次保持打开，直到窗口再变宽
 const NARROW_SIDE = 1200;

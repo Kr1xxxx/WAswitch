@@ -1,7 +1,7 @@
 // 语音转文字的界面部分自检：
 // 1) 真的 shell 预加载 + voice.js：主进程发 OGG/Opus（合成的 2 秒单音，scripts/fixtures/voice-tone.ogg），
 //    界面解码成 16 kHz 单声道 16 位还回来（Int16Array 经 IPC 原样到主进程），切段、编码 wav 正常
-// 2) 翻译页语音行：「语音 0:23」「转文字」「转文字中…」、转好后译文和可展开的原文、报错和「重试」；380px 宽的工作台里不换行、不被裁
+// 2) 翻译页语音行：「语音 0:23」「转文字」「转文字中…」、转好后译文和可展开的原文、报错和「重试」；350px 宽的工作台里不换行、不被裁
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-voice.js
 const fs = require('fs');
 const path = require('path');
@@ -131,6 +131,6 @@ app.on('window-all-closed', () => {}); // 换窗口时不退出
 app.whenReady().then(async () => {
   const sec = await decodeCheck();
   await rowsCheck();
-  console.log(`语音转文字界面自检通过（OGG/Opus 解码 ${sec.toFixed(2)} 秒 → 16 kHz Int16Array；语音行文字、按钮、报错，380px 工作台不换行）`);
+  console.log(`语音转文字界面自检通过（OGG/Opus 解码 ${sec.toFixed(2)} 秒 → 16 kHz Int16Array；语音行文字、按钮、报错，350px 工作台不换行）`);
   app.exit(0);
 }).catch((e) => { console.error(e); app.exit(1); });
