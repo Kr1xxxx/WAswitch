@@ -64,6 +64,7 @@ const { setupCheckIpc } = require('./check-ipc');
 const { createDirectTz, createProxyTz } = require('./direct-tz');
 const { setupTranslateIpc } = require('./translate-ipc');
 const { createSelTranslate } = require('./sel-translate');
+const { createFocusGuard } = require('./focus-guard');
 const { setupPeerClock, webPeerNumber } = require('./peer-clock');
 const { zoneOfNumber } = require('./customer-time');
 const { OfflineWatch, LITE_OFFLINE, WEB_OFFLINE, offlineMessage } = require('./offline-watch');
@@ -1331,7 +1332,7 @@ function layout() {
   for (const [id, view] of views) {
     const current = onAccount && id === activeId;
     view.setBounds(bounds);
-    view.setVisible(current && !problems.has(id) && !locked);
+    view.setVisible(viewShown(id));
     const allow = !warm.has(id);
     if (throttled.get(view) !== allow && !view.webContents.isDestroyed()) {
       view.webContents.setBackgroundThrottling(allow);
@@ -2134,6 +2135,7 @@ async function createView(acc, loadDelay = 0) {
   setupNavigationGuards(wc);
   setupPageMenu(wc, ses, acc.id);
   selTr.watch(acc.id, wc);
+  focusGuard.watch(wc);
   win.contentView.addChildView(view);
   views.set(acc.id, view);
   watchBlank(acc, view, ses);
@@ -2533,6 +2535,21 @@ function activate(id, { focus = false } = {}) {
   refresh();
   if (focus) focusActive();
 }
+
+// 账号页面现在是不是显示着：当前号、在账号页、没出问题、没锁（layout() 按这个显示或藏起）
+function viewShown(id) {
+  return page === 'account' && id === activeId && !problems.has(id) && !locked;
+}
+
+// 藏着的账号页面一加载就会抢走键盘焦点（Cmd/Ctrl+C、打字都落到它上面），马上还回去（focus-guard.js）
+const focusGuard = createFocusGuard({
+  hidden: (wc) => {
+    for (const [id, v] of views) if (v.webContents === wc) return !viewShown(id);
+    return false;
+  },
+  windowFocused: () => !!win && !win.isDestroyed() && win.isFocused(),
+  fallback: () => focusActive(),
+});
 
 function focusActive() {
   const acc = findAcc(activeId);
@@ -3257,6 +3274,7 @@ app.whenReady().then(async () => {
   });
   win.contentView.addChildView(shellView);
   lockLocalPage(shellView.webContents);
+  focusGuard.watch(shellView.webContents);
   // 界面还没加载出来时主进程卡住十几秒以上（Mac 换了 Electron 版本的更新后，系统会弹「访问钥匙串」，
   // 没回答之前主进程一直等着），Chromium 的网络进程会被收掉，这次加载就永远停在空白页，也不报错：
   // 整个窗口只剩一块底色。卡过之后界面还没加载出来就重新加载，直到加载出来（每次多等一倍，加载得慢也总能等到）。
@@ -3708,6 +3726,7 @@ const selTr = createSelTranslate({
   translate: (text) => trIpc.selTranslate(text),
   copy: (text) => copyText(text),
   focus: () => focusActive(),
+  watchFocus: (wc) => focusGuard.watch(wc),
   mouseUp: (id) => { if (id === activeId) trIpc.inlineNudge(); },
   trEdit: trIpc.trEdit,
 });

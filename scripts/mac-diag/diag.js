@@ -126,10 +126,12 @@ app.whenReady().then(async () => {
   w = await dbl('m2'); await wait(900);
   await both('R3', w);
 
-  log('== R4 修法：看不见的页面拿到焦点就还给在看的页面（窗口在前台时）');
-  const giveBack = (v, name) => v.webContents.on('focus', () => setTimeout(() => {
-    if (v.getVisible() === false && win.isFocused() && v.webContents.isFocused()) { log(`  ${name} 拿到焦点，还给 accA`); wc.focus(); }
-  }, 0));
+  log('== R4 修法（src/focus-guard.js）：看不见的页面拿到焦点就还给刚才有焦点的页面');
+  const { createFocusGuard } = require('../../src/focus-guard');
+  const hiddenWcs = new Set([accB.webContents]);
+  const guard = createFocusGuard({ hidden: (w) => hiddenWcs.has(w), windowFocused: () => win.isFocused(), fallback: () => { log('  fallback -> accA'); wc.focus(); } });
+  const giveBack = (v, name) => { hiddenWcs.add(v.webContents); guard.watch(v.webContents); };
+  guard.watch(wc); guard.watch(shell.webContents);
   giveBack(accB, 'accB');
   selTr.hide(); await blank(); await wait(300);
   w = await dbl('m1'); await wait(900);
@@ -156,6 +158,14 @@ app.whenReady().then(async () => {
   try { execFileSync('osascript', ['-e', 'tell application "System Events" to keystroke "xyz"'], { timeout: 5000 }); } catch {}
   await wait(400);
   log(`  点了再打字：accA 输入框=${JSON.stringify(await wc.executeJavaScript("document.getElementById('ta').value"))}`);
+
+  log('== R6 修法：在界面输入框里打字时后台 B 重新加载，接着真打字');
+  await shell.webContents.executeJavaScript("(() => { const t = document.getElementById('t'); t.value = ''; t.focus(); return 1; })()");
+  shell.webContents.focus(); await wait(300);
+  await reloadB(); state('R6 B 重载后');
+  try { execFileSync('osascript', ['-e', 'tell application "System Events" to keystroke "hi"'], { timeout: 5000 }); } catch {}
+  await wait(400);
+  log(`  界面输入框=${JSON.stringify(await shell.webContents.executeJavaScript("document.getElementById('t').value"))}（要 "hi"）`);
 
   selTr.shutdown();
   log('结束');

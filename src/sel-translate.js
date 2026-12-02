@@ -51,6 +51,7 @@ function quietKey(ev) {
 //   translate(text) -> Promise<{ text } | { error }>
 //   copy(text) -> Promise<boolean>（真的写进剪贴板了才是 true）
 //   focus() -> 键盘焦点还给当前账号页面
+//   watchFocus(wc) -> 交给 focus-guard.js 记着（藏着的账号页面抢了焦点时，能还回这个小视图）
 //   mouseUp(id) -> 账号页面上松开了鼠标左键
 //   trEdit：气泡译文的编辑小窗（translate-ipc.js 的 trEdit）{ save(id, h, text), fix(id, h, text), take(id, h, yes), draft(id, h, text), closed(id, h) }
 // 退出软件拆视图时 view.webContents 可能已经是 undefined：一律先看它还在不在
@@ -91,6 +92,7 @@ function createSelTranslate(deps) {
       }, 50);
     });
     own.on('before-mouse-event', (_e, ev) => { if (ev.type === 'mouseDown') lastDown = Date.now(); });
+    if (deps.watchFocus) deps.watchFocus(own);
     view.webContents.loadFile(path.join(__dirname, 'seltr', 'index.html'));
     deps.win().contentView.addChildView(view);
     return view;
