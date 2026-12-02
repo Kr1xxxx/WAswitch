@@ -15,6 +15,7 @@ const os = require('os');
 const log = require('./log');
 const { writeJsonAtomic, writeJsonQuiet, hasBrokenBackup } = require('./atomic');
 const fingerprint = require('./fingerprint');
+fingerprint.setupProcess(app); // Shared Worker、Service Worker 的 UA 和语言，要在 app ready 之前
 const proxy = require('./proxy');
 const errtext = require('./errtext');
 const copyText = require('./copy-text').makeCopyText(clipboard);
@@ -60,7 +61,7 @@ const { setupEditorIpc } = require('./editor-ipc');
 const { createDownloads } = require('./downloads');
 const { newAccountId } = require('./account-id');
 const { setupCheckIpc } = require('./check-ipc');
-const { createDirectTz } = require('./direct-tz');
+const { createDirectTz, createProxyTz } = require('./direct-tz');
 const { setupTranslateIpc } = require('./translate-ipc');
 const { createSelTranslate } = require('./sel-translate');
 const { setupPeerClock, webPeerNumber } = require('./peer-clock');
@@ -549,6 +550,7 @@ async function watchExits() {
       exitIps.set(acc.id, res.ip);
       acc.lastExit = { ip: res.ip, at: Date.now() };
       acc.exitLabel = label;
+      await proxyTz.seen(acc, res.timezone).catch((e) => console.warn('代理号时区同步失败', e));
     }
     saveAccounts();
     refresh();
@@ -1834,6 +1836,21 @@ const directTz = createDirectTz({
   idleSeconds: () => powerMonitor.getSystemIdleTime(),
   onChange: (changed, region) => {
     console.log(`系统代理出口变了，直连号时区改成 ${regionLabel(region)}：${changed.map((a) => a.name).join('、')}`);
+    refresh();
+  },
+});
+// 走代理的网页号：出口巡检看到出口换了时区，确认后时区跟着改（页面不重开）
+const proxyTz = createProxyTz({
+  follows: (acc) => findAcc(acc.id) === acc && !isLite(acc) && !!proxy.parse(acc.proxy),
+  test: async (acc) => {
+    const proxyAtStart = acc.proxy;
+    const res = await proxy.test(acc.proxy, proxy.decryptPassword(acc.proxyPassword));
+    return res.ok && acc.proxy === proxyAtStart ? res.timezone : null;
+  },
+  apply: (acc, region) => directTz.apply(acc, region),
+  onChange: (acc, region) => {
+    console.log(`[出口巡检] ${acc.name}：出口换了时区，时区改成 ${regionLabel(region)}`);
+    saveAccounts();
     refresh();
   },
 });

@@ -1,6 +1,6 @@
 // 隔离自检：逐个测试每个账号的代理出口，找出走真实 IP 的号、共用出口的号、时区和出口对不上的号。
 // 还有自检里的“改成和出口一致”。从 main.js 拆出来，会变的状态通过 ctx 读，见 main.js 里的 ctx。
-const { session } = require('electron');
+const { app, session } = require('electron');
 const fingerprint = require('./fingerprint');
 const proxy = require('./proxy');
 const { isValidRegion, regionForTimezone, regionLabel } = require('./regions');
@@ -100,7 +100,9 @@ function setupCheckIpc(ctx) {
     for (const a of list.filter((x) => !isLite(x) && !x.proxy && x.allowCalls)) {
       items.push({ level: 'warn', title: `${a.name}：允许通话（直连）`, detail: '通话会用本机 IP，可能和聊天的 IP 不一样。不打电话就在编辑账号里关掉。' });
     }
-    const uaOk = list.every((a) => !/Electron|waswitch/i.test(fingerprint.resolve(a.fingerprint).userAgent));
+    // 页面里的 UA 按账号设；Shared Worker、Service Worker 里的 UA 和语言用全软件的默认值（fingerprint.setupProcess），一起查
+    const uaOk = list.every((a) => !/Electron|waswitch/i.test(fingerprint.resolve(a.fingerprint).userAgent))
+      && !/Electron|waswitch/i.test(app.userAgentFallback) && app.getLocale().startsWith('zh');
     items.push({ level: uaOk ? 'ok' : 'bad', title: '浏览器标识正常，看不出是多开软件' });
     saveAccounts();
     pushState();

@@ -4,6 +4,7 @@
 //   2. 设了代理的账号，流量确实走代理
 //   3. 页面刷新后以上设置仍然生效
 //   4. 代理连不上时，请求失败，而不是悄悄改成直连
+//   5. Shared Worker、Service Worker 里的 UA、语言、时区和页面一致（WhatsApp 网页版有 Service Worker）
 // 运行：npx electron scripts/check-isolation.js
 const { app, BrowserWindow, session } = require('electron');
 const http = require('http');
@@ -41,6 +42,8 @@ let failures = 0;
 const check = (ok, text) => { console.log(`${ok ? '通过' : '失败'}：${text}`); if (!ok) failures += 1; };
 
 app.commandLine.appendSwitch('no-sandbox');
+// 和 main.js 一开头一样：Shared Worker、Service Worker 的 UA 和语言
+fingerprint.setupProcess(app);
 // 测试中会逐个关闭窗口，不要因此退出
 app.on('window-all-closed', () => {});
 app.whenReady().then(async () => {
@@ -92,6 +95,58 @@ app.whenReady().then(async () => {
     const got = await tw.webContents.executeJavaScript('Intl.DateTimeFormat().resolvedOptions().timeZone');
     check(got === 'America/Toronto', `自定义出口时区生效（${got}）`);
     tw.destroy();
+  }
+
+  // 后台线程：按软件的做法设好一个美国号，在 Worker、Shared Worker、Service Worker 里读 UA、语言、时区。
+  // Service Worker 要安全来源，用 localhost
+  {
+    const READ = '({ ua: navigator.userAgent, lang: navigator.languages[0], tz: Intl.DateTimeFormat().resolvedOptions().timeZone })';
+    const wsrv = http.createServer((req, res) => {
+      if (req.url === '/w.js') {
+        res.writeHead(200, { 'content-type': 'text/javascript' });
+        res.end(`const read = () => ${READ};
+self.onmessage = (e) => (e.source || self).postMessage(read());
+self.onconnect = (e) => e.ports[0].postMessage(read());
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));`);
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<title>w</title>');
+    });
+    await new Promise((resolve) => wsrv.listen(0, '127.0.0.1', resolve));
+    const fp = fingerprint.generate('US');
+    const wses = session.fromPartition('check-workers');
+    const r = fingerprint.resolve(fp);
+    wses.setUserAgent(r.userAgent, r.acceptLanguage);
+    const ww = new BrowserWindow({ show: false, webPreferences: { session: wses, sandbox: true } });
+    await fingerprint.attach(ww.webContents, fp);
+    await ww.loadURL(`http://localhost:${wsrv.address().port}/`);
+    const got = await ww.webContents.executeJavaScript(`(async () => {
+      const late = (ms) => new Promise((res) => setTimeout(() => res('超时'), ms));
+      const page = ${READ};
+      const worker = await new Promise((res) => { const k = new Worker('/w.js'); k.onmessage = (e) => res(e.data); k.postMessage(1); });
+      const shared = await Promise.race([late(5000), new Promise((res) => { const k = new SharedWorker('/w.js'); k.port.onmessage = (e) => res(e.data); k.port.start(); })]);
+      const service = await Promise.race([late(8000), (async () => {
+        const reg = await navigator.serviceWorker.register('/w.js');
+        await navigator.serviceWorker.ready;
+        return new Promise((res) => { navigator.serviceWorker.onmessage = (e) => res(e.data); (reg.active || reg.waiting || reg.installing).postMessage(1); });
+      })()]);
+      return { page, worker, shared, service };
+    })()`);
+    console.log('后台线程：', JSON.stringify(got));
+    for (const k of ['worker', 'shared', 'service']) {
+      const g = got[k];
+      check(g && typeof g === 'object' && g.ua === got.page.ua && !/Electron|waswitch/i.test(g.ua), `${k} 里的 UA 和页面一样，没有 Electron 或软件名`);
+      check(g && g.lang === 'zh-CN', `${k} 里的语言是中文（${g && g.lang}）`);
+      check(g && g.tz === 'America/New_York', `${k} 里的时区跟账号走（${g && g.tz}）`);
+    }
+    // main.js 一开头确实这样设了（这个脚本不加载 main.js）
+    const mainSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'src', 'main.js'), 'utf8');
+    const head = mainSrc.slice(0, mainSrc.indexOf('app.whenReady('));
+    check(/^fingerprint\.setupProcess\(app\);/m.test(head), 'main.js 在 app ready 之前调了 fingerprint.setupProcess');
+    ww.destroy();
+    wsrv.close();
   }
 
   // 代理连不上：应该失败，而不是直连
