@@ -4,18 +4,20 @@
 
 规则来自产品负责人 shen（2026-10-28）。CI 会查其中能自动查的部分，查不到的靠你自己对照。和这里冲突的旧代码，改到哪里顺手改对。
 
-## 0. 不做深色模式
+## 0. 单套固定视觉：暖纸浅色主区 + 固定深炭左侧栏（不做深色模式切换）
 
-软件自己的界面只有浅色，现在不做深色模式，以后也不做。
+软件全界面采用固定单套视觉（「固定深炭左侧栏 + 暖纸浅色主区」），不做深色模式切换，不跟随系统切换深浅主题，也不加「深色模式」开关。
 
-- 不写 `@media (prefers-color-scheme: dark)`、`color-scheme: dark`、`data-theme`、`nativeTheme.themeSource = 'dark'`，除下面的例外，不用深色色阶，不加「深色模式」开关。
-- 设计稿、截图、harness 只做浅色一套。
-- **唯一例外**：放进 WhatsApp 页面里的译文块（`src/wa-page.js` 的 `TR_CSS`）跟着 WhatsApp 自己的主题。WhatsApp 是深色时，这一块用 `src/colors/radix.js` 里的 `dark`（Radix 深色色阶，只收这一块用到的 4 个），浅色时和以前一样。判断看原文的字色，不看软件自己的任何设置。软件自己的界面（侧栏、工作台、设置、悬浮窗、轻量号聊天页）仍然只有浅色。`dark` 和 `RADIX.hexDark` 只许 `src/translate-ipc.js` 的 `inlineLook` 取，`check:agents` 会查。
+- 不写 `@media (prefers-color-scheme: dark)`、`data-theme`、`nativeTheme.themeSource = 'dark'`，不加任何主题切换开关。
+- 设计稿、截图、harness 只维护这一套固定视觉。
+- **两处允许使用 Radix 深色色阶的范围**（`check:agents` 会严格校验范围，其余主区、卡片、弹窗一律只用浅色色阶）：
+  1. **固定深炭左侧栏**：主壳左侧栏 `#side` 及主窗口冷启动底色（`RADIX.SIDEBAR_BG`）使用 `src/colors/radix.css` 导出的深炭色阶变量（`--charcoal-1`、`--charcoal-12` 等，来自 Radix `sand` / `sand-a` / `red` / `amber` / `green` 深色色阶）；仅 `#side` 的滚动列表允许局部声明 `color-scheme: dark` 配合细滚动条回退。
+  2. **WhatsApp 页面内联译文块**（`src/wa-page.js` 的 `TR_CSS`）：跟着 WhatsApp 自己的主题。WhatsApp 是深色时，这一块用 `src/colors/radix.js` 里的 `dark`（Radix 深色色阶），浅色时用浅色色阶；判断看原文的字色，不看软件自己的任何设置。`RADIX.hexDark` 仍只许 `src/translate-ipc.js` 的 `inlineLook` 取。
 
 ## 1. 颜色：只用 Radix UI Colors
 
 - 色值的唯一来源是 `src/colors/radix.js`（Radix UI Colors 3.0.0）。`npm run make:colors` 生成 `src/colors/radix.css`。
-- CSS 写变量，比如 `var(--slate-11)`、`var(--green-9)`、`var(--slate-a3)`；JS 写 `RADIX.hex('slate', 11)`、`RADIX.WHITE`、`RADIX.TRANSPARENT`；`RADIX.hexDark` 见第 0 节的例外。
+- 暖纸浅色主区优先用暖灰与暖纸色阶（`var(--gold-2)` 暖纸底、`var(--gold-4)` 细线、`var(--sand-11)` 次要字、`var(--sand-12)` 主字、`var(--sand-a3)` 悬停），配合 `var(--green-9)` 等语义色；深炭左侧栏只用 `var(--charcoal-1)` 等深炭变量；JS 写 `RADIX.hex('sand', 11)`、`RADIX.WHITE`、`RADIX.TRANSPARENT`、`RADIX.SIDEBAR_BG`；`RADIX.hexDark` 见第 0 节。
 - 界面代码里不许直接写颜色：不写 `#hex`、`rgb()`、`hsl()`、颜色名。
 - 按 Radix 的分阶用：1–2 页面底色，3–5 控件底色（3 常态、4 悬停、5 按下或选中），6–8 边框和分割线，9–10 实心色块，11–12 文字（11 次要，12 主要）。
 - 焦点环全软件一种：`outline: 2px solid var(--focus)`（`--focus` = blue 8）。

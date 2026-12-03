@@ -266,12 +266,7 @@ function avatarOf(a, extra = '') {
   return h('span', { class: `avatar${img ? ' emoji' : ''}${extra}`, style: img ? null : { background: a.color } }, img || a.name.trim().charAt(0) || '?');
 }
 // 列表里名字前面的小图标（以前是颜色小方块）
-const mini = (a) => emojiImg(a, 16) || h('span', { class: 'sw', style: { background: a ? a.color : 'var(--slate-7)' } });
-
-function tint(color) {
-  // 窗口底色 = 账号同色系的 3 号（Radix 的浅底色），没有账号时用 slate 3
-  return `var(--${RADIX.accountFamily(color)}-3)`;
-}
+const mini = (a) => emojiImg(a, 16) || h('span', { class: 'sw', style: { background: a ? a.color : 'var(--sand-7)' } });
 
 // ---------- 侧栏 ----------
 
@@ -324,7 +319,7 @@ function accountRow(acc) {
   // 名字下面一行：有问题时写问题，平时写这个号登录的手机号（连接方式在悬停提示里）。锁着时不露手机号
   const sub = acc.problem ? acc.problemShort : waiting ? '等待扫码' : lost ? '需要扫码登录' : acc.primaryClash ? '和主号同一个 IP' : acc.exitChange ? '出口 IP 变了' : s.locked ? '' : acc.phone;
   const row = h('button', {
-    class: `row${on ? ' on' : ''}`, title: tip, 'aria-current': on ? 'true' : null,
+    class: `row acc-row${on ? ' on' : ''}`, style: { '--acc-color': acc.color }, title: tip, 'aria-current': on ? 'true' : null,
     onclick: () => window.wa.switchTo(acc.id),
     oncontextmenu: (e) => { e.preventDefault(); window.wa.context(acc.id); },
   },
@@ -332,7 +327,7 @@ function accountRow(acc) {
   h('span', { class: 'meta' },
     h('span', { class: 'name' }, h('span', { class: 'name-text' }, acc.name)),
     sub ? h('span', { class: `sub${acc.problem || lost ? ' bad' : acc.primaryClash || acc.exitChange ? ' warn' : ''}` }, sub) : null),
-  quiet ? h('span', { class: 'mute', title: acc.muted ? '不弹通知' : '所在分组整组不弹通知', style: { color: 'var(--slate-11)' } }, icon('mute', 13)) : null,
+  quiet ? h('span', { class: 'mute', title: acc.muted ? '不弹通知' : '所在分组整组不弹通知' }, icon('mute', 13)) : null,
   acc.unread ? h('span', { class: `pill${quiet ? ' quiet' : ''}` }, acc.unread) : null);
   draggable(row, acc.id);
   dropOn(row, acc.groupId || '', acc.id);
@@ -1738,7 +1733,7 @@ function editorPage(id) {
     const drawSwatches = () => swatches.replaceChildren(...COLORS.map((c, i) => h('button', {
       class: `swatch${c === color ? ' on' : ''}`, type: 'button', style: { background: c, '--c': c },
       'aria-label': COLOR_NAMES[i] + (c === color ? '，已选' : ''),
-      onclick: () => { color = c; liveColor = c; document.body.style.background = tint(c); drawSwatches(); },
+      onclick: () => { color = c; liveColor = c; drawSwatches(); },
     })));
     // 本机 7890–7899 端口检测结果：{ 7891: { open, socks, usedBy } }；null 表示还在检测
     let portState = null;
@@ -2232,7 +2227,7 @@ function settingsPage() {
     page.append(
       h('div', { class: 'hstack', style: { gap: '18px' } },
         h('img', { class: 'about-icon', src: '../../assets/icon.png', alt: '', width: '64', height: '64' }),
-        h('div', { class: 'col', style: { gap: '2px' } }, h('h1', null, 'WAswitch'), h('span', { class: 'hint', style: { fontSize: 'var(--fs-m)' } }, `版本 ${a.version}`))),
+        h('div', { class: 'col', style: { gap: '2px' } }, h('h1', null, 'WAswitch'), h('span', { class: 'hint about-ver', style: { fontSize: 'var(--fs-m)' } }, `版本 ${a.version}`))),
       h('div', { class: 'kv' },
         ...(a.updated ? [h('span', null, '最后更新'), h('span', null, a.updated)] : []),
         h('span', null, '浏览器版本'), h('span', null, `Chrome ${a.chrome}`),
@@ -2457,7 +2452,6 @@ function render(forceContent = false) {
   document.body.classList.toggle('collapsed', narrowSide);
   const acc = active();
   if (s.page !== 'editor') liveColor = null;
-  document.body.style.background = s.page === 'account' && acc ? tint(acc.color) : s.page === 'editor' ? tint(liveColor || s.editorColor) : 'var(--slate-3)';
   renderSide();
   renderAi();
   renderTop();
