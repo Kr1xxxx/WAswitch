@@ -15,8 +15,17 @@ function load() {
 const enc = (v) => v.replace('#', '%23');
 // 下拉箭头（细线 ⌄）和勾选框里的对勾：CSS 变量进不了 data: 图片，颜色只能写死在图里，所以在这里拿色阶值生成
 const icons = (R) => ({
-  'icon-chevron': `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5l3 3 3-3' fill='none' stroke='${enc(R.light.slate[10])}' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")`,
+  'icon-chevron': `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5l3 3 3-3' fill='none' stroke='${enc(R.light.sand[10])}' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")`,
   'icon-check': `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.3 2.3 4.7-4.9' fill='none' stroke='${enc(R.WHITE)}' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")`,
+});
+
+// 固定深炭左侧栏专用变量（来自 Radix dark 色阶，由 check:agents 限制只许左侧栏样式使用）
+const charcoalScales = (R) => ({
+  'charcoal': R.dark.sand,
+  'charcoal-a': R.dark['sand-a'],
+  'charcoal-red': R.dark.red,
+  'charcoal-amber': R.dark.amber,
+  'charcoal-green': R.dark.green,
 });
 
 function vars(scales, indent) {
@@ -34,6 +43,7 @@ function build() {
   const R = load();
   const light = HEAD +
     ':root {\n' + vars(R.light, '  ') + '\n' +
+    vars(charcoalScales(R), '  ') + '\n' +
     `  --white: ${R.WHITE};\n` +
     Object.entries(icons(R)).map(([k, v]) => `  --${k}: ${v};`).join('\n') + '\n}\n';
   const radixJs = fs.readFileSync(RADIX_JS, 'utf8');

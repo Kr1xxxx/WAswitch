@@ -113,10 +113,10 @@ app.whenReady().then(async () => {
     const svcBtn = () => js(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent === '重新检查'); return b ? (b.disabled ? 'off' : 'on') : ''; });
     const checks = () => js(() => window.__calls.filter((c) => c[0] === 'check').length);
     const ROWS = ['智谱|默认|正常|0.8 秒', 'DeepL|纠错|密钥不对|', '腾讯混元|备用|没填密钥|'];
-    // 颜色：正常 green 11、坏了 red 11、没填 slate 11
+    // 颜色：正常 green 11、坏了 red 11、没填 sand 11（暖纸次要字色）
     const tones = () => js(() => {
       const ref = (v) => { const p = document.createElement('span'); p.style.color = `var(${v})`; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; };
-      const want = { ok: ref('--green-11'), bad: ref('--red-11'), off: ref('--slate-11') };
+      const want = { ok: ref('--green-11'), bad: ref('--red-11'), off: ref('--sand-11') };
       return [...document.querySelectorAll('.tr-svc-st')].map((el) => { const t = ['ok', 'bad', 'off'].find((x) => el.classList.contains(x)); return getComputedStyle(el).color === want[t] ? t : `${t}?`; });
     });
     await js((v) => { window.__calls.splice(0); window.__check = { services: v }; }, SVC);

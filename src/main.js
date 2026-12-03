@@ -3310,7 +3310,7 @@ app.whenReady().then(async () => {
   const winH = Math.max(600, Math.min(960, Math.round(wa.height * 0.92)));
   win = new BaseWindow({
     width: winW, height: winH, center: true, minWidth: 900, minHeight: 600, show: false,
-    title: 'WAswitch', backgroundColor: RADIX.hex('slate', 3),
+    title: 'WAswitch', backgroundColor: RADIX.SIDEBAR_BG,
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     // Mac 不进全屏：绿色按钮只做放大/还原，双击标题栏缩放也保留
     // acceptFirstMouse：软件不在前台时点页面，这一下也算数（不然第一下只用来激活窗口）

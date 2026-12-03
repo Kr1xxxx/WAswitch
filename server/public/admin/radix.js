@@ -7,6 +7,7 @@
   'use strict';
   const light = {
     'slate': ['#fcfcfd', '#f9f9fb', '#f0f0f3', '#e8e8ec', '#e0e1e6', '#d9d9e0', '#cdced6', '#b9bbc6', '#8b8d98', '#80838d', '#60646c', '#1c2024'],
+    'sand': ['#fdfdfc', '#f9f9f8', '#f1f0ef', '#e9e8e6', '#e2e1de', '#dad9d6', '#cfceca', '#bcbbb5', '#8d8d86', '#82827c', '#63635e', '#21201c'],
     'green': ['#fbfefc', '#f4fbf6', '#e6f6eb', '#d6f1df', '#c4e8d1', '#adddc0', '#8eceaa', '#5bb98b', '#30a46c', '#2b9a66', '#218358', '#193b2d'],
     'red': ['#fffcfc', '#fff7f7', '#feebec', '#ffdbdc', '#ffcdce', '#fdbdbe', '#f4a9aa', '#eb8e90', '#e5484d', '#dc3e42', '#ce2c31', '#641723'],
     'amber': ['#fefdfb', '#fefbe9', '#fff7c2', '#ffee9c', '#fbe577', '#f3d673', '#e9c162', '#e2a336', '#ffc53d', '#ffba18', '#ab6400', '#4f3422'],
@@ -22,23 +23,32 @@
     'teal': ['#fafefd', '#f3fbf9', '#e0f8f3', '#ccf3ea', '#b8eae0', '#a1ded2', '#83cdc1', '#53b9ab', '#12a594', '#0d9b8a', '#008573', '#0d3d38'],
     'plum': ['#fefcff', '#fdf7fd', '#fbebfb', '#f7def8', '#f2d1f3', '#e9c2ec', '#deade3', '#cf91d8', '#ab4aba', '#a144af', '#953ea3', '#53195d'],
     'slate-a': ['#00005503', '#00005506', '#0000330f', '#00002d17', '#0009321f', '#00002f26', '#00062e32', '#00083046', '#00051d74', '#00071b7f', '#0007149f', '#000509e3'],
+    'sand-a': ['#55550003', '#25250007', '#20100010', '#1f150019', '#1f180021', '#19130029', '#19140035', '#1915014a', '#0f0f0079', '#0c0c0083', '#080800a1', '#060500e3'],
     'black-a': ['rgba(0,0,0,0.05)', 'rgba(0,0,0,0.1)', 'rgba(0,0,0,0.15)', 'rgba(0,0,0,0.2)', 'rgba(0,0,0,0.3)', 'rgba(0,0,0,0.4)', 'rgba(0,0,0,0.5)', 'rgba(0,0,0,0.6)', 'rgba(0,0,0,0.7)', 'rgba(0,0,0,0.8)', 'rgba(0,0,0,0.9)', 'rgba(0,0,0,0.95)'],
     'white-a': ['rgba(255,255,255,0.05)', 'rgba(255,255,255,0.1)', 'rgba(255,255,255,0.15)', 'rgba(255,255,255,0.2)', 'rgba(255,255,255,0.3)', 'rgba(255,255,255,0.4)', 'rgba(255,255,255,0.5)', 'rgba(255,255,255,0.6)', 'rgba(255,255,255,0.7)', 'rgba(255,255,255,0.8)', 'rgba(255,255,255,0.9)', 'rgba(255,255,255,0.95)'],
   };
 
-  // 深色色阶（Radix 3.0.0 的 *-dark.css、*-dark-alpha.css）：只给放进 WhatsApp 页面里的译文块用，WhatsApp 自己是深色主题时换这一套。
-  // 软件自己的界面只有浅色，不用这里的值；只有 src/translate-ipc.js 的 inlineLook 可以取（scripts/check-agents-md.js 会查）。
+  // 深色色阶（Radix 3.0.0 的 *-dark.css、*-dark-alpha.css）：
+  // 1. 固定深炭左侧栏（sand / sand-a / red / amber / green，由 make-colors.js 导出为 --charcoal-* 变量）；
+  // 2. 放进 WhatsApp 页面里的译文块（slate / slate-a / red / blue），WhatsApp 自己是深色主题时换这一套。
+  // 其余主区/弹窗均为暖纸浅色；RADIX.hexDark 仍只许 src/translate-ipc.js 的 inlineLook 取（scripts/check-agents-md.js 会查）。
   const dark = {
     'slate': ['#111113', '#18191b', '#212225', '#272a2d', '#2e3135', '#363a3f', '#43484e', '#5a6169', '#696e77', '#777b84', '#b0b4ba', '#edeef0'],
     'slate-a': ['#00000000', '#d8f4f609', '#ddeaf814', '#d3edf81d', '#d9edfe25', '#d6ebfd30', '#d9edff40', '#d9edff5d', '#dfebfd6d', '#e5edfd7b', '#f1f7feb5', '#fcfdffef'],
+    'sand': ['#111110', '#191918', '#222221', '#2a2a28', '#31312e', '#3b3a37', '#494844', '#62605b', '#6f6d66', '#7c7b74', '#b5b3ad', '#eeeeec'],
+    'sand-a': ['#00000000', '#f4f4f309', '#f6f6f513', '#fefef31b', '#fbfbeb23', '#fffaed2d', '#fffbed3c', '#fff9eb57', '#fffae965', '#fffdee73', '#fffcf4b0', '#fffffded'],
     'red': ['#191111', '#201314', '#3b1219', '#500f1c', '#611623', '#72232d', '#8c333a', '#b54548', '#e5484d', '#ec5d5e', '#ff9592', '#ffd1d9'],
+    'amber': ['#16120c', '#1d180f', '#302008', '#3f2700', '#4d3000', '#5c3d05', '#714f19', '#8f6424', '#ffc53d', '#ffd60a', '#ffca16', '#ffe7b3'],
+    'green': ['#0e1512', '#121b17', '#132d21', '#113b29', '#174933', '#20573e', '#28684a', '#2f7c57', '#30a46c', '#33b074', '#3dd68c', '#b1f1cb'],
     'blue': ['#0d1520', '#111927', '#0d2847', '#003362', '#004074', '#104d87', '#205d9e', '#2870bd', '#0090ff', '#3b9eff', '#70b8ff', '#c2e6ff'],
   };
 
-  // 白：面板底色、实色按钮上的字（Radix 里实色 9 号配白字）
+  // 白：卡片底色、实色按钮上的字（Radix 里实色 9 号配白字）
   const WHITE = '#ffffff';
   // 透明：Electron 透明窗口的底色
   const TRANSPARENT = '#00000000';
+  // 深炭侧栏与主窗口冷启动底色（Radix sand-dark 1）
+  const SIDEBAR_BG = dark.sand[0];
 
   // 账号颜色：6 种，取 9 号实色（slate 的 9 号太浅，用 11 号）
   const ACCOUNT = [['green', 9], ['violet', 9], ['orange', 9], ['blue', 9], ['crimson', 9], ['slate', 11]];
@@ -71,7 +81,7 @@
     return i < 0 ? 'slate' : ACCOUNT[i][0];
   }
 
-  const api = { light, dark, WHITE, TRANSPARENT, ACCOUNT, ACCOUNT_COLORS, LEGACY, AVATAR_COLORS, hex, hexDark, accountColor, accountFamily };
+  const api = { light, dark, WHITE, TRANSPARENT, SIDEBAR_BG, ACCOUNT, ACCOUNT_COLORS, LEGACY, AVATAR_COLORS, hex, hexDark, accountColor, accountFamily };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.RADIX = Object.freeze(api);
 })(typeof window !== 'undefined' ? window : globalThis);

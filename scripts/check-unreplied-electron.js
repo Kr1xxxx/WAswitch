@@ -285,7 +285,7 @@ window.wa = new Proxy({}, { get: (_t, k) => {
       const hs = { said: 82, owe: 70, '': 44 };
       assert(c.rows.every((r) => Math.abs(r.h - hs[r.two]) <= 1), `${label}：同一种行一样高 ${JSON.stringify(c.rows)}`);
       assert(c.what.length === 3 && c.what.every((x) => x.ellipsis === 'ellipsis' && x.size === '14px' && x.right), `${label}：第二行一行、14px、放不下截掉 ${JSON.stringify(c.what)}`);
-      assert(c.what[0].bg === 'rgb(240, 240, 243)' && c.what[1].bg === 'rgba(0, 0, 0, 0)', `气泡是 slate 3，我们欠的没有底色 ${JSON.stringify(c.what.map((x) => x.bg))}`);
+      assert(c.what[0].bg === 'rgb(242, 240, 231)' && c.what[1].bg === 'rgba(0, 0, 0, 0)', `气泡是暖浅底（gold 3），我们欠的没有底色 ${JSON.stringify(c.what.map((x) => x.bg))}`);
       assert.strictEqual(c.what[1].text, '确认交期后回复客户并发送新的价目表和合同', '待回复里没有客户最后一句时写 what');
       assert.strictEqual(c.what[2].text, '发样品照片和批发价目表');
       assert.deepStrictEqual(c.waits.map((x) => x.late), [true, false, false, false], '只有等了一天以上的变色');

@@ -4,17 +4,17 @@
 /* 细线：边框、分割线、描边统一用 --hair。高分屏 0.5px；普通屏（如 Windows 100% 缩放）用 1px，避免线变淡或消失 */
 :root { --hair: 1px; }
 @media (min-resolution: 2dppx) { :root { --hair: .5px; } }
-/* 颜色用 Radix 变量（src/colors/radix.css） */
+/* 颜色用 Radix 变量（src/colors/radix.css）：暖纸白卡 + 暖灰细线 */
 :root {
-  --nt-bg: var(--slate-2);
-  --nt-solid: var(--slate-2);
-  --nt-ink: var(--slate-12);
-  --nt-sub: var(--slate-11);
-  --nt-line: var(--slate-a6);
-  --nt-btn: var(--slate-a3);
-  --nt-btn-h: var(--slate-a4);
-  --nt-shadow: 0 10px 28px var(--black-a3), 0 1px 3px var(--black-a2);
-  --wa: var(--green-9);
+  --nt-bg: var(--white);
+  --nt-solid: var(--white);
+  --nt-ink: var(--sand-12);
+  --nt-sub: var(--sand-11);
+  --nt-line: var(--gold-4);
+  --nt-btn: var(--gold-3);
+  --nt-btn-h: var(--gold-4);
+  --nt-shadow: 0 8px 24px var(--black-a3), 0 1px 3px var(--black-a2);
+  --wa: var(--sand-12);
   --wa-ink: var(--white);
   color-scheme: light;
 }
@@ -61,7 +61,7 @@ time { margin-left: auto; color: var(--nt-sub); font-size: var(--fs-s); white-sp
 .btn { border: 0; background: var(--nt-btn); color: var(--nt-ink); font: 500 var(--fs-s)/1 var(--font-ui); padding: 8px 12px; border-radius: var(--r-s); cursor: pointer; }
 .btn:hover { background: var(--nt-btn-h); }
 .btn.pri { background: var(--wa); color: var(--wa-ink); }
-.btn.pri:hover { filter: brightness(1.06); }
+.btn.pri:hover { background: var(--sand-11); }
 
 /* 关闭：Mac 在左上角（和系统通知一样），Windows 在右上角；鼠标停在卡片上才出现 */
 .x {

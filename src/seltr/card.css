@@ -1,66 +1,79 @@
-/* 选中文字后的「复制」「翻译」按钮和悬浮译文窗。颜色用 Radix 变量（src/colors/radix.css）：slate 底 1、边框 7、分隔线 6、悬停 3、字 11/12，已复制 green 11，red 11，焦点环 blue 8 */
-.sc { box-sizing: border-box; font-family: var(--font-ui); color: var(--slate-12); }
+/* 选中文字后的「复制」「翻译」按钮和悬浮译文窗。暖纸白卡 + 暖灰细线（Radix sand / gold / green / red / blue） */
+.sc { box-sizing: border-box; font-family: var(--font-ui); color: var(--sand-12); }
 .sc *, .sc *::before, .sc *::after { box-sizing: border-box; }
 /* 按钮状态：「复制」「翻译」两格并排在一个框里，中间一条细线；格子贴满框，圆角靠外框裁 */
 .sc[data-mode="button"] {
-  display: inline-flex; border: var(--hair) solid var(--slate-7); border-radius: var(--r-s); overflow: hidden;
-  background: var(--slate-1); box-shadow: 0 1px 4px var(--slate-a4);
+  display: inline-flex; border: var(--hair) solid var(--sand-7); border-radius: var(--r-s); overflow: hidden;
+  background: var(--white); box-shadow: 0 2px 6px var(--sand-a4);
 }
 .sc-go {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   width: 76px; height: 28px; /* 放得下「✓ 已复制」，换字时不跳 */ padding: 0; border: 0; border-radius: 0;
-  background: transparent; color: var(--slate-12); font: 500 var(--fs-m)/1 var(--font-ui); white-space: nowrap; cursor: pointer;
+  background: transparent; color: var(--sand-12); font: 500 var(--fs-m)/1 var(--font-ui); white-space: nowrap; cursor: pointer;
 }
-.sc-go + .sc-go { border-left: var(--hair) solid var(--slate-6); }
-.sc-go:hover { background: var(--slate-3); }
-.sc-go:active { background: var(--slate-4); }
+.sc-go + .sc-go { border-left: var(--hair) solid var(--gold-4); }
+.sc-go:hover { background: var(--gold-3); }
+.sc-go:active { background: var(--gold-4); }
 .sc-cp.ok, .sc-cp.ok:hover { color: var(--green-11); }
 .sc-go svg { flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .sc[data-mode="card"] {
   display: flex; flex-direction: column; gap: 8px; width: 320px; max-height: 260px; padding: 10px 12px;
-  border: var(--hair) solid var(--slate-7); border-radius: var(--r-m); background: var(--slate-1);
-  box-shadow: 0 2px 6px var(--slate-a4); font-size: var(--fs-m); line-height: 1.5;
+  border: var(--hair) solid var(--sand-7); border-radius: var(--r-m); background: var(--white);
+  box-shadow: 0 2px 8px var(--sand-a4); font-size: var(--fs-m); line-height: 1.5;
 }
 .sc-text { margin: 0; min-height: 0; overflow-y: auto; white-space: pre-wrap; word-break: break-word; user-select: text; }
-.sc-dim { margin: 0; color: var(--slate-11); }
+.sc-dim { margin: 0; color: var(--sand-11); }
 .sc-err { margin: 0; color: var(--red-11); }
 .sc-foot { display: flex; justify-content: flex-end; flex: none; }
 /* 卡片圆角 10、内边距 10 → 里面的按钮圆角 6，和外框同心 */
-.sc-btn { height: 28px; min-width: 56px; padding: 0 10px; margin: 0 -6px -4px 0; border: 0; border-radius: var(--r-s); background: transparent; color: var(--slate-12); font: 500 var(--fs-m)/1 var(--font-ui); cursor: pointer; }
-.sc-btn:hover { background: var(--slate-3); }
+.sc-btn { height: 28px; min-width: 56px; padding: 0 10px; margin: 0 -6px -4px 0; border: 0; border-radius: var(--r-s); background: transparent; color: var(--sand-12); font: 500 var(--fs-m)/1 var(--font-ui); cursor: pointer; }
+.sc-btn:hover { background: var(--gold-3); }
 .sc-go:focus-visible { outline: 2px solid var(--blue-8); outline-offset: -2px; }
 .sc-btn:focus-visible { outline: 2px solid var(--blue-8); outline-offset: 1px; }
 
 /* 气泡译文的编辑小窗（trcard.js）。外框圆角 10、内边距 4 → 里面的框和按钮圆角 6，同心 */
 .tc {
   box-sizing: border-box; display: flex; flex-direction: column; gap: 6px; width: 320px; padding: 4px;
-  border: var(--hair) solid var(--slate-7); border-radius: var(--r-m); background: var(--slate-1);
-  box-shadow: 0 2px 6px var(--slate-a4); font-family: var(--font-ui); font-size: var(--fs-m); line-height: 1.5; color: var(--slate-12);
+  border: var(--hair) solid var(--sand-7); border-radius: var(--r-m); background: var(--white);
+  box-shadow: 0 2px 8px var(--sand-a4); font-family: var(--font-ui); font-size: var(--fs-m); line-height: 1.5; color: var(--sand-12);
 }
 .tc *, .tc *::before, .tc *::after { box-sizing: border-box; }
 .tc [hidden] { display: none !important; }
-.tc-field { padding: 8px 10px; border-radius: var(--r-s); background: var(--slate-3); }
+.tc-field { padding: 8px 10px; border-radius: var(--r-s); background: var(--gold-3); }
 .tc-field:focus-within { outline: 2px solid var(--blue-8); outline-offset: -1px; }
 .tc-field textarea {
   display: block; width: 100%; margin: 0; padding: 0; border: 0; background: transparent; resize: none; outline: none;
-  font: inherit; line-height: 1.5; color: var(--slate-12); field-sizing: content; min-height: 3em; max-height: 9em; overflow-y: auto; user-select: text;
+  font: inherit; line-height: 1.5; color: var(--sand-12); field-sizing: content; min-height: 3em; max-height: 9em; overflow-y: auto; user-select: text;
 }
-.tc-field.ro textarea { color: var(--slate-11); }
+.tc-field.ro textarea { color: var(--sand-11); }
 .tc-sg { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: var(--hair) solid var(--amber-7); border-radius: var(--r-s); background: var(--amber-2); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .tc-sg small { font-size: var(--fs-s); line-height: 16px; color: var(--amber-11); }
 .tc-err { padding: 0 6px; font-size: var(--fs-s); line-height: 16px; color: var(--red-11); }
-.tc-info { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; padding: 0 6px; font-size: var(--fs-s); line-height: 16px; color: var(--slate-11); }
+.tc-info { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; padding: 0 6px; font-size: var(--fs-s); line-height: 16px; color: var(--sand-11); }
 .tc-row { white-space: nowrap; }
-.tc-row b { margin-left: 4px; font-weight: 400; color: var(--slate-12); font-variant-numeric: tabular-nums; }
+.tc-row b { margin-left: 4px; font-weight: 400; color: var(--sand-12); font-variant-numeric: tabular-nums; }
 .tc-tag { padding: 0 6px; border-radius: var(--r-s); background: var(--amber-3); color: var(--amber-11); white-space: nowrap; }
 .tc-foot { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
-.tc-wait { margin-right: auto; padding-left: 6px; font-size: var(--fs-s); color: var(--slate-11); white-space: nowrap; }
+.tc-wait { margin-right: auto; padding-left: 6px; font-size: var(--fs-s); color: var(--sand-11); white-space: nowrap; }
 .tc-btn {
-  height: 28px; min-width: 56px; padding: 0 10px; border: 0; border-radius: var(--r-s); background: transparent; color: var(--slate-12);
+  height: 28px; min-width: 56px; padding: 0 10px; border: 0; border-radius: var(--r-s); background: transparent; color: var(--sand-12);
   font: 500 var(--fs-m)/1 var(--font-ui); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease);
 }
-.tc-btn:hover:not(:disabled) { background: var(--slate-3); }
-.tc-btn.primary { background: var(--slate-12); color: var(--slate-1); }
-.tc-btn.primary:hover:not(:disabled) { background: var(--slate-11); }
+.tc-btn:hover:not(:disabled) { background: var(--gold-3); }
+.tc-btn.primary { background: var(--sand-12); color: var(--white); }
+.tc-btn.primary:hover:not(:disabled) { background: var(--sand-11); }
 .tc-btn:disabled { opacity: .5; cursor: default; }
 .tc-btn:focus-visible { outline: 2px solid var(--blue-8); outline-offset: 1px; }
+
+/* 极细透明轨滚动条 */
+@supports not selector(::-webkit-scrollbar) {
+  .sc-text, .tc-field textarea { scrollbar-width: thin; scrollbar-color: var(--sand-a5) transparent; }
+}
+@supports selector(::-webkit-scrollbar) {
+  .sc-text, .tc-field textarea { scrollbar-width: auto; scrollbar-color: auto; }
+  .sc-text::-webkit-scrollbar, .tc-field textarea::-webkit-scrollbar { width: 6px; height: 6px; }
+  .sc-text::-webkit-scrollbar-button, .tc-field textarea::-webkit-scrollbar-button { display: none; }
+  .sc-text::-webkit-scrollbar-track, .tc-field textarea::-webkit-scrollbar-track { background: transparent; }
+  .sc-text::-webkit-scrollbar-thumb, .tc-field textarea::-webkit-scrollbar-thumb { background: var(--sand-a5); border-radius: var(--r-full); }
+  .sc-text::-webkit-scrollbar-thumb:hover, .tc-field textarea::-webkit-scrollbar-thumb:hover { background: var(--sand-a7); }
+}
