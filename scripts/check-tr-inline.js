@@ -8,6 +8,7 @@
 //   3b. 更像真 WhatsApp 的结构（data-id 在外层，气泡里第一个是尾巴小图标和隐藏的发件人标签）：文字、语音的译文都放在气泡里，语音放在播放条那一层的下面
 //   3c. 点「重试」后马上又失败（文字一样）：按钮要重新能点
 //   3d. 退出团队登录：新消息显示「先登录团队才能翻译」，不发给来财；重新登录后自动补上
+//   3f. 选中气泡里的译文：只出「复制」；原文和译文一起选两段都带上；按 Ctrl+C 剪贴板里是选中的原文和译文（假页面里挂了一个和 WhatsApp 一样只认原文的复制处理）
 //   3g. 折起来的长消息（正文结尾是「…」，旁边有「Read more」）：先翻那一段；展开后译文换成全文的，只留一块；又折回去、再展开不再调翻译
 //   3e. WhatsApp 换成深色主题（假页面里深色字、深色气泡）：译文块换成 Radix 深色色阶，对比度够；换回浅色后 3 秒内变回来，而且还是原来那个节点
 //   5. 设置换成「右侧工作台」：页面里的译文全部拿掉，翻译页重新列出消息；换回来又放上
@@ -409,18 +410,64 @@ const ANSWER = { 1: '你好，1 号还有货吗？', 2: '太好了，2 号有自
     check(wh >= 0, '在聊天里滚动，小窗收起');
     if (sc) sc.close();
 
-    // 只选中译文：不出「翻译」按钮（选中原文照常出）
+    // 选中气泡里的文字：只选中译文只出「复制」，文字是译文（铅笔、末尾空白不算）；只选原文照常出「复制」「翻译」；原文和译文一起选两段都带上
     const { SELECTION_CODE } = require('../src/wa-page');
-    const selOn = (sel) => pageC.evaluate(`(() => {
-      const el = document.querySelector('[data-id$="_IN1"] ${sel}');
-      const r = document.createRange(); r.selectNodeContents(el);
+    // range：在页面里算出要选的 Range 的一段代码（m = 第 1 条客户消息）
+    const selRange = (range) => pageC.evaluate(`(() => {
+      const m = document.querySelector('[data-id$="_IN1"]');
+      const r = (${range})(m);
       const s = getSelection(); s.removeAllRanges(); s.addRange(r);
-      const v = ${SELECTION_CODE};
-      s.removeAllRanges();
-      return v && v.text;
+      return 1;
     })()`);
-    check((await selOn('[data-wasw-tr]')) === null, '只选中译文时不出「翻译」按钮');
-    check((await selOn('span.selectable-text')) === 'Guten Tag, ist Nummer 1 noch lieferbar?', '选中原文照常出「翻译」按钮');
+    const ONLY_TR = '(m) => { const r = document.createRange(); r.selectNodeContents(m.querySelector("[data-wasw-tr]")); return r; }';
+    const ONLY_SRC = '(m) => { const r = document.createRange(); r.selectNodeContents(m.querySelector("span.selectable-text")); return r; }';
+    const BOTH = '(m) => { const r = document.createRange(); r.setStart(m.querySelector("span.selectable-text"), 0); r.setEnd(m.querySelector("[data-wasw-tr]"), m.querySelector("[data-wasw-tr]").childNodes.length); return r; }';
+    // 从第 1 条客户消息的原文一直选到第 2 条的译文（中间夹着一条自己发的）
+    const MULTI = '(m) => { const r = document.createRange(); const t2 = document.querySelector("[data-id$=\\"_IN2\\"] [data-wasw-tr]"); r.setStart(m.querySelector("span.selectable-text"), 0); r.setEnd(t2, t2.childNodes.length); return r; }';
+    const readSel = async (range) => { await selRange(range); return pageC.evaluate(`(() => { const v = ${SELECTION_CODE}; getSelection().removeAllRanges(); return v && { text: v.text, copyOnly: v.copyOnly }; })()`); };
+    const SRC1 = 'Guten Tag, ist Nummer 1 noch lieferbar?';
+    let v = await readSel(ONLY_TR);
+    check(v && v.text === ANSWER[1] && v.copyOnly === true, `只选中译文：只出「复制」，复制的是译文（${JSON.stringify(v)}）`);
+    v = await readSel(ONLY_SRC);
+    check(v && v.text === SRC1 && v.copyOnly === false, `只选中原文：照常出「复制」「翻译」（${JSON.stringify(v)}）`);
+    v = await readSel(BOTH);
+    check(v && v.text === `${SRC1}\n${ANSWER[1]}` && v.copyOnly === false, `原文和译文一起选：两段都带上，中间换行（${JSON.stringify(v)}）`);
+
+    // Ctrl+C：假页面先挂一个和 WhatsApp 一样只认原文的复制处理（只选译文时往剪贴板里写空的）；选区里有译文时剪贴板里要是选中的字
+    await pageC.evaluate(`(() => {
+      document.addEventListener('copy', (e) => {
+        const r = getSelection().getRangeAt(0);
+        const t = [...document.querySelectorAll('span.selectable-text')].filter((x) => r.intersectsNode(x)).map((x) => x.textContent).join('\\n');
+        e.clipboardData.setData('text/plain', t);
+        e.preventDefault();
+      });
+      const ta = document.createElement('textarea');
+      ta.id = 'paste-probe';
+      document.body.appendChild(ta);
+      return 1;
+    })()`);
+    const key = (c) => pageC.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: c === 'copy' ? 'c' : 'v', code: c === 'copy' ? 'KeyC' : 'KeyV', windowsVirtualKeyCode: c === 'copy' ? 67 : 86, modifiers: 2, commands: [c] });
+    const keyUp = () => pageC.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17 });
+    const copied = async (range) => {
+      await selRange(range);
+      await key('copy');
+      await keyUp();
+      await pageC.evaluate("(() => { const t = document.getElementById('paste-probe'); t.value = ''; t.focus(); return 1; })()");
+      await key('paste');
+      await keyUp();
+      await sleep(100);
+      return pageC.evaluate("(() => { const t = document.getElementById('paste-probe'); const v = t.value; t.blur(); return v; })()");
+    };
+    let c = await copied(ONLY_TR);
+    check(c === ANSWER[1], `只选中译文按 Ctrl+C：剪贴板里是译文（${JSON.stringify(c)}）`);
+    c = await copied(BOTH);
+    check(c === `${SRC1}\n${ANSWER[1]}`, `原文和译文一起选按 Ctrl+C：两段都复制到（${JSON.stringify(c)}）`);
+    c = await copied(MULTI);
+    const MULTI_WANT = `[10:01, 30/10/2026] Emma Schneider: ${SRC1}\n${ANSWER[1]}\n[10:02, 30/10/2026] Ich: Yes, it is in stock.\n[10:03, 30/10/2026] Emma Schneider: Super, und Nummer 2 in Naturschwarz?\n${ANSWER[2]}`;
+    check(c === MULTI_WANT, `跨几条消息按 Ctrl+C：和 WhatsApp 一样每条前面带时间和发送人，译文跟在原文下面（${JSON.stringify(c)}）`);
+    c = await copied(ONLY_SRC);
+    check(c === SRC1, `只选中原文按 Ctrl+C：照旧由 WhatsApp 处理（${JSON.stringify(c)}）`);
+    await pageC.evaluate("(() => { getSelection().removeAllRanges(); document.getElementById('paste-probe').remove(); return 1; })()");
 
     // 同一条消息里多出一块（WhatsApp 重建了正文块、旧块还挂着）：只留一块
     await pageC.evaluate(`(() => { const m = document.querySelector('[data-id$="_IN1"]'); const x = document.createElement('div'); x.setAttribute('data-wasw-tr', ''); x.textContent = 'old'; m.firstElementChild.appendChild(x); return 1; })()`);

@@ -14,6 +14,7 @@ const { WebContentsView, ipcMain } = require('electron');
 
 const PAD = 6; // 视图四周留给阴影的透明边
 const BTN = { width: 76 * 2 + 2 + PAD * 2, height: 28 + 2 + PAD * 2 }; // card.css：两格各 76 宽 28 高，外加上下左右的细边框
+const BTN_ONE = { width: 76 + 2 + PAD * 2, height: BTN.height }; // 只选中了气泡里的译文：只有「复制」一格
 const CARD_W = 320 + PAD * 2;
 const CARD_MIN_H = 44 + PAD * 2;
 const CARD_MAX_H = 260 + PAD * 2;
@@ -138,13 +139,13 @@ function createSelTranslate(deps) {
       shown.first = false;
       return;
     }
-    view.webContents.send('seltr:state', shown.mode === 'card' ? { mode: 'card', ...shown.st } : { mode: 'button' });
+    view.webContents.send('seltr:state', shown.mode === 'card' ? { mode: 'card', ...shown.st } : { mode: 'button', copyOnly: !!shown.copyOnly });
   }
   function place() {
     if (!alive() || !shown) return;
     const card = shown.mode === 'card' || shown.mode === 'tr';
     const max = shown.mode === 'tr' ? TR_MAX_H : CARD_MAX_H;
-    const size = card ? { width: CARD_W, height: Math.max(CARD_MIN_H, Math.min(max, shown.h || CARD_MIN_H)) } : BTN;
+    const size = card ? { width: CARD_W, height: Math.max(CARD_MIN_H, Math.min(max, shown.h || CARD_MIN_H)) } : shown.copyOnly ? BTN_ONE : BTN;
     view.setBounds(placeBox(shown.sel, JSON.parse(shown.at), shown.zoom, size, card ? 'left' : 'right'));
   }
   // 新建的视图页面画好（seltr:ready）才显示，不闪一块空白；3 秒还没好（或期间又动了鼠标键盘）就这次不显示
@@ -178,7 +179,7 @@ function createSelTranslate(deps) {
     const sel = await deps.readSelection(wc);
     const pageView = deps.viewOf(id);
     if (!sel || stopped || wc.isDestroyed() || !pageView || pageView.webContents !== wc) return null;
-    return { id, text: sel.text, at: JSON.stringify(pageView.getBounds()), sel, zoom: wc.getZoomFactor() };
+    return { id, text: sel.text, copyOnly: sel.copyOnly === true, at: JSON.stringify(pageView.getBounds()), sel, zoom: wc.getZoomFactor() };
   }
 
   async function check(id, wc) {
@@ -284,7 +285,7 @@ function createSelTranslate(deps) {
   ipcMain.on('seltr:ready', (e) => { if (fromView(e)) { ready = true; push(); } });
   // 点了按钮（翻译、重试、复制）后焦点还给聊天页：聊天里的选区还在，Ctrl+C 照常复制，打字回到 WhatsApp
   const giveBack = () => { if (alive() && view.webContents.isFocused()) deps.focus(); };
-  ipcMain.on('seltr:go', (e) => { if (fromView(e) && shown && shown.mode === 'button') { giveBack(); translate(); } });
+  ipcMain.on('seltr:go', (e) => { if (fromView(e) && shown && shown.mode === 'button' && !shown.copyOnly) { giveBack(); translate(); } });
   // 「复制」：复制的是主进程读到的那段选区（只有消息正文），不用小视图传来的字
   ipcMain.handle('seltr:copy-sel', async (e) => {
     if (!fromView(e) || !shown || shown.mode !== 'button' || !shown.text) return false;
@@ -336,7 +337,7 @@ function createSelTranslate(deps) {
 
   return {
     watch, hide, sync, fromMenu, openTr, updateTr, hideTr, close: closeView, shutdown,
-    get shown() { return shown ? { id: shown.id, text: shown.text, mode: shown.mode, h: shown.mh || '' } : null; },
+    get shown() { return shown ? { id: shown.id, text: shown.text, mode: shown.mode, copyOnly: !!shown.copyOnly, h: shown.mh || '' } : null; },
     get bounds() { return shown && alive() ? view.getBounds() : null; },
   };
 }

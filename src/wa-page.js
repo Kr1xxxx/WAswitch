@@ -589,6 +589,58 @@ async function waitChatChange(wc, ms = 2000) {
 // 译文（done）末尾有一个小铅笔：点了同样先记下 { h, rect: 译文块的位置, top: 气泡上沿 }，下一次放译文时带回去，主进程弹编辑小窗。
 // 返回 { clicks: [hash], edit: { h, rect, top } | null }
 // 原来停在最下面的，放完还停在最下面（气泡变高了不让最新的消息被挤到下面看不见）
+// 选区里的文字（读选区的 SELECTION_CODE 和放译文时挂的复制监听共用）：只取消息正文（selectable-text）和软件加的译文块（data-wasw-tr）里被选中的部分，
+// 译文块里的按钮（铅笔、翻译、重试）和末尾的空白（data-wasw-pad）不算；正文和译文、两条消息之间换行。
+// emoji 是带 alt 的 img，有的换行是 br：都要算进去。pre = true：选到不止一条消息时，每条前面加上 WhatsApp 自己复制时加的「[时间] 发送人: 」（data-pre-plain-text）。
+// 返回 { text, body: 选到了正文, tr: 选到了译文 }
+const SEL_TEXT_FN = `function wsSelText(r, pre) {
+  const BODY = 'span.selectable-text, [data-testid*="selectable-text"]';
+  let rootNode = r.commonAncestorContainer;
+  if (rootNode.nodeType !== 1) rootNode = rootNode.parentElement;
+  const out = { text: '', body: false, tr: false };
+  if (!rootNode) return out;
+  const walker = document.createTreeWalker(rootNode, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  const chunks = [];
+  let last = null;
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (n.nodeType === 1 && n.tagName !== 'IMG' && n.tagName !== 'BR') continue;
+    if (!r.intersectsNode(n)) continue;
+    const el = n.nodeType === 1 ? n : n.parentElement;
+    if (!el) continue;
+    const tr = el.closest('[data-wasw-tr]');
+    if (tr && el.closest('button, [data-wasw-pad]')) continue;
+    const unit = tr || el.closest(BODY);
+    if (!unit) continue;
+    let t;
+    if (n.tagName === 'IMG') t = n.getAttribute('alt') || '';
+    else if (n.tagName === 'BR') t = '\\n';
+    else {
+      t = n.data;
+      const from = n === r.startContainer ? r.startOffset : 0;
+      const to = n === r.endContainer ? r.endOffset : t.length;
+      t = t.slice(from, to);
+    }
+    if (!t) continue;
+    if (tr) out.tr = true; else out.body = true;
+    if (!last || last.unit !== unit) { last = { unit, msg: unit.closest('[data-id]'), parts: [] }; chunks.push(last); }
+    last.parts.push(t);
+  }
+  const msgs = new Set(chunks.map((c) => c.msg));
+  const lines = [];
+  let prev;
+  for (const c of chunks) {
+    let head = '';
+    if (pre && msgs.size > 1 && c.msg && c.msg !== prev) {
+      const p = c.msg.querySelector('[data-pre-plain-text]');
+      head = (p && p.getAttribute('data-pre-plain-text')) || '';
+    }
+    prev = c.msg;
+    lines.push(head + c.parts.join('').trim());
+  }
+  out.text = lines.filter(Boolean).join('\\n').trim();
+  return out;
+}`;
+
 const TR_SPACER = 64; // 译文末尾留出 WhatsApp 右下角时间的位置（px）
 // 样式放在页面 head 里的一个 <style data-wasw-style>（全部拿掉时一起拿掉）。字号、圆角用软件的变量名，值由主进程从 fonts.css、tokens.css 读出来给。
 // 颜色有浅、深两套（PAINT_CODE 里按 WhatsApp 原文的字色选一套，只换这一段样式文字）：深色那套是 Radix 的深色色阶，只给这一块用，软件自己的界面不做深色
@@ -614,6 +666,25 @@ const PAINT_CODE = (list, look) => `(() => {
   // 收到的消息的气泡：旧版是 .message-in，新版是 msg-container；都没有就是整条消息
   const bubOf = (msg) => (msg.matches(S.mIn) ? msg : msg.querySelector(S.mIn) || msg.querySelector(S.bubble) || msg);
   const w = window.__wsTr || (window.__wsTr = { clicks: [] });
+  // Ctrl+C / Cmd+C：选区里有译文时文字由这里给（WhatsApp 自己的复制只认原文，只选译文时剪贴板是空的）。
+  // 在 window 的捕获阶段最先拿到，写好剪贴板就不再往下传；选区里没有译文的照旧交给 WhatsApp
+  if (!w.copyOn) {
+    w.copyOn = true;
+    const selText = ${SEL_TEXT_FN};
+    window.addEventListener('copy', (ev) => {
+      const sel = document.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount || !ev.clipboardData) return;
+      const r = sel.getRangeAt(0);
+      const main = document.querySelector(S.main);
+      const box = r.commonAncestorContainer.nodeType === 1 ? r.commonAncestorContainer : r.commonAncestorContainer.parentElement;
+      if (!main || !box || !main.contains(box) || box.closest('footer') || box.isContentEditable) return;
+      const v = selText(r, true);
+      if (!v.tr || !v.text) return;
+      ev.clipboardData.setData('text/plain', v.text);
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+    }, true);
+  }
   const clicks = w.clicks.splice(0, 50);
   const edit = w.edit || null;
   w.edit = null;
@@ -1061,50 +1132,24 @@ async function composeState(wc, probe = '') {
 
 // 选中文字一键翻译：读当前选中的文字和它在页面上的位置。只读 getSelection()，不改选区、不改页面、不留监听。
 // 只认右侧聊天区（#main）里消息上的选区，输入框和左边对话列表里的不算。
-// 文字只取消息正文（selectable-text）里被选中的部分：拖选整条消息时不带上时间、已读勾这些；认不出正文就用整个选区的文字。
-// 返回 { text, x, y, w, h, top, vw, vh }（位置是页面 CSS 像素：最后一行的矩形 + 第一行的顶边）| null
+// 文字只取消息正文和软件加的译文（见 SEL_TEXT_FN）：拖选整条消息时不带上时间、已读勾这些；两样都没选到就用整个选区的文字。
+// 只选中了译文（没有原文）：copyOnly = true，只出「复制」，不出「翻译」
+// 返回 { text, copyOnly, x, y, w, h, top, vw, vh }（位置是页面 CSS 像素：最后一行的矩形 + 第一行的顶边）| null
 const SELECTION_CODE = `(() => {
-  const S = ${JSON.stringify({ main: SELECTORS.chatMain, body: 'span.selectable-text, [data-testid*="selectable-text"]' })};
+  const S = ${JSON.stringify({ main: SELECTORS.chatMain })};
   const sel = document.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
   const main = document.querySelector(S.main);
   const r = sel.getRangeAt(0);
   const inMain = (n) => { const el = n && (n.nodeType === 1 ? n : n.parentElement); return !!el && !!main && main.contains(el) && !el.closest('footer') && !el.isContentEditable; };
   if (!inMain(r.startContainer) || !inMain(r.endContainer)) return null;
-  // 只选中了软件加在气泡里的译文（data-wasw-tr）：不出「翻译」按钮
-  const inTr = (n) => { const el = n && (n.nodeType === 1 ? n : n.parentElement); return !!el && !!el.closest('[data-wasw-tr]'); };
-  if (inTr(r.startContainer) && inTr(r.endContainer)) return null;
-  let rootNode = r.commonAncestorContainer;
-  if (rootNode.nodeType !== 1) rootNode = rootNode.parentElement;
-  // WhatsApp 的 emoji 是带 alt 的 img，有的换行是 br：都要算进去，和 Ctrl+C 复制到的一样
-  const walker = document.createTreeWalker(rootNode, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
-  const parts = [];
-  let lastBody = null;
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    if (n.nodeType === 1 && n.tagName !== 'IMG' && n.tagName !== 'BR') continue;
-    if (!r.intersectsNode(n)) continue;
-    const el = n.nodeType === 1 ? n : n.parentElement;
-    const body = el && el.closest(S.body);
-    if (!body) continue;
-    let t;
-    if (n.tagName === 'IMG') t = n.getAttribute('alt') || '';
-    else if (n.tagName === 'BR') t = '\\n';
-    else {
-      t = n.data;
-      const from = n === r.startContainer ? r.startOffset : 0;
-      const to = n === r.endContainer ? r.endOffset : t.length;
-      t = t.slice(from, to);
-    }
-    if (lastBody && body !== lastBody) parts.push('\\n');
-    parts.push(t);
-    lastBody = body;
-  }
-  const text = (parts.join('').trim() || String(sel.toString() || '').trim());
+  const v = (${SEL_TEXT_FN})(r, false);
+  const text = v.text || (v.tr ? '' : String(sel.toString() || '').trim());
   if (!text) return null;
   const rects = [...r.getClientRects()].filter((x) => x.width > 0 && x.height > 0);
   if (!rects.length) return null;
   const last = rects[rects.length - 1];
-  return { text: text.slice(0, 4000), x: last.left, y: last.top, w: last.width, h: last.height, top: rects[0].top, vw: innerWidth, vh: innerHeight };
+  return { text: text.slice(0, 4000), copyOnly: v.tr && !v.body, x: last.left, y: last.top, w: last.width, h: last.height, top: rects[0].top, vw: innerWidth, vh: innerHeight };
 })()`;
 
 async function readSelection(wc) {
@@ -1113,7 +1158,7 @@ async function readSelection(wc) {
     const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SELECTION_CODE }]);
     if (!r || typeof r !== 'object' || typeof r.text !== 'string' || !r.text.trim()) return null;
     const n = (v) => (Number.isFinite(v) ? v : 0);
-    return { text: r.text.slice(0, 4000), x: n(r.x), y: n(r.y), w: n(r.w), h: n(r.h), top: n(r.top), vw: n(r.vw), vh: n(r.vh) };
+    return { text: r.text.slice(0, 4000), copyOnly: r.copyOnly === true, x: n(r.x), y: n(r.y), w: n(r.w), h: n(r.h), top: n(r.top), vw: n(r.vw), vh: n(r.vh) };
   } catch {
     return null;
   }

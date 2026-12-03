@@ -31,7 +31,7 @@
   const COPIED_MS = 1800;
 
   // handlers：go() 点了「翻译」；copySel() 复制选中的原文；copy(text) 复制译文；retry() 出错后重试
-  // 返回 { root, set(state) }。state：{ mode: 'button' } 或 { mode: 'card', busy, text, error }
+  // 返回 { root, set(state) }。state：{ mode: 'button', copyOnly } 或 { mode: 'card', busy, text, error }
   function SelCard(handlers) {
     const box = el('div', 'sc');
     let copyTimer = null;
@@ -40,7 +40,7 @@
       box.replaceChildren();
       box.dataset.mode = st && st.mode === 'card' ? 'card' : 'button';
       if (box.dataset.mode === 'button') {
-        // 「复制」「翻译」并排：复制选中的原文，翻译弹译文窗
+        // 「复制」「翻译」并排：复制选中的原文，翻译弹译文窗。只选中了气泡里的译文（copyOnly）：只有「复制」
         box.removeAttribute('role');
         box.removeAttribute('aria-label');
         const keep = (b) => b.addEventListener('mousedown', (e) => e.preventDefault()); // 不把选区点没
@@ -65,6 +65,7 @@
             label.textContent = '复制';
           }, COPIED_MS);
         });
+        if (st.copyOnly) { box.append(cp); return; }
         const b = el('button', 'sc-go');
         b.type = 'button';
         b.append(icon('translate'), el('span', '', '翻译'));
