@@ -8,7 +8,9 @@ const card = window.SelCard({
 });
 // 现在显示的是哪一块（body 里前面还有 script，不能用 firstElementChild）
 const cur = () => (tr.root && tr.root.isConnected ? tr.root : card.root);
-const sizeSoon = () => requestAnimationFrame(() => window.seltr.size(cur().offsetHeight));
+// 量高度：马上量一次（不等下一帧，没在出画面的时候也量得到），下一帧再量一次（样式、字体刚换上）
+const sizeNow = () => window.seltr.size(cur().offsetHeight);
+const sizeSoon = () => { sizeNow(); requestAnimationFrame(sizeNow); };
 const tr = window.TrCard({
   save: (text) => window.seltr.trSave(text),
   fix: (text) => window.seltr.trFix(text),
@@ -19,6 +21,10 @@ const tr = window.TrCard({
 });
 document.body.append(card.root);
 let mode = '';
+// 量过以后内容高度又变了（字体晚到换上、换行变了）：再量一次。不在译文窗、编辑小窗时主进程不理
+const sizeWatch = new ResizeObserver(() => { if (mode === 'card' || mode === 'tr') sizeSoon(); });
+sizeWatch.observe(card.root);
+sizeWatch.observe(tr.root);
 window.seltr.onState((st) => {
   if (st && st.mode === 'tr') {
     const first = mode !== 'tr' || st.open;
