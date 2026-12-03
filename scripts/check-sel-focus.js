@@ -2,6 +2,7 @@
 // 1. 第一次选字（小视图新建）：焦点留在账号页面，复制到的是聊天里选中的字
 // 2. 小视图空闲关掉后再选字（重建）：同样
 // 2b. 按钮旁的「复制」：复制选中的原文，成功才显示「已复制」，焦点回到账号页面
+// 2c. 只选中气泡里的译文：只有「复制」一格，复制的是译文；原文和译文一起选两格都在、复制两段，点「翻译」只翻原文
 // 3. 用户点了小视图：焦点留在它上面；点「翻译」后焦点回到账号页面，聊天里的选区还在，复制到的是原文
 // 5. 气泡译文的编辑小窗（mode tr）：打开后焦点留在小窗里（打字进小窗）；松开鼠标读不到选区不收；按下页面收起、焦点回账号页面；
 //    收起后马上又点同一个铅笔当作收起；保存交给 trEdit 并收起
@@ -100,6 +101,43 @@ app.whenReady().then(async () => {
     await wait(1900);
     st = await cpState();
     check(!st.ok && st.seen === '复制', '过一会儿变回「复制」');
+  }
+
+  // 2c 只选中气泡里软件加的译文（data-wasw-tr）：只有「复制」一格，复制的是译文（铅笔不算）；点不到「翻译」
+  {
+    await wc.executeJavaScript(`(() => {
+      document.querySelector('[role=application]').insertAdjacentHTML('beforeend', '<div data-id="false_12125550147@c.us_M3" class="message-in" id="msg3"><div class="copyable-text" data-pre-plain-text="[04:30, 26/10/2026] Sarah: "><span class="selectable-text"><span id="m3">Do you ship to Germany?</span></span><div data-wasw-tr="" dir="auto" id="tr3">你们发货到德国吗？<button type="button" data-wasw-edit="" aria-label="编辑译文"><svg viewBox="0 0 24 24" width="14" height="14"></svg></button><span aria-hidden="true" data-wasw-pad=""></span></div></div></div>');
+      return 1;
+    })()`);
+    const pickAll = async (id) => {
+      const n = await downs();
+      click(wc, 'mouseDown');
+      for (let i = 0; i < 100 && await downs() === n; i += 1) await wait(10);
+      await wc.executeJavaScript(`(() => { const r = document.createRange(); r.selectNodeContents(document.getElementById('${id}')); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return 1; })()`);
+      click(wc, 'mouseUp');
+      await wait(800);
+    };
+    await pickAll('tr3');
+    const ovc = overlay();
+    check(!!selTr.shown && selTr.shown.mode === 'button' && selTr.shown.copyOnly === true && selTr.shown.text === '你们发货到德国吗？', `只选中译文：出按钮，要复制的是译文（${JSON.stringify(selTr.shown && { text: selTr.shown.text, copyOnly: selTr.shown.copyOnly })}）`);
+    check(!!ovc && await ovc.executeJavaScript("[...document.querySelectorAll('.sc-go')].map((b) => b.textContent).join('|')") === '复制', '只选中译文：只有「复制」一格');
+    const one = ovc && await ovc.executeJavaScript("(() => { const r = document.querySelector('.sc').getBoundingClientRect(); return { w: r.right + 6, h: r.bottom + 6, sw: document.body.scrollWidth, ww: innerWidth, wh: innerHeight }; })()");
+    check(!!one && !!selTr.bounds && selTr.bounds.width === 76 + 2 + 12 && one.w <= one.ww && one.h <= one.wh && one.sw <= one.ww, `一格的视图宽度刚好放下，不被裁（${JSON.stringify(one)}，视图 ${selTr.bounds && selTr.bounds.width}）`);
+    await clipboard.writeText('(空)');
+    await realClick(ovc, '.sc-cp'); await wait(500);
+    check(await clipboard.readText() === '你们发货到德国吗？', `点「复制」：剪贴板里是选中的译文（${await clipboard.readText()}）`);
+    check(wc.isFocused() && !ovc.isFocused(), '点「复制」后焦点回到账号页面');
+    // 原文和译文一起选：两格都在，复制两段
+    await pickAll('msg3');
+    check(!!selTr.shown && selTr.shown.copyOnly === false && selTr.shown.text === 'Do you ship to Germany?\n你们发货到德国吗？', `原文和译文一起选：两格都在，要复制的是两段（${JSON.stringify(selTr.shown && selTr.shown.text)}）`);
+    check(await ovc.executeJavaScript("[...document.querySelectorAll('.sc-go')].map((b) => b.textContent).join('|')") === '复制|翻译', '原文和译文一起选：「复制」「翻译」两格');
+    // 一起选的点「翻译」：只翻原文，不把译文再送去翻
+    await realClick(ovc, '.sc-go:not(.sc-cp)');
+    let cardText = '';
+    for (let i = 0; i < 40 && !cardText; i += 1) { await wait(50); cardText = await ovc.executeJavaScript("(document.querySelector('.sc-text') || {}).textContent || ''"); }
+    check(cardText === 'ZH:Do you ship to Germany?', `原文和译文一起选点「翻译」：只翻原文（${JSON.stringify(cardText)}）`);
+    await wc.executeJavaScript("document.getElementById('msg3').remove(); 1");
+    await pick('m2');
   }
 
   // 3 用户点了小视图：焦点留在它上面；点「翻译」后焦点回到账号页面
