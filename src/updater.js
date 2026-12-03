@@ -46,6 +46,7 @@ const IDLE_TIMEOUT_MS = 60 * 1000; // Mac 下载：这么久没收到数据就�
 const STUCK_CHECKING_MS = 5 * 60 * 1000; // 检查超过 5 分钟没结果
 const STUCK_DOWNLOAD_MS = 30 * 60 * 1000; // 下载 30 分钟没有进度
 const PENDING_RETRY_MS = 10 * 60 * 1000; // 新版本还在上传时，过这么久再查
+const UPGRADE_CHECK_GAP_MS = 60 * 1000; // 接口返回 426 时立即触发检查的最小间隔，防止多路并发狂刷
 const MAC_QUIT_WAIT_S = 25; // 替换脚本最多等旧版本退出这么久
 const AUTO_TRIED_FILE = 'update-auto-tried.json'; // 没点按钮自己装过的版本：{ version, at }
 const APP_ID = 'com.waswitch.app';
@@ -269,6 +270,9 @@ class Updater {
     this.pendingTimer = null;
     this.waitTimer = null;
     this.waitPollMs = hooks.waitPollMs || WAIT_POLL_MS; // 测试时调小
+    this.now = hooks.now || Date.now;
+    this.upgradeGapMs = hooks.upgradeGapMs ?? UPGRADE_CHECK_GAP_MS;
+    this.lastUpgradeCheckAt = 0;
   }
 
   start() {
@@ -337,6 +341,19 @@ class Updater {
     clearTimeout(this.waitTimer);
     this.waitTimer = null;
     this.set({ userAsked: false, waitReason: '' });
+  }
+
+  // 接口返回 426（版本过旧）时立刻检查更新；做好节流防多路并发风暴。
+  // 没登录团队（没有设备令牌）时不发请求，不绕过登录鉴权
+  checkForUpgrade() {
+    const s = this.state.status;
+    if (s === 'dev' || s === 'off' || s === 'checking' || s === 'downloading' || s === 'downloaded') return false;
+    if (!this.token()) return false;
+    const now = this.now();
+    if (this.lastUpgradeCheckAt && now - this.lastUpgradeCheckAt < this.upgradeGapMs) return false;
+    this.lastUpgradeCheckAt = now;
+    this.check();
+    return true;
   }
 
   async check() {
@@ -667,6 +684,7 @@ function updateErrorText(e, msg) {
   if (status === 401) return { text: '登录已过期，重新登录后再检查更新', detail };
   if (status === 403) return { text: '这台电脑已被停用', detail };
   if (status === 404) return { text: '找不到更新文件，新版本可能还在发布中，过几分钟再试', detail };
+  if (status === 426) return { text: '这个版本太旧，请更新 WAswitch', detail };
   if (status === 429) return { text: '检查得太频繁，过一会儿再试', detail };
   if (status >= 500) return { text: '来财那边暂时出错，过一会儿再试', detail };
   if (errtext.hasChinese(msg)) return { text: msg, detail: '' };

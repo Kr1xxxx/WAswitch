@@ -103,6 +103,7 @@ contextBridge.exposeInMainWorld('wa', {
   updateCheckOnly: () => ipcRenderer.send('update:check-only'),
   updateInstall: () => ipcRenderer.send('update:install'),
   updateLater: () => ipcRenderer.send('update:later'),
+  openUpdateDownload: () => ipcRenderer.send('update:open-download'),
   mcpDownload: () => ipcRenderer.invoke('mcp:download'),
   mcpCancel: () => ipcRenderer.invoke('mcp:cancel'),
   mcpEnable: (on) => ipcRenderer.invoke('mcp:enable', on),

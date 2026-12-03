@@ -5,7 +5,7 @@
 //   - 对方是 @lid（隐藏号码的编号）时，用 remoteJidAlt 或 Baileys 的 lid 映射找真实号码；找不到就跳过并计数
 //   - 先拆开 ephemeral / viewOnce 的外层；表情回应、撤回 / 编辑、投票等不收
 //   - 第一次开始采集时，把本机聊天缓存里最近 30 天的单聊补传一次（backfillItems），规则同上
-import { toNumber } from './store.mjs';
+import { toNumber, lidKey } from './store.mjs';
 
 const MAX_TEXT = 4000;
 const PN_RE = /^(\d{6,20})(?::\d+)?@s\.whatsapp\.net$/;
@@ -91,7 +91,10 @@ export async function backfillItems(store, since, pnForLid) {
     if (!isOneToOne(String(jid)) || !Array.isArray(list)) continue;
     const recent = list.filter((m) => m && m.id && Number(m.ts) * 1000 >= since && typeof m.text === 'string');
     if (!recent.length) continue;
-    const peer = await peerNumber({ remoteJid: jid, remoteJidAlt: store.altPn && store.altPn.get(jid) }, pnForLid);
+    const k = lidKey(jid);
+    const alt = (store.getAltPn && store.getAltPn(jid))
+      || (store.altPn && (store.altPn.get(jid) || (k ? store.altPn.get(k) : '')));
+    const peer = await peerNumber({ remoteJid: jid, remoteJidAlt: alt }, pnForLid);
     if (!peer) { skipped += recent.length; continue; }
     const name = (store.nameOf && (store.nameOf(jid) || store.nameOf(`${peer}@s.whatsapp.net`))) || '';
     for (const m of recent) {

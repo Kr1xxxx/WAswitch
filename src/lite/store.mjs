@@ -8,8 +8,16 @@ import { readSealed, writeSealed, debounced } from './vault.mjs';
 export const MAX_PER_CHAT = 500;
 const MAX_UNREAD_KEYS = 50;
 export const MAX_NAMES = 2000; // 联系人名称最多记这么多（通讯录很大时不会整个写盘）
+export const MAX_ALT_PN = 5000; // @lid -> 真实号码映射上限（超出按最近使用/插入顺序裁剪）
 export const MAX_SENT = 50; // 自己发出的消息保留原文，对方没收到、请求重发时用
 export const MAX_VOICES = 1000; // 客户发来的语音的下载信息最多记这么多条（最早的先删）
+
+const ALT_PN_RE = /^\d{6,20}(?::\d+)?@s\.whatsapp\.net$/;
+// 统一 @lid 键格式（去掉可能带的设备号 :12），保证 addMessage / captureCrm / backfillItems / peerNumber 查写一致
+export function lidKey(jid) {
+  const s = String(jid || '');
+  return s.endsWith('@lid') ? s.replace(/:\d+@lid$/, '@lid') : '';
+}
 
 // 不显示的对话：状态、广播、频道
 export const ignoredJid = (jid) => !jid || isJidBroadcast(jid) || isJidNewsletter(jid);
@@ -82,7 +90,7 @@ export class ChatStore {
     this.msgs = new Map(); // jid -> [{ id, me, ts, text, from }]
     this.names = new Map(); // jid -> 联系人名称
     this.unreadKeys = new Map(); // jid -> 未读消息的 key（发已读回执用，不写盘）
-    this.altPn = new Map(); // 隐私编号 @lid -> 消息里带的真实号码 jid（remoteJidAlt，只在内存）
+    this.altPn = new Map(); // 隐私编号 @lid（规范化键）-> 真实号码 jid（remoteJidAlt / lidMapping，持久化且有界）
     this.sent = new Map(); // 消息 id -> 自己发出的消息原文（protobuf，base64），最近 MAX_SENT 条
     this.voices = new Map(); // `${jid}|${消息 id}` -> 客户语音的下载信息 { mk, dp, url, s, p(群成员) }，最近 MAX_VOICES 条
     this.save = debounced(() => {
@@ -95,11 +103,50 @@ export class ChatStore {
       for (const [jid, name] of (data.names || []).slice(-MAX_NAMES)) this.names.set(jid, name);
       for (const [id, b64] of data.sent || []) this.sent.set(id, b64);
       for (const [k, v] of (data.voices || []).slice(-MAX_VOICES)) this.voices.set(k, v);
+      for (const entry of (Array.isArray(data.altPn) ? data.altPn : []).slice(-MAX_ALT_PN)) {
+        if (!Array.isArray(entry) || entry.length < 2) continue;
+        const k = lidKey(entry[0]);
+        const pn = typeof entry[1] === 'string' && ALT_PN_RE.test(entry[1]) ? entry[1] : '';
+        if (k && pn) { this.altPn.delete(k); this.altPn.set(k, pn); }
+      }
     }
   }
 
   toJSON() {
-    return { chats: [...this.chats.values()], msgs: [...this.msgs.entries()], names: [...this.names.entries()], sent: [...this.sent.entries()], voices: [...this.voices.entries()] };
+    return {
+      chats: [...this.chats.values()],
+      msgs: [...this.msgs.entries()],
+      names: [...this.names.entries()],
+      sent: [...this.sent.entries()],
+      voices: [...this.voices.entries()],
+      altPn: [...this.altPn.entries()],
+    };
+  }
+
+  setAltPn(jid, pn) {
+    const k = lidKey(jid);
+    if (!k || typeof pn !== 'string' || !ALT_PN_RE.test(pn)) return false;
+    if (this.altPn.get(k) === pn) {
+      this.altPn.delete(k);
+      this.altPn.set(k, pn);
+      return false;
+    }
+    this.altPn.delete(k);
+    this.altPn.set(k, pn);
+    while (this.altPn.size > MAX_ALT_PN) this.altPn.delete(this.altPn.keys().next().value);
+    this.save.schedule();
+    return true;
+  }
+
+  getAltPn(jid) {
+    const k = lidKey(jid);
+    if (!k) return '';
+    const pn = this.altPn.get(k) || this.altPn.get(jid) || '';
+    if (pn && this.altPn.has(k)) {
+      this.altPn.delete(k);
+      this.altPn.set(k, pn);
+    }
+    return pn;
   }
 
   chat(jid) {
@@ -161,7 +208,7 @@ export class ChatStore {
     const key = msg.key || {};
     const jid = key.remoteJid;
     if (ignoredJid(jid) || !key.id) return null;
-    if (String(jid).endsWith('@lid') && typeof key.remoteJidAlt === 'string' && key.remoteJidAlt.endsWith('@s.whatsapp.net')) this.altPn.set(jid, key.remoteJidAlt);
+    if (key.remoteJidAlt) this.setAltPn(jid, key.remoteJidAlt);
     const text = textOf(msg.message);
     if (text === null) return null;
     const list = this.msgs.get(jid) || [];

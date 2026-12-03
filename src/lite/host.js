@@ -9,15 +9,18 @@ const path = require('path');
 // 发消息最长等多久。Baileys 给单个人发时先查设备、再补会话，两次各最多等 60 秒（defaultQueryTimeoutMs），网络慢但没断时要 2 分钟多才真的发出，所以等 2 × 60 + 10 秒。
 // 等太短会先报“没发出去”，消息随后却发出了，用户重发就成了两条
 const SEND_TIMEOUT_MS = 130000;
+// 不再自动重连的终态（与 session.mjs 一致）：进入后从 sessions 移除，防止同进程崩溃恢复强行重连终态账号
+const TERMINAL_STATES = new Set(['banned', 'replaced', 'outdated', 'loggedOut', 'stuck', 'authError', 'qrExpired']);
 
 const scrub = (s) => String(s || '').replace(/\d{6,}/g, '[号码]').slice(0, 500);
 
 // 一个后台进程
 class LiteProc {
-  constructor({ dataDir, direct, bus }) {
+  constructor({ dataDir, direct, bus, respawnMs = 3000 }) {
     this.dataDir = dataDir;
     this.direct = !!direct;
     this.bus = bus; // 事件都发到 LiteHost 上
+    this.respawnMs = respawnMs;
     this.proc = null;
     this.ready = false;
     this.queue = [];
@@ -71,7 +74,7 @@ class LiteProc {
       setTimeout(() => {
         if (this.shuttingDown || this.proc) return;
         for (const cfg of this.sessions.values()) this.send({ type: 'start', ...cfg, ...this.watchFor(cfg.id) });
-      }, 3000);
+      }, this.respawnMs);
     });
   }
 
@@ -94,6 +97,7 @@ class LiteProc {
     }
     if (m.type === 'log') { console.warn(`[轻量模式${m.id ? ` ${m.id}` : ''}] ${scrub(m.msg)}`); return; }
     if (m.type === 'guard') { console.warn(`[轻量模式] 网络护栏拦下了${m.what} ${scrub(m.host)}`); }
+    if (m.type === 'state' && TERMINAL_STATES.has(m.status)) this.sessions.delete(m.id);
     this.bus.emit(m.type, m);
   }
 
@@ -235,10 +239,10 @@ class LiteProc {
 
 // 主进程用的入口：按账号有没有代理分到两个后台进程，对外用法和一个进程时一样
 class LiteHost extends EventEmitter {
-  constructor({ dataDir }) {
+  constructor({ dataDir, respawnMs = 3000 }) {
     super();
-    this.proxied = new LiteProc({ dataDir, direct: false, bus: this });
-    this.directProc = new LiteProc({ dataDir, direct: true, bus: this });
+    this.proxied = new LiteProc({ dataDir, direct: false, bus: this, respawnMs });
+    this.directProc = new LiteProc({ dataDir, direct: true, bus: this, respawnMs });
   }
 
   procs() { return [this.proxied, this.directProc]; }
@@ -322,4 +326,4 @@ class LiteHost extends EventEmitter {
   resume() { for (const p of this.procs()) p.resume(); }
 }
 
-module.exports = { LiteHost, SEND_TIMEOUT_MS };
+module.exports = { LiteHost, LiteProc, SEND_TIMEOUT_MS, TERMINAL_STATES };

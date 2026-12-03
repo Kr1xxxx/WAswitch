@@ -300,9 +300,10 @@ function setupTranslateIpc(ctx) {
     return { error: '没有免费的翻译服务', kind: 'nofree' };
   }
   function setupFloatCore() {
-    // 启动时同步定位置（D 盘能用就是 D 盘，否则 C），D 盘能用而 C 盘还有译文就搬过去一次；只往 D 搬，选了 C 不动 D 盘的
+    // 启动时同步定位置（D 盘归属当前用户且能用就是 D 盘，否则 C），D 盘能用而 C 盘还有译文就搬过去一次；只往 D 搬，选了 C 不动 D 盘的
     const oldTrDir = path.join(app.getPath('userData'), 'translations');
-    const dir = pickTrDir(oldTrDir);
+    const dataStart = ctx.dataStart && typeof ctx.dataStart === 'object' ? ctx.dataStart : null;
+    const dir = pickTrDir(oldTrDir, dataStart ? { dataStart } : undefined);
     if (dir !== oldTrDir) {
       try { migrateTr(oldTrDir, dir); } catch (e) { console.warn(`译文搬家失败：${e.message}`); }
       console.log(`译文存在：${dir}`);

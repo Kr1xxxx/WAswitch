@@ -404,13 +404,16 @@ class TrStore {
 }
 
 // 存在哪（shen 2026-10-26）：Windows 上不放 C 盘，放 D:\WAswitch\translations；不放桌面。Mac 不变。
-// 同步判断，不调 PowerShell：D:\WAswitch 已经存在（安装包确认 D 盘是本机硬盘后建的）、能建 translations、能写文件才放 D 盘，否则放 C（userData 里）。
+// 同步判断，不调 PowerShell：D:\WAswitch 已经存在（安装包确认 D 盘是本机硬盘后建的）、归属当前 Windows 用户（owner.json / dataStart）且能写文件才放 D 盘，否则放 C（userData 里）。
 // 软件自己不建 D:\WAswitch：只有 U 盘的笔记本，U 盘会被分成 D 盘，客户聊天的译文不能写到会被带走的盘上。opts 只给自检用。
-function pickDir(fallback, { platform = process.platform, root = 'D:\\WAswitch' } = {}) {
+const datadir = require('./datadir');
+function pickDir(fallback, { platform = process.platform, root = 'D:\\WAswitch', home = '', dataStart = null } = {}) {
   if (platform !== 'win32') return fallback;
-  const preferred = path.join(root, 'translations');
+  const effRoot = root === 'D:\\WAswitch' && dataStart && typeof dataStart.root === 'string' && dataStart.root ? dataStart.root : root;
+  if (!datadir.ownsRoot({ root: effRoot, home, dataStart })) return fallback;
+  const preferred = path.join(effRoot, 'translations');
   try {
-    if (!fs.statSync(root).isDirectory()) return fallback;
+    if (!fs.statSync(effRoot).isDirectory()) return fallback;
     fs.mkdirSync(preferred, { recursive: true });
     const probeFile = path.join(preferred, `.probe-${process.pid}`);
     fs.writeFileSync(probeFile, '');

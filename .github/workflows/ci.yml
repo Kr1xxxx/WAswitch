@@ -210,6 +210,8 @@ jobs:
         run: npm run check:import
       - name: 下载自检
         run: npm run check:downloads
+      - name: P0 回归自检（426 强更自救、轻量号断登 CRM 回补与 altPn、终态禁重连、Windows 译文归属隔离）
+        run: node scripts/check-p0-426.js && xvfb-run -a -s "-screen 0 1920x1200x24" node scripts/check-p0-426-ui.js && node scripts/check-p0-crm-lite.mjs && node scripts/check-p0-lite-terminal.js && node scripts/check-p0-trstore-isolation.js
 
   # 汇总：名字仍叫 checks，PR 上看到的检查名不变。三组都成功才算过，有一组失败、取消或没跑都算失败。
   checks:

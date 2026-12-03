@@ -12,7 +12,7 @@ import makeWASocket, { Browsers, DisconnectReason, downloadContentFromMessage } 
 import QRCode from 'qrcode';
 import { makeTransport, makeDirectTransport } from './transport.mjs';
 import { makeAuthState } from './vault.mjs';
-import { ChatStore, phoneOf } from './store.mjs';
+import { ChatStore, phoneOf, lidKey } from './store.mjs';
 import { waVersion, resetVersionCache } from './version.mjs';
 import { crmItem, backfillItems } from './crm.mjs';
 
@@ -91,12 +91,25 @@ export class Session {
   // 主进程打开 / 关掉这个号的 CRM 同步
   setCrm(since) { this.crmSince = Number(since) || 0; }
 
+  // 按 @lid 查真实号码：先查 Baileys 的 lidMapping，未命中或出错时回退查 store.altPn（键规范化一致）
+  async resolveLidPn(sock, lid) {
+    try {
+      const mapped = await sock?.signalRepository?.lidMapping?.getPNForLID?.(lid);
+      if (mapped) {
+        this.store?.setAltPn?.(lid, String(mapped));
+        return mapped;
+      }
+    } catch { /* Baileys 映射不可用时退回本地 altPn */ }
+    const k = lidKey(lid);
+    return this.store?.getAltPn?.(lid) || this.store?.altPn?.get(lid) || (k ? this.store?.altPn?.get(k) : '') || '';
+  }
+
   // 只取单聊里开关打开之后的消息（见 crm.mjs）。历史同步（messaging-history.set）不走这里
   async captureCrm(sock, messages) {
     const since = this.crmSince;
     const items = [];
     let skipped = 0;
-    const pnForLid = (lid) => sock.signalRepository?.lidMapping?.getPNForLID?.(lid);
+    const pnForLid = (lid) => this.resolveLidPn(sock, lid);
     for (const m of messages) {
       try {
         const r = await crmItem(m, since, pnForLid);
@@ -116,7 +129,7 @@ export class Session {
   async crmBackfill(since) {
     if (!this.store || this.status !== 'open' || !this.sock) return null; // 没连上：主进程下一轮再试，不算补过
     const sock = this.sock;
-    const pnForLid = (lid) => sock?.signalRepository?.lidMapping?.getPNForLID?.(lid);
+    const pnForLid = (lid) => this.resolveLidPn(sock, lid);
     return backfillItems(this.store, Number(since) || 0, pnForLid);
   }
 
@@ -215,10 +228,15 @@ export class Session {
     ev.on('connection.update', (u) => this.onConnection(sock, u));
     ev.on('messaging-history.set', ({ chats, contacts, messages }) => {
       if (sock !== this.sock) return;
-      for (const c of contacts || []) this.store.setName(c.id, c.name || c.notify || c.verifiedName);
+      for (const c of contacts || []) {
+        this.store.setName(c.id, c.name || c.notify || c.verifiedName);
+        if (c.lid && c.phoneNumber) this.store.setAltPn(c.lid, c.phoneNumber);
+        else if (c.id && c.phoneNumber) this.store.setAltPn(c.id, c.phoneNumber);
+      }
       for (const c of chats || []) this.store.updateChat(c);
       for (const m of messages || []) this.store.addMessage(m, { countUnread: false });
       this.changed();
+      if (messages && messages.length) this.post({ type: 'history', id: this.id });
     });
     // 在线时的对话变化：unreadCount 正数是 Baileys 这一批新增的条数，新消息的未读由下面 messages.upsert 一条条加（见 store.liveChat）
     // 都只认当前连接：退出登录后 store 是 null，旧连接晚到的事件不能让后台进程抛错重启
@@ -376,7 +394,9 @@ export class Session {
     let m = /^(\d{6,20})(?::\d+)?@s\.whatsapp\.net$/.exec(jid);
     if (m) return m[1];
     if (!jid.endsWith('@lid')) return '';
-    m = /^(\d{6,20})(?::\d+)?@s\.whatsapp\.net$/.exec(String(this.store?.altPn.get(jid) || ''));
+    const k = lidKey(jid);
+    const alt = this.store?.getAltPn?.(jid) || this.store?.altPn?.get(jid) || (k ? this.store?.altPn?.get(k) : '') || '';
+    m = /^(\d{6,20})(?::\d+)?@s\.whatsapp\.net$/.exec(String(alt));
     if (m) return m[1];
     try {
       m = /^(\d{6,20})(?::\d+)?@s\.whatsapp\.net$/.exec(String((await this.sock?.signalRepository?.lidMapping?.getPNForLID?.(jid)) || ''));
