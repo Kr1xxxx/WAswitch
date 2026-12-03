@@ -82,7 +82,9 @@ ${msgIn('IN3', '10:05', 'Kann ich Nummer 3 mit PayPal bezahlen?')}
 ${realVoice('V1', '10:06', true)}
 ${realText('R1', '10:07', 'Und Nummer 1 in Rot?', true)}
 </div></div><footer><div contenteditable="true"></div></footer></div></div>
-<script>const s = document.querySelector('.scroll'); s.scrollTop = s.scrollHeight;</script>
+<script>const s = document.querySelector('.scroll'); s.scrollTop = s.scrollHeight;
+// 页面一打开就在 window 捕获阶段挂的复制处理（比软件挂得早），写 text/plain 和 text/html；只在 3f 里打开
+window.addEventListener('copy', (e) => { if (!window.__earlyCopy) return; e.clipboardData.setData('text/plain', 'WA'); e.clipboardData.setData('text/html', '<b></b>'); e.preventDefault(); }, true);</script>
 </body></html>`;
 
 const ANSWER = { 1: '你好，1 号还有货吗？', 2: '太好了，2 号有自然黑吗？', 3: '3 号可以用 PayPal 付款吗？' };
@@ -467,6 +469,17 @@ const ANSWER = { 1: '你好，1 号还有货吗？', 2: '太好了，2 号有自
     check(c === MULTI_WANT, `跨几条消息按 Ctrl+C：和 WhatsApp 一样每条前面带时间和发送人，译文跟在原文下面（${JSON.stringify(c)}）`);
     c = await copied(ONLY_SRC);
     check(c === SRC1, `只选中原文按 Ctrl+C：照旧由 WhatsApp 处理（${JSON.stringify(c)}）`);
+    // 比软件早挂的复制处理写了 text/html：剪贴板里只能留译文，粘到富文本（WhatsApp 输入框、邮件）里也是译文
+    await pageC.evaluate("(() => { window.__earlyCopy = true; const d = document.createElement('div'); d.id = 'paste-rich'; d.contentEditable = 'true'; document.body.appendChild(d); return 1; })()");
+    await selRange(ONLY_TR);
+    await key('copy');
+    await keyUp();
+    await pageC.evaluate("(() => { const d = document.getElementById('paste-rich'); d.innerHTML = ''; d.focus(); return 1; })()");
+    await key('paste');
+    await keyUp();
+    await sleep(100);
+    const rich = await pageC.evaluate("(() => { const d = document.getElementById('paste-rich'); const v = d.textContent; d.remove(); window.__earlyCopy = false; return v; })()");
+    check(rich === ANSWER[1], `别的复制处理先写了 html：粘到富文本里也是译文（${JSON.stringify(rich)}）`);
     await pageC.evaluate("(() => { getSelection().removeAllRanges(); document.getElementById('paste-probe').remove(); return 1; })()");
 
     // 同一条消息里多出一块（WhatsApp 重建了正文块、旧块还挂着）：只留一块

@@ -2,7 +2,7 @@
 // 1. 第一次选字（小视图新建）：焦点留在账号页面，复制到的是聊天里选中的字
 // 2. 小视图空闲关掉后再选字（重建）：同样
 // 2b. 按钮旁的「复制」：复制选中的原文，成功才显示「已复制」，焦点回到账号页面
-// 2c. 只选中气泡里的译文：只有「复制」一格，复制的是译文；原文和译文一起选两格都在、复制两段
+// 2c. 只选中气泡里的译文：只有「复制」一格，复制的是译文；原文和译文一起选两格都在、复制两段，点「翻译」只翻原文
 // 3. 用户点了小视图：焦点留在它上面；点「翻译」后焦点回到账号页面，聊天里的选区还在，复制到的是原文
 // 5. 气泡译文的编辑小窗（mode tr）：打开后焦点留在小窗里（打字进小窗）；松开鼠标读不到选区不收；按下页面收起、焦点回账号页面；
 //    收起后马上又点同一个铅笔当作收起；保存交给 trEdit 并收起
@@ -131,6 +131,11 @@ app.whenReady().then(async () => {
     await pickAll('msg3');
     check(!!selTr.shown && selTr.shown.copyOnly === false && selTr.shown.text === 'Do you ship to Germany?\n你们发货到德国吗？', `原文和译文一起选：两格都在，要复制的是两段（${JSON.stringify(selTr.shown && selTr.shown.text)}）`);
     check(await ovc.executeJavaScript("[...document.querySelectorAll('.sc-go')].map((b) => b.textContent).join('|')") === '复制|翻译', '原文和译文一起选：「复制」「翻译」两格');
+    // 一起选的点「翻译」：只翻原文，不把译文再送去翻
+    await realClick(ovc, '.sc-go:not(.sc-cp)');
+    let cardText = '';
+    for (let i = 0; i < 40 && !cardText; i += 1) { await wait(50); cardText = await ovc.executeJavaScript("(document.querySelector('.sc-text') || {}).textContent || ''"); }
+    check(cardText === 'ZH:Do you ship to Germany?', `原文和译文一起选点「翻译」：只翻原文（${JSON.stringify(cardText)}）`);
     await wc.executeJavaScript("document.getElementById('msg3').remove(); 1");
     await pick('m2');
   }

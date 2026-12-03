@@ -179,7 +179,7 @@ function createSelTranslate(deps) {
     const sel = await deps.readSelection(wc);
     const pageView = deps.viewOf(id);
     if (!sel || stopped || wc.isDestroyed() || !pageView || pageView.webContents !== wc) return null;
-    return { id, text: sel.text, copyOnly: sel.copyOnly === true, at: JSON.stringify(pageView.getBounds()), sel, zoom: wc.getZoomFactor() };
+    return { id, text: sel.text, src: sel.src || '', copyOnly: sel.copyOnly === true, at: JSON.stringify(pageView.getBounds()), sel, zoom: wc.getZoomFactor() };
   }
 
   async function check(id, wc) {
@@ -204,7 +204,8 @@ function createSelTranslate(deps) {
     push();
     place();
     let r;
-    try { r = await deps.translate(cur.text); } catch { r = { error: '翻译失败' }; }
+    // 原文和译文一起选的：只翻原文
+    try { r = await deps.translate(cur.src || cur.text); } catch { r = { error: '翻译失败' }; }
     if (run !== seq || shown !== cur) return; // 期间收起了或换了别的选区
     cur.st = r && typeof r.text === 'string' && r.text.trim() ? { text: r.text } : { error: (r && r.error) || '翻译失败' };
     push();
@@ -337,7 +338,7 @@ function createSelTranslate(deps) {
 
   return {
     watch, hide, sync, fromMenu, openTr, updateTr, hideTr, close: closeView, shutdown,
-    get shown() { return shown ? { id: shown.id, text: shown.text, mode: shown.mode, copyOnly: !!shown.copyOnly, h: shown.mh || '' } : null; },
+    get shown() { return shown ? { id: shown.id, text: shown.text, src: shown.src || '', mode: shown.mode, copyOnly: !!shown.copyOnly, h: shown.mh || '' } : null; },
     get bounds() { return shown && alive() ? view.getBounds() : null; },
   };
 }

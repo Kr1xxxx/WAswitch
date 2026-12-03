@@ -592,12 +592,12 @@ async function waitChatChange(wc, ms = 2000) {
 // 选区里的文字（读选区的 SELECTION_CODE 和放译文时挂的复制监听共用）：只取消息正文（selectable-text）和软件加的译文块（data-wasw-tr）里被选中的部分，
 // 译文块里的按钮（铅笔、翻译、重试）和末尾的空白（data-wasw-pad）不算；正文和译文、两条消息之间换行。
 // emoji 是带 alt 的 img，有的换行是 br：都要算进去。pre = true：选到不止一条消息时，每条前面加上 WhatsApp 自己复制时加的「[时间] 发送人: 」（data-pre-plain-text）。
-// 返回 { text, body: 选到了正文, tr: 选到了译文 }
+// 返回 { text, src: 只有正文的那部分（点「翻译」时只翻原文）, body: 选到了正文, tr: 选到了译文 }
 const SEL_TEXT_FN = `function wsSelText(r, pre) {
   const BODY = 'span.selectable-text, [data-testid*="selectable-text"]';
   let rootNode = r.commonAncestorContainer;
   if (rootNode.nodeType !== 1) rootNode = rootNode.parentElement;
-  const out = { text: '', body: false, tr: false };
+  const out = { text: '', src: '', body: false, tr: false };
   if (!rootNode) return out;
   const walker = document.createTreeWalker(rootNode, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   const chunks = [];
@@ -622,7 +622,7 @@ const SEL_TEXT_FN = `function wsSelText(r, pre) {
     }
     if (!t) continue;
     if (tr) out.tr = true; else out.body = true;
-    if (!last || last.unit !== unit) { last = { unit, msg: unit.closest('[data-id]'), parts: [] }; chunks.push(last); }
+    if (!last || last.unit !== unit) { last = { unit, tr: !!tr, msg: unit.closest('[data-id]'), parts: [] }; chunks.push(last); }
     last.parts.push(t);
   }
   const msgs = new Set(chunks.map((c) => c.msg));
@@ -635,9 +635,10 @@ const SEL_TEXT_FN = `function wsSelText(r, pre) {
       head = (p && p.getAttribute('data-pre-plain-text')) || '';
     }
     prev = c.msg;
-    lines.push(head + c.parts.join('').trim());
+    lines.push({ t: head + c.parts.join('').trim(), tr: c.tr });
   }
-  out.text = lines.filter(Boolean).join('\\n').trim();
+  out.text = lines.map((x) => x.t).filter(Boolean).join('\\n').trim();
+  out.src = lines.filter((x) => !x.tr).map((x) => x.t).filter(Boolean).join('\\n').trim();
   return out;
 }`;
 
@@ -680,6 +681,8 @@ const PAINT_CODE = (list, look) => `(() => {
       if (!main || !box || !main.contains(box) || box.closest('footer') || box.isContentEditable) return;
       const v = selText(r, true);
       if (!v.tr || !v.text) return;
+      // 先清掉别的格式：比我们早挂的处理（比如 WhatsApp 自己的）可能已经写了 text/html，粘到富文本里会用它
+      ev.clipboardData.clearData();
       ev.clipboardData.setData('text/plain', v.text);
       ev.preventDefault();
       ev.stopImmediatePropagation();
@@ -1134,7 +1137,7 @@ async function composeState(wc, probe = '') {
 // 只认右侧聊天区（#main）里消息上的选区，输入框和左边对话列表里的不算。
 // 文字只取消息正文和软件加的译文（见 SEL_TEXT_FN）：拖选整条消息时不带上时间、已读勾这些；两样都没选到就用整个选区的文字。
 // 只选中了译文（没有原文）：copyOnly = true，只出「复制」，不出「翻译」
-// 返回 { text, copyOnly, x, y, w, h, top, vw, vh }（位置是页面 CSS 像素：最后一行的矩形 + 第一行的顶边）| null
+// 返回 { text, src: 只有原文（点「翻译」时用，没有就用 text）, copyOnly, x, y, w, h, top, vw, vh }（位置是页面 CSS 像素：最后一行的矩形 + 第一行的顶边）| null
 const SELECTION_CODE = `(() => {
   const S = ${JSON.stringify({ main: SELECTORS.chatMain })};
   const sel = document.getSelection();
@@ -1149,7 +1152,7 @@ const SELECTION_CODE = `(() => {
   const rects = [...r.getClientRects()].filter((x) => x.width > 0 && x.height > 0);
   if (!rects.length) return null;
   const last = rects[rects.length - 1];
-  return { text: text.slice(0, 4000), copyOnly: v.tr && !v.body, x: last.left, y: last.top, w: last.width, h: last.height, top: rects[0].top, vw: innerWidth, vh: innerHeight };
+  return { text: text.slice(0, 4000), src: v.tr ? v.src.slice(0, 4000) : '', copyOnly: v.tr && !v.body, x: last.left, y: last.top, w: last.width, h: last.height, top: rects[0].top, vw: innerWidth, vh: innerHeight };
 })()`;
 
 async function readSelection(wc) {
@@ -1158,7 +1161,7 @@ async function readSelection(wc) {
     const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SELECTION_CODE }]);
     if (!r || typeof r !== 'object' || typeof r.text !== 'string' || !r.text.trim()) return null;
     const n = (v) => (Number.isFinite(v) ? v : 0);
-    return { text: r.text.slice(0, 4000), copyOnly: r.copyOnly === true, x: n(r.x), y: n(r.y), w: n(r.w), h: n(r.h), top: n(r.top), vw: n(r.vw), vh: n(r.vh) };
+    return { text: r.text.slice(0, 4000), src: typeof r.src === 'string' ? r.src.slice(0, 4000) : '', copyOnly: r.copyOnly === true, x: n(r.x), y: n(r.y), w: n(r.w), h: n(r.h), top: n(r.top), vw: n(r.vw), vh: n(r.vh) };
   } catch {
     return null;
   }
