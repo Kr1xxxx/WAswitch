@@ -23,6 +23,7 @@ const dk = {
   aiBusy: false, // 「AI 回复」正在写（busy 也是 true）
   aiZh: '', // AI 上次写的中文：回复框还是它，再点就是换一版，要点用回 aiGist
   aiGist: '',
+  ai: false, // 译文框里是 AI 回复写的（还可能有【价格】这类空位）：跟着草稿存，自己翻译、纠错以外的重翻后清掉
   waitUntil: 0, // 来财太忙、等着重试：等到什么时候（按钮上倒计时）
   msg: '',
   bad: false,
@@ -66,7 +67,7 @@ function dockCountUnread() {
 // 认对话用主进程给的 chatKey（对话的 hash）；还没认出对话（刚打开号、打开还没有消息的新对话）时先不存，认出来以后归到那个对话。
 // 放进输入框以后草稿算用掉了：这次还留在框里，不再改就不存（切走、重启后不再出现）
 const DRAFT_TYPING_MS = 2500; // 网页号每 2 秒读一次页面：换对话后这么久以内打的字算新对话的
-const dockDraftOf = () => ({ text: dk.text, out: dk.out, src: dk.src, edited: dk.edited, fixed: dk.fixed, warn: dk.warn });
+const dockDraftOf = () => ({ text: dk.text, out: dk.out, src: dk.src, edited: dk.edited, fixed: dk.fixed, warn: dk.warn, ai: dk.ai });
 function dockDraftSend(key, d) {
   if (!key || !window.wa.dockDraft) return;
   const [acc, chat] = key.split('|');
@@ -103,7 +104,7 @@ const dockTypingNow = () => Date.now() - dk.lastInput < DRAFT_TYPING_MS && docum
 function dockLoadDraft(d, title) {
   d = d || {};
   Object.assign(dk, {
-    text: d.text || '', out: d.out || '', plain: false, src: d.src || '', edited: !!d.edited, fixed: !!d.fixed, warn: Array.isArray(d.warn) ? d.warn : [],
+    text: d.text || '', out: d.out || '', plain: false, src: d.src || '', edited: !!d.edited, fixed: !!d.fixed, warn: Array.isArray(d.warn) ? d.warn : [], ai: !!d.ai,
     suggest: '', forTitle: d.out ? title : null, msg: '', bad: false, aiZh: '', aiGist: '',
   });
   dk.draftSent = JSON.stringify(dockDraftOf());
@@ -114,7 +115,7 @@ function dockLoadDraft(d, title) {
 function dockCarry(d) {
   if (d && (d.text || '').trim()) {
     dk.text = dk.text.trim() ? `${d.text}\n${dk.text}` : d.text;
-    if (!dk.out.trim()) Object.assign(dk, { out: d.out || '', plain: false, src: d.src || '', edited: !!d.edited, fixed: !!d.fixed, warn: Array.isArray(d.warn) ? d.warn : [] });
+    if (!dk.out.trim()) Object.assign(dk, { out: d.out || '', plain: false, src: d.src || '', edited: !!d.edited, fixed: !!d.fixed, warn: Array.isArray(d.warn) ? d.warn : [], ai: !!d.ai });
     dk.redraw = true;
   }
   dk.draftSent = '';
@@ -164,7 +165,7 @@ function dockAdopt(st) {
     dk.draftUsed = '';
     // 新对话只拿这一阵打的字：接在上一个对话的原文后面打的，前面那段留给上一个对话
     if (bt && dk.text.startsWith(bt)) dk.text = dk.text.slice(bt.length).replace(/^\s+/, '');
-    if (dk.out === (base.out || '')) Object.assign(dk, { out: '', plain: false, src: '', edited: false, fixed: false, warn: [], suggest: '', forTitle: null });
+    if (dk.out === (base.out || '')) Object.assign(dk, { out: '', plain: false, src: '', edited: false, fixed: false, warn: [], suggest: '', forTitle: null, ai: false });
     dk.draftKey = key;
     dk.draftSent = '';
     dk.redraw = true;
@@ -178,7 +179,7 @@ function dockAdopt(st) {
 window.addEventListener('beforeunload', dockDraftFlush);
 
 function dockReset() {
-  Object.assign(dk, { text: '', out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', forTitle: null, warn: [], msg: '', bad: false, unread: 0, seenTitle: null, pill: false, info: null, aiZh: '', aiGist: '' });
+  Object.assign(dk, { text: '', out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', forTitle: null, warn: [], msg: '', bad: false, unread: 0, seenTitle: null, pill: false, info: null, aiZh: '', aiGist: '', ai: false });
   dk.seen.clear();
 }
 
@@ -271,7 +272,7 @@ async function dockTranslate(insert = false, fresh = false) {
   const { source, target, same } = dockLangs();
   // 对方写中文：原文就是要发的话，不调模型，不记译文
   if (same) {
-    Object.assign(dk, { out: dk.text, src: dk.text, plain: true, edited: false, fixed: false, suggest: '', warn: [], forTitle: dk.st.title });
+    Object.assign(dk, { out: dk.text, src: dk.text, plain: true, edited: false, fixed: false, suggest: '', warn: [], forTitle: dk.st.title, ai: false });
     if (!insert) return dockSay('对方写中文，不用翻');
     return dockInsert();
   }
@@ -291,13 +292,14 @@ async function dockRun(p) {
   if (r.error) return dockSay(r.error, true, r.detail);
   if (p.req.fix && dk.edited) { dk.suggest = r.text; return dockSay(''); } // 改过的不直接覆盖，给用户选
   dk.out = r.text; dk.src = p.req.text; dk.plain = false; dk.edited = false; dk.fixed = !!p.req.fix; dk.suggest = ''; dk.warn = r.warn || []; dk.forTitle = p.title;
+  if (!p.req.fix) dk.ai = false; // 自己翻的不是 AI 写的了；纠错是在 AI 写的上面改，空位可能还在
   if (!p.insert) return dockSay(r.cached ? '这句以前翻过，直接用了记下的译文（没再调模型）。要换一版点「重新翻译」' : '');
   if (dk.warn.length) return dockSay('译文里有原文没有的内容，先看一眼再点「放进输入框」', true);
   return dockInsert();
 }
 async function dockInsert() {
   if (!dk.out.trim()) return dockSay('还没有译文', true);
-  const gap = dk.out.match(/【[^】\n]{1,20}】/); // AI 回复留的空位（价格、交期这类）还没填
+  const gap = dk.ai && dk.out.match(/【[^】\n]{1,20}】/); // AI 回复留的空位（价格、交期这类）还没填。自己写的【】不管
   if (gap) return dockSay(`还有空位没填：${gap[0]}`, true);
   if (dk.st && dk.forTitle !== null && dk.st.title !== dk.forTitle) return dockSay('译文是给另一个对话翻的，没有放。看一下再点', true);
   const key = dk.draftKey;
@@ -319,18 +321,22 @@ function dockInsertKey() {
 async function dockAi() {
   if (dk.busy || !dk.st || !dk.st.aiReply) return;
   const st = dk.st;
-  const { target, same } = dockLangs();
+  // 回复用客户的语言：不看回复框里写的是什么字（要点写英文也一样），手动选了目标语言（不是中文）的用手动选的
+  const lt = dockLt();
+  const manual = lt.tgt || (dockManual(st) ? st.target : '');
+  const target = manual && manual !== '中文' ? manual : st.autoTarget || '英语';
+  const same = target === '中文';
   const gist = dk.aiZh && dk.text === dk.aiZh ? dk.aiGist : dk.text.trim();
   const prev = { ...dockDraftOf(), plain: !!dk.plain };
   const p = { acc: st.accountId, key: dk.draftKey, chatKey: st.chatKey || '', title: st.title };
   dk.busy = true; dk.aiBusy = true; dk.msg = ''; dockRender(true);
   let r;
-  try { r = await window.wa.trReply({ accountId: p.acc, chatKey: p.chatKey, gist, target: same ? '中文' : target }); } catch { r = null; }
+  try { r = await window.wa.trReply({ accountId: p.acc, chatKey: p.chatKey, gist, target }); } catch { r = null; }
   dk.busy = false; dk.aiBusy = false;
   if (!dk.st || p.acc !== dk.st.accountId || p.key !== dk.draftKey) return dockRender(true);
   if (!r || r.error) return r && r.kind === 'cancel' ? dockSay('') : dockSay((r && r.error) || '没写出来，再试一次', true, r && r.detail);
   const zh = same ? r.reply : r.zh || gist;
-  Object.assign(dk, { text: zh, out: r.reply, src: zh, plain: same, edited: false, fixed: false, suggest: '', warn: [], forTitle: p.title, aiZh: zh, aiGist: gist });
+  Object.assign(dk, { text: zh, out: r.reply, src: zh, plain: same, edited: false, fixed: false, suggest: '', warn: [], forTitle: p.title, aiZh: zh, aiGist: gist, ai: true });
   dk.redraw = true;
   if (prev.text.trim() || prev.out.trim()) window.wa.trReplyUndo({ accountId: p.acc, chatKey: p.chatKey, prev });
   dockSay('');
@@ -339,7 +345,7 @@ async function dockAi() {
 if (window.wa.onReplyUndo) window.wa.onReplyUndo((d) => {
   if (!d || !dk.st || d.accountId !== dk.st.accountId || d.chatKey !== (dk.st.chatKey || '') || dk.busy) return;
   const p = d.prev || {};
-  Object.assign(dk, { text: p.text || '', out: p.out || '', src: p.src || '', plain: !!p.plain, edited: !!p.edited, fixed: !!p.fixed, suggest: '', warn: [], forTitle: p.out ? dk.st.title : null, aiZh: '', aiGist: '' });
+  Object.assign(dk, { text: p.text || '', out: p.out || '', src: p.src || '', plain: !!p.plain, edited: !!p.edited, fixed: !!p.fixed, suggest: '', warn: [], forTitle: p.out ? dk.st.title : null, aiZh: '', aiGist: '', ai: !!p.ai });
   dk.redraw = true;
   dockSay('');
 });

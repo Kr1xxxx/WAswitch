@@ -1,7 +1,8 @@
 // 工作台「AI 回复」自检（src/shell/dock.js 的 dockAi）：真的 shell 页面 + 假的主进程（fixtures/dock-fake-preload.js）。
 // 1) 来财没说支持（aiReply 不是 true）：没有按钮；2) 点了：带上要点、语言、对话发请求，写的时候转圈可取消，框只读；
 // 3) 写好：客户语言的放译文框，中文放回复框，存草稿；原来是空的不给撤销，原来写着东西的给撤销，撤销换回原来的；
-// 4) 再点一次是换一版，要点用回上次的；5) 写的时候换了对话：结果丢掉；6) 报错显示红字；7) 还有【】空位不放进输入框；
+// 4) 再点一次是换一版，要点用回上次的；5) 写的时候换了对话：结果丢掉；6) 报错显示红字；7) AI 写的还有【】空位不放进输入框（换对话回来也一样），
+// 自己翻的带【】照放；要点写英文也用客户的语言；
 // 8) 900×600 和工作台 350px 下按钮不折行、不被挤出。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-dock-ai.js
 const path = require('path');
@@ -98,6 +99,33 @@ const run = async () => {
   document.querySelector('.dk-insert').click();
   await window.__wait(100);
   out.gap = { inserted: window.__inserted.length, msg: window.__msg() };
+  // 换个对话再切回来：AI 写的标记跟着草稿，空位照样拦
+  await window.__wait(400);
+  const savedB = [...(window.__drafts || [])].reverse().find((x) => x.chat === 'bbbbbbbbbbbbbbbb');
+  out.savedAi = !!(savedB && savedB.d && savedB.d.ai);
+  window.__push({ title: 'Emma Wilson', chatKey: 'aaaaaaaaaaaaaaaa', draft: null });
+  await window.__wait(50);
+  window.__push({ title: 'Lukas Becker', chatKey: 'bbbbbbbbbbbbbbbb', target: '德语', autoTarget: '德语', draft: savedB && savedB.d });
+  await window.__wait(50);
+  document.querySelector('.dk-insert').click();
+  await window.__wait(100);
+  out.gapBack = { box: window.__box(), inserted: window.__inserted.length, msg: window.__msg() };
+  // 要点写英文：回复仍用客户的语言（德语），不按回复框里的字当成要翻成中文
+  window.__trReply = async () => ({ reply: 'Hallo Lukas, 5 USD pro Tray, ab 100 Stück, Versand Freitag.', zh: '你好 Lukas，每盒 5 美金，100 起，周五发货。' });
+  const ta = document.querySelector('.dk-in'); ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true }));
+  window.__type('.dk-in', 'price 5 usd, moq 100, ship friday');
+  window.__ai().click();
+  await window.__wait(100);
+  out.callEn = window.__replyCalls[window.__replyCalls.length - 1];
+  // 自己写、自己翻的译文带【】：照样放进输入框
+  const ta2 = document.querySelector('.dk-in'); ta2.value = ''; ta2.dispatchEvent(new Event('input', { bubbles: true }));
+  window.__type('.dk-in', '【新品】到货了');
+  document.querySelector('.dk-outhead .dk-row .dk-btn:last-child').click();
+  await window.__wait(100);
+  window.__inserted = [];
+  document.querySelector('.dk-insert').click();
+  await window.__wait(100);
+  out.ownGap = { box: window.__box(), inserted: window.__inserted.slice() };
   // 6) 报错
   window.__trReply = async () => ({ error: '这个月的额度用完了', kind: 'quota' });
   window.__ai().click();
@@ -136,8 +164,13 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.de, { text: '你好 Lukas，价格是每盒【价格】。', out: 'Hallo Lukas, der Preis ist 【价格】 pro Tray.' });
   assert.strictEqual(r.undoEmpty, 0, '原来是空的不给撤销');
   assert.deepStrictEqual(r.gap, { inserted: 0, msg: { text: '还有空位没填：【价格】', bad: true } }, JSON.stringify(r.gap));
+  assert(r.savedAi, '草稿里记着是 AI 写的');
+  assert.deepStrictEqual(r.gapBack, { box: r.de, inserted: 0, msg: { text: '还有空位没填：【价格】', bad: true } }, `切回来照样拦 ${JSON.stringify(r.gapBack)}`);
+  assert.deepStrictEqual([r.callEn.gist, r.callEn.target], ['price 5 usd, moq 100, ship friday', '德语'], `英文要点也用客户的语言 ${JSON.stringify(r.callEn)}`);
+  assert.strictEqual(r.ownGap.box.out, 'EN:【新品】到货了', JSON.stringify(r.ownGap));
+  assert.deepStrictEqual(r.ownGap.inserted, ['EN:【新品】到货了'], `自己翻的带【】也能放 ${JSON.stringify(r.ownGap)}`);
   assert.deepStrictEqual(r.err.msg, { text: '这个月的额度用完了', bad: true });
-  assert.deepStrictEqual(r.err.box, r.de, '报错不动框');
+  assert.deepStrictEqual(r.err.box, r.ownGap.box, '报错不动框');
   // 900×600、工作台 350px：按钮一行，不被挤出工作台
   const lay = await w.webContents.executeJavaScript(`(() => {
     const b = document.querySelector('.dk-compose .dk-ai'); const head = b.parentElement; const panel = document.querySelector('#panel');

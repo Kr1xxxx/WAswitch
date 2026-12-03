@@ -101,6 +101,7 @@ function setupTranslateIpc(ctx) {
   // 只认当前号、当前对话（chatKey 对得上）。同一时间只写一条，不占翻译的通道
   let replyRun = null; // { ac }
   handleShell('tr:reply', async ({ accountId, chatKey, gist, target } = {}) => {
+    if (typeof target !== 'string' || target.length > 20) target = '';
     if (!ctx.aiReplyReady()) return { error: '来财还没开通 AI 回复', kind: 'config' };
     const acc = findAcc(accountId);
     if (!acc || accountId !== ctx.activeId || !floatCore) return { error: '当前账号变了，请重新点', kind: 'input' };
@@ -130,7 +131,7 @@ function setupTranslateIpc(ctx) {
     if (!prev || typeof prev !== 'object') return false;
     const back = { accountId: String(accountId || ''), chatKey: String(chatKey || ''), prev: {
       text: String(prev.text || '').slice(0, 4000), out: String(prev.out || '').slice(0, 4000), src: String(prev.src || '').slice(0, 4000),
-      edited: prev.edited === true, fixed: prev.fixed === true, plain: prev.plain === true,
+      edited: prev.edited === true, fixed: prev.fixed === true, plain: prev.plain === true, ai: prev.ai === true,
     } };
     ctx.offerUndo({ kind: 'tr', where: 'panel', text: '已换成 AI 写的回复' }, () => {
       const wc = ctx.shellView && ctx.shellView.webContents;
