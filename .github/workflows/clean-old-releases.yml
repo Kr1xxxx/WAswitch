@@ -1,6 +1,6 @@
-# 手动运行：删掉 1.0.5 以前的 Release（v0.2.0 到 v1.0.4）和里面的安装包，tag 留着。
-# 为什么：1.0.4 及更早的版本不用登录来财就能用。仓库公开后 Release 里的安装包谁都能下，
-# 等于把一个能用的多开工具发出去。1.0.5 起必须登录，留着没关系。
+# 手动运行：删掉比「从哪个版本起留着」小的 Release 和里面的安装包，tag 留着。
+# 2026-11：删了 1.0.5 以前的（那些版本不用登录来财就能用）。
+# 2026-12-03 shen：老版本都删，只留最新的 1.0.23。
 # 删了收不回（安装包只能从 tag 重新打，文件不会一模一样）。所以默认只列出会删哪些；勾上「真的删」才删。
 # 和发版共用 concurrency，不会在发版中途动 Release。只有能写仓库的人才能手动运行。
 name: clean-old-releases
@@ -12,6 +12,10 @@ on:
         description: 真的删（不勾只列出会删哪些）
         type: boolean
         default: false
+      keep_from:
+        description: 从哪个版本起留着（比它小的都删）
+        type: string
+        default: '1.0.23'
 
 concurrency:
   group: release
@@ -27,10 +31,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       DELETE: ${{ inputs.delete }}
       # 比这个版本小的才删
-      KEEP_FROM: 1.0.5
+      KEEP_FROM: ${{ inputs.keep_from }}
     steps:
-      - name: 删掉 1.0.5 以前的 Release
+      - name: 删掉老 Release
         run: |
+          if ! [[ "$KEEP_FROM" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "「从哪个版本起留着」要写成 1.0.23 这样：$KEEP_FROM"; exit 1; fi
           tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
           n=0
           for tag in $tags; do
