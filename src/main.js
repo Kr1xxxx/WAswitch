@@ -48,7 +48,7 @@ const { createMessageReader } = require('./read-messages');
 const { McpModule, loadExpected } = require('./mcp-module');
 const { LiteHost } = require('./lite/host');
 const { fillLite } = require('./trfill');
-const { isSafeLink } = require('./links');
+const { isSafeLink, isOfficialReleaseUrl, OFFICIAL_RELEASE_URL } = require('./links');
 const { clearSessionCache } = require('./cache');
 const { Updater, request: updateRequest, FEED: UPDATE_FEED } = require('./updater');
 const { TeamSync } = require('./team');
@@ -1647,6 +1647,7 @@ function parkAccount(acc) {
   liteViews.delete(acc.id);
   liteUnreadChats.delete(acc.id);
   liteOpen.delete(acc.id);
+  resetLiteBackfill(acc.id);
   mcp?.controller.gate.clearAccount(acc.id);
   notifier.forget(acc.id);
   memoryManager.forget(acc.id);
@@ -2474,8 +2475,12 @@ function bindLiteEvents() {
     // 断开、重连中：连上后推来的未读回到断开前的数不算新消息
     if (['connecting', 'reconnecting', 'proxyDown', 'unreachable', 'crashed'].includes(status)) notifier.hold(id);
     if (status === 'open') fillOriginalsSoon(id);
-    if (status === 'open' && prev !== 'open') liteOpenAt.set(id, Date.now());
-    if (status !== 'open') liteOpenAt.delete(id);
+    if (status === 'open' && prev !== 'open') {
+      liteOpenAt.set(id, Date.now());
+      scheduleCrmBackfill(id);
+    }
+    if (status !== 'open') resetLiteBackfill(id);
+    if (status === 'loggedOut' && crmQueue && (crmOn(acc) || keepQueue(acc))) crmQueue.rebackfill(id);
     if (status === 'open') { loginStates.set(id, 'logged_in'); noteLoggedIn(id, 'logged_in'); if (me) liteMe.set(id, me); setDetectedPhone(acc, waPage.parseWid(me)); }
     if (['qr', 'qrExpired', 'loggedOut'].includes(status)) loginStates.set(id, 'needs_qr');
     if (['qr', 'qrExpired', 'loggedOut'].includes(status)) mcp?.controller.gate.clearAccount(id);
@@ -2488,6 +2493,14 @@ function bindLiteEvents() {
     if (prev !== status && status === 'banned') team?.recordEvent(acc, 'banned');
     if (prev !== status && status === 'stuck') notifier.notify(acc, '连接反复出错，已停止重连。点这里打开这个号重试。');
     refresh();
+  });
+  liteHost.on('history', ({ id }) => {
+    const acc = findAcc(id);
+    if (!isLite(acc) || !crmOn(acc) || !crmQueue?.needsBackfill(id)) return;
+    if (liteStates.get(id)?.status === 'open') {
+      if (!liteOpenAt.has(id)) liteOpenAt.set(id, Date.now());
+      scheduleCrmBackfill(id);
+    }
   });
   liteHost.on('unread', ({ id, count, chats }) => {
     const acc = findAcc(id);
@@ -2718,6 +2731,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
   liteViews.delete(id);
   liteUnreadChats.delete(id);
   liteOpen.delete(id);
+  resetLiteBackfill(id);
   unrepliedStore().drop(id);
   followup.forget(id);
   mcp?.controller.gate.clearAccount(id);
@@ -3044,6 +3058,27 @@ const CRM_BACKFILL_DAYS_MS = 30 * 24 * 3600 * 1000;
 const CRM_BACKFILL_WAIT_MS = 2 * 60 * 1000; // 轻量号连上后等 2 分钟（手机把最近的聊天同步过来）再补传
 const liteOpenAt = new Map(); // 轻量号这次连上的时间
 const crmBackfilling = new Set();
+const crmBackfillGen = new Map(); // 离开 open / loggedOut 时递增，防止旧在途回补误标新会话
+const crmBackfillTimers = new Map(); // 连上且需回补时，满 CRM_BACKFILL_WAIT_MS 后主动触发回补
+function clearCrmBackfillTimer(id) {
+  const t = crmBackfillTimers.get(id);
+  if (t) { clearTimeout(t); crmBackfillTimers.delete(id); }
+}
+function resetLiteBackfill(id) {
+  liteOpenAt.delete(id);
+  clearCrmBackfillTimer(id);
+  crmBackfilling.delete(id);
+  crmBackfillGen.set(id, (crmBackfillGen.get(id) || 0) + 1);
+}
+function scheduleCrmBackfill(id) {
+  clearCrmBackfillTimer(id);
+  const acc = findAcc(id);
+  if (!isLite(acc) || !crmOn(acc) || !crmQueue?.needsBackfill(id) || !liteOpenAt.has(id)) return;
+  const wait = Math.max(0, CRM_BACKFILL_WAIT_MS - (Date.now() - liteOpenAt.get(id)));
+  const t = setTimeout(() => { crmBackfillTimers.delete(id); crmBackfill(); }, wait);
+  t.unref?.();
+  crmBackfillTimers.set(id, t);
+}
 // 重新加入的号（换了设备、换了后台，teamRejoin）：来财知道它自己的号码以后才采集和上传（来财靠号码在电脑之间去重）
 const crmOn = (acc) => !!(acc && crmQueue && team && team.enrolled() && acc.teamId && acc.teamCrm && !acc.teamRejoin && !isParked(acc) && crmQueue.canEncrypt());
 // 不该采集的号：停止采集。号被收回、不再同步、删号、换人登录：连队列和去重表一起删（keepQueue）；
@@ -3064,7 +3099,12 @@ function crmReconcile() {
     // 重新加入、队列留着的号：再补传一次（重新加入前这段时间的消息），来财去重；记下已经补过，重启后不再补
     if (acc.teamRebackfill) { crmQueue.rebackfill(acc.id); delete acc.teamRebackfill; rebackfilled = true; }
     const since = crmQueue.enable(acc.id);
-    if (isLite(acc) && liteHost) liteHost.setCrm(acc.id, since);
+    if (isLite(acc) && liteHost) {
+      liteHost.setCrm(acc.id, since);
+      if (typeof liteOpenAt !== 'undefined' && typeof scheduleCrmBackfill === 'function' && liteOpenAt.has(acc.id) && crmQueue.needsBackfill(acc.id)) {
+        scheduleCrmBackfill(acc.id);
+      }
+    }
   }
   if (rebackfilled) saveAccounts();
 }
@@ -3120,15 +3160,19 @@ function crmBackfill() {
     if (!isLite(acc) || !crmOn(acc) || !crmQueue.needsBackfill(acc.id) || crmBackfilling.has(acc.id)) continue;
     const openAt = liteOpenAt.get(acc.id);
     if (!openAt || Date.now() - openAt < CRM_BACKFILL_WAIT_MS) continue;
+    const gen = crmBackfillGen.get(acc.id) || 0;
     crmBackfilling.add(acc.id);
     liteHost.crmBackfill(acc.id, Date.now() - CRM_BACKFILL_DAYS_MS).then((r) => {
+      if ((crmBackfillGen.get(acc.id) || 0) !== gen || liteOpenAt.get(acc.id) !== openAt) return;
       if (!r || !Array.isArray(r.items) || !crmOn(acc) || !crmQueue.needsBackfill(acc.id)) return;
       let n = 0;
       for (const item of r.items) if (crmQueue.add(acc.id, item, { backfill: true })) n += 1;
       if (Number.isInteger(r.skipped) && r.skipped > 0) crmQueue.skip(acc.id, r.skipped);
       crmQueue.markBackfilled(acc.id);
       console.log(`轻量号 ${acc.id} 补传最近 30 天的聊天：${n} 条进队列`);
-    }, (e) => console.warn(`轻量号 ${acc.id} 补传没成功：${e.message}`)).finally(() => crmBackfilling.delete(acc.id));
+    }, (e) => console.warn(`轻量号 ${acc.id} 补传没成功：${e.message}`)).finally(() => {
+      if ((crmBackfillGen.get(acc.id) || 0) === gen) crmBackfilling.delete(acc.id);
+    });
   }
 }
 
@@ -3189,6 +3233,14 @@ function crmUploadStatus() {
   return { at: last.at || d.at, error: last.error ? `${last.error}；${note}` : note };
 }
 
+function onUpgradeRequired() {
+  if (team && team.tokenPlain()) updater?.checkForUpgrade();
+}
+function openOfficialDownload() {
+  if (!isOfficialReleaseUrl(OFFICIAL_RELEASE_URL)) return;
+  shell.openExternal(OFFICIAL_RELEASE_URL);
+}
+
 function setupTeam() {
   team = new TeamSync({
     dir: app.getPath('userData'),
@@ -3208,6 +3260,7 @@ function setupTeam() {
       createSeat: (seat) => createTeamSeat(seat),
       // 换了人登录：上一个人解不开的旧队列文件也删（还在的队列由 crmReconcile 按 keepQueue 删）
       personChanged: () => crmQueue?.dropBad(),
+      onUpgradeRequired,
       refresh: () => {
         // 第一次问到后台是“提示登录”：用户在账号页或欢迎页时换成登录页
         if (!loginLocked() && ['account', 'welcome'].includes(page) && promptLogin()) page = 'login';
@@ -3346,7 +3399,8 @@ app.whenReady().then(async () => {
   try { updateModes(modeStore); } catch (e) { console.warn(`翻译模式更新失败：${e.message}`); }
   // 翻译、纠错、语音转文字都走来财，用团队登录的设备令牌（team 在后面 setupTeam 里才建，这里用到时再读）
   translator = new Translator({ dir: app.getPath('userData'), sessionFor: trIpc.translateSession,
-    cloud: () => (team && team.enrolled() ? { server: team.server, token: team.tokenPlain() } : null) });
+    cloud: () => (team && team.enrolled() ? { server: team.server, token: team.tokenPlain() } : null),
+    onUpgradeRequired: () => { if (team) team.noteUpgrade(); else onUpgradeRequired(); } });
   trIpc.applyTranslateNet().catch(() => {});
   trIpc.setupFloatCore();
   setInterval(checkFollowUps, 60 * 1000);
@@ -3710,6 +3764,7 @@ handleShell('panel:import', async ({ kind } = {}) => {
 // 会重新赋值的状态用 getter：模块里读 ctx.activeId 拿到的总是现在的值；写 ctx.page = 'account' 就是改这里的变量
 const ctx = {
   directTz,
+  dataStart,
   get accounts() { return accounts; },
   get groups() { return groups; },
   moveAccount,
@@ -4045,6 +4100,7 @@ onShell('update:check', () => updater?.userUpdate()); // 用户点的：下好�
 onShell('update:later', () => updater?.userLater()); // 等停手时点了“稍后”：不马上更新了，改成人不在时再装
 onShell('update:check-only', () => updater?.check()); // 侧栏的检查更新按钮：只检查，下好后和后台下好一样，人不在时再装
 onShell('update:install', () => { if (!updater) return; if (updater.state.manual) updater.openMacInstaller(); else updater.install(); });
+onShell('update:open-download', () => openOfficialDownload()); // 未登录遇 426：只打开白名单校验后的固定官方发布地址
 
 // 退出前让轻量模式后台进程把凭据和聊天缓存写盘（最多等 4 秒）
 let liteFlushed = false;

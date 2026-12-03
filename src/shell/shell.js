@@ -511,22 +511,38 @@ function updateWaitLine(u) {
   return u.waitReason ? `${u.waitReason}，结束后自动更新` : '';
 }
 function openAbout() { settingsTab = 'about'; window.wa.showPage('settings'); render(true); }
+function openUpgradeDownload() {
+  if (typeof window.wa.openUpdateDownload === 'function') window.wa.openUpdateDownload();
+}
 function updateCard() {
   const u = s.update;
-  if (!u || s.collapsed || !['downloading', 'downloaded'].includes(u.status)) return null;
-  if (u.status === 'downloaded' && updateHidden === u.version) return null;
-  if (u.status === 'downloading') {
-    return h('button', { class: 'updcard busy', title: !u.manual ? '下载完自动更新' : u.userAsked ? '下载完会自动打开安装包' : '下载好后会提示你', onclick: openAbout },
-      h('div', { class: 'top' }, h('span', { class: 'updicon' }, icon('update', 13)), h('span', { class: 'grow' }, `正在下载 ${u.version}`), h('b', null, `${u.percent}%`)),
-      h('div', { class: 'progress thin' }, h('span', { style: { width: `${u.percent}%` } })));
+  if (s.collapsed) return null;
+  if (u && ['downloading', 'downloaded'].includes(u.status)) {
+    if (u.status === 'downloaded' && updateHidden === u.version) return null;
+    if (u.status === 'downloading') {
+      return h('button', { class: 'updcard busy', title: !u.manual ? '下载完自动更新' : u.userAsked ? '下载完会自动打开安装包' : '下载好后会提示你', onclick: openAbout },
+        h('div', { class: 'top' }, h('span', { class: 'updicon' }, icon('update', 13)), h('span', { class: 'grow' }, `正在下载 ${u.version}`), h('b', null, `${u.percent}%`)),
+        h('div', { class: 'progress thin' }, h('span', { style: { width: `${u.percent}%` } })));
+    }
+    const ready = { line: u.manual ? '打开后把新的 WAswitch 拖进「应用程序」替换旧版。' : updateWaitLine(u) };
+    return h('div', { class: 'updcard ready', role: 'status' },
+      h('div', { class: 'top' }, h('span', { class: 'updicon' }, icon('update', 13)), h('b', { class: 'grow' }, `新版本 ${u.version} 已就绪`)),
+      ready.line ? h('small', null, ready.line) : null,
+      h('div', { class: 'updbtns' },
+        h('button', { class: 'later', onclick: () => { updateHidden = u.version; if (u.waitReason) window.wa.updateLater(); render(); } }, '稍后'),
+        h('button', { class: 'go', onclick: () => window.wa.updateInstall() }, u.manual ? '打开安装包' : '立即更新')));
   }
-  const ready = { line: u.manual ? '打开后把新的 WAswitch 拖进「应用程序」替换旧版。' : updateWaitLine(u) };
+  const needUpgrade = !!(s.team && s.team.upgradeRequired);
+  if (!needUpgrade) return null;
+  const canAuto = !!(s.team && s.team.login === 'ok' && u && !['dev', 'off'].includes(u.status));
+  const checking = !!(u && u.status === 'checking');
   return h('div', { class: 'updcard ready', role: 'status' },
-    h('div', { class: 'top' }, h('span', { class: 'updicon' }, icon('update', 13)), h('b', { class: 'grow' }, `新版本 ${u.version} 已就绪`)),
-    ready.line ? h('small', null, ready.line) : null,
+    h('div', { class: 'top' }, h('span', { class: 'updicon' }, icon('update', 13)), h('b', { class: 'grow' }, '需要更新')),
+    h('small', null, '这个版本太旧，请更新 WAswitch'),
     h('div', { class: 'updbtns' },
-      h('button', { class: 'later', onclick: () => { updateHidden = u.version; if (u.waitReason) window.wa.updateLater(); render(); } }, '稍后'),
-      h('button', { class: 'go', onclick: () => window.wa.updateInstall() }, u.manual ? '打开安装包' : '立即更新')));
+      canAuto
+        ? h('button', { class: 'go', disabled: checking, onclick: () => window.wa.updateCheck() }, checking ? '检查中…' : '检查并更新')
+        : h('button', { class: 'go', onclick: openUpgradeDownload }, '下载最新版')));
 }
 
 // ---------- 顶栏 ----------
@@ -1495,7 +1511,7 @@ function renderPanel(force = false) {
 // 后台要求必须登录时整个软件只有这一页；“提示登录”时多一个“稍后”。
 // 用来财的公司邮箱收验证码登录：邮箱 + 「获取验证码」，下面验证码 + 登录。
 // 来财不说这个邮箱是不是成员（发码一律成功），所以发完只提醒看看邮箱填对没有
-const loginForm = { busy: false, sending: false, error: '', offline: false, retry: '', sentTo: '', until: 0 };
+const loginForm = { busy: false, sending: false, error: '', offline: false, upgradeRequired: false, retry: '', sentTo: '', until: 0 };
 let loginEl = null;
 let loginTick = null;
 function loginPage() {
@@ -1509,13 +1525,14 @@ function loginPage() {
     const later = h('button', { type: 'button', class: 'btn', onclick: () => window.wa.teamLater() }, '稍后');
     const fail = (r, again) => {
       loginForm.error = (r && r.error) || '连不上团队后台';
-      loginForm.offline = !r || !!r.offline; // 主进程那边出错（r 为空）也当连不上，给「重试」
+      loginForm.upgradeRequired = !!(r && r.upgradeRequired);
+      loginForm.offline = !r || (!!r.offline && !loginForm.upgradeRequired); // 主进程那边出错（r 为空）也当连不上，给「重试」
       loginForm.retry = loginForm.offline ? again : '';
     };
     const requestCode = async () => {
       if (loginForm.sending || loginForm.busy || Date.now() < loginForm.until) return;
       if (!email.value.trim()) { email.focus(); return; }
-      loginForm.sending = true; loginForm.error = ''; paint();
+      loginForm.sending = true; loginForm.error = ''; loginForm.upgradeRequired = false; paint();
       let r;
       try { r = await window.wa.teamCode({ email: email.value }); } catch { r = null; }
       loginForm.sending = false;
@@ -1534,11 +1551,11 @@ function loginPage() {
       if (loginForm.busy) return;
       if (!email.value.trim()) { email.focus(); return; }
       if (!/^\d{6}$/.test(code.value)) { code.focus(); return; }
-      loginForm.busy = true; loginForm.error = ''; paint();
+      loginForm.busy = true; loginForm.error = ''; loginForm.upgradeRequired = false; paint();
       let r;
       try { r = await window.wa.teamLogin({ email: email.value, code: code.value }); } catch { r = null; }
       loginForm.busy = false;
-      if (r && r.ok) { code.value = ''; loginForm.error = ''; loginForm.sentTo = ''; loginForm.until = 0; } else {
+      if (r && r.ok) { code.value = ''; loginForm.error = ''; loginForm.upgradeRequired = false; loginForm.sentTo = ''; loginForm.until = 0; } else {
         fail(r, 'login');
         // 码不对：清空，焦点留在验证码框
         if (r && r.badCode) { code.value = ''; code.focus(); }
@@ -1571,6 +1588,11 @@ function loginPage() {
       } else if (loginForm.retry === 'code') requestCode();
       else submit();
     } }, '重试');
+    // 未登录 / 令牌清空遇 426：保持登录锁，同时提供官方新版自救入口（已有下好更新则直接安装）
+    const download = h('button', { type: 'button', class: 'link-btn', onclick: () => {
+      if (s.update && s.update.status === 'downloaded') window.wa.updateInstall();
+      else openUpgradeDownload();
+    } }, '下载最新版');
     loginEl = h('div', { class: 'center login-page' }, h('div', { class: 'login-card' },
       h('h1', null, '邮箱登录'),
       h('label', { class: 'field' }, '公司邮箱', h('div', { class: 'login-row' }, email, getCode)),
@@ -1581,11 +1603,18 @@ function loginPage() {
     const paint = () => {
       const st = s.team || {};
       if (!email.value && st.email && document.activeElement !== email) email.value = st.email;
-      // 不是自己点出的错：被停用、7 天连不上，进来就说明为什么
-      const why = loginForm.error || (st.login === 'disabled' ? '这台电脑已被管理员停用' : st.locked && st.login === 'ok' ? '连不上团队后台' : '');
-      const offline = loginForm.error ? loginForm.offline : !!why && st.login === 'ok';
+      // 不是自己点出的错：版本过旧、被停用、7 天连不上，进来就说明为什么
+      const upgrade = loginForm.upgradeRequired || !!st.upgradeRequired;
+      const why = loginForm.error
+        || (upgrade ? '这个版本太旧，请更新 WAswitch'
+          : st.login === 'disabled' ? '这台电脑已被管理员停用'
+          : st.locked && st.login === 'ok' ? '连不上团队后台' : '');
+      const offline = loginForm.error ? loginForm.offline : !!why && !upgrade && st.login === 'ok';
+      const downloaded = !!(s.update && s.update.status === 'downloaded');
+      const downloading = !!(s.update && s.update.status === 'downloading');
+      download.textContent = downloaded ? '立即更新' : '下载最新版';
       err.hidden = !why;
-      err.replaceChildren(h('span', null, why), offline ? retry : '');
+      err.replaceChildren(h('span', null, why), upgrade && !downloading ? download : offline ? retry : '');
       const left = Math.ceil((loginForm.until - Date.now()) / 1000);
       getCode.textContent = loginForm.sending ? '发送中' : left > 0 ? `${left} 秒后重新获取` : '获取验证码';
       getCode.disabled = loginForm.sending || loginForm.busy || left > 0;
@@ -2327,13 +2356,14 @@ function teamPage(t, accounts = []) {
 function updateBox(u) {
   if (!u) return null;
   const when = u.lastCheckAt ? new Date(u.lastCheckAt).toLocaleString('zh-CN', { hour12: false }) : '还没检查过';
+  const needUpgrade = !!(s.team && s.team.upgradeRequired);
   const [title, line, tone] = {
     dev: ['开发版不检查更新', '', 'idle'],
     off: ['不支持自动更新', '请手动安装新版。', 'idle'],
     idle: ['自动更新已开启', '', 'idle'],
     checking: ['正在检查更新…', '', 'busy'],
     // 没登录团队时不检查（更新从来财下，要设备令牌）
-    none: u.needLogin ? ['还没登录团队', '', 'idle']
+    none: u.needLogin ? [needUpgrade ? '需要更新 WAswitch' : '还没登录团队', needUpgrade ? '这个版本太旧，请更新 WAswitch' : '', needUpgrade ? 'new' : 'idle']
       : u.pending ? [`新版本${u.version ? ` ${u.version} ` : ''}正在上传`, '稍后自动再查', 'idle']
       : ['已是最新版本', u.current ? `当前版本 ${u.current}` : '', 'ok'],
     downloading: [`正在下载 ${u.version}`, u.userAsked ? (u.manual ? '下载完会自动打开安装包。' : '下载完自动更新') : '', 'busy'],
@@ -2350,7 +2380,9 @@ function updateBox(u) {
     : u.status === 'downloading' ? h('button', { class: 'btn', onclick: () => window.wa.updateCheck() }, u.manual ? '下好后打开安装包' : '立即更新')
     : u.status === 'downloaded'
       ? h('button', { class: 'btn primary', onclick: () => window.wa.updateInstall() }, u.manual ? '打开安装包' : '立即更新')
-      : morphBtn('updateCheck', { idle: '检查并更新', busy: '检查中' }, () => window.wa.updateCheck(), { busy });
+      : u.status === 'none' && u.needLogin && needUpgrade
+        ? h('button', { class: 'btn primary', onclick: openUpgradeDownload }, '下载最新版')
+        : morphBtn('updateCheck', { idle: '检查并更新', busy: '检查中' }, () => window.wa.updateCheck(), { busy });
   return h('div', { class: `update-box ${t}`, role: 'status' },
     h('div', { class: 'upd-main' },
       h('span', { class: 'upd-mark' }, mark),

@@ -396,7 +396,7 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: 700; letter-spacing: -.01e
 .updcard.ready { background: var(--white); border-color: var(--green-6); }
 .updcard small { font-size: var(--fs-s); line-height: 1.5; color: var(--muted); }
 .updbtns { display: flex; gap: 6px; margin-top: 2px; }
-.updbtns button { flex: 1; height: 28px; border-radius: var(--r-s); font-size: var(--fs-s); }
+.updbtns button { flex: 1; height: 28px; border-radius: var(--r-s); font-size: var(--fs-s); white-space: nowrap; }
 .updbtns .later { border: var(--hair) solid var(--slate-6); background: var(--white); color: var(--soft); }
 .updbtns .go { border: none; background: var(--green-9); color: var(--white); font-weight: 600; }
 .updbtns .go:hover { background: var(--green-10); }

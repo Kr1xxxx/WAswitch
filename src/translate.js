@@ -665,8 +665,12 @@ class Translator {
   async callCloud(route, body, signal) {
     const c = this.cloud();
     if (!c) throw { ...NO_LOGIN };
-    return this.post(`${c.server.replace(/\/+$/, '')}/api/device/${route}`,
+    const res = await this.post(`${c.server.replace(/\/+$/, '')}/api/device/${route}`,
       { 'Content-Type': 'application/json', Authorization: `Bearer ${c.token}` }, { v: PROTOCOL, ...body }, signal);
+    if (res.status === 426 && typeof this.deps.onUpgradeRequired === 'function') {
+      try { this.deps.onUpgradeRequired(); } catch {}
+    }
+    return res;
   }
 
   // 一次翻译调用：body = { messages, mt_messages?, deepl?, temperature, max_tokens, purpose }

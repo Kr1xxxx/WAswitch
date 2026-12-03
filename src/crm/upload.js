@@ -109,6 +109,10 @@ class CrmUploader {
             this.last = { at: this.now(), error: BUDGET_TEXT };
             return { budget: true, sent, held };
           }
+          if (r.status === 426) {
+            this.last = { at: this.now(), error: '这个版本太旧，请更新 WAswitch' };
+            return { upgradeRequired: true, status: 426, sent, held };
+          }
           // 409 这个号没开（坐席同步会关掉本机开关并清队列）、429 太频繁、其它错误：这个号下一轮再传
           this.last = { at: this.now(), error: r.status === 429 || errorOf(d) === 'rate' ? '太频繁，稍后再传' : `上传失败（${r.status}）` };
           calls = PER_ACCOUNT;
