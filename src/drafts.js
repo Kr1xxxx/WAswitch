@@ -26,6 +26,7 @@ function clean(d) {
     edited: !!d.edited && !!out,
     fixed: !!d.fixed && !!out,
     warn: out && Array.isArray(d.warn) ? d.warn.filter((w) => typeof w === 'string').slice(0, WARN_MAX).map((w) => w.slice(0, 200)) : [],
+    ...(d.ai === true && out ? { ai: true } : {}), // 译文是「AI 回复」写的（放进输入框前查有没有没填的【】）
   };
 }
 

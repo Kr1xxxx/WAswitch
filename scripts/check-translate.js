@@ -222,13 +222,27 @@ const chats=()=>cloud.calls.filter((c)=>c.route==='ai/chat');
   const pr=tr.raceFree({text:'a',mode},{signal:ac.signal}); setTimeout(()=>ac.abort(),20);
   assert.equal((await pr).kind,'cancel');
   // 设置页：来财开通了没有
-  cloud.reset(); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:false,todo:false});
+  cloud.reset(); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:false,todo:false,reply:false});
   assert.equal(cloud.calls[0].route,'ai/status'); assert.deepEqual(cloud.calls[0].body,{v:1});
-  cloud.next({status:200,body:{ok:true,ready:false,over_budget:false}}); assert.deepEqual(await tr.cloudStatus(),{ready:false,overBudget:false,todo:false});
-  cloud.next({status:200,body:{ok:true,ready:true,over_budget:true}}); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:true,todo:false});
+  cloud.next({status:200,body:{ok:true,ready:false,over_budget:false}}); assert.deepEqual(await tr.cloudStatus(),{ready:false,overBudget:false,todo:false,reply:false});
+  cloud.next({status:200,body:{ok:true,ready:true,over_budget:true}}); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:true,todo:false,reply:false});
   // 来财能做待跟进分析：ai/status 带 todo: true（只认 true）
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,todo:true}}); assert.equal((await tr.cloudStatus()).todo,true);
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,todo:'yes'}}); assert.equal((await tr.cloudStatus()).todo,false);
+  // 来财能写「AI 回复」：ai/status 带 reply: true（只认 true）
+  cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,reply:true}}); assert.equal((await tr.cloudStatus()).reply,true);
+  cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,reply:1}}); assert.equal((await tr.cloudStatus()).reply,false);
+  // AI 回复：只带 messages、purpose reply、temperature 0.4、max_tokens 800，回答原样交回去；不占翻译的通道；不重试；能取消
+  cloud.reset(); cloud.next({status:200,body:{ok:true,text:'{"reply":"Hi Emma","zh":"你好 Emma"}'}});
+  const replyMsgs=[{role:'system',content:'s'},{role:'user',content:'<chat>\n客户：Price?\n</chat>'}];
+  assert.equal(await tr.reply(replyMsgs),'{"reply":"Hi Emma","zh":"你好 Emma"}');
+  assert.deepEqual(cloud.calls[0].body,{v:1,messages:replyMsgs,temperature:0.4,max_tokens:800,purpose:'reply'});
+  assert.equal(tr.busy,null);
+  cloud.next({status:429,error:'busy'}); await assert.rejects(tr.reply(replyMsgs),(e)=>e.kind==='overload');
+  assert.equal(cloud.calls.length,2,'AI 回复失败不重试');
+  { const ac2=new AbortController(); cloud.next('hang'); const pr2=tr.reply(replyMsgs,ac2.signal); setTimeout(()=>ac2.abort(),20); await assert.rejects(pr2,(e)=>e.kind==='cancel'); }
+  { const ac3=new AbortController(); ac3.abort(); cloud.next('hang'); await assert.rejects(tr.reply(replyMsgs,ac3.signal),(e)=>e.kind==='cancel'); }
+  cloud.logout(); await assert.rejects(tr.reply(replyMsgs),(e)=>e.kind==='auth'); cloud.loginAgain();
   // 待跟进分析：只带 messages、purpose todo、temperature 0、max_tokens 100，回答原样交回去；不占翻译的通道
   cloud.reset(); cloud.next({status:200,body:{ok:true,text:'{"todo": true, "what": "发报价单", "when": "soon"}'}});
   const todoMsgs=[{role:'system',content:'s'},{role:'user',content:'<chat>\n我：I will send it\n</chat>'}];

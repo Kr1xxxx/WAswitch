@@ -7,6 +7,11 @@ window.wa = new Proxy({}, { get: (_t, k) => {
   if (k === 'trConfig') return async () => window.__trcfg || null;
   if (k === 'dockDraft') return (acc, chat, d) => { (window.__drafts = window.__drafts || []).push({ acc, chat, d: JSON.parse(JSON.stringify(d)) }); };
   if (k === 'trRun') return (a) => (window.__trRun ? window.__trRun(a) : Promise.resolve({ text: `EN:${a.text}`, warn: [] }));
+  // 「AI 回复」：window.__trReply 给结果（没给就一直等，等取消）
+  if (k === 'trReply') return (a) => { (window.__replyCalls = window.__replyCalls || []).push(a); return window.__trReply ? window.__trReply(a) : new Promise((r) => { window.__replyDone = r; }); };
+  if (k === 'trReplyCancel') return async () => { window.__replyCancels = (window.__replyCancels || 0) + 1; if (window.__replyDone) window.__replyDone({ error: '已取消', kind: 'cancel' }); return true; };
+  if (k === 'trReplyUndo') return async (d) => { (window.__replyUndos = window.__replyUndos || []).push(JSON.parse(JSON.stringify(d))); return true; };
+  if (k === 'onReplyUndo') return (cb) => { window.__cbs.replyUndo = cb; };
   if (k === 'dockLang') return async () => window.__dock || null;
   if (k === 'panelData') return async () => ({ replies: [], customers: [] });
   if (k === 'panelTab') return (tab) => { (window.__panelTabs = window.__panelTabs || []).push(tab); };

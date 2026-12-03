@@ -803,6 +803,12 @@ class FloatCore {
   }
 
   // 翻译用的上下文：这条消息之前的最近几条（不传 h 就是整个对话最近几条，写回复时用）
+  // 当前对话最近读到的几条（双方，从旧到新，最多 30 条）：[{ out, text }]。「AI 回复」用
+  recentOf(accId) {
+    const st = this.accs.get(accId);
+    return st ? st.recent.map(({ out, text }) => ({ out, text })) : [];
+  }
+
   contextOf(accId, h) {
     const st = this.accs.get(accId);
     return st ? contextFrom(st.recent, h) : [];

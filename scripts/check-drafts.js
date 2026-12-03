@@ -20,6 +20,14 @@ assert.strictEqual(st.get('2', A), null, '别的号没有');
 // 只写了原文（还没翻）也存
 st.set('1', B, { text: 'Can you send photos?', out: '', src: '', edited: true, fixed: true });
 assert.deepStrictEqual(st.get('1', B), { text: 'Can you send photos?', out: '', src: '', edited: false, fixed: false, warn: [] }, '没有译文时“改过/纠错过”不算');
+// 「AI 回复」写的译文：记着 ai（只认 true，没有译文不算）
+st.set('1', B, { text: '报价', out: 'Price is 【价格】', src: '报价', ai: true });
+assert.strictEqual(st.get('1', B).ai, true);
+st.set('1', B, { text: '报价', out: '', ai: true });
+assert.strictEqual(st.get('1', B).ai, undefined);
+st.set('1', B, { text: '报价', out: 'x', ai: 'yes' });
+assert.strictEqual(st.get('1', B).ai, undefined);
+st.set('1', B, { text: 'Can you send photos?', out: '', src: '', edited: true, fixed: true });
 // 拿到的是副本
 st.get('1', A).warn.push('x');
 assert.deepStrictEqual(st.get('1', A).warn, []);
