@@ -20,6 +20,9 @@ const dk = {
   forTitle: null, // 译文是给哪个对话翻的
   warn: [],
   busy: false,
+  aiBusy: false, // 「AI 回复」正在写（busy 也是 true）
+  aiZh: '', // AI 上次写的中文：回复框还是它，再点就是换一版，要点用回 aiGist
+  aiGist: '',
   waitUntil: 0, // 来财太忙、等着重试：等到什么时候（按钮上倒计时）
   msg: '',
   bad: false,
@@ -101,7 +104,7 @@ function dockLoadDraft(d, title) {
   d = d || {};
   Object.assign(dk, {
     text: d.text || '', out: d.out || '', plain: false, src: d.src || '', edited: !!d.edited, fixed: !!d.fixed, warn: Array.isArray(d.warn) ? d.warn : [],
-    suggest: '', forTitle: d.out ? title : null, msg: '', bad: false,
+    suggest: '', forTitle: d.out ? title : null, msg: '', bad: false, aiZh: '', aiGist: '',
   });
   dk.draftSent = JSON.stringify(dockDraftOf());
   dk.draftUsed = '';
@@ -175,7 +178,7 @@ function dockAdopt(st) {
 window.addEventListener('beforeunload', dockDraftFlush);
 
 function dockReset() {
-  Object.assign(dk, { text: '', out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', forTitle: null, warn: [], msg: '', bad: false, unread: 0, seenTitle: null, pill: false, info: null });
+  Object.assign(dk, { text: '', out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', forTitle: null, warn: [], msg: '', bad: false, unread: 0, seenTitle: null, pill: false, info: null, aiZh: '', aiGist: '' });
   dk.seen.clear();
 }
 
@@ -294,6 +297,8 @@ async function dockRun(p) {
 }
 async function dockInsert() {
   if (!dk.out.trim()) return dockSay('还没有译文', true);
+  const gap = dk.out.match(/【[^】\n]{1,20}】/); // AI 回复留的空位（价格、交期这类）还没填
+  if (gap) return dockSay(`还有空位没填：${gap[0]}`, true);
   if (dk.st && dk.forTitle !== null && dk.st.title !== dk.forTitle) return dockSay('译文是给另一个对话翻的，没有放。看一下再点', true);
   const key = dk.draftKey;
   await panelInsert(dk.out);
@@ -308,6 +313,42 @@ function dockInsertKey() {
   if (dk.out.trim() && !untranslated && (dk.edited || dk.src === dk.text)) return dockInsert();
   return dockTranslate(true);
 }
+// ---- AI 回复（见 src/reply-ai.js）----
+// AI 看当前对话写一条：客户语言的放译文框，中文意思放回复框。回复框里写了字就当要点。不发送，和翻译一样只放进输入框。
+// 原来框里写着东西的，底部给「撤销」拿回来。写的时候换了号、换了对话：结果丢掉
+async function dockAi() {
+  if (dk.busy || !dk.st || !dk.st.aiReply) return;
+  const st = dk.st;
+  const { target, same } = dockLangs();
+  const gist = dk.aiZh && dk.text === dk.aiZh ? dk.aiGist : dk.text.trim();
+  const prev = { ...dockDraftOf(), plain: !!dk.plain };
+  const p = { acc: st.accountId, key: dk.draftKey, chatKey: st.chatKey || '', title: st.title };
+  dk.busy = true; dk.aiBusy = true; dk.msg = ''; dockRender(true);
+  let r;
+  try { r = await window.wa.trReply({ accountId: p.acc, chatKey: p.chatKey, gist, target: same ? '中文' : target }); } catch { r = null; }
+  dk.busy = false; dk.aiBusy = false;
+  if (!dk.st || p.acc !== dk.st.accountId || p.key !== dk.draftKey) return dockRender(true);
+  if (!r || r.error) return r && r.kind === 'cancel' ? dockSay('') : dockSay((r && r.error) || '没写出来，再试一次', true, r && r.detail);
+  const zh = same ? r.reply : r.zh || gist;
+  Object.assign(dk, { text: zh, out: r.reply, src: zh, plain: same, edited: false, fixed: false, suggest: '', warn: [], forTitle: p.title, aiZh: zh, aiGist: gist });
+  dk.redraw = true;
+  if (prev.text.trim() || prev.out.trim()) window.wa.trReplyUndo({ accountId: p.acc, chatKey: p.chatKey, prev });
+  dockSay('');
+}
+// 点了底部的「撤销」：换回 AI 写之前的（还是那个号、那个对话才换）
+if (window.wa.onReplyUndo) window.wa.onReplyUndo((d) => {
+  if (!d || !dk.st || d.accountId !== dk.st.accountId || d.chatKey !== (dk.st.chatKey || '') || dk.busy) return;
+  const p = d.prev || {};
+  Object.assign(dk, { text: p.text || '', out: p.out || '', src: p.src || '', plain: !!p.plain, edited: !!p.edited, fixed: !!p.fixed, suggest: '', warn: [], forTitle: p.out ? dk.st.title : null, aiZh: '', aiGist: '' });
+  dk.redraw = true;
+  dockSay('');
+});
+function dockAiBtn() {
+  if (!dk.st || !dk.st.aiReply) return null;
+  if (dk.aiBusy) return h('button', { class: 'dk-btn dk-ai dk-ai-busy', onclick: () => window.wa.trReplyCancel() }, h('span', { class: 'mb-spin', 'aria-hidden': 'true' }), '写回复中… 取消');
+  return h('button', { class: 'dk-btn dk-ai', disabled: dk.busy, onclick: dockAi }, 'AI 回复');
+}
+
 // ---- 界面 ----
 // 语言条（照 shen 2026-10-28 的参考图）：左边原文语言「自动检测」，中间 ⇄ 对调，右边目标语言「自动选择」。
 // 自动选择：中文翻成客户的语言（客户资料 > 从客户消息认出来的 > 英语），英文等别的语言翻成中文。
@@ -702,7 +743,7 @@ function dockCompose() {
   const st = dk.st;
   // 按键提示常驻在框内右下角，打了字也看得到；Mac 和 Windows 键盘上都有 Shift 和回车，用同一句（shen 2026-10-27）
   const keyHint = h('span', { class: 'dk-keyhint' }, ...segs('回车翻译', 'Shift + 回车换行'));
-  const input = h('textarea', { class: 'dk-in', maxlength: '4000', rows: '3', 'aria-label': '要回的话（中文翻成客户的语言，英文翻成中文）', 'aria-description': '回车翻译，Shift + 回车换行' }, dk.text);
+  const input = h('textarea', { class: 'dk-in', maxlength: '4000', rows: '3', readonly: dk.aiBusy, 'aria-label': '要回的话（中文翻成客户的语言，英文翻成中文）', 'aria-description': '回车翻译，Shift + 回车换行' }, dk.text);
   input.addEventListener('input', () => { dockTyped(); dk.text = input.value; dockDraftQueue(); });
   input.addEventListener('focus', dockFocused);
   input.addEventListener('keydown', (e) => {
@@ -712,7 +753,7 @@ function dockCompose() {
     if (dk.out && dk.edited) return dockSay('译文手动改过，不会自动覆盖。要按新内容翻，点「重新翻译」', true);
     dockTranslate(dockLangs().same); // 对方写中文：不用翻，回车直接放进输入框
   });
-  const out = h('textarea', { class: 'dk-out', rows: '3', 'aria-label': '译文（可以直接改）' }, dk.out);
+  const out = h('textarea', { class: 'dk-out', rows: '3', readonly: dk.aiBusy, 'aria-label': '译文（可以直接改）' }, dk.out);
   out.addEventListener('focus', dockFocused);
   out.addEventListener('input', () => {
     dockTyped();
@@ -727,14 +768,14 @@ function dockCompose() {
     dk.fixed && !dk.edited ? h('span', { class: 'dk-fixed' }, '已纠错') : null,
     stale ? h('span', { class: 'dk-dim' }, '原文改过了') : null);
   return h('div', { class: 'dk-compose' },
-    h('div', { class: 'dk-head' }, h('span', { class: 'dk-label' }, '回复')),
+    h('div', { class: 'dk-head' }, h('span', { class: 'dk-label' }, '回复'), dockAiBtn()),
     dockField(input, () => input.value, keyHint),
     h('div', { class: 'dk-outhead' },
       dockLangBar(),
-      dk.busy ? h('button', { class: 'dk-btn dk-cancel', onclick: () => window.wa.trCancel() }, dockBusyText())
+      dk.busy && !dk.aiBusy ? h('button', { class: 'dk-btn dk-cancel', onclick: () => window.wa.trCancel() }, dockBusyText())
         : h('span', { class: 'dk-row' },
-          dk.out ? h('button', { class: 'dk-btn', title: 'AI 对照原文和聊天上下文校对下面的译文（改过的只给建议）', onclick: dockFix }, '纠错') : null,
-          h('button', { class: 'dk-btn', title: dk.out ? '按现在的原文重新调模型翻一版，会替换下面的译文和记下的译文' : '翻译（这句以前翻过就直接用记下的）', onclick: () => dockTranslate(false, !!dk.out && dk.src === dk.text) }, dk.out ? '重新翻译' : '翻译'))),
+          dk.out ? h('button', { class: 'dk-btn', disabled: dk.busy, title: 'AI 对照原文和聊天上下文校对下面的译文（改过的只给建议）', onclick: dockFix }, '纠错') : null,
+          h('button', { class: 'dk-btn', disabled: dk.busy, title: dk.out ? '按现在的原文重新调模型翻一版，会替换下面的译文和记下的译文' : '翻译（这句以前翻过就直接用记下的）', onclick: () => dockTranslate(false, !!dk.out && dk.src === dk.text) }, dk.out ? '重新翻译' : '翻译'))),
     dockField(out, () => out.value, status),
     dk.suggest ? dockSuggestBox(dk.suggest, () => { dk.out = dk.suggest; dk.suggest = ''; dk.edited = false; dk.fixed = true; dockRender(true); }, () => { dk.suggest = ''; dockRender(true); }) : null,
     dk.warn.length ? h('div', { class: 'tr-warn' }, `原文没有：${dk.warn.slice(0, 3).join('、')}`) : null,

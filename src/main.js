@@ -1114,18 +1114,45 @@ function unrepliedList() {
 function unrepliedDone() {
   return unrepliedStore().doneList(new Set(visibleAccounts().map((a) => a.id)));
 }
-// ---- 待跟进：AI 看打开的对话，我们还欠客户什么（见 followup.js）。来财的 ai/status 说支持（todo: true）才发请求 ----
-const TODO_STATUS_MS = 30 * 60 * 1000;
-let todoStatus = { at: 0, ok: false };
+// ---- 来财能做什么（ai/status）：todo = 待跟进（见 followup.js），reply = 工作台的「AI 回复」（见 reply-ai.js）----
+// 问到了 30 分钟后再问，问不到（断网、超时）5 分钟后再问；换了团队登录马上重问。同一时间只问一次
+const CAPS_MS = 30 * 60 * 1000;
+let cloudCaps = { at: 0, key: '', todo: false, reply: false };
+let capsAsking = null;
+const capsKey = () => { const c = translator && translator.cloud(); return c ? `${c.server}|${c.token}` : ''; };
+const capsFresh = (key) => cloudCaps.key === key && Date.now() - cloudCaps.at < CAPS_MS;
+function askCaps(key) {
+  if (capsAsking) return capsAsking;
+  capsAsking = (async () => {
+    let r = null;
+    try { r = await translator.cloudStatus(); } catch { r = null; }
+    const was = cloudCaps.key === key && cloudCaps.reply;
+    // reply：来财开通了、这个月额度没用完、认识这个用途，才显示按钮
+    cloudCaps = r && !r.error
+      ? { at: Date.now(), key, todo: r.todo === true, reply: r.reply === true && r.ready === true && !r.overBudget }
+      : { at: Date.now() - CAPS_MS + 5 * 60 * 1000, key, todo: false, reply: false };
+    if (cloudCaps.reply !== was) trIpc.pushFloat();
+  })().finally(() => { capsAsking = null; });
+  return capsAsking;
+}
+async function cloudCapsNow() {
+  if (locked || loginLocked() || !translator) return null;
+  const key = capsKey();
+  if (!key) return null;
+  if (!capsFresh(key)) await askCaps(key);
+  return cloudCaps.key === key ? cloudCaps : null;
+}
 async function todoSupported() {
-  if (locked || loginLocked() || !translator || !translator.cloud()) return false;
-  const now = Date.now();
-  if (now - todoStatus.at < TODO_STATUS_MS) return todoStatus.ok;
-  let r = null;
-  try { r = await translator.cloudStatus(); } catch { r = null; }
-  // 问不到（断网、超时）：5 分钟后再问；问到了 30 分钟后再问
-  todoStatus = r && !r.error ? { at: Date.now(), ok: r.todo === true } : { at: Date.now() - TODO_STATUS_MS + 5 * 60 * 1000, ok: false };
-  return todoStatus.ok;
+  const c = await cloudCapsNow();
+  return !!(c && c.todo);
+}
+// 工作台要画按钮时问（不等）：记着的过期了就在后台问一次，问到的和记着的不一样再推一次工作台
+function aiReplyReady() {
+  if (locked || loginLocked() || !translator) return false;
+  const key = capsKey();
+  if (!key) return false;
+  if (!capsFresh(key)) askCaps(key);
+  return cloudCaps.key === key && cloudCaps.reply;
 }
 const followup = new Followup({
   analyzed: (id, key) => unrepliedStore().analyzed(id, key),
@@ -3696,6 +3723,8 @@ const ctx = {
   get translator() { return translator; },
   get modeStore() { return modeStore; },
   get customerStore() { return customerStore; },
+  get replyStore() { return replyStore; },
+  aiReplyReady,
   get editorPrefill() { return editorPrefill; },
   get editorColor() { return editorColor; },
   get editorEmoji() { return editorEmoji; },

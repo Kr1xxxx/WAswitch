@@ -15,6 +15,7 @@ const MAX_BODY = 256 * 1024;
 const TIMEOUT_MS = 30000;
 // 检查翻译服务：来财那边每家最多试 8 秒，整个回答 10 秒内回来
 const CHECK_TIMEOUT_MS = 15000;
+const REPLY_TIMEOUT_MS = 45000; // 「AI 回复」：要写一整条，比翻译慢
 // 来财说太忙（429）：给了 retry_after_s（或 Retry-After）就按它等，没给就 1.5、3、6 秒（各自加减 15% 随机，
 // 几个号同时撞上限流时不会一起再撞一次）。最多重试 3 次；要等超过 20 秒的不等，直接报太忙
 const RETRY_MS = 1500;
@@ -690,7 +691,8 @@ class Translator {
       if (!res.ok) { const e = cloudError(res.status, j, res.retryAfter); return { error: e.text, kind: e.kind }; }
       if (!j || j.ok !== true) return { error: '来财没有回答', kind: 'other' };
       // todo：来财能做「待跟进」分析（purpose: 'todo' 只走聊天大模型）。旧的来财没有这个字段
-      return { ready: j.ready === true, overBudget: j.over_budget === true, todo: j.todo === true };
+      // reply：来财能写「AI 回复」（purpose: 'reply' 只走聊天大模型）。没有这个字段就不显示按钮
+      return { ready: j.ready === true, overBudget: j.over_budget === true, todo: j.todo === true, reply: j.reply === true };
     } catch (e) {
       return { error: (e && e.text) || '连不上来财', kind: (e && e.kind) || 'network' };
     } finally {
@@ -711,6 +713,31 @@ class Translator {
       return j && j.ok === true && typeof j.text === 'string' ? j.text.slice(0, 2000) : '';
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  // 工作台的「AI 回复」（reply-ai.js 拼的 messages）：purpose: 'reply'，不重试，最多等 45 秒。
+  // 返回模型的原话（由 reply-ai.js 解析）；失败抛出 { kind, text }。不占翻译的通道（this.busy）。signal：用户点了取消
+  async reply(messages, signal) {
+    if (!this.cloud()) throw { ...NO_LOGIN };
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort('timeout'), REPLY_TIMEOUT_MS);
+    const stop = () => ac.abort('cancel');
+    if (signal) { if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true }); }
+    try {
+      let res;
+      try {
+        res = await this.callCloud('ai/chat', { messages, temperature: 0.4, max_tokens: 800, purpose: 'reply' }, ac.signal);
+      } catch (e) {
+        if (e && e.kind === 'timeout') throw { kind: 'timeout', text: '超过 45 秒没有回应' };
+        throw e;
+      }
+      const j = res.json;
+      if (!res.ok) throw cloudError(res.status, j, res.retryAfter);
+      return j && j.ok === true && typeof j.text === 'string' ? j.text.slice(0, 20000) : '';
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', stop);
     }
   }
 

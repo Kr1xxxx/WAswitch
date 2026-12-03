@@ -585,6 +585,8 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--slate-3); }
 .dk-msg { padding: 6px 12px 0; }
 .dk-compose { border-top: var(--hair) solid var(--line); padding: 0 10px 10px; display: flex; flex-direction: column; gap: 5px; background: var(--slate-2); }
 .dk-compose .dk-head { padding: 6px 0 0; flex-wrap: wrap; row-gap: 6px; }
+.dk-compose .dk-ai { margin-left: auto; }
+.dk-ai-busy { display: inline-flex; align-items: center; gap: 6px; }
 .dk-in, .dk-out { width: 100%; resize: vertical; border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 7px 9px; font: inherit; font-size: var(--fs-m); background: var(--white); user-select: text; min-height: 58px; }
 .dk-out { background: var(--green-2); }
 .dk-in:focus, .dk-out:focus { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }

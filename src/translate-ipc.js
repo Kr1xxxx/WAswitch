@@ -16,6 +16,7 @@ const { DraftStore } = require('./drafts');
 const { shortName } = require('./undo');
 const ReplyLang = require('./shell/reply-lang');
 const { friendly } = require('./errtext');
+const { buildReplyMessages, parseReply } = require('./reply-ai');
 
 function setupTranslateIpc(ctx) {
   const {
@@ -96,6 +97,47 @@ function setupTranslateIpc(ctx) {
     return outTranslate({ text, mode, target, source, context, onWait }, fresh === true);
   });
   handleShell('tr:cancel', () => userCancel());
+  // ---- 工作台的「AI 回复」（见 reply-ai.js）：看当前对话写一条回复，结果交回工作台填进两个框，不发送 ----
+  // 只认当前号、当前对话（chatKey 对得上）。同一时间只写一条，不占翻译的通道
+  let replyRun = null; // { ac }
+  handleShell('tr:reply', async ({ accountId, chatKey, gist, target } = {}) => {
+    if (!ctx.aiReplyReady()) return { error: '来财还没开通 AI 回复', kind: 'config' };
+    const acc = findAcc(accountId);
+    if (!acc || accountId !== ctx.activeId || !floatCore) return { error: '当前账号变了，请重新点', kind: 'input' };
+    const v = floatCore.viewOf(acc.id);
+    if ((v.chatKey || '') !== (typeof chatKey === 'string' ? chatKey : '')) return { error: '对话变了，请重新点', kind: 'input' };
+    const msgs = floatCore.recentOf(acc.id);
+    const g = typeof gist === 'string' ? gist : '';
+    if (!msgs.length && !g.trim()) return { error: '还没读到这个对话的消息', kind: 'input' };
+    if (replyRun) return { error: '上一条还在写', kind: 'busy' };
+    const c = v.title ? matchChatCustomer(ctx.customerStore.list().filter((x) => !parkedCustomer(x)), acc.id, v.title, false) : null;
+    const phrases = ctx.replyStore ? ctx.replyStore.list().map(({ title, text }) => ({ title, text })) : [];
+    const messages = buildReplyMessages({ msgs, note: c ? c.note : '', phrases, gist: g, target });
+    const run = { ac: new AbortController() };
+    replyRun = run;
+    try {
+      const r = parseReply(await ctx.translator.reply(messages, run.ac.signal));
+      return r || { error: '没写出来，再试一次', kind: 'other' };
+    } catch (e) {
+      return { error: (e && e.text) || '没写出来，再试一次', kind: (e && e.kind) || 'other', detail: (e && e.detail) || '' };
+    } finally {
+      if (replyRun === run) replyRun = null;
+    }
+  });
+  handleShell('tr:reply:cancel', () => { if (replyRun) replyRun.ac.abort(); return true; });
+  // 工作台把 AI 写的填进了两个框：原来写着东西的，底部给「撤销」，点了把原来的发回去（工作台对得上号和对话才换回）
+  handleShell('tr:reply:undo', ({ accountId, chatKey, prev } = {}) => {
+    if (!prev || typeof prev !== 'object') return false;
+    const back = { accountId: String(accountId || ''), chatKey: String(chatKey || ''), prev: {
+      text: String(prev.text || '').slice(0, 4000), out: String(prev.out || '').slice(0, 4000), src: String(prev.src || '').slice(0, 4000),
+      edited: prev.edited === true, fixed: prev.fixed === true, plain: prev.plain === true,
+    } };
+    ctx.offerUndo({ kind: 'tr', where: 'panel', text: '已换成 AI 写的回复' }, () => {
+      const wc = ctx.shellView && ctx.shellView.webContents;
+      if (wc && !wc.isDestroyed()) wc.send('dock:reply-undo', back);
+    });
+    return true;
+  });
   // 左侧栏「翻译」页：不跟任何对话绑定，忠实翻译，不带上下文、不用发出译文的缓存。
   // 没指定原文语言时顺便返回本机认出来的语言（只用来显示）
   // 用单独的翻译通道（translator.lane()）：不让工作台的自动翻译排队等，也不等它
@@ -621,6 +663,7 @@ function setupTranslateIpc(ctx) {
       canRemember: !!v.chatKey, // 认得出是哪个对话，才能把语言记在对话上
       chatKey: v.chatKey || '', // 回复框的草稿按它存（对话的 hash，不含号码）
       draft: acc && v.chatKey ? draftStore().get(acc.id, v.chatKey) : null, // 这个对话上次没发的草稿
+      aiReply: !!acc && ctx.aiReplyReady(), // 来财能写「AI 回复」：回复框上面显示按钮
     };
   }
   function pushFloat() {

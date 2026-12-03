@@ -65,6 +65,8 @@ jobs:
         run: xvfb-run -a npx electron --no-sandbox scripts/check-dock-info.js
       - name: 回复草稿自检（换对话、重启后回复框的字还在）
         run: xvfb-run -a npx electron --no-sandbox scripts/check-dock-draft.js
+      - name: AI 回复自检（来财没开通不显示、填两个框、换一版、撤销、换对话丢掉、空位不放进输入框）
+        run: xvfb-run -a npx electron --no-sandbox scripts/check-dock-ai.js
       - name: 删除不弹确认、撤销提示自检
         run: xvfb-run -a npx electron --no-sandbox scripts/check-undo-ui.js
       - name: 侧栏 + 号（添加账号、添加分组）自检

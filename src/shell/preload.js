@@ -68,6 +68,11 @@ contextBridge.exposeInMainWorld('wa', {
   trLash: (on) => ipcRenderer.invoke('tr:lash', on === true),
   trRun: (data) => ipcRenderer.invoke('tr:run', data),
   trCancel: () => ipcRenderer.invoke('tr:cancel'),
+  // 「AI 回复」：{ accountId, chatKey, gist, target } -> { reply, zh } 或 { error, kind }
+  trReply: (data) => ipcRenderer.invoke('tr:reply', data),
+  trReplyCancel: () => ipcRenderer.invoke('tr:reply:cancel'),
+  trReplyUndo: (data) => ipcRenderer.invoke('tr:reply:undo', data),
+  onReplyUndo: (cb) => ipcRenderer.on('dock:reply-undo', (_e, d) => cb(d)),
   selTranslate: (accountId, text) => ipcRenderer.invoke('seltr:translate', { accountId, text }),
   trPage: (data) => ipcRenderer.invoke('tr:page', data),
   trPageCancel: () => ipcRenderer.invoke('tr:page:cancel'),
