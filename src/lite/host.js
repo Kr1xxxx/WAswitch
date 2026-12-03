@@ -97,7 +97,12 @@ class LiteProc {
     }
     if (m.type === 'log') { console.warn(`[轻量模式${m.id ? ` ${m.id}` : ''}] ${scrub(m.msg)}`); return; }
     if (m.type === 'guard') { console.warn(`[轻量模式] 网络护栏拦下了${m.what} ${scrub(m.host)}`); }
-    if (m.type === 'state' && TERMINAL_STATES.has(m.status)) this.sessions.delete(m.id);
+    if (m.type === 'state' && TERMINAL_STATES.has(m.status)) {
+      if (this.sessions.delete(m.id) && this.proc) {
+        if (this.sessions.size > 0) this.send({ type: 'stop', id: m.id });
+        else this.stopIfIdle();
+      }
+    }
     this.bus.emit(m.type, m);
   }
 

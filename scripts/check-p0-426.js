@@ -216,6 +216,76 @@ const fakeSafe = {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
+  // 6) R1 必改 2：main.js 接线中 Translator 收到 426 时必须同步置位 team.upgradeRequired 并刷新界面（即使 updater 处于 off/dev/失败态）
+  {
+    const vm = require('vm');
+    const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+    const fnStart = mainSrc.indexOf('function onUpgradeRequired()');
+    const fnEnd = mainSrc.indexOf('function openOfficialDownload()', fnStart);
+    const trStart = mainSrc.indexOf('translator = new Translator(');
+    const trEnd = mainSrc.indexOf('trIpc.applyTranslateNet()', trStart);
+    assert.ok(fnStart > 0 && fnEnd > fnStart && trStart > 0 && trEnd > trStart, '能定位 main.js 的 onUpgradeRequired 与 Translator 接线代码');
+    const snippet = `${mainSrc.slice(fnStart, fnEnd)}\n${mainSrc.slice(trStart, trEnd)}\n({ translator, onUpgradeRequired });`;
+
+    for (const updStatus of ['off', 'dev', 'error']) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-p0-tr-wire-'));
+      let refreshes = 0;
+      let updaterChecks = 0;
+      const fakeUpdater = {
+        state: { status: updStatus },
+        checkForUpgrade() {
+          if (this.state.status === 'off' || this.state.status === 'dev') return false;
+          updaterChecks += 1;
+          return true;
+        },
+      };
+      let team;
+      const ctx = {
+        Translator,
+        app: { getPath: () => dir },
+        trIpc: {
+          translateSession: () => ({
+            fetch: async () => new Response(JSON.stringify({ ok: false, error: 'old_version' }), { status: 426, headers: { 'content-type': 'application/json' } }),
+          }),
+        },
+        get team() { return team; },
+        get updater() { return fakeUpdater; },
+        translator: null,
+      };
+      const wired = vm.runInNewContext(snippet, ctx);
+      team = new TeamSync({
+        dir,
+        safeStorage: fakeSafe,
+        appVersion: '1.0.23',
+        platform: 'darwin',
+        server: 'https://team.example.com',
+        timers: { setTimeout: () => ({ unref() {} }), clearTimeout: () => {} },
+        fetchImpl: async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }),
+        hooks: {
+          accounts: () => [],
+          save: () => {},
+          statusOf: () => ({ state: 'ready', unread: 0 }),
+          deviceInfo: () => ({ mem_mb: 100, low_mem: false }),
+          park: () => {},
+          unpark: () => {},
+          createSeat: () => null,
+          refresh: () => { refreshes += 1; },
+          onUpgradeRequired: wired.onUpgradeRequired,
+        },
+      });
+      team.state.token = fakeSafe.encryptString('tok-tr-426').toString('base64');
+      team.state.deviceId = '11111111-2222-4333-8444-555555555555';
+
+      assert.strictEqual(team.snapshot().upgradeRequired, false, '初始 upgradeRequired 为 false');
+      const mode = { name: '标准', direction: 'both', prompt: 'translate', temperature: 0.3 };
+      const r = await wired.translator.translate({ text: 'Hello', mode });
+      check(r.kind === 'config' && team.snapshot().upgradeRequired === true && refreshes === 1
+        && (updStatus === 'error' ? updaterChecks === 1 : updaterChecks === 0),
+        `main.js 接线（updater=${updStatus}）：Translator 426 立即置位 team.upgradeRequired 并刷新界面（upgrade=${team.snapshot().upgradeRequired}, refreshes=${refreshes}, updaterChecks=${updaterChecks}）`);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
   fs.rmSync(home, { recursive: true, force: true });
   console.log(failures ? `\n${failures} 项失败` : '\n全部通过');
   process.exit(failures ? 1 : 0);

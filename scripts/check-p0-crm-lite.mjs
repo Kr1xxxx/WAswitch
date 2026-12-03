@@ -21,7 +21,7 @@ const { ChatStore } = storeMod;
 const MAX_ALT_PN = storeMod.MAX_ALT_PN;
 
 const require = createRequire(import.meta.url);
-const { CrmQueue } = require('../src/crm/queue.js');
+const { CrmQueue, keepQueue } = require('../src/crm/queue.js');
 
 const safe = () => ({
   isEncryptionAvailable: () => true,
@@ -88,14 +88,18 @@ await check('main.js：轻量号 loggedOut 落盘 rebackfill，重扫码（进�
     const accs = [
       { id: '1', name: 'Lite A', mode: 'lite', teamId: '00000000-0000-4000-8000-000000000001', teamCrm: true },
       { id: '2', name: 'Lite B', mode: 'lite', teamId: '', teamCrm: false },
+      { id: '3', name: 'Lite Optional', mode: 'lite', teamId: '00000000-0000-4000-8000-000000000003', teamCrm: true, teamHidden: false },
+      { id: '4', name: 'Lite Revoked', mode: 'lite', teamId: '00000000-0000-4000-8000-000000000004', teamCrm: true, teamHidden: true },
     ];
+    let teamLoggedIn = true;
     const FakeDate = { now: () => now };
     const ctx = {
       liteHost,
       accounts: accs,
       findAcc: (id) => accs.find((a) => a.id === id),
       isLite: (a) => !!a && a.mode === 'lite',
-      crmOn: (a) => !!(a && a.teamId && a.teamCrm),
+      crmOn: (a) => !!(teamLoggedIn && a && a.teamId && a.teamCrm && !a.teamHidden),
+      keepQueue,
       crmQueue: queue,
       liteStates: new Map(),
       liteMe: new Map(),
@@ -144,7 +148,7 @@ await check('main.js：轻量号 loggedOut 落盘 rebackfill，重扫码（进�
         }
       }
     };
-    return { liteHost, ctx, exports, backfillCalls, setNextBackfill: (fn) => { nextBackfill = fn; }, runDueTimers, scheduled, cleared };
+    return { liteHost, ctx, exports, backfillCalls, setNextBackfill: (fn) => { nextBackfill = fn; }, setTeamLoggedIn: (v) => { teamLoggedIn = v; }, runDueTimers, scheduled, cleared };
   };
 
   // 初始已启用且完成过一次回补，有一条已入队的历史消息 3EB0EXIST1
@@ -232,6 +236,20 @@ await check('main.js：轻量号 loggedOut 落盘 rebackfill，重扫码（进�
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(env2.backfillCalls.length, 1, '重启后重扫码也自动触发回补');
   assert.ok(qRestart.peek('1').some((x) => x.k === '3EB0RESTART1'), '重启后回补消息进队');
+
+  // R1 Nit 1：policy === 'optional' 且团队临时退登 / 401（crmOn 为 false、keepQueue 为 true）期间轻量号 loggedOut 也必须标记并落盘 rebackfill
+  qRestart.enable('3');
+  qRestart.markBackfilled('3');
+  qRestart.enable('4');
+  qRestart.markBackfilled('4');
+  qRestart.saveNow();
+  env2.setTeamLoggedIn(false); // 模拟团队临时退登 / 401，此时 crmOn 为 false
+  env2.liteHost.emit('state', { id: '3', status: 'loggedOut' });
+  env2.liteHost.emit('state', { id: '4', status: 'loggedOut' }); // 已被收回（teamHidden=true），keepQueue 为 false
+  assert.equal(qRestart.needsBackfill('3'), true, '团队临时退登/401 期间（keepQueue=true）轻量号 loggedOut 仍应标记 needsBackfill');
+  assert.equal(qRestart.needsBackfill('4'), false, '已被收回（teamHidden=true）的号不标记 rebackfill');
+  const qAfterOpt = new CrmQueue({ dir, safeStorage: safe(), now: () => now, timers: noTimers });
+  assert.equal(qAfterOpt.needsBackfill('3'), true, '团队临时退登期间的 rebackfill 也必须立即落盘持久化');
 
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -351,6 +369,66 @@ await check('Session.captureCrm 在 lidMapping 未命中/抛错时回退 store.a
   assert.ok(bf.items.some((x) => x.mid === 'BF1' && x.peer === '4915123456789'), 'backfillItems 兼容设备后缀与持久化 altPn');
 
   sess.store.save.cancel();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// 5) R1 Nit 2：contacts.upsert / contacts.update 顺手吸收 c.lid / c.phoneNumber 写入 store.altPn（与 messaging-history.set 一致）
+await check('Session：contacts.upsert 与 contacts.update 吸收 lid/phoneNumber 写入 store.altPn 并供实时采集使用', async () => {
+  const dir = tmp();
+  const key = crypto.randomBytes(32);
+  const posted = [];
+  const ev = new EventEmitter();
+  const fakeSock = {
+    ev,
+    signalRepository: { lidMapping: { getPNForLID: async () => null } },
+    groupFetchAllParticipating: async () => ({}),
+    end() {},
+  };
+  const sess = new Session(
+    { id: '1', proxy: null, dir, key: key.toString('hex'), os: 'darwin', crm: T0 },
+    (m) => posted.push(m),
+    { makeSocket: () => fakeSock },
+  );
+  sess.auth = { state: { creds: {}, keys: {} }, saveCreds() {}, flush() {}, wipe() {} };
+  sess.store = new ChatStore(dir, key, (e) => { throw e; });
+  sess.transport = { agent: null, dispatcher: null };
+  sess.connect();
+
+  // contacts.upsert：两种常见形状（id=@lid+phoneNumber、lid=@lid+phoneNumber、id=@s.whatsapp.net+lid）
+  ev.emit('contacts.upsert', [
+    { id: '555666777888@lid', phoneNumber: '33612345678@s.whatsapp.net', name: 'Marie' },
+    { id: '447700900111@s.whatsapp.net', lid: '666777888999@lid', name: 'Emma' },
+  ]);
+  // contacts.update：增量补全 lid + phoneNumber
+  ev.emit('contacts.update', [
+    { id: '777888999000@lid', lid: '777888999000@lid', phoneNumber: '4915198765432@s.whatsapp.net', notify: 'Lukas' },
+  ]);
+
+  assert.equal(sess.store.getAltPn('555666777888@lid'), '33612345678@s.whatsapp.net', 'contacts.upsert(id=@lid + phoneNumber) 应写入 altPn');
+  assert.equal(sess.store.getAltPn('666777888999@lid'), '447700900111@s.whatsapp.net', 'contacts.upsert(id=PN + lid) 应写入 altPn');
+  assert.equal(sess.store.getAltPn('777888999000@lid'), '4915198765432@s.whatsapp.net', 'contacts.update(lid + phoneNumber) 应写入 altPn');
+
+  // 实时收到 @lid 消息且 lidMapping 未命中时，直接命中刚吸收的 altPn
+  posted.length = 0;
+  await sess.captureCrm(fakeSock, [
+    { key: { remoteJid: '555666777888@lid', id: 'CUP1', fromMe: false }, messageTimestamp: Math.floor((T0 + 1000) / 1000), message: { conversation: 'bonjour' } },
+    { key: { remoteJid: '777888999000@lid', id: 'CUP2', fromMe: false }, messageTimestamp: Math.floor((T0 + 2000) / 1000), message: { conversation: 'hallo' } },
+  ]);
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].skipped, 0);
+  assert.deepEqual(posted[0].items.map((x) => [x.mid, x.peer]), [
+    ['CUP1', '33612345678'],
+    ['CUP2', '4915198765432'],
+  ], 'contacts 事件学到的 altPn 立即生效于 captureCrm');
+
+  // 落盘重启后依然保留
+  sess.store.save.flush();
+  const reloaded = new ChatStore(dir, key, (e) => { throw e; });
+  assert.equal(reloaded.getAltPn('555666777888@lid'), '33612345678@s.whatsapp.net', 'contacts.upsert 的 altPn 落盘重启后保留');
+  assert.equal(reloaded.getAltPn('777888999000@lid'), '4915198765432@s.whatsapp.net', 'contacts.update 的 altPn 落盘重启后保留');
+
+  sess.stop();
+  reloaded.save.cancel();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

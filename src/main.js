@@ -2480,7 +2480,7 @@ function bindLiteEvents() {
       scheduleCrmBackfill(id);
     }
     if (status !== 'open') resetLiteBackfill(id);
-    if (status === 'loggedOut' && crmOn(acc)) crmQueue.rebackfill(id);
+    if (status === 'loggedOut' && crmQueue && (crmOn(acc) || keepQueue(acc))) crmQueue.rebackfill(id);
     if (status === 'open') { loginStates.set(id, 'logged_in'); noteLoggedIn(id, 'logged_in'); if (me) liteMe.set(id, me); setDetectedPhone(acc, waPage.parseWid(me)); }
     if (['qr', 'qrExpired', 'loggedOut'].includes(status)) loginStates.set(id, 'needs_qr');
     if (['qr', 'qrExpired', 'loggedOut'].includes(status)) mcp?.controller.gate.clearAccount(id);
@@ -3400,7 +3400,7 @@ app.whenReady().then(async () => {
   // 翻译、纠错、语音转文字都走来财，用团队登录的设备令牌（team 在后面 setupTeam 里才建，这里用到时再读）
   translator = new Translator({ dir: app.getPath('userData'), sessionFor: trIpc.translateSession,
     cloud: () => (team && team.enrolled() ? { server: team.server, token: team.tokenPlain() } : null),
-    onUpgradeRequired });
+    onUpgradeRequired: () => { if (team) team.noteUpgrade(); else onUpgradeRequired(); } });
   trIpc.applyTranslateNet().catch(() => {});
   trIpc.setupFloatCore();
   setInterval(checkFollowUps, 60 * 1000);

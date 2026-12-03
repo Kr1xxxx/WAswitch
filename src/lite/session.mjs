@@ -226,13 +226,16 @@ export class Session {
     const ev = sock.ev;
     ev.on('creds.update', () => this.auth && this.auth.saveCreds());
     ev.on('connection.update', (u) => this.onConnection(sock, u));
+    const absorbContact = (c) => {
+      if (!c) return;
+      this.store.setName(c.id, c.name || c.notify || c.verifiedName);
+      if (c.lid && c.phoneNumber) this.store.setAltPn(c.lid, c.phoneNumber);
+      else if (c.id && c.phoneNumber) this.store.setAltPn(c.id, c.phoneNumber);
+      else if (c.lid && c.id) this.store.setAltPn(c.lid, c.id);
+    };
     ev.on('messaging-history.set', ({ chats, contacts, messages }) => {
       if (sock !== this.sock) return;
-      for (const c of contacts || []) {
-        this.store.setName(c.id, c.name || c.notify || c.verifiedName);
-        if (c.lid && c.phoneNumber) this.store.setAltPn(c.lid, c.phoneNumber);
-        else if (c.id && c.phoneNumber) this.store.setAltPn(c.id, c.phoneNumber);
-      }
+      for (const c of contacts || []) absorbContact(c);
       for (const c of chats || []) this.store.updateChat(c);
       for (const m of messages || []) this.store.addMessage(m, { countUnread: false });
       this.changed();
@@ -244,7 +247,7 @@ export class Session {
     ev.on('chats.upsert', live((list) => { for (const c of list) this.store.liveChat(c); this.changed(); }));
     ev.on('chats.update', live((list) => { for (const c of list) this.store.liveChat(c); this.changed(); }));
     ev.on('chats.delete', live((ids) => { for (const id of ids) this.store.remove(id); this.changed(); }));
-    const names = live((list) => { for (const c of list) this.store.setName(c.id, c.name || c.notify || c.verifiedName); this.changed(); });
+    const names = live((list) => { for (const c of list) absorbContact(c); this.changed(); });
     ev.on('contacts.upsert', names);
     ev.on('contacts.update', names);
     ev.on('groups.update', live((list) => { for (const g of list) if (g.subject) this.store.updateChat({ id: g.id, subject: g.subject }); this.changed(); }));
@@ -289,17 +292,18 @@ export class Session {
     this.sock = null;
     if (this.stopped) return;
     const code = lastDisconnect?.error?.output?.statusCode;
-    this.flush();
     if (code === DisconnectReason.loggedOut) {
-      // 手机上移除了设备或登录失效：删掉凭据和聊天缓存，下次重新扫码
-      this.auth.wipe();
-      this.auth = null;
-      this.store.save.cancel();
-      fs.rmSync(this.store.file, { force: true });
-      this.store = null;
+      // 手机上移除了设备或登录失效：删掉凭据和聊天缓存，不再 flush 回写磁盘，下次重新扫码
+      if (this.auth) { this.auth.wipe(); this.auth = null; }
+      if (this.store) {
+        this.store.save.cancel();
+        fs.rmSync(this.store.file, { force: true });
+        this.store = null;
+      }
       this.setStatus('loggedOut');
       return;
     }
+    this.flush();
     if (code === DisconnectReason.forbidden) { this.setStatus('banned'); return; }
     if (code === DisconnectReason.connectionReplaced) { this.setStatus('replaced'); return; }
     if (code === 405) { resetVersionCache(); this.setStatus('outdated'); return; } // 版本被拒：下次连接重新查
