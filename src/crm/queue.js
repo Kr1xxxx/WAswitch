@@ -8,7 +8,7 @@
 //   - 去重只存 hash(账号|消息编号)，每个号最多 20000 条
 //   - 每个号两张表：items 待发；held 来财说“对方还不是客户”、先留着的（每小时再传一次）
 //   - 消息最多留 30 天；全部加起来最多约 400 MB（整个文件要一次写成一个字符串，太大就写不进去），
-//     超了先丢最早的 held（等建档的），没有 held 了再丢最早的待发，丢了多少记在 dropped 里给团队页看
+//     超了先丢最早的 held（等建档的），没有 held 了再丢最早的待发，丢了多少记在 dropped 里
 //   - 整个文件每次都整体重写：队列大时写盘间隔拉长（SAVE_DELAY_BIG_MS）
 //   - 号被收回、来财不再同步、删号、换人登录：调用 purge，队列和去重表一起删；退出登录不删
 //   - 内容不写日志、不给悬浮窗和 MCP；stats() 只给条数
@@ -110,7 +110,7 @@ class CrmQueue {
     this.bytes = 0; // 上次 trim 算出的大小（估计值）
     this.unreadable = false; // 文件在，但系统还不能解密：不读不写，等能加密了再读
     this.badAt = 0; // 上次再试 .bad 文件的时间
-    this.dropped = { n: 0, at: 0 }; // 超过大小上限丢掉的条数（团队页显示一行）
+    this.dropped = { n: 0, at: 0 }; // 超过大小上限丢掉的条数
   }
 
   dir() { return path.dirname(this.file); }
@@ -262,7 +262,7 @@ class CrmQueue {
     this.saveSoon();
   }
 
-  // 只给条数，不给内容（团队页显示）
+  // 只给条数，不给内容
   stats(accId) {
     this.sweep();
     const a = this.load().get(accId);
@@ -363,7 +363,7 @@ class CrmQueue {
       this.dropped = { n: this.dropped.n + dropped, at: this.now() };
       this.onError(new Error(`本机队列太大，丢掉最早的 ${dropped} 条`));
     } else if (this.dropped.n && size < this.maxBytes * 0.9) {
-      this.dropped = { n: 0, at: 0 }; // 队列传掉一些、回到上限以下了：团队页那句话不再显示
+      this.dropped = { n: 0, at: 0 }; // 队列传掉一些、回到上限以下了：清零
     }
     this.bytes = size;
     return changed;

@@ -53,23 +53,6 @@ function phoneOf(acc) {
   return /^[1-9]\d{5,14}$/.test(d) ? `+${d}` : '';
 }
 
-// 设置 › 团队里给员工看的上传清单
-const UPLOAD_FIELDS = [
-  '每个团队号：状态（正常 / 加载中 / 要扫码 / 代理不通 / 出错 / 可能被封）、未读数',
-  '每个团队号：代理通不通、延迟、出口 IP 和国家、出口 IP 是否变了',
-  '状态变化记录：掉线、恢复、换出口、代理断开或恢复（只有类型、时间和国家代码）',
-  '这台电脑：WAswitch 版本、系统类型（Windows / Mac）、内存占用、是否省内存模式',
-  '每个团队号自己的号码',
-  '团队号单聊里的消息（对方号码、时间、收发、文字、对方的 WhatsApp 名字）',
-];
-const NEVER_UPLOAD = [
-  '群聊、通讯录',
-  '代理设置（地址、端口、用户名、密码）',
-  '你的屏幕、你操作电脑的时间',
-  '二维码、登录数据、轻量号密钥',
-  '电脑名、系统用户名、文件路径',
-];
-
 function cleanServer(raw) {
   let u;
   try { u = new URL(String(raw || '').trim()); } catch { return null; }
@@ -248,8 +231,6 @@ class TeamSync {
       offline: this.enrolled() && this.failures > 0,
       held: this.state.held.length,
       teamCount: accs.filter((a) => a.teamId && !a.teamHidden).length,
-      uploadFields: UPLOAD_FIELDS,
-      neverUpload: NEVER_UPLOAD,
       lastUpload: this.state.lastUpload ? JSON.stringify(this.state.lastUpload, null, 2) : '',
       canEncrypt: canEncrypt(this.safe),
     };
@@ -784,5 +765,5 @@ class TeamSync {
   }
 }
 
-module.exports = { TeamSync, cleanServer, phoneOf, UPLOAD_FIELDS, NEVER_UPLOAD, PROTOCOL, TEAM_SERVER, GRACE_MS };
+module.exports = { TeamSync, cleanServer, phoneOf, PROTOCOL, TEAM_SERVER, GRACE_MS };
 

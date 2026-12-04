@@ -2284,7 +2284,7 @@ function settingsPage() {
   } else if (settingsTab === 'translate') {
     translatePage(page);
   } else if (settingsTab === 'team') {
-    page.append(teamPage(s.team, s.accounts));
+    page.append(teamPage(s.team));
   } else if (settingsTab === 'mcp') {
     mcpPage(page, s.mcp);
   } else if (settingsTab === 'check') {
@@ -2401,29 +2401,10 @@ function mcpPage(page, m) {
 }
 
 // ---------- 设置 › 团队 ----------
-// 同步到 CRM：只显示条数，不显示内容
-function crmBox(accounts, upload) {
-  const list = accounts.filter((a) => a.team && (a.crm || a.crmWanted));
-  if (!list.length) return null;
-  const last = upload && upload.at
-    ? `上次上传：${new Date(upload.at).toLocaleString('zh-CN', { hour12: false })}${upload.error ? `（${upload.error}）` : '（成功）'}`
-    : '还没有上传过';
-  return h('div', { class: 'col', style: { gap: '6px' } }, h('b', null, '同步到 CRM'),
-    h('p', { class: 'hint', style: { margin: '0' } }, '所有客户的聊天会 AI 分析并上传至 CRM'),
-    h('p', { class: 'hint', style: { margin: '0', fontSize: 'var(--fs-s)' } }, last),
-    list.map((a) => h('div', { class: 'setrow', style: { alignItems: 'center', padding: '6px 0' } },
-      avatarOf(a),
-      h('span', { class: 'meta crm-name', title: a.name }, a.name),
-      h('span', { class: 'hint crm-note', style: { fontSize: 'var(--fs-s)' } }, a.crmWaitPhone ? '等读到本号的号码' : a.crm
-        ? `本机排队 ${a.crm.queued} 条${a.crm.held ? `，${a.crm.held} 条等客户在来财建档后再传` : ''}${a.crm.skipped ? `，${a.crm.skipped} 条认不出对方号码（没有同步）` : ''}${a.crm.notime ? `，${a.crm.notime} 条打开对话前就有、读不出时间（没有同步）` : ''}`
-        : '这台电脑不能加密保存，没有采集'))));
-}
-
-function teamPage(t, accounts = []) {
+function teamPage(t) {
   const wrap = h('div', { class: 'col', style: { gap: '16px' } });
   if (!t) return wrap;
   const when = (ms) => (ms ? new Date(ms).toLocaleString('zh-CN', { hour12: false }) : '还没有');
-  const fieldList = (title, items) => h('div', { class: 'col', style: { gap: '4px' } }, h('b', null, title), h('ul', { style: { margin: '0', paddingLeft: '20px' } }, items.map((x) => h('li', { class: 'hint', style: { fontSize: 'var(--fs-s)' } }, x))));
   const result = teamForm.result ? h('div', { class: `note ${teamForm.result.startsWith('✓') ? 'ok' : 'bad'}`, role: 'status' }, teamForm.result, teamForm.result.startsWith('✓') ? null : rawDetail(teamForm.detail)) : null;
   wrap.append(h('h1', null, '团队'));
   // 退出登录能撤回（再登录一次就回来），直接退，不弹确认
@@ -2458,7 +2439,6 @@ function teamPage(t, accounts = []) {
       logout),
     result,
     teamForm.showUpload ? h('pre', { class: 'mono note plain', style: { whiteSpace: 'pre-wrap', fontSize: 'var(--fs-s)', maxHeight: '320px', overflow: 'auto' } }, t.lastUpload || '还没有上传过。') : null));
-  wrap.append(...[crmBox(accounts, t.crmUpload)].filter(Boolean), fieldList('会上传的内容', t.uploadFields), fieldList('不会上传的内容', t.neverUpload));
   return wrap;
 }
 

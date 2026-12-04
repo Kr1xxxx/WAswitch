@@ -1505,7 +1505,7 @@ function pushState() {
     update: updater ? updater.snapshot() : null,
     mcp: mcpModule ? mcpModule.view() : null,
     collapsed: sideCollapsed(),
-    team: team ? { ...team.snapshot(), crmUpload: crmUploadStatus() } : null,
+    team: team ? team.snapshot() : null,
     loginLocked: loginLocked(),
     locked,
     panelOpen: panelShown(),
@@ -1562,11 +1562,6 @@ function pushState() {
         liteStatus: isLite(acc) ? (liteStates.get(acc.id)?.status || 'connecting') : '',
         team: !!acc.teamId,
         teamNote: acc.teamNote || '',
-        // 团队号都同步到 CRM：只在设置 › 团队显示条数（不显示内容），侧栏没有标记
-        crm: crmOn(acc) ? crmQueue.stats(acc.id) : null,
-        crmWanted: !!(acc.teamCrm && !isParked(acc)),
-        // 重新加入的号：来财知道它的号码以前不同步（团队页显示“等读到本号的号码”）
-        crmWaitPhone: !!(acc.teamId && acc.teamCrm && acc.teamRejoin && !isParked(acc)),
       };
     }),
     // 待回复：锁着时只给个数，不给名字
@@ -3209,16 +3204,6 @@ async function checkLoginLock() {
   }
 }
 
-// 设置 › 团队的“上次上传”一行：本机队列太大丢过等建档的聊天时，接在后面说一句
-function crmUploadStatus() {
-  if (!crmUploader) return null;
-  const last = crmUploader.last;
-  const d = crmQueue ? crmQueue.dropped : null;
-  if (!d || !d.n) return last;
-  const note = `本机存不下，删了最早的 ${d.n} 条聊天`;
-  return { at: last.at || d.at, error: last.error ? `${last.error}；${note}` : note };
-}
-
 function onUpgradeRequired() {
   if (team && team.tokenPlain()) updater?.checkForUpgrade();
 }
@@ -3269,7 +3254,7 @@ function setupTeam() {
   const upload = () => {
     crmBackfill();
     if (!crmUploader.due()) return;
-    crmUploader.run().then(() => refresh(), (e) => console.warn(`CRM 上传失败：${e.message}`));
+    crmUploader.run().then(() => { if (crmUploader.last.error) console.warn(`CRM 上传：${crmUploader.last.error}`); }, (e) => console.warn(`CRM 上传失败：${e.message}`));
   };
   setTimeout(upload, 60 * 1000).unref?.();
   setInterval(upload, CRM_UPLOAD_MS).unref?.();
