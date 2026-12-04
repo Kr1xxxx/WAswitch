@@ -222,16 +222,20 @@ const chats=()=>cloud.calls.filter((c)=>c.route==='ai/chat');
   const pr=tr.raceFree({text:'a',mode},{signal:ac.signal}); setTimeout(()=>ac.abort(),20);
   assert.equal((await pr).kind,'cancel');
   // 设置页：来财开通了没有
-  cloud.reset(); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:false,todo:false,reply:false});
+  cloud.reset(); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:false,todo:false,reply:false,customers:false});
   assert.equal(cloud.calls[0].route,'ai/status'); assert.deepEqual(cloud.calls[0].body,{v:1});
-  cloud.next({status:200,body:{ok:true,ready:false,over_budget:false}}); assert.deepEqual(await tr.cloudStatus(),{ready:false,overBudget:false,todo:false,reply:false});
-  cloud.next({status:200,body:{ok:true,ready:true,over_budget:true}}); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:true,todo:false,reply:false});
+  cloud.next({status:200,body:{ok:true,ready:false,over_budget:false}}); assert.deepEqual(await tr.cloudStatus(),{ready:false,overBudget:false,todo:false,reply:false,customers:false});
+  cloud.next({status:200,body:{ok:true,ready:true,over_budget:true}}); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:true,todo:false,reply:false,customers:false});
   // 来财能做待跟进分析：ai/status 带 todo: true（只认 true）
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,todo:true}}); assert.equal((await tr.cloudStatus()).todo,true);
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,todo:'yes'}}); assert.equal((await tr.cloudStatus()).todo,false);
   // 来财能写「AI 回复」：ai/status 带 reply: true（只认 true）
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,reply:true}}); assert.equal((await tr.cloudStatus()).reply,true);
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,reply:1}}); assert.equal((await tr.cloudStatus()).reply,false);
+  // 来财有客户资料卡的接口：ai/status 带 customers: true（只认 true）
+  cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,customers:true}}); assert.equal((await tr.cloudStatus()).customers,true);
+  cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,customers:'true'}}); assert.equal((await tr.cloudStatus()).customers,false);
+  cloud.next({status:200,body:{ok:true,ready:true,over_budget:false}}); assert.equal((await tr.cloudStatus()).customers,false);
   // AI 回复：只带 messages、purpose reply、temperature 0.4、max_tokens 800，回答原样交回去；不占翻译的通道；不重试；能取消
   cloud.reset(); cloud.next({status:200,body:{ok:true,text:'{"reply":"Hi Emma","zh":"你好 Emma"}'}});
   const replyMsgs=[{role:'system',content:'s'},{role:'user',content:'<chat>\n客户：Price?\n</chat>'}];
