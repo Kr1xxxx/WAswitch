@@ -51,8 +51,7 @@
       <button class="dk-btn">翻译</button>
       <button class="dk-btn" data-force="hover">纠错</button>
       <button class="dk-btn" disabled>取消</button>
-      <button class="dk-btn">AI 回复</button>
-      <button class="dk-btn dk-ai-busy"><span class="mb-spin"></span>写回复中… 取消</button>
+      <button class="dk-btn ar-busy"><span class="mb-spin"></span>起草中… 取消</button>
       <button class="dk-swap" aria-label="对调"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h11l-3-3M17 17H6l3 3"/></svg></button>
       <button class="dk-swap" data-force="hover" aria-label="对调"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h11l-3-3M17 17H6l3 3"/></svg></button>
       <span class="gap"></span>
@@ -167,6 +166,7 @@
       <button class="tb-tab on" role="tab">客户资料</button>
       <button class="tb-tab" role="tab" data-force="hover">话术</button>
       <button class="tb-tab" role="tab">翻译<span class="tb-badge">3</span></button>
+      <button class="tb-tab" role="tab">AI 回复</button>
     </div>
     <div class="pn-tabs"><button class="pn-tab on">全部</button><button class="pn-tab">常用</button><button class="pn-tab">报价</button></div>
     <div class="dk-card"><div class="dk-field"><textarea class="dk-in" rows="3" aria-label="要回的话" placeholder="要回的话"></textarea><div class="dk-tools"><button class="dk-tool" aria-label="复制"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button><span class="dk-keyhint">回车翻译</span></div></div></div>
@@ -186,6 +186,12 @@
     </div>
     <button class="dk-newpill"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>新消息</button>
     </div>
+  </section>
+
+  <section data-shot="ai-reply">
+    <h2>AI 回复</h2>
+    <div class="ar-gaps"><span class="dk-label">待填</span><button class="ar-gap">【交期】</button><button class="ar-gap" data-force="hover">【运费】</button></div>
+    <div class="ar-vers" style="width: 330px"><button class="ar-ver"><span class="ar-n">1</span><span class="ar-by">报价 5 美金一盒，起订 100 盒</span></button><button class="ar-ver" data-force="hover"><span class="ar-n">2</span><span class="ar-by">语气热情一点</span><span class="ar-tag">已改</span></button><button class="ar-ver on" aria-current="true"><span class="ar-n">3</span><span class="ar-by">短一点</span></button></div>
   </section>
 
   <section data-shot="settings">

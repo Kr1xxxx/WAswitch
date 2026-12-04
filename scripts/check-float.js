@@ -31,6 +31,12 @@ async function core() {
   fc.ingest('C', { title: 'c', msgs: ctxMsgs }, { auto: false, dailyCap: 500 });
   assert.deepStrictEqual(fc.contextOf('C', msgHash('C', ctxMsgs[2].id)).map((m) => m.out), [false, true]);
   assert.strictEqual(fc.contextOf('C').length, 3);
+  // 没转文字的语音：「AI 回复」看到「[语音]」，翻译的上下文不要
+  const vMsgs = [msg(1, false, '444@c.us'), { id: 'false_444@c.us_V2', out: false, text: '', voice: 7 }, msg(3, false, '444@c.us')];
+  fc.ingest('D', { title: 'd', msgs: vMsgs }, { auto: false, dailyCap: 500 });
+  assert.deepStrictEqual(fc.recentOf('D').map((m) => m.text), ['hola 1', '[语音]', 'hola 3']);
+  assert.deepStrictEqual(fc.contextOf('D').map((m) => m.text), ['hola 1', 'hola 3']);
+  assert.deepStrictEqual(fc.contextOf('D', msgHash('D', vMsgs[2].id)).map((m) => m.text), ['hola 1']);
   const hc = msgHash('C', ctxMsgs[2].id);
   assert(fc.edit('C', hc, '我改的'));
   assert(fc.manual('C', hc, true));
