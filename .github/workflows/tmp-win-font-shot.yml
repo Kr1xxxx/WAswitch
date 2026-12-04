@@ -30,3 +30,12 @@ jobs:
         with:
           name: win-font-shots
           path: shots/
+      - name: dump shots to log
+        shell: pwsh
+        run: |
+          Get-ChildItem shots -Filter *.png | ForEach-Object {
+            $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName))
+            Write-Output "=====BEGIN $($_.Name)"
+            for ($i = 0; $i -lt $b.Length; $i += 4000) { Write-Output ("B64 " + $b.Substring($i, [Math]::Min(4000, $b.Length - $i))) }
+            Write-Output "=====END $($_.Name)"
+          }
