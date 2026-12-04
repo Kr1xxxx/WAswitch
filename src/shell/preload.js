@@ -68,11 +68,13 @@ contextBridge.exposeInMainWorld('wa', {
   trLash: (on) => ipcRenderer.invoke('tr:lash', on === true),
   trRun: (data) => ipcRenderer.invoke('tr:run', data),
   trCancel: () => ipcRenderer.invoke('tr:cancel'),
-  // 「AI 回复」：{ accountId, chatKey, gist, target } -> { reply, zh } 或 { error, kind }
+  // 「AI 回复」页：{ accountId, chatKey, gist, target } 起草，{ ..., draft, ask } 接着改 -> { reply, zh } 或 { error, kind }
   trReply: (data) => ipcRenderer.invoke('tr:reply', data),
   trReplyCancel: () => ipcRenderer.invoke('tr:reply:cancel'),
-  trReplyUndo: (data) => ipcRenderer.invoke('tr:reply:undo', data),
-  onReplyUndo: (cb) => ipcRenderer.on('dock:reply-undo', (_e, d) => cb(d)),
+  // 这个对话的几版 AI 回复（null = 删掉）
+  aiDraft: (accountId, chatKey, data) => ipcRenderer.send('ai:draft', { accountId, chatKey, data }),
+  // AI 回复页的两个选择：{ msgs: 10|20|40, keep: 3|5|10 }
+  aiPrefs: (p) => ipcRenderer.send('ai:prefs', p),
   selTranslate: (accountId, text) => ipcRenderer.invoke('seltr:translate', { accountId, text }),
   trPage: (data) => ipcRenderer.invoke('tr:page', data),
   trPageCancel: () => ipcRenderer.invoke('tr:page:cancel'),
