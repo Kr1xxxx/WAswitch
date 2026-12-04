@@ -783,9 +783,6 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
 /* 侧栏账号名太长时只省略名字 */
 .row .name { display: flex; align-items: center; gap: 4px; }
 .row .name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* 团队页 CRM 列表：号名一行（省略号），说明占剩下的宽度 */
-.setrow > .crm-name { flex: none; max-width: 45%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
-.setrow > .crm-note { flex: 1 1 0; min-width: 0; }
 /* 内存页、轻量会话头：名字一行，太长省略，鼠标停上去看全名 */
 .memrow > .memname { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lite-head b { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

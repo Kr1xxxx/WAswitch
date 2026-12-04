@@ -208,11 +208,6 @@ await test('超过大小上限：先丢最早的 held（等建档的），没有
   q.ack('2', q.peek('2', 3).map((x) => x.h));
   q.sweep();
   assert.deepEqual(q.dropped, { n: 0, at: 0 });
-  // 团队页“上次上传”那一行接一句
-  const main = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-  const fn = main.slice(main.indexOf('function crmUploadStatus'), main.indexOf('function setupTeam'));
-  assert.ok(fn.includes('crmQueue.dropped') && /删了最早的/.test(fn));
-  assert.ok(!fn.includes('·'));
 });
 
 // ---- 轻量号 ----
@@ -682,9 +677,6 @@ await test('停用、登录失效、退出登录时队列留着（重新登录�
   assert.ok(/const crmOn = [^\n]*!acc\.teamRejoin/.test(main), '重新加入的号：来财知道号码以后才采集和上传');
   assert.ok(/if \(acc\.teamRebackfill\) \{ crmQueue\.rebackfill\(acc\.id\); delete acc\.teamRebackfill; rebackfilled = true; \}/.test(rec), '队列留着的重新加入：再补传一次');
   assert.ok(/if \(rebackfilled\) saveAccounts\(\);/.test(rec), '补传标记清掉后马上存，重启后不再补');
-  assert.ok(/crmWaitPhone: /.test(main), '等号码的号告诉团队页');
-  const shell = fs.readFileSync(new URL('../src/shell/shell.js', import.meta.url), 'utf8');
-  assert.ok(shell.includes("a.crmWaitPhone ? '等读到本号的号码'"), '团队页显示在等号码');
   // 补传标记：清掉后 needsBackfill
   const q = new CrmQueue({ dir: tmp(), safeStorage: safe(), now: () => T0, timers: noTimers });
   q.enable('1');

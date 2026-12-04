@@ -110,7 +110,7 @@ class CrmQueue {
     this.bytes = 0; // 上次 trim 算出的大小（估计值）
     this.unreadable = false; // 文件在，但系统还不能解密：不读不写，等能加密了再读
     this.badAt = 0; // 上次再试 .bad 文件的时间
-    this.dropped = { n: 0, at: 0 }; // 超过大小上限丢掉的条数（团队页显示一行）
+    this.dropped = { n: 0, at: 0 }; // 超过大小上限丢掉的条数
   }
 
   dir() { return path.dirname(this.file); }
@@ -363,7 +363,7 @@ class CrmQueue {
       this.dropped = { n: this.dropped.n + dropped, at: this.now() };
       this.onError(new Error(`本机队列太大，丢掉最早的 ${dropped} 条`));
     } else if (this.dropped.n && size < this.maxBytes * 0.9) {
-      this.dropped = { n: 0, at: 0 }; // 队列传掉一些、回到上限以下了：团队页那句话不再显示
+      this.dropped = { n: 0, at: 0 }; // 队列传掉一些、回到上限以下了：清零
     }
     this.bytes = size;
     return changed;
