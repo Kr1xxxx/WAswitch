@@ -1,8 +1,9 @@
 /* 软件界面字体（只用于 WAswitch 自己的界面，不进 WhatsApp 页面）。
    英文和数字：Inter（Mac 和 Windows 都用，已内置）。
-   中文：Mac 用系统自带的苹方；Windows 用内置的 MiSans（Mac 安装包不带它）。
-   MiSans 按常用字切成小块，用到哪块才加载哪块，省内存。 */
-:root { --font-ui: "WAswitch Inter", "PingFang SC", "WAswitch MiSans", "Microsoft YaHei", sans-serif; }
+   中文：Mac 用系统自带的苹方；Windows 用系统自带的微软雅黑。
+   内置的 MiSans 只在没有雅黑时兜底（Mac 安装包不带它）；按常用字切成小块，用到哪块才加载哪块，
+   有雅黑时一块都不加载。 */
+:root { --font-ui: "WAswitch Inter", "PingFang SC", "Microsoft YaHei", "WAswitch MiSans", sans-serif; }
 /* 全软件只用这四种字号，最小 12px。层级先靠字重、颜色和间距，不要再加新字号。
    12 次要文字、标签、角标；14 正文、按钮、输入框；16 小标题；20 页面标题。 */
 :root { --fs-s: 12px; --fs-m: 14px; --fs-l: 16px; --fs-xl: 20px; }
