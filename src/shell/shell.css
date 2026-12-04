@@ -475,6 +475,9 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
 .ov-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ov-time { width: 92px; flex: none; }
 .ov-h2 { margin: 0; font-size: var(--fs-l); }
+/* 设置 › 使用提示 */
+.tips { display: flex; flex-direction: column; gap: 8px; }
+.tips ul { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; line-height: 1.6; }
 .ov-row .sw, .ov-logrow .sw { width: 10px; height: 10px; border-radius: var(--r-full); flex: none; }
 .bad-text { color: var(--danger); }
 .memrow.netrow { grid-template-columns: 130px 1fr 130px 90px; }
