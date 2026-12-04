@@ -7,7 +7,7 @@ https://hyperos.mi.com/font-download/MiSans%E5%AD%97%E4%BD%93%E7%9F%A5%E8%AF%86%
 
 要点（摘要，不代替原文）：
 - 全球、非独占、免版税的免费商用许可，可以嵌入软件使用。
-- 只在仓库里给截图比对用（见 `../yahei-standin.css`），不进安装包，软件界面不用它。
+- 需要在软件中注明使用了 MiSans：WAswitch 写在“设置 › 关于”的“界面字体”一行。
 - 不得改编、二次开发字体；不得单独出租、再许可或销售字体本身。
 
 MiSans is a trademark and copyright of Xiaomi Inc.
