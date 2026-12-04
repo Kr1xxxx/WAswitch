@@ -3254,7 +3254,7 @@ function setupTeam() {
   const upload = () => {
     crmBackfill();
     if (!crmUploader.due()) return;
-    crmUploader.run().then(() => refresh(), (e) => console.warn(`CRM 上传失败：${e.message}`));
+    crmUploader.run().then(() => { if (crmUploader.last.error) console.warn(`CRM 上传：${crmUploader.last.error}`); }, (e) => console.warn(`CRM 上传失败：${e.message}`));
   };
   setTimeout(upload, 60 * 1000).unref?.();
   setInterval(upload, CRM_UPLOAD_MS).unref?.();
