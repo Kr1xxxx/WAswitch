@@ -115,6 +115,12 @@ try {
   s = new A.AiReplyStore(file, clock);
   assert.strictEqual(s.load().size, A.CHATS_MAX);
 
+  // AI 那句不是紧跟在业务员那句后面（存坏了）：丢掉，选中的跟着挪；一轮最多一句 AI 的
+  g = A.clean({ turns: [draft(0), me('报价'), draft(1), draft(2), answer('多出来的'), me('短一点'), draft(3), answer('又多一句')], sel: 6 });
+  assert.deepStrictEqual(g.turns.map((x) => x.reply || x.text), ['报价', 'Hi Emma, version 1', '短一点', 'Hi Emma, version 3'], `丢掉不跟着业务员的 AI 那句 ${JSON.stringify(g)}`);
+  assert.strictEqual(g.sel, 3, '选中的跟着挪');
+  g = A.clean({ turns: [me('x'), ...Array.from({ length: 500 }, (_, i) => draft(i))] }, 10);
+  assert.strictEqual(g.turns.length, 2, `一轮里的 AI 那句不会越存越多：${g.turns.length}`);
   // 6) 删号
   s.set('a2', K1, { turns: rounds(1) });
   s.forgetAccount('a1');
@@ -134,6 +140,11 @@ try {
   fs.writeFileSync(file, JSON.stringify({ [`a1:${K1}`]: { turns: rounds(1), at: t }, 'bad key': { turns: rounds(1), at: t }, [`a1:${K2}`]: 'x' }));
   s = new A.AiReplyStore(file, clock);
   assert.strictEqual(s.load().size, 1);
+  // 里面有 null 的一条：照常读，那条不要
+  fs.writeFileSync(file, JSON.stringify({ [`a1:${K1}`]: { turns: rounds(1), at: t }, [`a1:${K2}`]: null }));
+  s = new A.AiReplyStore(file, clock);
+  assert.strictEqual(s.load().size, 1, 'null 的一条不让整个文件读不出');
+  assert(s.get('a1', K1));
 
   // 8) 两个选择：默认 20 条、5 轮；不在选项里的不收；留的轮数改少马上删；10 轮是硬上限
   fs.rmSync(file, { force: true });

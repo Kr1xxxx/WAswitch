@@ -64,17 +64,17 @@ function clean(d, keep = PREFS_DEFAULT.keep) {
   if (!d || typeof d !== 'object') return null;
   keep = Math.min(ROUNDS_MAX, Math.max(1, keep | 0));
   const src = Array.isArray(d.turns) ? { turns: d.turns, sel: d.sel } : Array.isArray(d.versions) ? fromVersions(d) : { turns: [], sel: -1 };
-  // 丢掉认不出的句子，选中的位置跟着挪
+  // 丢掉认不出的句子，和不是紧跟在业务员那句后面的 AI 那句（存坏了；一轮只有一句 AI 的），选中的位置跟着挪
   let sel = -1;
   let turns = [];
   src.turns.forEach((t, i) => {
     const c = cleanTurn(t);
     if (!c) return;
+    if (c.who !== 'me' && !(turns.length && turns[turns.length - 1].who === 'me')) return;
     if (i === src.sel) sel = turns.length;
     turns.push(c);
   });
-  // AI 那句前面没有业务员的（存坏了）：丢掉；最多留 keep 轮（从最后第 keep 个业务员那句开始）
-  while (turns.length && turns[0].who !== 'me') { turns.shift(); sel -= 1; }
+  // 最多留 keep 轮（从最后第 keep 个业务员那句开始）
   const mine = turns.map((t, i) => (t.who === 'me' ? i : -1)).filter((i) => i >= 0);
   if (mine.length > keep) {
     const cut = mine[mine.length - keep];
@@ -126,7 +126,7 @@ class AiReplyStore {
     const rows = Object.entries(v).filter(([k]) => KEY_RE.test(k)).sort((a, b) => (Number(a[1] && a[1].at) || 0) - (Number(b[1] && b[1].at) || 0));
     for (const [k, d] of rows) {
       const c = clean(d, this.opts.keep);
-      const at = Number(d.at) || 0;
+      const at = Number(d && d.at) || 0;
       if (c && this.now() - at < IDLE_MS) this.data.set(k, { ...c, at });
       else this.dirty = true;
       if (c && !Array.isArray(d.turns)) this.dirty = true; // 1.0.26 的样子换过了：写回新的样子

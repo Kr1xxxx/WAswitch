@@ -707,11 +707,13 @@ button.ar-draft:hover:not(:disabled) { background: var(--sand-2); }
 button.ar-draft:disabled { cursor: default; }
 .ar-draft.on { border-color: var(--sand-8); outline: 2px solid var(--sand-5); }
 button.ar-draft .ar-rp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
-button.ar-draft .ar-zh { -webkit-line-clamp: 2; }
+button.ar-draft .ar-zh { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; max-height: none; }
 .ar-reply { width: 100%; border: 0; background: transparent; padding: 0; border-radius: 0; resize: none; font: inherit; font-size: var(--fs-m); line-height: 1.5; color: var(--sand-12); user-select: text; field-sizing: content; min-height: calc(1em * 1.5); max-height: calc(8em * 1.5); overflow-y: auto; }
 .ar-reply:focus { outline: none; }
+/* 回复框自己不画焦点环：选中的那一版整个气泡换成焦点环 */
+.ar-draft.on:has(.ar-reply:focus-visible) { outline: 2px solid var(--focus); }
 /* 中文意思：回复下面一条细线隔开，次要字色 */
-.ar-zh { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; margin-top: 4px; padding-top: 4px; border-top: var(--hair) solid var(--line); color: var(--sand-11); }
+.ar-zh { max-height: calc(4em * 1.5); overflow-y: auto; margin-top: 4px; padding-top: 4px; border-top: var(--hair) solid var(--line); color: var(--sand-11); }
 .ar-foot { display: flex; align-items: center; gap: 6px; min-height: 22px; margin-top: 4px; }
 .ar-foot .dk-tool { color: var(--soft); }
 .ar-gaps { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
@@ -999,7 +1001,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
 @container oh (max-width: 380px) { .oh-num { display: none; } }
 
 /* ---------- 极细透明轨滚动条（规避 Chromium 121+ scrollbar-width 覆盖伪元素） ---------- */
-#side .list, #content, .pn-list, .dk-list, .ar-talk, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
+#side .list, #content, .pn-list, .dk-list, .ar-talk, .ar-zh, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
   --sb-thumb: var(--sand-a5);
   --sb-thumb-h: var(--sand-a7);
 }
@@ -1009,13 +1011,13 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   --sb-thumb-h: var(--charcoal-a6);
 }
 @supports not selector(::-webkit-scrollbar) {
-  #side .list, #content, .pn-list, .dk-list, .ar-talk, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
+  #side .list, #content, .pn-list, .dk-list, .ar-talk, .ar-zh, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
     scrollbar-width: thin;
     scrollbar-color: var(--sb-thumb) transparent;
   }
 }
 @supports selector(::-webkit-scrollbar) {
-  #side .list, #content, .pn-list, .dk-list, .ar-talk, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
+  #side .list, #content, .pn-list, .dk-list, .ar-talk, .ar-zh, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
     scrollbar-width: auto;
     scrollbar-color: auto;
   }
@@ -1024,6 +1026,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   .pn-list::-webkit-scrollbar,
   .dk-list::-webkit-scrollbar,
   .ar-talk::-webkit-scrollbar,
+  .ar-zh::-webkit-scrollbar,
   .lite-list::-webkit-scrollbar,
   .lite-msgs::-webkit-scrollbar,
   .tp-text::-webkit-scrollbar,
@@ -1036,6 +1039,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   .pn-list::-webkit-scrollbar-button,
   .dk-list::-webkit-scrollbar-button,
   .ar-talk::-webkit-scrollbar-button,
+  .ar-zh::-webkit-scrollbar-button,
   .lite-list::-webkit-scrollbar-button,
   .lite-msgs::-webkit-scrollbar-button,
   .tp-text::-webkit-scrollbar-button,
@@ -1048,6 +1052,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   .pn-list::-webkit-scrollbar-track,
   .dk-list::-webkit-scrollbar-track,
   .ar-talk::-webkit-scrollbar-track,
+  .ar-zh::-webkit-scrollbar-track,
   .lite-list::-webkit-scrollbar-track,
   .lite-msgs::-webkit-scrollbar-track,
   .tp-text::-webkit-scrollbar-track,
@@ -1060,6 +1065,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   .pn-list::-webkit-scrollbar-thumb,
   .dk-list::-webkit-scrollbar-thumb,
   .ar-talk::-webkit-scrollbar-thumb,
+  .ar-zh::-webkit-scrollbar-thumb,
   .lite-list::-webkit-scrollbar-thumb,
   .lite-msgs::-webkit-scrollbar-thumb,
   .tp-text::-webkit-scrollbar-thumb,
@@ -1072,6 +1078,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   .pn-list::-webkit-scrollbar-thumb:hover,
   .dk-list::-webkit-scrollbar-thumb:hover,
   .ar-talk::-webkit-scrollbar-thumb:hover,
+  .ar-zh::-webkit-scrollbar-thumb:hover,
   .lite-list::-webkit-scrollbar-thumb:hover,
   .lite-msgs::-webkit-scrollbar-thumb:hover,
   .tp-text::-webkit-scrollbar-thumb:hover,

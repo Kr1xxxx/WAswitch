@@ -112,8 +112,8 @@ function arAdopt(st) {
     return;
   }
   const [oldAcc, oldChat] = ar.key.split('|');
-  // 新开的空对话认出来了：在这里写的归到它（它原来没有存的、还是同一个人的对话才这样）
-  if (ar.key && oldAcc === st.accountId && !oldChat && st.chatKey && !st.aiDraft && arHas() && ar.emptyTitle && title === ar.emptyTitle) {
+  // 新开的空对话认出来了：在这里写的（包括正在写的第一版）归到它（它原来没有存的、还是同一个人的对话才这样）
+  if (ar.key && oldAcc === st.accountId && !oldChat && st.chatKey && !st.aiDraft && (arHas() || (ar.busy && ar.pend)) && ar.emptyTitle && title === ar.emptyTitle) {
     ar.key = key;
     ar.emptyTitle = '';
     ar.sent = '';
@@ -382,10 +382,16 @@ function arBar() {
   const v = arSelDraft();
   const ask = h('textarea', { class: 'ar-ask', 'data-k': 'ask', rows: '1', maxlength: '1000', disabled: arOver(), readonly: ar.busy, 'aria-label': '发给 AI 的话' }, ar.ask);
   arAskKeys(ask);
+  // 有选中的一版时框里空着发不出去（空着发是「起草回复」，只在还没有一版时）：按钮跟着框里有没有字变灰
+  const blank = () => !!v && !ask.value.trim();
+  const send = h('button', { class: 'dk-btn', type: 'button', disabled: off || blank(), onclick: () => arSend(ask.value) }, '发给 AI');
+  const sync = () => { send.disabled = off || blank(); };
+  ask.addEventListener('input', sync);
+  ask.addEventListener('keyup', sync); // ↑ 找回说过的话不发 input
   const quick = (label, text = label) => h('button', { class: 'dk-btn', type: 'button', disabled: off || !v, onclick: () => arSend(text, label) }, label);
   return h('div', { class: 'ar-bar' },
     arHasDraft() ? h('div', { class: 'ar-row' }, quick('换个说法', AR_REDO), quick('短一点'), quick('正式点')) : null,
-    h('div', { class: 'ar-row ar-askrow' }, ask, h('button', { class: 'dk-btn', type: 'button', disabled: off, onclick: () => arSend(ask.value) }, '发给 AI')),
+    h('div', { class: 'ar-row ar-askrow' }, ask, send),
     h('div', { class: 'ar-act' }, v
       ? h('button', { class: 'btn primary', type: 'button', disabled: ar.busy, title: '放进当前聊天框，不会发送', onclick: arInsert }, '放进输入框')
       : h('button', { class: 'btn primary', type: 'button', disabled: off, onclick: () => arSend(ask.value) }, '起草回复')));

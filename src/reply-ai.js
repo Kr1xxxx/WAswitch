@@ -51,6 +51,7 @@ function chatLines(msgs, limit = MSGS) {
 
 // 客户在我最后一条之后发的（从旧到新，最多 5 条，每条最多 500 字）；最后一条是我发的就是空的
 function lastLines(msgs) {
+  // 我发的没配字的图片、文件（floatcore 不收没有字的消息）这里看不到：它们之后客户的话还会算在 <last> 里
   const list = (Array.isArray(msgs) ? msgs : []).filter((m) => m && typeof m.text === 'string' && oneLine(m.text));
   const out = [];
   for (let i = list.length - 1; i >= 0 && !list[i].out && out.length < LAST_MAX; i--) out.unshift(`客户：${esc(oneLine(list[i].text).slice(0, ITEM_CHARS))}`);

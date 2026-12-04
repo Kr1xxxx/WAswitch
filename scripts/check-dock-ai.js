@@ -10,7 +10,7 @@
 // 6) 写的时候换了对话：取消、结果不要、那句留给那个对话，回到翻译页；7) 放进输入框后删掉存的；清空能撤销；
 // 8) 两个选择一直在页顶：起草后改成读 40 条、留 3 轮，发给主进程，留的轮数改少马上删；
 // 9) 900×600、工作台 350px：三个页签加自动翻译开关、99+ 角标都放得下；中文不折行、不被截；主按钮在工作台里；输入框钉在底下；新的一轮看得见；
-// 10) 客户写中文：回复大半是汉字时不再列「中文意思」；还认不出的空对话里写的，认出来时还是这个人才归到它；
+// 10) 客户写中文：回复大半是汉字时不再列「中文意思」；还认不出的空对话里写的（包括正在写的第一版），认出来时还是这个人才归到它；
 // 11) 真鼠标按住按钮时有推迟的重画：点一次起草一次；Tab 到按钮焦点不丢。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-dock-ai.js（SHOT_DIR 设了就存截图）
 const path = require('path');
@@ -136,8 +136,14 @@ const run = async () => {
   window.__btn('放进输入框').click();
   await window.__wait(50);
   out.blocked = { inserted: window.__inserted.length, sel: box.value.slice(box.selectionStart, box.selectionEnd), msg: window.__msg(), focus: document.activeElement === box };
-  // 4) 接着说：自己写一句
+  // 4) 接着说：框里空着「发给 AI」是灰的，写了字才亮；自己写一句
+  const sendOff = () => window.__btn('发给 AI').disabled;
+  out.blankSend = [sendOff()];
+  window.__type('.ar-bar .ar-ask', '   ');
+  out.blankSend.push(sendOff());
+  window.__clear('.ar-bar .ar-ask');
   window.__type('.ar-bar .ar-ask', '语气热情一点');
+  out.blankSend.push(sendOff());
   window.__btn('发给 AI').click();
   await window.__wait(50);
   out.call2 = window.__replyCalls[window.__replyCalls.length - 1];
@@ -212,7 +218,7 @@ const run = async () => {
   await window.__wait(100);
   rb2.blur();
   await window.__wait(100);
-  out.back2 = { msg: window.__msg(), off: ['换个说法', '发给 AI'].map((t) => window.__btn(t).disabled) };
+  out.back2 = { msg: window.__msg(), off: ['换个说法', '正式点'].map((t) => window.__btn(t).disabled), ask: document.querySelector('.ar-bar .ar-ask').disabled };
   // 某家服务余额不足（也是 quota，但不是这个月额度用完，主进程不记 aiOver）：黄字留着，推来新状态也不消失
   window.__trReply = async () => ({ error: 'DeepSeek余额不足，请找管理员', kind: 'quota' });
   window.__btn('短一点').click();
@@ -318,6 +324,22 @@ const run = async () => {
   window.__push({ title: 'Lukas Becker', chatKey: '', aiDraft: null });
   await window.__wait(150);
   out.otherEmpty = { reply: document.querySelector('.ar-reply') ? document.querySelector('.ar-reply').value : null, gist: document.querySelector('.ar-gist') ? document.querySelector('.ar-gist').value : null };
+  // AI 还在写第一版时空对话认出来了（还是这个人）：不取消，写好的归到它，要点留在我的气泡里
+  window.__push({ title: 'Emma Wilson', chatKey: '', aiDraft: null, items: [] });
+  await window.__wait(100);
+  window.__type('.ar-gist', '报价 5 美金');
+  window.__btn('起草回复').click();
+  await window.__wait(50);
+  const c0 = window.__replyCancels || 0;
+  window.__aiDrafts = [];
+  window.__push({ title: 'Emma Wilson', chatKey: '8888888888888888', aiDraft: null });
+  await window.__wait(150);
+  const pendKept = !!document.querySelector('.ar-pend');
+  window.__replyDone({ reply: 'Hi Emma, 5 USD.', zh: '你好' });
+  await window.__wait(450);
+  const st = saved('8888888888888888').pop();
+  out.pendCarry = { cancels: (window.__replyCancels || 0) - c0, pendKept, bubbles: window.__bubbles(), reply: document.querySelector('.ar-reply') ? document.querySelector('.ar-reply').value : null,
+    saved: st ? st.d.turns.map((t) => t.text || t.reply) : null };
   return out;
 };
 
@@ -410,7 +432,8 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.quota, { msg: { text: '本月额度用完了，请找管理员', bad: false, warn: true }, ask: '' }, `额度用完是黄字，快捷按钮的话不放回框里 ${j(r.quota)}`);
   assert.deepStrictEqual(r.over, { msg: { text: '本月额度用完了，请找管理员', bad: false, warn: true }, off: [true, true], ask: true, insert: false }, j(r.over));
   assert.deepStrictEqual(r.overTyping, { msg: { text: '本月额度用完了，请找管理员', bad: false, warn: true }, same: true }, `写字时先不画（黄字是上一次的） ${j(r.overTyping)}`);
-  assert.deepStrictEqual(r.back2, { msg: null, off: [false, false] }, `有额度了就恢复（写字时推来的，离开框后画上） ${j(r.back2)}`);
+  assert.deepStrictEqual(r.blankSend, [true, true, false], `有选中的一版时框里空着发不出去 ${j(r.blankSend)}`);
+  assert.deepStrictEqual(r.back2, { msg: null, off: [false, false], ask: false }, `有额度了就恢复（写字时推来的，离开框后画上） ${j(r.back2)}`);
   assert.deepStrictEqual(r.noBalance, { msg: { text: 'DeepSeek余额不足，请找管理员', bad: false, warn: true }, off: false }, `余额不足的黄字留着 ${j(r.noBalance)}`);
   assert.strictEqual(r.switched.cancels, 1, '换对话：取消正在写的');
   assert.strictEqual(r.switched.tab, 'translate', '换对话回到翻译页');
@@ -435,6 +458,8 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.otherChat, { reply: null, gist: true, saved: 0 }, `空对话里写的不归到别人的对话 ${j(r.otherChat)}`);
   assert.deepStrictEqual(r.sameChat, { reply: 'Hi Emma, from the new chat.', saved: ['Hi Emma, from the new chat.'] }, `同一个对话认出来了：留着、存下 ${j(r.sameChat)}`);
   assert.deepStrictEqual(r.otherEmpty, { reply: null, gist: '' }, `换到另一个人的空对话：不带过去 ${j(r.otherEmpty)}`);
+  assert.deepStrictEqual(r.pendCarry, { cancels: 0, pendKept: true, bubbles: ['me:报价 5 美金', 'draft:Hi Emma, 5 U*'], reply: 'Hi Emma, 5 USD.', saved: ['报价 5 美金', 'Hi Emma, 5 USD.'] },
+    `正在写第一版时认出了对话：不取消，写好的和要点都归到它 ${j(r.pendCarry)}`);
   assert.deepStrictEqual(clicks, [1, 1], `按住再松开起草回复：各起草一次 ${j(clicks)}`);
   assert.strictEqual(tabbed, '起草回复', `Tab 到按钮：焦点留在按钮上 ${j(tabbed)}`);
   for (const [name, l] of [['翻译页（自动翻译开关）', r.layTr], ['还没说过', r.layIdle], ['第一版', r.layDrafted], ['等 AI', r.layTalking], ['三版', r.layThree], ['回答问题', r.layAnswer], ['读 40 条', r.lay40], ['99+ 角标', r.layBadge]]) {
