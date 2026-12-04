@@ -71,7 +71,7 @@ app.whenReady().then(async () => {
     if (cw !== 752 || ch !== 900) throw new Error(`窗口只有 ${cw}x${ch}，屏幕太小。用 xvfb-run -a -s "-screen 0 1920x2000x24" 跑`);
     await w.loadFile(path.join(__dirname, 'components.html'));
     const js = (code) => w.webContents.executeJavaScript(code);
-    // 等字体（含按需加载的 MiSans 分块，见 yahei-standin.css）和图片都加载完
+    // 等内置字体（含按需加载的 MiSans 分块）和图片都加载完
     await js(`(async () => { await document.fonts.ready; await Promise.all([...document.images].map((i) => i.complete ? 0 : new Promise((r) => { i.onload = i.onerror = r; }))); await document.fonts.ready; return document.fonts.size; })()`);
     const missing = await js(`[...document.fonts].filter((f) => f.status === 'error').map((f) => f.family)`);
     if (missing.length) throw new Error(`字体没加载上：${missing.join(', ')}`);
