@@ -318,7 +318,6 @@ async function checkTool() {
       { id: 'a2', name: '客服号', active: false, unread: 0, muted: false, mode: 'web', status: 'ready', login: 'needs_qr', problem: '' },
       { id: 'l1', name: '小号', active: false, unread: 0, muted: false, mode: 'lite', status: 'ready', login: 'logged_in', problem: '' },
     ],
-    regions: () => [{ key: 'auto', label: '自动' }],
     activate: () => 'done',
     openAddAccount: () => 'done',
     renameAccount: () => true,

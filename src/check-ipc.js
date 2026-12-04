@@ -1,14 +1,13 @@
-// 隔离自检：逐个测试每个账号的代理出口，找出走真实 IP 的号、共用出口的号、时区和出口对不上的号。
-// 还有自检里的“改成和出口一致”。从 main.js 拆出来，会变的状态通过 ctx 读，见 main.js 里的 ctx。
+// 隔离自检：逐个测试每个账号的代理出口，找出走真实 IP 的号、共用出口的号。
+// 网页号的时区固定新加坡（fingerprint.js），和出口对不对得上不再查。从 main.js 拆出来，会变的状态通过 ctx 读，见 main.js 里的 ctx。
 const { app, session } = require('electron');
 const fingerprint = require('./fingerprint');
 const proxy = require('./proxy');
-const { isValidRegion, regionForTimezone, regionLabel } = require('./regions');
 
 function setupCheckIpc(ctx) {
   const {
-    handleShell, findAcc, isLite, visibleAccounts, views, problems, LITE_SCHEMES, WA_URL, webrtcPolicy,
-    regionName, recordExit, saveAccounts, pushState, createView, destroyView, refresh, directTz,
+    handleShell, isLite, visibleAccounts, views, LITE_SCHEMES, WA_URL, webrtcPolicy,
+    regionName, recordExit, saveAccounts, pushState,
   } = ctx;
 
   handleShell('check:run', async () => {
@@ -22,25 +21,10 @@ function setupCheckIpc(ctx) {
     // 多个号直连是允许的，只提醒一句（黄色，不算出错）
     if (directWeb.length > 1) items.push({ level: 'warn', title: `${directWeb.join('、')} 都是直连`, detail: '这几个号都跟随系统代理，出口 IP 相同，在 WhatsApp 看来在同一个地方，有被关联的风险。' });
     if (directLite.length > 1) items.push({ level: 'warn', title: `${directLite.join('、')} 都是轻量直连`, detail: '这几个号都用这台电脑的真实 IP，在 WhatsApp 看来在同一个地方，有被关联的风险。' });
-    const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    // 直连网页号的出口就是系统代理的出口，查一次大家共用
-    const sysExit = directWeb.length ? await proxy.testSystem() : null;
     for (const acc of list) {
       const p = proxy.parse(acc.proxy);
       if (!p) {
         if (!isLite(acc) && directWeb.length < 2) items.push({ level: 'warn', title: `${acc.name}：直连`, detail: '没有设代理，跟随电脑的系统代理：Clash 开着系统代理时走 Clash 当前节点，关了就是这台电脑的真实 IP。' });
-        if (!isLite(acc) && sysExit && sysExit.ok) {
-          const effTz = fingerprint.resolve(acc.fingerprint).timezone || localTz;
-          const fixRegion = regionForTimezone(sysExit.timezone);
-          if (effTz !== sysExit.timezone) {
-            items.push({
-              level: 'warn',
-              title: `${acc.name}：时区和出口对不上`,
-              detail: `系统代理现在的出口在 ${sysExit.timezone} 时区，${fingerprint.resolve(acc.fingerprint).timezone ? `账号设的是 ${effTz}` : `时区跟随本机（${localTz}）`}，对不上。`,
-              fix: fixRegion ? { id: acc.id, region: fixRegion, label: regionLabel(fixRegion) } : null,
-            });
-          }
-        }
         if (isLite(acc) && directLite.length < 2) items.push({ level: 'warn', title: `${acc.name}：轻量直连`, detail: '没有设代理，不经过系统代理，用这台电脑的真实 IP（Clash 开 TUN 模式时走 Clash）。' });
         continue;
       }
@@ -59,26 +43,8 @@ function setupCheckIpc(ctx) {
       recordExit(acc, res.ip);
       acc.exitLabel = regionName(res.country);
       byIp.set(res.ip, [...(byIp.get(res.ip) || []), acc.name]);
-      const tz = fingerprint.resolve(acc.fingerprint).timezone;
       const place = [acc.exitLabel, res.city].filter(Boolean).join(' ');
-      // 轻量模式没有浏览器环境，不涉及时区
-      if (isLite(acc)) { items.push({ level: 'ok', title: `${acc.name}（轻量模式）：IP ${res.ip}（${place}）` }); continue; }
-      // 跟随本机时，实际时区就是本机时区
-      const effTz = tz || localTz;
-      const fixRegion = regionForTimezone(res.timezone);
-      const fix = fixRegion ? { id: acc.id, region: fixRegion, label: regionLabel(fixRegion) } : null;
-      if (effTz !== res.timezone) {
-        items.push({
-          level: 'warn',
-          title: `${acc.name}：IP ${res.ip}（${place}）`,
-          detail: tz
-            ? `IP 在 ${res.timezone} 时区，账号设的是 ${tz}，对不上。${fix ? '' : '请在编辑账号里选一个最接近的地区。'}`
-            : `时区跟随本机（${localTz}），但 IP 在 ${res.timezone}，对不上。${fix ? '' : '请在编辑账号里选一个最接近的地区。'}`,
-          fix,
-        });
-      } else {
-        items.push({ level: 'ok', title: `${acc.name}：IP ${res.ip}（${place}）`, detail: '时区和 IP 一致。' });
-      }
+      items.push({ level: 'ok', title: `${acc.name}${isLite(acc) ? '（轻量模式）' : ''}：IP ${res.ip}（${place}）` });
     }
     for (const [key, names] of byPort) {
       if (names.length > 1) items.push({ level: 'bad', title: `${names.join('、')} 共用同一个代理端口`, detail: `${key}。它们会用同一个 IP，建议每个号一个端口。` });
@@ -101,33 +67,12 @@ function setupCheckIpc(ctx) {
       items.push({ level: 'warn', title: `${a.name}：允许通话（直连）`, detail: '通话会用本机 IP，可能和聊天的 IP 不一样。不打电话就在编辑账号里关掉。' });
     }
     // 页面里的 UA 按账号设；Shared Worker、Service Worker 里的 UA 和语言用全软件的默认值（fingerprint.setupProcess），一起查
-    const uaOk = list.every((a) => !/Electron|waswitch/i.test(fingerprint.resolve(a.fingerprint).userAgent))
+    const uaOk = !/Electron|waswitch/i.test(fingerprint.resolve().userAgent)
       && !/Electron|waswitch/i.test(app.userAgentFallback) && app.getLocale().startsWith('zh');
     items.push({ level: uaOk ? 'ok' : 'bad', title: '浏览器标识正常，看不出是多开软件' });
     saveAccounts();
     pushState();
     return { items, time: new Date().toLocaleString('zh-CN') };
-  });
-
-  // 隔离自检里的“改成和出口一致”：只改地区（时区），然后重建页面
-  handleShell('check:fix', async ({ id, region } = {}) => {
-    const acc = findAcc(id);
-    if (!acc || isLite(acc) || !isValidRegion(region) || region === 'auto') return { error: '改不了' };
-    if (acc.fingerprint.region === region) return { ok: true };
-    // 直连网页号和后台跟随出口走同一条路：页面不重开，直接换时区
-    if (!proxy.parse(acc.proxy)) {
-      await directTz.apply(acc, region);
-      saveAccounts();
-      refresh();
-      return { ok: true };
-    }
-    acc.fingerprint.region = region;
-    saveAccounts();
-    destroyView(acc.id);
-    problems.delete(acc.id);
-    await createView(acc);
-    refresh();
-    return { ok: true, reloaded: true };
   });
 }
 

@@ -21,8 +21,8 @@ const accounts = [
 const groups = [{ id: 'g1', name: '分组 1', count: 1, unread: 0, collapsed: false, muted: false }];
 const base = { accounts, groups, activeId: 'a2', page: 'account', platform: 'linux', collapsed: false, settings: {} };
 const editor = {
-  id: null, isNew: true, name: '账号 3', note: '', phone: '', color: '#30a46c', proxy: '', hasPassword: false, region: 'auto',
-  regions: [{ key: 'auto', label: '跟随本机' }], regionLabel: '', uiLanguage: '中文', mode: 'web', allowCalls: false, primary: false, primaryName: 'Lukas',
+  id: null, isNew: true, name: '账号 3', note: '', phone: '', color: '#30a46c', proxy: '', hasPassword: false,
+  uiLanguage: '中文', mode: 'web', allowCalls: false, primary: false, primaryName: 'Lukas',
   otherDirect: [], otherLiteDirect: [], liteAvailable: true, platform: 'linux', groups: [{ id: 'g1', name: '分组 1' }], groupId: 'g1',
 };
 const done = (code, msg) => { fs.writeSync(2, `${msg}\n`); app.exit(code); };

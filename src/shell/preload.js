@@ -97,7 +97,6 @@ contextBridge.exposeInMainWorld('wa', {
   groupContext: (id) => ipcRenderer.send('group:context', id),
   zoom: (id, dir) => ipcRenderer.send('zoom', { id, dir }),
   runCheck: () => ipcRenderer.invoke('check:run'),
-  checkFix: (id, region) => ipcRenderer.invoke('check:fix', { id, region }),
   exitAck: (id) => ipcRenderer.invoke('exit:ack', { id }),
   updateCheck: () => ipcRenderer.send('update:check'),
   updateCheckOnly: () => ipcRenderer.send('update:check-only'),

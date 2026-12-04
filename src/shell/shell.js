@@ -562,7 +562,7 @@ function exitChip(acc) {
     const moved = ch.fromLabel && ch.toLabel && ch.fromLabel !== ch.toLabel;
     return h('button', {
       class: 'chip exit night', type: 'button',
-      title: `${when} 巡检发现出口 IP 变了：${ch.from} → ${ch.to}${moved ? `（${ch.fromLabel} → ${ch.toLabel}，国家也变了，时区可能对不上，建议跑一次隔离自检）` : ''}。机场节点常会自动换 IP，频繁变化容易被 WhatsApp 当成异常。点一下表示知道了。`,
+      title: `${when} 巡检发现出口 IP 变了：${ch.from} → ${ch.to}${moved ? `（${ch.fromLabel} → ${ch.toLabel}，国家也变了）` : ''}。机场节点常会自动换 IP，频繁变化容易被 WhatsApp 当成异常。点一下表示知道了。`,
       onclick: () => window.wa.exitAck(acc.id),
     }, icon('globe', 12), h('span', null, ...segs(`出口 IP 变了${moved ? `（${ch.toLabel}）` : ''}`, ch.to)));
   }
@@ -604,8 +604,7 @@ function clockChip(acc) {
     const night = zones.every((x) => x.night); // 几个地方都是深夜 / 清晨才标黄
     chip.classList.toggle('night', night);
     chip.classList.remove('peer');
-    const own = acc.timezone ? `。这个号的出口时区是 ${acc.timezone}，现在 ${clockParts(acc.timezone).text}` : '';
-    chip.title = `${zones.map((x) => `${x.place}（${x.tz}）`).join('、')}的时间，认不出客户时默认显示。打开有号码的私聊时，这里会换成客户的当地时间${night ? '。这几个地方现在都是休息时间' : ''}${own}`;
+    chip.title = `${zones.map((x) => `${x.place}（${x.tz}）`).join('、')}的时间，认不出客户时默认显示。打开有号码的私聊时，这里会换成客户的当地时间${night ? '。这几个地方现在都是休息时间' : ''}`;
   };
   draw();
   chip.draw = () => { draw(); fitTop(); };
@@ -1695,14 +1694,6 @@ function editorPage(id) {
       h('label', { class: 'check-row' }, allowCalls, h('span', null, '允许通话（直连号）')),
       h('span', { class: 'hint' }, '通话走这台电脑的真实 IP。Clash 开着「系统代理」时别打开，或者把 Clash 改成 TUN 模式。'));
     const result = h('div', { role: 'status' });
-    const region = h('select', { 'aria-label': '地区' }, d.regions.map((r) => h('option', { value: r.key }, r.label)));
-    // 预设里没有的出口时区（tz:...）：加一个选项放在最前面
-    const addTzOption = (key, label) => {
-      if (!key || !key.startsWith('tz:') || [...region.options].some((o) => o.value === key)) return;
-      region.prepend(h('option', { value: key }, label || key));
-    };
-    addTzOption(d.region, d.regionLabel);
-    region.value = d.region;
     const tags = h('div', { class: 'tags' });
     const error = h('div', { class: 'hint', role: 'alert', style: { color: 'var(--red-11)', minHeight: '18px' } });
     const swatches = h('div', { class: 'swatches' });
@@ -1788,12 +1779,8 @@ function editorPage(id) {
       portNote.hidden = !lines.length;
     };
     const drawTags = () => {
-      const opt = d.regions.find((r) => r.key === region.value) || (region.selectedOptions[0] && { label: region.selectedOptions[0].textContent });
-      const auto = region.value === 'auto';
-      const direct = mode !== 'lite' && !proxyInput.value.trim();
-      region.hidden = direct;
       tags.replaceChildren(
-        h('span', { class: 'tag' }, direct ? '时区：跟随系统代理出口' : auto ? '时区：还没识别，点「测试」自动选好' : `时区：${opt ? opt.label : ''}`),
+        h('span', { class: 'tag' }, '时区：新加坡'),
         h('span', { class: 'tag' }, `界面语言：${d.uiLanguage || '中文'}`),
         h('span', { class: 'tag' }, '浏览器：Chrome，操作系统跟随本机'),
         h('span', { class: 'tag' }, proxyInput.value.trim() ? 'WebRTC 只走代理' : '直连：跟随系统代理'));
@@ -1832,7 +1819,7 @@ function editorPage(id) {
       drawPortNote();
       drawTags();
     };
-    const regionRow = h('label', { class: 'field' }, '时区', region, tags);
+    const envRow = h('div', { class: 'field' }, '环境', tags);
     // 有分组才出现：新号默认放进正在看的那个号所在的组
     const groupSel = h('select', { 'aria-label': '分组' }, h('option', { value: '' }, '未分组'), (d.groups || []).map((g) => h('option', { value: g.id }, g.name)));
     groupSel.value = d.groupId || '';
@@ -1852,7 +1839,7 @@ function editorPage(id) {
         : !d.primaryName ? '第一个号必须是网页版主号，之后添加的号才能选轻量模式。' : '主号只能用网页版；取消勾选下面的「这是主号」后可以选轻量模式。';
       proxyInput.placeholder = '留空表示直连，例如 socks5://127.0.0.1:7891';
       primaryRow.hidden = lite;
-      regionRow.hidden = lite;
+      envRow.hidden = lite;
       drawTags();
       callsRow.hidden = lite || !!proxyInput.value.trim();
       liteBox.hidden = !lite;
@@ -1865,11 +1852,10 @@ function editorPage(id) {
     primary.addEventListener('change', () => { if (primary.checked && mode === 'lite') mode = 'web'; onModeChange(); });
     const sideText = () => (d.isNew
       ? [h('ol', null, h('li', null, '手机打开 WhatsApp'), h('li', null, '设置 › 已关联的设备'), h('li', null, '关联新设备，扫码'))]
-      : [h('span', null, mode === 'lite' ? '改了代理会重新连接，不用重新扫码。' : '改了代理或时区会重新加载，不用重新扫码。')]);
+      : [h('span', null, mode === 'lite' ? '改了代理会重新连接，不用重新扫码。' : '改了代理会重新加载，不用重新扫码。')]);
     const sidePanel = h('div', { class: 'side-panel' });
     proxyInput.addEventListener('input', onProxyChange);
     password.addEventListener('input', invalidateTest);
-    region.addEventListener('change', drawTags);
 
     const runTest = async () => {
       invalidateTest();
@@ -1884,8 +1870,6 @@ function editorPage(id) {
       let text = `连接成功。出口 IP ${res.ip}${tail}`;
       if (res.direct === 'system') text = `直连，跟随系统代理。出口 IP ${res.ip}${tail}`;
       if (res.direct === 'real') text = `直连，用这台电脑的真实 IP ${res.ip}${tail}`;
-      // 轻量号没有时区设置，不提时区
-      if (mode !== 'lite' && res.region) { addTzOption(res.region, res.regionLabel); region.value = res.region; text += ' 已按出口所在地选好时区。'; } else if (mode !== 'lite') text += ' 出口时区无法识别，请手动选最接近的。';
       if (res.sameAs) {
         text += res.sameAt
           ? `\n注意：和「${res.sameAs}」上次测到（${new Date(res.sameAt).toLocaleString('zh-CN')}）的出口 IP 相同，两个号可能会被认为在同一个地方。`
@@ -1904,7 +1888,7 @@ function editorPage(id) {
       if (mode === 'lite' && d.isNew && !liteConfirm.checked) { error.textContent = '请先勾选风险确认'; saveBtn.disabled = false; return; }
       // 直连不用测试；填了代理的轻量号仍要先测试通过
       if (mode === 'lite' && proxyInput.value.trim() && !tested && (d.isNew || proxyInput.value.trim() !== d.proxy || password.value)) { error.textContent = '请先点「测试」，代理测试通过后才能保存'; saveBtn.disabled = false; return; }
-      const res = await window.wa.editorSave({ id: d.id, name: name.value.trim(), note: note.value, phone: phone.value, color, emoji, proxy: proxyInput.value, password: password.value, region: region.value, mode, primary: mode === 'web' && primary.checked, liteConfirm: liteConfirm.checked, allowCalls: allowCalls.checked, groupId: groupRow ? groupSel.value : undefined });
+      const res = await window.wa.editorSave({ id: d.id, name: name.value.trim(), note: note.value, phone: phone.value, color, emoji, proxy: proxyInput.value, password: password.value, mode, primary: mode === 'web' && primary.checked, liteConfirm: liteConfirm.checked, allowCalls: allowCalls.checked, groupId: groupRow ? groupSel.value : undefined });
       saveBtn.disabled = false;
       if (res && res.error) error.textContent = res.error;
     };
@@ -1939,7 +1923,7 @@ function editorPage(id) {
           presets, portNote, h('div', { class: 'hstack' }, proxyInput, testBtn), result, proxyHint, liteDirectHint),
         passwordRow,
         callsRow,
-        regionRow,
+        envRow,
         liteBox,
         error,
         h('div', { class: 'btns sticky-btns' }, h('button', { class: 'btn', type: 'button', onclick: () => window.wa.showPage('account', true) }, '取消'), saveBtn)),
@@ -2215,12 +2199,6 @@ function settingsPage() {
       page.append(h('div', { class: 'checks' }, checkResult.items.map((c) => h('div', { class: 'check' },
         h('span', { class: `mark${c.level === 'bad' ? ' bad' : c.level === 'warn' ? ' warn' : ''}` }, c.level === 'ok' ? '✓' : '!'),
         h('span', { class: 'meta' }, h('span', null, c.title), c.detail ? h('span', { class: 'hint' }, c.detail) : null, rawDetail(c.raw),
-          c.fix ? h('span', null, h('button', { class: 'btn', style: { height: '30px', padding: '0 14px', marginTop: '4px' }, onclick: async (e) => {
-            e.currentTarget.disabled = true;
-            const r = await window.wa.checkFix(c.fix.id, c.fix.region);
-            if (r && r.ok) { c.level = 'ok'; c.detail = r.reloaded ? `已改成「${c.fix.label}」，页面已重新加载。` : `已改成「${c.fix.label}」。`; c.fix = null; }
-            render(true);
-          } }, `地区改成 ${c.fix.label}`)) : null,
           c.logs ? h('span', null, h('button', { class: 'btn', style: { height: '30px', padding: '0 14px', marginTop: '4px' }, onclick: () => window.wa.openLogs() }, '打开日志文件夹')) : null)))),
       h('span', { class: 'hint' }, `检查时间：${checkResult.time}`));
     }
