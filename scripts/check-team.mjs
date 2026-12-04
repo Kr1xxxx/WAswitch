@@ -541,6 +541,7 @@ await test('whenSynced：没登录马上结束；登录着马上开始第一次�
     if (p === '/api/device/policy') return [200, { v: 1, login: 'required' }];
     if (p === '/api/device/sync' && syncStatus === 200) storedVersion = b.device.app_version || storedVersion;
     if (p === '/api/device/sync') return syncStatus === 200 ? [200, { ok: true, device_id: UUID9, seats: [], cursor: 0, more: false, allow_private: false, login: 'required', user: { name: 'Emma Schulz' }, confirm_hides: false, next_sync_s: 120, server_time: clock.t }] : [syncStatus, { ok: false, error: 'x' }];
+    if (p === '/api/device/ai/chat') return [200, { ok: true, text: 'Hallo', provider: 'test' }];
     if (p === '/api/device/ai/status') return storedVersion === '1.0.21' ? [426, { ok: false, error: 'old_version' }] : [200, { ok: true, ready: true }];
     return null;
   });
@@ -645,6 +646,10 @@ await test('whenSynced：没登录马上结束；登录着马上开始第一次�
   assert.deepEqual(L.calls.filter((c) => c.path.startsWith('/api/device/ai/')), [], '取消、超时的都没发');
   gate.open();
   await T.inflight;
+  // 取消过之后再翻：照常翻出来
+  const again = await tr3.translate({ text: 'Hello', mode });
+  assert.equal(again.text, 'Hallo', `取消过之后再翻照常（${JSON.stringify(again)}）`);
+  assert.deepEqual(L.calls.filter((c) => c.path.startsWith('/api/device/ai/')).map((c) => c.path), ['/api/device/ai/chat'], '这次才发了 ai/chat');
   // 没登录：不等、不发，直接说要先登录
   const tr2 = new Translator({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'team-ws-tr2-')), fetch: L.fetchLai, cloud: () => null, ready: () => new Promise(() => {}) });
   assert.equal((await tr2.cloudStatus()).kind, 'auth');

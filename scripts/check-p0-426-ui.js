@@ -133,7 +133,9 @@ const account = (id, name, proxyPort, seed) => ({
   } finally {
     child.kill();
     server.close();
-    fs.rmSync(home, { recursive: true, force: true });
+    // 等 Electron 真的退出再删它的数据目录：退出时还在往里写，马上删会 ENOTEMPTY
+    await new Promise((r) => (child.exitCode !== null || child.signalCode !== null ? r() : child.once('exit', r)));
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
   console.log(failures ? `\n${failures} 项失败` : '\n全部通过');
   process.exit(failures ? 1 : 0);
