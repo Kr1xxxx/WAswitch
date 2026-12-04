@@ -29,6 +29,12 @@ contextBridge.exposeInMainWorld('wa', {
   panelTab: (tab) => ipcRenderer.send('panel:tab', tab),
   panelData: () => ipcRenderer.invoke('panel:data'),
   onPanelChanged: (cb) => ipcRenderer.on('panel:changed', () => cb()),
+  // 客户资料卡（来财的客户）：主进程推来的状态（带 seq，只留最大的）、查、刷新、保存、新建
+  onCrm: (cb) => ipcRenderer.on('crm:state', (_e, st) => cb(st)),
+  crmGet: () => ipcRenderer.invoke('crm:get'),
+  crmRefresh: (force) => ipcRenderer.invoke('crm:refresh', { force: force === true }),
+  crmSave: (data) => ipcRenderer.invoke('crm:save', data),
+  crmCreate: (data) => ipcRenderer.invoke('crm:create', data),
   onDock: (cb) => ipcRenderer.on('dock:state', (_e, st) => cb(st)),
   // 轻量号：每条收到的消息下面显示的译文（设置里选了「消息下面」时）
   onLiteTr: (cb) => ipcRenderer.on('lite:tr', (_e, d) => cb(d)),

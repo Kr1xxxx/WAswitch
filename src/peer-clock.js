@@ -11,14 +11,14 @@ const FOUND_MS = 10 * 60 * 1000; // 查到的号码记 10 分钟
 const MISS_MS = 60 * 1000; // 查不到的 1 分钟后再查（可能刚打开、本地数据还没写好）
 
 // 查过的号码按“账号|编号|标题”记一会儿，顶栏和 CRM 采集共用。号码只在主进程里用，不写日志
-const looked = new Map(); // key -> { digits, until }
+const looked = new Map(); // key -> { digits, why, until }（why：怎么查到的，lid: 开头的是隐私编号的映射，轻量号记成 lid:lite）
 function remembered(key) {
   const hit = looked.get(key);
   return hit && hit.until > Date.now() ? hit : null;
 }
-function remember(key, digits) {
+function remember(key, digits, why = '') {
   if (looked.size > 300) looked.clear();
-  looked.set(key, { digits, until: Date.now() + (digits ? FOUND_MS : MISS_MS) });
+  looked.set(key, { digits, why: digits ? String(why || '') : '', until: Date.now() + (digits ? FOUND_MS : MISS_MS) });
 }
 
 // CRM 采集用：网页号打开的对话（readOpenChat 读到的 { chat, title }）是哪个号码。
@@ -39,9 +39,10 @@ async function webPeerNumber(wc, accId, r) {
   const hit = remembered(key);
   if (hit) return hit.digits;
   let digits = '';
-  try { ({ digits } = await waPage.lookupPeerPhone(wc, { chat: r.chat, title: r.title })); } catch { digits = ''; }
+  let why = '';
+  try { ({ digits, why } = await waPage.lookupPeerPhone(wc, { chat: r.chat, title: r.title })); } catch { digits = ''; }
   if (!/^\d{7,15}$/.test(String(digits || ''))) digits = '';
-  remember(key, digits);
+  remember(key, digits, why);
   return digits;
 }
 
@@ -61,30 +62,32 @@ function setupPeerClock(ctx) {
 
   // 编号和标题里都没有号码时查一次，结果按“账号|编号|标题”记住。号码只在这里用，不写日志
   const logged = new Set(); // 查不到的原因每个对话只记一次日志（不带号码和名字）
+  // 返回 { digits, why }
   async function lookup(acc, r, wc) {
+    const none = { digits: '', why: '' };
     const id = fromChatId(r.chat);
-    if (id.group || id.digits || fromText(r.title)) return '';
-    if (!r.chat && !r.title) return '';
+    if (id.group || id.digits || fromText(r.title)) return none;
+    if (!r.chat && !r.title) return none;
     const key = `${acc.id}|${r.chat}|${r.title}`;
     const hit = remembered(key);
-    if (hit) return hit.digits;
+    if (hit) return { digits: hit.digits, why: hit.why || '' };
     let digits = '';
     let why = '';
     let stores = [];
     if (isLite(acc)) {
       try { digits = String((await ctx.liteHost?.peerNumber(acc.id, r.chat)) || ''); } catch { digits = ''; }
-      if (!/^\d{7,15}$/.test(digits)) { digits = ''; why = 'lite'; }
+      if (!/^\d{7,15}$/.test(digits)) { digits = ''; why = 'lite'; } else why = 'lid:lite';
     } else if (wc) {
       ({ digits, why, stores } = await waPage.lookupPeerPhone(wc, r));
     }
-    remember(key, digits);
+    remember(key, digits, why);
     const kind = /@lid$/.test(r.chat) ? 'lid' : r.chat ? 'other' : 'none';
     if (!digits && !logged.has(key)) {
       logged.add(key);
       if (logged.size > 300) logged.clear();
       console.log(`顶栏客户时间：认不出号码（编号 ${kind}，${why}${stores.length ? `，库表 ${stores.join(',')}` : ''}）`);
     }
-    return digits;
+    return { digits, why: digits ? why : '' };
   }
 
   async function read(acc) {
@@ -92,13 +95,15 @@ function setupPeerClock(ctx) {
       const lc = liteChat(acc.id);
       if (!lc.jid) return null;
       const r = { chat: lc.jid, title: lc.view && lc.view.jid === lc.jid ? lc.view.title || '' : '' };
-      return { ...r, lookedUp: await lookup(acc, r, null) };
+      const l = await lookup(acc, r, null);
+      return { ...r, lookedUp: l.digits, why: l.why };
     }
     const view = views.get(acc.id);
     if (!view || view.webContents.isDestroyed()) return null;
     const r = await waPage.readChatPeer(view.webContents);
     if (!r) return null;
-    return { ...r, lookedUp: await lookup(acc, r, view.webContents) };
+    const l = await lookup(acc, r, view.webContents);
+    return { ...r, lookedUp: l.digits, why: l.why };
   }
 
   async function tick() {
@@ -109,6 +114,10 @@ function setupPeerClock(ctx) {
     try {
       const r = await read(acc);
       if (acc.id !== ctx.activeId) return;
+      // 客户资料卡（crm/customer-ipc.js）：当前对话和查到的号码，由它按规则认号码
+      if (typeof ctx.onPeer === 'function') {
+        try { ctx.onPeer(acc.id, r ? { chat: r.chat || '', title: r.title || '', digits: r.lookedUp || '', why: r.why || '' } : null); } catch (e) { console.warn(`客户资料卡：${e && e.message}`); }
+      }
       if (!r) { send(acc.id, null); return; }
       const customers = ctx.customerStore ? ctx.customerStore.list().filter((c) => !parkedCustomer(c)) : [];
       send(acc.id, peerZone({ chat: r.chat, title: r.title, lookedUp: r.lookedUp, customerPhone: customerPhone(customers, acc.id, r.title) }));

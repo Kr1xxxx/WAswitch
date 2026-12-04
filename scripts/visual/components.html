@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="../../src/tokens.css">
   <link rel="stylesheet" href="../../src/seltr/card.css">
   <link rel="stylesheet" href="../../src/shell/shell.css">
+  <link rel="stylesheet" href="../../src/shell/crm-card.css">
   <link rel="stylesheet" href="components.css">
 </head>
 <body>
@@ -331,5 +332,49 @@
     </div>
     </div>
   </section>
+  <!-- 来财客户卡（src/shell/crm-card.js 画，假数据在 scripts/fixtures/crm-states.js，crm-sections.js 摆）：每块 350px 宽，和工作台一样 -->
+  <section data-shot="crm-card">
+    <h2>客户卡</h2>
+    <div data-crm="full" style="width: 350px; display: flex; flex-direction: column"></div>
+  </section>
+  <section data-shot="crm-more">
+    <h2>客户卡：更多资料、夜里</h2>
+    <div data-crm="more" style="width: 350px; display: flex; flex-direction: column"></div>
+  </section>
+  <section data-shot="crm-contacts">
+    <h2>客户卡：联系人</h2>
+    <div data-crm="contacts" style="width: 350px; display: flex; flex-direction: column"></div>
+  </section>
+  <section data-shot="crm-levels">
+    <h2>客户等级</h2>
+    <div data-crm="levels" style="width: 350px; display: flex; flex-direction: column"></div>
+  </section>
+  <section data-shot="crm-readonly">
+    <h2>只读角色</h2>
+    <div data-crm="readonly" style="width: 350px; display: flex; flex-direction: column"></div>
+  </section>
+  <section data-shot="crm-schedule">
+    <h2>计划日程</h2>
+    <div style="width: 350px; display: flex; flex-direction: column; gap: 12px"><div data-crm="s1"></div><div data-crm="s0"></div><div data-crm="s3"></div><div data-crm="sn"></div></div>
+  </section>
+  <section data-shot="crm-edit">
+    <h2>改资料</h2>
+    <div data-crm="edit" style="width: 350px; display: flex; flex-direction: column"></div>
+  </section>
+  <section data-shot="crm-edit-contact">
+    <h2>改资料：客户与联系方式</h2>
+    <div data-crm="edit-contact" style="width: 350px; display: flex; flex-direction: column"></div>
+  </section>
+  <section data-shot="crm-create">
+    <h2>存到来财</h2>
+    <div data-crm="create" style="width: 350px; display: flex; flex-direction: column"></div>
+  </section>
+  <section data-shot="crm-states">
+    <h2>客户卡的状态</h2>
+    <div style="width: 350px; display: flex; flex-direction: column; gap: 12px"><div data-crm="offline"></div><div data-crm="rate"></div><div data-crm="taken"></div><div data-crm="unknown"></div></div>
+  </section>
+  <script src="../../src/shell/crm-card.js"></script>
+  <script src="../fixtures/crm-states.js"></script>
+  <script src="crm-sections.js"></script>
 </body>
 </html>

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>crm-card</title>
+<link rel="stylesheet" href="../../src/colors/radix.css">
+<link rel="stylesheet" href="../../src/fonts/fonts.css">
+<link rel="stylesheet" href="../../src/tokens.css">
+<link rel="stylesheet" href="../../src/shell/shell.css">
+<link rel="stylesheet" href="../../src/shell/crm-card.css">
+<style>body { margin: 0; background: var(--paper); overflow: auto; height: auto; display: block; } #host { width: 350px; display: flex; flex-direction: column; }</style>
+</head><body><div id="host"></div>
+<!-- 来财客户卡的自检页（scripts/check-crm-card.js）：真的 crm-card.js 和样式，工作台宽 350px，假数据在 crm-states.js。
+     mk(state) 画一张卡；api 的调用记在 window.__calls，保存、新建的回答取 window.__replies 里排在最前的一条。 -->
+<script src="../../src/shell/crm-card.js"></script>
+<script src="crm-states.js"></script>
+<script>
+  window.__calls = [];
+  window.__replies = [];
+  window.__now = CrmFake.NOW;
+  const answer = (kind, req) => { window.__calls.push([kind, JSON.parse(JSON.stringify(req))]); const r = window.__replies.shift(); return typeof r === 'function' ? r(req) : Promise.resolve(r || { error: { text: '保存没成功' } }); };
+  window.api = {
+    save: (req) => answer('save', req),
+    create: (req) => answer('create', req),
+    refresh: (force) => { window.__calls.push(['refresh', force]); return Promise.resolve(window.__refreshTo || null); },
+    openLink: (url) => window.__calls.push(['open', url]),
+    copy: (text) => window.__calls.push(['copy', text]),
+    now: () => window.__now,
+  };
+  window.mk = (state) => {
+    const host = document.getElementById('host');
+    host.textContent = '';
+    window.card = CrmCard.create(window.api);
+    window.card.mount(host);
+    window.card.update(state);
+    return true;
+  };
+</script>
+</body></html>
