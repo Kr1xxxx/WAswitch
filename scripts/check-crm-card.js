@@ -348,8 +348,16 @@ app.whenReady().then(async () => {
     check(await page('document.getElementById("host").firstChild.hidden'), '群聊什么都不显示');
     await mk(`${F}.state({ phase: 'loading', customers: [] })`);
     check((await texts('#host .lc-note')).join() === '读取中…', '没缓存时「读取中…」');
+    await mk(`${F}.state({ phase: 'loading', customers: [${F}.customer({ card: null, card_cut: true })] })`);
+    check((await texts('#host .lc-note')).join() === '读取中…', 'card_cut：在查的时候「读取中…」');
     await mk(`${F}.state({ customers: [${F}.customer({ card: null, card_cut: true })] })`);
-    check((await texts('#host .lc-note')).join() === '读取中…', 'card_cut：拿到卡之前「读取中…」');
+    check(!(await has('#host .lc-note')) && (await texts('.lc-cut .lc-say')).join() === 'Salon Schneider' && (await texts('.lc-cut .lc-muted')).join() === '资料太多，没能显示', 'card_cut、没在查：名字和「资料太多，没能显示」，不说读取中');
+    // 「2 位客户」切到卡没发全的那位：说资料太多，还能切回来
+    await mk(`${F}.state({ customers: [${F}.customer(), ${F}.customer({ id: 'c-2002', name: 'Schneider Haarstudio', card: null, card_cut: true })] })`);
+    await click('.lc-switch');
+    check(!(await has('#host .lc-note')) && (await texts('.lc-cut .lc-say')).join() === 'Schneider Haarstudio' && (await texts('.lc-cut .lc-switch')).join() === '2 位客户', '切到卡没发全的客户：名字和「资料太多，没能显示」，「2 位客户」还在');
+    await click('.lc-switch');
+    check((await texts('.lc-field[data-key=name] dd')).join() === 'Salon Schneider', '切回来显示第一位的卡');
     await mk(`${F}.state({ phase: 'error', error: { kind: 'offline', text: '连不上来财' } })`);
     check((await texts('.lc-note.bad')).join() === '连不上来财重试' && await js(() => document.querySelector('.lc-edit').disabled) && !(await has('.lc-addtag')) && !(await has('.lc-sched-act')) && await has('.lc-summary .lc-facts'), '连不上：说「连不上来财」和重试；缓存的卡还在，编辑灰掉，「+」「修改」藏起');
     await click('.lc-note.bad .lc-ghost');

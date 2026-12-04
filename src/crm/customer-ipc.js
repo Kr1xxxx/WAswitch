@@ -60,9 +60,11 @@ function setupCustomerIpc(ctx, opts = {}) {
   const limitErr = (route) => ({ kind: 'rate', text: `操作太频繁，${Math.max(1, Math.ceil((until[route] - now()) / 60000))} 分钟后再试`, until: until[route] });
   const errOf = (c) => ({ kind: c.kind, text: c.text, until: c.until || 0 });
   // live：卡没发全、不进缓存的回答，也只留 10 分钟（和缓存一样），免得每次 crm:get 都再查
-  const liveGet = (key) => { const hit = live.get(key); if (!hit) return null; if (now() - hit.at >= TTL_MS) { live.delete(key); return null; } return hit.entry; };
+  const liveGet = (key) => { const hit = live.get(key); return hit && now() - hit.at < TTL_MS ? hit.entry : null; };
   const liveSet = (key, entry, at = now()) => live.set(key, { at, entry });
   const entryOf = (peer) => cache.get(peer) || liveGet(cache.key(peer)) || null;
+  // 给界面看的：过期了也先显示上次的（cached），重新查到再换；查不成时旧卡留着，带出错提示
+  const shownOf = (peer) => entryOf(peer) || cache.peek(peer) || (live.get(cache.key(peer)) || {}).entry || null;
   function takenFor(peer) {
     const hit = taken.get(cache.key(peer));
     if (!hit) return null;
@@ -84,8 +86,8 @@ function setupCustomerIpc(ctx, opts = {}) {
     if (v.chat !== 'peer') return s;
     const p = parsePhone(`+${v.peer}`);
     Object.assign(s, { peer: v.peer, peerShown: p.formatted || `+${v.peer}`, region: p.region || '', phase: v.phase, error: v.error });
-    const entry = entryOf(v.peer);
-    if (entry) Object.assign(s, { customers: entry.customers, can: entry.can, payment_methods: entry.payment_methods, cached: v.phase !== 'ready' });
+    const entry = shownOf(v.peer);
+    if (entry) Object.assign(s, { customers: entry.customers, can: entry.can, payment_methods: entry.payment_methods, cached: v.phase !== 'ready' || !entryOf(v.peer) });
     const t = takenFor(v.peer);
     if (t) s.taken = { text: t.text };
     return s;

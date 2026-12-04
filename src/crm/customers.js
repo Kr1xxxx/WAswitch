@@ -149,11 +149,16 @@ class Cache {
 
   key(peer) { return `${this.memberKey}|${peer}`; }
 
+  // 10 分钟内的才算查过（要不要再查看这个）；过期的不删，重新查的时候先给界面显示（peek）
   get(peer) {
     const hit = this.map.get(this.key(peer));
-    if (!hit) return null;
-    if (this.now() - hit.at >= this.ttl) { this.map.delete(this.key(peer)); return null; }
+    if (!hit || this.now() - hit.at >= this.ttl) return null;
     return hit.entry;
+  }
+
+  peek(peer) {
+    const hit = this.map.get(this.key(peer));
+    return hit ? hit.entry : null;
   }
 
   // entry：{ customers, can, payment_methods }。有 card_cut 的不记，返回 false

@@ -389,6 +389,14 @@ function create(api) {
     return el('dl', { class: 'lc-facts' }, ...rows.map((row) => el('div', { class: 'lc-field', 'data-key': row.key },
       el('dt', null, row.label), factValue(row, more))));
   }
+  // 一个号码对上好几位客户、这一位的卡没发过来（card_cut）：只写名字，再查也一样
+  function cutCard(c) {
+    const list = customers();
+    const head = el('div', { class: 'lc-head' }, el('h3', null, '客户资料'));
+    if (list.length > 1) head.append(el('button', { class: 'lc-ghost lc-switch', type: 'button', onclick: () => { pick += 1; render(); } }, `${list.length} 位客户`));
+    return el('section', { class: 'lc-card lc-summary lc-cut', 'aria-label': '客户资料' }, head,
+      el('div', { class: 'lc-stack' }, textOf(c.name) ? el('div', { class: 'lc-say' }, textOf(c.name)) : null, el('div', { class: 'lc-muted' }, '资料太多，没能显示')));
+  }
   function summary(c) {
     const card = c.card;
     const list = customers();
@@ -864,7 +872,7 @@ function create(api) {
     const list = customers();
     if (list.length) {
       const c = current();
-      if (!c.card) { out.push(note('读取中…', 'plain')); return out; }
+      if (!c.card) { out.push(s.phase === 'loading' ? note('读取中…', 'plain') : cutCard(c)); return out; }
       if (c.card.pin_note) out.push(el('div', { class: 'lc-pin', role: 'note' }, el('div', { class: 'lc-pin-head' }, icon('pin', 12), '永久备注'), el('p', null, c.card.pin_note + (c.card.pin_note_cut ? '…' : ''))));
       out.push(summary(c));
       if (Object.prototype.hasOwnProperty.call(c, 'next_follow')) out.push(schedule(c));

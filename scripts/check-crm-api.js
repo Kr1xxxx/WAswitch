@@ -106,6 +106,7 @@ test('Cache：命中、没命中、查不到也记、10 分钟过期、换成员
   assert(cache.get('4915112345678'));
   clock = 10 * 60 * 1000;
   assert.equal(cache.get('4915112345678'), null, '10 分钟后过期');
+  assert.equal(cache.peek('4915112345678'), found, '过期的还能拿来先显示');
   cache.set('4915112345678', found);
   assert.equal(cache.member('srv|tokA'), false);
   assert(cache.get('4915112345678'));

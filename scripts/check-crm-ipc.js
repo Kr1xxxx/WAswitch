@@ -564,3 +564,27 @@ test('保存、新建的 429：状态里带 wait，界面在按钮上倒计时',
   h.clock += 90_000;
   assert.deepEqual((await h.handlers['crm:get']()).wait, { save: 0, create: 0 }, '时间到了清掉');
 });
+
+// 审计 b1e8aa8：10 分钟到了，重新查的时候先显示旧卡（cached），查不成也留着旧卡和出错提示
+test('缓存过期：重新查时显示旧卡；连不上留着旧卡；查到了换成新的；不多查', async () => {
+  const h = harness();
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(h.lookups(), 1);
+  h.clock += 10 * 60 * 1000;
+  h.fake.next('net');
+  const before = h.sent.length;
+  await h.open(`${DE}@c.us`, 'Lena'); // peer-clock 下一次报：过期了，去查
+  assert.equal(h.lookups(), 2, '过期只查一次');
+  const mid = h.sent.slice(before).map((x) => x.msg).find((m) => m.phase === 'loading');
+  assert(mid, '推过「在查」');
+  assert.deepEqual([mid.customers.length, mid.cached], [1, true], '查的时候显示旧卡');
+  assert.deepEqual([h.last().phase, h.last().error.kind, h.last().customers.length, h.last().cached], ['error', 'offline', 1, true], '连不上：旧卡还在，带出错提示');
+  await h.open(`${DE}@c.us`, 'Lena');
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(h.lookups(), 2, '出错后 peer-clock 再报也不自己查');
+  // 点重试：查到了换成新的
+  h.fake.customers[0].note = 'Neue Notiz';
+  await h.handlers['crm:refresh']({ force: true });
+  assert.deepEqual([h.last().phase, h.last().cached, h.last().error, h.last().customers[0].note], ['ready', false, null, 'Neue Notiz']);
+  assert.equal(h.lookups(), 3);
+});
