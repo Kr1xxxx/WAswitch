@@ -3,8 +3,8 @@
 // 只连来财（laicrm.com）的 /api/device/update/：地址和团队同步是同一个后台（src/team 的 TEAM_SERVER）。
 // 每个请求带团队登录的设备令牌（Authorization: Bearer），没登录团队就不检查（不算失败）。
 // 来财不跳转：任何重定向、别的主机或别的路径一律当失败，令牌不会发到别处。
-// 网络和团队同步去来财一样：用更新专用的内存会话直连，不走电脑的系统代理，
-// 不用任何账号的代理，不带任何账号的 cookie。
+// 网络和团队同步、翻译去来财是同一条路（src/cloud-net）：更新专用的内存会话跟随系统代理，系统代理刚连不上时直连；
+// 不用任何账号的代理，不带任何账号的 cookie。MCP 文件也用这里的 request 下载。
 // 新版本刚发布时安装包还在上传，这时 latest*.yml 是 404：不算失败，过一会儿自己再查。
 // 401（登录过期）、403（这台电脑被停用）按失败记，提示用户重新登录或找管理员。
 // 1.0.6 及更早的版本只认 GitHub，更新不到 1.0.7，要手动装一次 1.0.7（覆盖安装，数据都在）。
@@ -32,6 +32,7 @@ const { finished } = require('stream/promises');
 const errtext = require('./errtext');
 const { writeFileAtomic } = require('./atomic');
 const { TEAM_SERVER } = require('./team');
+const cloudNet = require('./cloud-net');
 
 // 更新文件的地址：来财的 /api/device/update/<文件名>（Windows 的 latest.yml 和安装包、Mac 的 latest-mac.yml 和 zip、MCP 文件）
 const FEED = `${TEAM_SERVER}/api/device/update/`;
@@ -52,13 +53,15 @@ const AUTO_TRIED_FILE = 'update-auto-tried.json'; // 没点按钮自己装过的
 const APP_ID = 'com.waswitch.app';
 const UPDATER_PARTITION = 'waswitch-updater'; // 更新专用的临时会话（不是 persist:，不碰账号）
 
-// 更新专用会话：直连（和团队同步去来财一样，团队同步用的 Node fetch 不读系统代理），不用任何账号的代理
+// 更新专用会话：每次请求前按 cloudNet.mode() 设代理（跟随系统代理，或系统代理刚连不上时直连），不用任何账号的代理
 let netSession = null;
+let netMode = '';
 async function updaterSession() {
-  if (!netSession) {
-    const ses = session.fromPartition(UPDATER_PARTITION, { cache: false });
-    await ses.setProxy({ mode: 'direct' });
-    netSession = ses;
+  if (!netSession) netSession = session.fromPartition(UPDATER_PARTITION, { cache: false });
+  const mode = cloudNet.mode();
+  if (mode !== netMode) {
+    await netSession.setProxy({ mode });
+    netMode = mode;
   }
   return netSession;
 }
@@ -260,6 +263,7 @@ class Updater {
       current: app.getVersion(), // 本机的版本号
     };
     this.updater = null;
+    this.netMode = ''; // electron-updater 的会话现在设成的代理方式（useNetWindows）
     this.ops = hooks.macOps || macOps;
     this.macAuto = false; // Mac 能自动替换
     this.macApp = ''; // 解压好、校验过的新 WAswitch.app
@@ -394,11 +398,13 @@ class Updater {
     try { return String((this.hooks.deviceToken && this.hooks.deviceToken()) || ''); } catch { return ''; }
   }
 
-  // Windows：electron-updater 自己的会话也直连（和 Mac、团队同步一样）。设不上就抛错，这次不查
+  // Windows：electron-updater 自己的会话也按 cloudNet.mode() 设代理（和 Mac、团队同步一样）；检查后紧接着的下载也用它。
+  // 设不上就抛错，这次不查
   async useNetWindows() {
-    if (this.netReady) return;
-    await this.updater.netSession.setProxy({ mode: 'direct' });
-    this.netReady = true;
+    const mode = cloudNet.mode();
+    if (this.netMode === mode) return;
+    await this.updater.netSession.setProxy({ mode });
+    this.netMode = mode;
   }
 
   // ---------- Windows：electron-updater ----------

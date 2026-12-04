@@ -20,7 +20,7 @@ const fs=require('fs'),os=require('os'),path=require('path');
 const R=require('../src/records.js');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tr'));
 const cloud=fakeCloud();
-const mk=(d,extra={})=>new T.Translator({dir:d,sessionFor:()=>cloud.session,cloud:cloud.login,retryMs:5,...extra});
+const mk=(d,extra={})=>new T.Translator({dir:d,fetch:(u,o)=>cloud.session.fetch(u,o),cloud:cloud.login,retryMs:5,...extra});
 const tr=mk(dir);
 tr.setLashTerms(false); tr.setWigTerms(false); // 睫毛、假发词汇都默认开；下面这些检查只看模式提示词，先关掉（词汇单独在后面查）
 const chats=()=>cloud.calls.filter((c)=>c.route==='ai/chat');

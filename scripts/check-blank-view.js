@@ -204,8 +204,9 @@ const PROGRESS = 'document.getElementById("app").innerHTML = \'<progress style="
   } finally {
     child.kill();
     server.close();
-    await sleep(500);
-    fs.rmSync(home, { recursive: true, force: true });
+    // 等 Electron 真的退出再删它的数据目录：退出时还在往里写，马上删会 ENOTEMPTY
+    await new Promise((r) => (child.exitCode !== null || child.signalCode !== null ? r() : child.once('exit', r)));
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
   if (failures) console.log(log.split('\n').filter((l) => /空白|网络|加载/.test(l)).slice(-20).join('\n'));
   console.log(failures ? `有 ${failures} 项没通过` : 'check-blank-view 全部通过');
