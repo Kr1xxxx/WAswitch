@@ -687,50 +687,52 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
 .dk-edit { display: flex; flex-direction: column; gap: 6px; width: 100%; margin-top: 2px; }
 .dk-suggest { display: flex; flex-direction: column; gap: 4px; width: 100%; margin-top: 4px; padding: 6px 8px; border-radius: var(--r-m); background: var(--amber-2); border: var(--hair) solid var(--amber-7); }
 
-/* ---------- 右侧工作台的「AI 回复」页（ai-reply.js）：上面是结果（可滚），下面固定是要点 / 接着改，唯一的主按钮在右下角 ---------- */
+/* ---------- 右侧工作台的「AI 回复」页（ai-reply.js）：像聊天一样。上面两个选择，中间是和 AI 的对话（可滚，新的在下面），下面固定是输入框，唯一的主按钮在右下角 ---------- */
 .ar-host, .ar { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.ar-top { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; scroll-padding-block: 10px; display: flex; flex-direction: column; gap: 12px; }
-.ar-sec { display: flex; flex-direction: column; gap: 4px; }
-.ar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; }
+.ar-head { flex: none; display: flex; align-items: center; gap: 12px; height: 38px; padding: 0 10px; border-bottom: var(--hair) solid var(--line); }
+.ar-pref { display: flex; align-items: center; gap: 6px; }
+.ar-sel { color: var(--soft); }
+.ar-talk { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; scroll-padding-block: 10px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.ar-sec { display: flex; flex-direction: column; gap: 4px; align-self: stretch; }
 .ar-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px 16px; margin: 0; }
 .ar-kv dt { color: var(--muted); white-space: nowrap; }
 .ar-kv dd { margin: 0; min-width: 0; color: var(--text); }
-.ar-sel { color: var(--soft); }
-/* 回复：2 到 6 行，再多框内滚动；中文意思 4 行 */
-.dk-card .ar-reply { width: 100%; border: 0; background: transparent; padding: 0; border-radius: 0; resize: none; font: inherit; font-size: var(--fs-m); line-height: 1.5; color: var(--sand-12); user-select: text; field-sizing: content; min-height: calc(2em * 1.5); max-height: calc(6em * 1.5); overflow-y: auto; }
-.dk-card .ar-reply:focus { outline: none; }
-.ar-gaps { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 6px 6px 0; }
-.ar-gaps[hidden] { display: none; }
+/* 气泡：我的在右边，AI 的在左边；选中的那一版加一圈 */
+.ar-b { box-sizing: border-box; max-width: 90%; padding: 7px 10px; border-radius: var(--r-l); font: inherit; font-size: var(--fs-m); line-height: 1.5; color: var(--sand-12); text-align: left; white-space: pre-wrap; word-break: break-word; user-select: text; }
+.ar-me { align-self: flex-end; max-width: 80%; background: var(--sand-a3); }
+.ar-ai { display: flex; flex-direction: column; border: var(--hair) solid var(--line); background: var(--white); }
+.ar-draft { width: 90%; }
+button.ar-draft { cursor: pointer; transition: background var(--fx) var(--fx-ease); }
+button.ar-draft:hover:not(:disabled) { background: var(--sand-2); }
+button.ar-draft:disabled { cursor: default; }
+.ar-draft.on { border-color: var(--sand-8); outline: 2px solid var(--sand-5); }
+button.ar-draft .ar-rp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+button.ar-draft .ar-zh { -webkit-line-clamp: 2; }
+.ar-reply { width: 100%; border: 0; background: transparent; padding: 0; border-radius: 0; resize: none; font: inherit; font-size: var(--fs-m); line-height: 1.5; color: var(--sand-12); user-select: text; field-sizing: content; min-height: calc(1em * 1.5); max-height: calc(8em * 1.5); overflow-y: auto; }
+.ar-reply:focus { outline: none; }
+/* 中文意思：回复下面一条细线隔开，次要字色 */
+.ar-zh { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; margin-top: 4px; padding-top: 4px; border-top: var(--hair) solid var(--line); color: var(--sand-11); }
+.ar-foot { display: flex; align-items: center; gap: 6px; min-height: 22px; margin-top: 4px; }
+.ar-foot .dk-tool { color: var(--soft); }
+.ar-gaps { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+.ar-gaps[hidden], .ar-tag[hidden] { display: none; }
 .ar-gap { height: 22px; padding: 0 6px; border: var(--hair) solid var(--amber-7); border-radius: var(--r-s); background: var(--amber-3); color: var(--amber-11); font: inherit; font-size: var(--fs-s); white-space: nowrap; cursor: pointer; }
 .ar-gap:hover:not(:disabled) { background: var(--amber-4); }
 .ar-gap:disabled { opacity: .5; cursor: default; }
-.ar-zhbox { margin: 6px 6px 2px; padding-top: 4px; border-top: var(--hair) solid var(--line); display: flex; flex-direction: column; }
-.ar-zhbox .ar-head { min-height: 22px; }
-.ar-zhbox .dk-dim[hidden] { display: none; }
-.ar-zh { font-size: var(--fs-m); color: var(--sand-11); line-height: 1.5; max-height: calc(4em * 1.5); overflow-y: auto; white-space: pre-wrap; word-break: break-word; user-select: text; }
-/* 版本：一版一行，最新的在最上面；正在看的那版加底色 */
-.ar-vers { display: flex; flex-direction: column; }
-.ar-ver { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 6px; border: 0; border-radius: var(--r-s); background: transparent; color: var(--text); font: inherit; font-size: var(--fs-m); text-align: left; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
-button.ar-ver:hover:not(:disabled):not(.on) { background: var(--sand-a3); }
-.ar-ver.on { background: var(--well); font-weight: 600; cursor: default; }
-.ar-ver:disabled { cursor: default; }
-.ar-pend { cursor: default; color: var(--muted); }
-.ar-n { flex: none; width: 14px; display: flex; justify-content: center; color: var(--muted); font-size: var(--fs-s); font-weight: 400; font-variant-numeric: tabular-nums; }
-.ar-by { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.ar-tag { flex: none; font-size: var(--fs-s); font-weight: 400; color: var(--muted); white-space: nowrap; }
+.ar-tag { flex: none; font-size: var(--fs-s); color: var(--muted); white-space: nowrap; }
+.ar-pend { flex-direction: row; align-items: center; gap: 8px; color: var(--muted); }
 .ar-msg { padding: 6px 12px 0; }
 .ar-msg.warn { color: var(--amber-11); }
 .ar-bar { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px 10px; border-top: var(--hair) solid var(--line); background: var(--paper); }
 .ar-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ar-askrow { align-items: flex-end; }
-.ar-ask { flex: 1; min-width: 0; width: 100%; border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 5px 9px; background: var(--white); font: inherit; font-size: var(--fs-m); line-height: 1.5; color: var(--sand-12); resize: none; user-select: text; field-sizing: content; min-height: calc(1.5em + 12px); max-height: calc(4.5em + 12px); }
+.ar-ask { flex: 1; min-width: 0; width: 100%; box-sizing: border-box; border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 5px 9px; background: var(--white); font: inherit; font-size: var(--fs-m); line-height: 1.5; color: var(--sand-12); resize: none; user-select: text; field-sizing: content; min-height: calc(1.5em + 12px); max-height: calc(6em + 12px); }
 .ar-gist { field-sizing: fixed; min-height: 0; height: calc(4.5em + 12px); }
 .ar-ask:focus { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }
 .ar-ask:disabled { opacity: .5; }
 .ar-askrow .dk-btn { height: calc(1.5em + 12px); }
 .ar-act { display: flex; align-items: center; gap: 8px; }
-.ar-act .btn, .ar-act .ar-busy { margin-left: auto; height: 36px; padding: 0 14px; font-size: var(--fs-m); }
-.ar-busy { display: inline-flex; align-items: center; gap: 6px; }
+.ar-act .btn { margin-left: auto; height: 36px; padding: 0 14px; font-size: var(--fs-m); }
 
 /* ---------- 撤销提示：删除、清空、解散分组以后出现几秒 ---------- */
 .undo { position: fixed; z-index: 60; display: flex; align-items: center; gap: 12px; height: 36px; padding: 4px 4px 4px 14px; border-radius: var(--r-m); border: var(--hair) solid var(--field); background: var(--white); color: var(--text); font-size: var(--fs-m); box-shadow: 0 4px 12px var(--sand-a4); white-space: nowrap; -webkit-app-region: no-drag; animation: fx-fade var(--fx) var(--fx-ease) backwards; }
@@ -997,7 +999,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
 @container oh (max-width: 380px) { .oh-num { display: none; } }
 
 /* ---------- 极细透明轨滚动条（规避 Chromium 121+ scrollbar-width 覆盖伪元素） ---------- */
-#side .list, #content, .pn-list, .dk-list, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
+#side .list, #content, .pn-list, .dk-list, .ar-talk, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
   --sb-thumb: var(--sand-a5);
   --sb-thumb-h: var(--sand-a7);
 }
@@ -1007,13 +1009,13 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   --sb-thumb-h: var(--charcoal-a6);
 }
 @supports not selector(::-webkit-scrollbar) {
-  #side .list, #content, .pn-list, .dk-list, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
+  #side .list, #content, .pn-list, .dk-list, .ar-talk, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
     scrollbar-width: thin;
     scrollbar-color: var(--sb-thumb) transparent;
   }
 }
 @supports selector(::-webkit-scrollbar) {
-  #side .list, #content, .pn-list, .dk-list, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
+  #side .list, #content, .pn-list, .dk-list, .ar-talk, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
     scrollbar-width: auto;
     scrollbar-color: auto;
   }
@@ -1021,6 +1023,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   #content::-webkit-scrollbar,
   .pn-list::-webkit-scrollbar,
   .dk-list::-webkit-scrollbar,
+  .ar-talk::-webkit-scrollbar,
   .lite-list::-webkit-scrollbar,
   .lite-msgs::-webkit-scrollbar,
   .tp-text::-webkit-scrollbar,
@@ -1032,6 +1035,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   #content::-webkit-scrollbar-button,
   .pn-list::-webkit-scrollbar-button,
   .dk-list::-webkit-scrollbar-button,
+  .ar-talk::-webkit-scrollbar-button,
   .lite-list::-webkit-scrollbar-button,
   .lite-msgs::-webkit-scrollbar-button,
   .tp-text::-webkit-scrollbar-button,
@@ -1043,6 +1047,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   #content::-webkit-scrollbar-track,
   .pn-list::-webkit-scrollbar-track,
   .dk-list::-webkit-scrollbar-track,
+  .ar-talk::-webkit-scrollbar-track,
   .lite-list::-webkit-scrollbar-track,
   .lite-msgs::-webkit-scrollbar-track,
   .tp-text::-webkit-scrollbar-track,
@@ -1054,6 +1059,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   #content::-webkit-scrollbar-thumb,
   .pn-list::-webkit-scrollbar-thumb,
   .dk-list::-webkit-scrollbar-thumb,
+  .ar-talk::-webkit-scrollbar-thumb,
   .lite-list::-webkit-scrollbar-thumb,
   .lite-msgs::-webkit-scrollbar-thumb,
   .tp-text::-webkit-scrollbar-thumb,
@@ -1065,6 +1071,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   #content::-webkit-scrollbar-thumb:hover,
   .pn-list::-webkit-scrollbar-thumb:hover,
   .dk-list::-webkit-scrollbar-thumb:hover,
+  .ar-talk::-webkit-scrollbar-thumb:hover,
   .lite-list::-webkit-scrollbar-thumb:hover,
   .lite-msgs::-webkit-scrollbar-thumb:hover,
   .tp-text::-webkit-scrollbar-thumb:hover,

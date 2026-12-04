@@ -220,7 +220,7 @@ function dockOnState(st) {
   if (dockStale(st)) return;
   const fresh = dockHasNew(dk.st, st); // 和上一次的状态比（换号时 dockAdopt 会清掉）
   dockAdopt(st);
-  arAdopt(st); // AI 回复页（ai-reply.js）：换了对话就换成那个对话存的几版
+  arAdopt(st); // AI 回复页（ai-reply.js）：换了对话就换成那个对话存的几轮
   if (fresh) dk.pill = true;
   const before = dk.unread;
   dockCountUnread();
