@@ -34,11 +34,11 @@ const HIST_MAX = 150; // 往上翻看到的旧消息（见 history）每个号�
 const KEEP_VIEW = VIEW_MAX; // 40（和 trstore.js 存的条数一样）。读页面只读最后 20 条，被挤出去的旧消息也留在翻译栏上，加起来最多 40 条（轻量号一次读到更多就按读到的条数）
 
 // 从最近消息里截上下文：这条消息之前的几条；这条不在里面就不给（别的对话的内容不能串进来）。
-// 没转文字的语音（「[语音]」那几行）只给「AI 回复」看，翻译的上下文不要
+// 没转文字的语音（「[语音]」那几行）只给「AI 回复」看，翻译的上下文不要；这条本身是这样的语音也不给（和以前一样）
 function contextFrom(list, h) {
   if (h) {
     const i = list.findIndex((m) => m.h === h);
-    list = i >= 0 ? list.slice(0, i) : [];
+    list = i >= 0 && !list[i].voice ? list.slice(0, i) : [];
   }
   return list.filter((m) => !m.voice).slice(-CONTEXT_N).map(({ out, text }) => ({ out, text }));
 }

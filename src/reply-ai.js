@@ -15,7 +15,7 @@ const NOTE_CHARS = 1000;
 const GIST_CHARS = 1000;
 const PHRASE_CHARS = 6000;
 const OUT_MAX = 4000;
-const DRAFT_CHARS = 3000;
+const DRAFT_CHARS = 4000; // 和回复框的 maxlength 一样
 const ASK_CHARS = 300;
 
 // 资料里的 <chat>、</phrases> 这类标签（不分大小写、带空格的也算）拆开：资料里写的关不掉也开不了标签

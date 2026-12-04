@@ -90,7 +90,7 @@ assert(!/4\.[^\n]*<ask>/.test(sys), '<ask> 不算资料');
 assert(!sys.includes('<gist>'), '接着改不提 <gist>');
 assert(sys.includes('{"reply": "改好的回复", "zh": "这条回复的中文意思"}'), '输出还是 reply + zh');
 assert.strictEqual(m[1].content, '<chat>\n客户：Price?\n我：Let me check\n</chat>\n\n<customer>\nBerlin salon\n</customer>\n\n<phrases>\nMOQ：100 trays\n</phrases>\n\n<draft>\nHi Lukas,\nthe price is 5 USD, delivery 【交期】.\n</draft>\n\n<ask>\n短一点\n</ask>');
-// draft 最多 3000 字，ask 最多 300 字
+// draft 最多 4000 字（和回复框一样），ask 最多 300 字
 m = R.buildReplyMessages({ draft: 'd'.repeat(5000), ask: 'a'.repeat(900), now });
 assert(m[1].content.includes(`<draft>\n${'d'.repeat(R.DRAFT_CHARS)}\n</draft>`));
 assert(m[1].content.includes(`<ask>\n${'a'.repeat(R.ASK_CHARS)}\n</ask>`));
@@ -139,8 +139,7 @@ const kept = m[1].content.split('</chat>')[0].split('\n').filter((l) => l.starts
 assert(R.bodyBytes(m) <= R.BODY_MAX, `去掉以后 ${R.bodyBytes(m)} 字节`);
 assert(kept.length > 0 && kept.length < 40, `去掉了最旧的几条，留 ${kept.length} 条`);
 assert(kept[kept.length - 1].startsWith('客户：39x'), '留的是最新的');
-assert.strictEqual(R.BODY_MAX, 64 * 1024 - 1024, '和 translate.js 的 CLOUD_BODY_MAX 一样');
-assert(require('fs').readFileSync(require('path').join(__dirname, '../src/translate.js'), 'utf8').includes('const CLOUD_BODY_MAX = 64 * 1024 - 1024;'));
+assert.strictEqual(R.BODY_MAX, require('../src/translate').CLOUD_BODY_MAX, '和 translate.js 的 CLOUD_BODY_MAX 一样');
 // 放得下的不去掉
 m = R.buildReplyMessages({ msgs: chat50, limit: 40, now });
 assert.strictEqual(m[1].content.split('\n').length - 2, 40);

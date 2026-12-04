@@ -712,7 +712,7 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
 .ar-zhbox .ar-head { min-height: 22px; }
 .ar-zhbox .dk-dim[hidden] { display: none; }
 .ar-zh { font-size: var(--fs-m); color: var(--sand-11); line-height: 1.5; max-height: calc(4em * 1.5); overflow-y: auto; white-space: pre-wrap; word-break: break-word; user-select: text; }
-/* 版本：一版一行，从旧到新；正在看的那版加底色 */
+/* 版本：一版一行，最新的在最上面；正在看的那版加底色 */
 .ar-vers { display: flex; flex-direction: column; }
 .ar-ver { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 6px; border: 0; border-radius: var(--r-s); background: transparent; color: var(--text); font: inherit; font-size: var(--fs-m); text-align: left; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
 button.ar-ver:hover:not(:disabled):not(.on) { background: var(--sand-a3); }

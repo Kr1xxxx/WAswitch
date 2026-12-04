@@ -313,8 +313,9 @@ function cloudError(status, j, after = null) {
   if (status === 401 || status === 403) return { kind: 'auth', text: '团队登录失效，请重新登录' };
   if (status === 426) return { kind: 'config', text: '这个版本太旧，请更新 WAswitch' };
   if (status === 409) return { kind: 'config', text: '翻译还没开通，请找管理员在来财 设置 › WAswitch 填密钥' };
-  if (status === 402 && code === 'no_balance') return { kind: 'quota', text: `${who}余额不足，请找管理员` };
-  if (status === 402) return { kind: 'quota', text: '本月翻译额度用完了，请找管理员' };
+  // quota 分两种（code）：no_balance = 那家服务的账户没钱了；budget = 团队这个月的额度用完了（AI 回复页据此变黄、不能再写）
+  if (status === 402 && code === 'no_balance') return { kind: 'quota', code: 'no_balance', text: `${who}余额不足，请找管理员` };
+  if (status === 402) return { kind: 'quota', code: 'budget', text: '本月翻译额度用完了，请找管理员' };
   if (status === 422) return { kind: 'config', text: `来财的${who}密钥不对，请找管理员` };
   if (status === 429) return { kind: 'overload', text: '来财请求太频繁，请重试', retryAfter: wait };
   if (status === 413) return { kind: 'bad', text: '文字太长，请分几次翻译' };
@@ -878,4 +879,4 @@ class Translator {
   }
 }
 
-module.exports = { queuedWait, QUEUED_MAX, retryAfterMs, backoffMs, RETRY_MAX, RETRY_WAIT_MAX, WIG_TERMS, LASH_TERMS, roleWithTerms, roleWithWig, DAILY_CAPS, Translator, CLOUD, LANGS, DEFAULT_MODES, RETIRED_MODES, retireModes, UPDATED_MODES, updateModes, fillPrompt, buildMessages, buildMtMessages, glossaryPairs, DEEPL_LANGS, deeplBody, chatBody, contextBlock, cleanOutput, extraContacts, cloudError, asrError, serviceRows, serviceText, SERVICE_MAX };
+module.exports = { CLOUD_BODY_MAX, queuedWait, QUEUED_MAX, retryAfterMs, backoffMs, RETRY_MAX, RETRY_WAIT_MAX, WIG_TERMS, LASH_TERMS, roleWithTerms, roleWithWig, DAILY_CAPS, Translator, CLOUD, LANGS, DEFAULT_MODES, RETIRED_MODES, retireModes, UPDATED_MODES, updateModes, fillPrompt, buildMessages, buildMtMessages, glossaryPairs, DEEPL_LANGS, deeplBody, chatBody, contextBlock, cleanOutput, extraContacts, cloudError, asrError, serviceRows, serviceText, SERVICE_MAX };

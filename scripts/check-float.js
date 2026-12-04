@@ -2,7 +2,7 @@
 // 对外不出现 data-id、删号清缓存；再用 Electron 打开一个仿 WhatsApp 的页面，检查只读脚本读到的内容。
 // 不连网络，不发真实请求。
 const assert = require('assert');
-const { FloatCore, inlineEntry, inlineClicks, fromLite, hashOf, msgHash, msgKey, chatOf } = require('../src/floatcore');
+const { FloatCore, inlineEntry, inlineClicks, fromLite, hashOf, msgHash, msgKey, chatOf, aiMsgs } = require('../src/floatcore');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // 消息编号带上对话（真 WhatsApp 的消息编号各不相同；按消息编号认消息，不同对话不能撞号）
@@ -37,6 +37,17 @@ async function core() {
   assert.deepStrictEqual(fc.recentOf('D').map((m) => m.text), ['hola 1', '[语音]', 'hola 3']);
   assert.deepStrictEqual(fc.contextOf('D').map((m) => m.text), ['hola 1', 'hola 3']);
   assert.deepStrictEqual(fc.contextOf('D', msgHash('D', vMsgs[2].id)).map((m) => m.text), ['hola 1']);
+  assert.deepStrictEqual(fc.contextOf('D', msgHash('D', vMsgs[1].id)), [], '语音本身翻译时不带上下文（和以前一样）');
+  // 「AI 回复」另读的 40 条是不是现在这个对话：上次读到的最后一条在里面才算
+  assert.strictEqual(fc.sameChat('D', vMsgs), true, '同一个对话');
+  assert.strictEqual(fc.sameChat('D', [msg(7, false, '444@c.us'), ...vMsgs.slice(0, 2)]), false, '没有上次的最后一条');
+  assert.strictEqual(fc.sameChat('D', ctxMsgs), false, '别的对话');
+  assert.strictEqual(fc.sameChat('Z', vMsgs), false, '这个号还没读过');
+  assert.strictEqual(fc.sameChat('D', null), false);
+  // 读到的消息 -> AI 回复看的聊天：语音记成「[语音]」，空的不要，不带 data-id
+  assert.deepStrictEqual(aiMsgs([...vMsgs, { id: 'false_444@c.us_E', out: true, text: '  ' }, null, msg(4, true, '444@c.us')]),
+    [{ out: false, text: 'hola 1' }, { out: false, text: '[语音]' }, { out: false, text: 'hola 3' }, { out: true, text: 'hola 4' }]);
+  assert.deepStrictEqual(aiMsgs(undefined), []);
   const hc = msgHash('C', ctxMsgs[2].id);
   assert(fc.edit('C', hc, '我改的'));
   assert(fc.manual('C', hc, true));

@@ -136,7 +136,8 @@ function setupTranslateIpc(ctx) {
       const r = parseReply(await ctx.translator.reply(messages, run.ac.signal));
       return r || { error: '没写出来，再试一次', kind: 'other' };
     } catch (e) {
-      if (e && e.kind === 'quota') ctx.aiReplyQuota(); // 额度用完：记下，AI 回复页马上变黄；再问一次服务器，补上额度后会自己恢复
+      // 这个月额度用完（不是某家服务余额不足）：记下，AI 回复页马上变黄；再问一次服务器，补上额度后会自己恢复
+      if (e && e.kind === 'quota' && e.code === 'budget') ctx.aiReplyQuota();
       return { error: (e && e.text) || '没写出来，再试一次', kind: (e && e.kind) || 'other', detail: (e && e.detail) || '' };
     } finally {
       if (replyRun === run) replyRun = null;

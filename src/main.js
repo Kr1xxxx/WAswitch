@@ -36,6 +36,7 @@ const { Unreplied, createUnrepliedOpener, withTimeout, todoKey } = require('./un
 const { Followup, chatOf } = require('./followup');
 const { customerHooks } = require('./customer-mcp');
 const { Translator, DEFAULT_MODES, retireModes, updateModes } = require('./translate');
+const { CAPS_MS, NO_CAPS, capsAfterPoll, capsOnQuota, capsSig } = require('./cloud-caps');
 const memory = require('./memory');
 const waPage = require('./wa-page');
 const { createDraftPlacer } = require('./draft-place');
@@ -1111,9 +1112,8 @@ function unrepliedDone() {
   return unrepliedStore().doneList(new Set(visibleAccounts().map((a) => a.id)));
 }
 // ---- 来财能做什么（ai/status）：todo = 待跟进（见 followup.js），reply = 工作台的「AI 回复」（见 reply-ai.js）----
-// 问到了 30 分钟后再问，问不到（断网、超时）5 分钟后再问；换了团队登录马上重问。同一时间只问一次
-const CAPS_MS = 30 * 60 * 1000;
-let cloudCaps = { at: 0, key: '', todo: false, reply: false, over: false };
+// 问到了 30 分钟后再问，问不到（断网、超时）5 分钟后再问；换了团队登录马上重问。同一时间只问一次（怎么记见 cloud-caps.js）
+let cloudCaps = { ...NO_CAPS };
 let capsAsking = null;
 const capsKey = () => { const c = translator && translator.cloud(); return c ? `${c.server}|${c.token}` : ''; };
 const capsFresh = (key) => cloudCaps.key === key && Date.now() - cloudCaps.at < CAPS_MS;
@@ -1122,15 +1122,10 @@ function askCaps(key) {
   capsAsking = (async () => {
     let r = null;
     try { r = await translator.cloudStatus(); } catch { r = null; }
-    const was = cloudCaps.key === key ? `${cloudCaps.reply}|${cloudCaps.over}` : 'false|false';
+    const was = capsSig(cloudCaps, key);
     // reply：服务器开通了、认识这个用途，就有「AI 回复」页；over：这个月额度用完了，页还在，只是不能再写（已有的几版照样能放进输入框）
-    // 问不到（断网、超时）：同一个团队登录就留着上次知道的 reply / over，5 分钟后再问（不然断一下网「AI 回复」页就不见了）；
-    // todo 照旧当 false（待回复分析这次不做、排着的清掉）
-    const last = cloudCaps.key === key ? cloudCaps : { reply: false, over: false };
-    cloudCaps = r && !r.error
-      ? { at: Date.now(), key, todo: r.todo === true, reply: r.reply === true && r.ready === true, over: r.overBudget === true }
-      : { at: Date.now() - CAPS_MS + 5 * 60 * 1000, key, todo: false, reply: last.reply, over: last.over };
-    if (`${cloudCaps.reply}|${cloudCaps.over}` !== was) trIpc.pushFloat();
+    cloudCaps = capsAfterPoll(cloudCaps, key, r);
+    if (capsSig(cloudCaps, key) !== was) trIpc.pushFloat();
   })().finally(() => { capsAsking = null; });
   return capsAsking;
 }
@@ -1161,7 +1156,8 @@ function aiReplyOver() {
 function aiReplyQuota() {
   const key = capsKey();
   if (!key || cloudCaps.key !== key) return;
-  if (!cloudCaps.over) { cloudCaps = { ...cloudCaps, over: true }; trIpc.pushFloat(); }
+  const next = capsOnQuota(cloudCaps, key);
+  if (next !== cloudCaps) { cloudCaps = next; trIpc.pushFloat(); }
   askCaps(key);
 }
 const followup = new Followup({

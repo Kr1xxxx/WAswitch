@@ -10,6 +10,7 @@ const ar = {
   cap: false, // 能用 AI 回复（服务器开通了）：有这一页
   acc: null,
   key: '', // `${号}|${chatKey}`，chatKey 是 '' = 还没认出对话（新开的空对话）：先只放在内存里
+  emptyTitle: '', // 还没认出对话时，这是在跟谁的对话里写的（标题）：认出来时标题一样才归到它，换了人就不带过去
   versions: [], // [{ n, reply, zh, by, edited }]，从旧到新
   cur: 0, // 正在看第几版（n）
   asks: [], // 最近改过的话（按 ↑ 找回）
@@ -93,26 +94,41 @@ function arAdopt(st) {
   // 主进程记下额度用完（aiOver）：黄字改由它显示，有额度了随它一起消失
   if (st.aiOver && ar.warn) { ar.msg = ''; ar.warn = false; }
   const key = st.accountId ? `${st.accountId}|${st.chatKey || ''}` : '';
-  if (key === ar.key) return;
+  const title = String(st.title || '');
+  if (key === ar.key) {
+    // 还没认出对话的时候换到了另一个人的空对话：在上一个里写的不带过来（标题先不知道的，记下第一次知道的）
+    if (!key || st.chatKey || !title) return;
+    if (!ar.emptyTitle) { ar.emptyTitle = title; return; }
+    if (title === ar.emptyTitle) return;
+    arStop();
+    arLoad(null);
+    ar.emptyTitle = title;
+    arRender(true);
+    return;
+  }
   const [oldAcc, oldChat] = ar.key.split('|');
-  // 新开的空对话认出来了：在这里写的归到它（它原来没有存的才这样）
-  if (ar.key && oldAcc === st.accountId && !oldChat && st.chatKey && !st.aiDraft && arHas()) {
+  // 新开的空对话认出来了：在这里写的归到它（它原来没有存的、还是同一个人的对话才这样）
+  if (ar.key && oldAcc === st.accountId && !oldChat && st.chatKey && !st.aiDraft && arHas() && ar.emptyTitle && title === ar.emptyTitle) {
     ar.key = key;
+    ar.emptyTitle = '';
     ar.sent = '';
     arSave();
     return;
   }
-  if (ar.busy) {
-    // 正在写的时候换了对话：取消，结果不要；正在改的那句留给那个对话，回去还在框里
-    window.wa.trReplyCancel();
-    ar.run += 1;
-    if (ar.pend && ar.pendTyped && !ar.ask.trim()) ar.ask = ar.pend; // 快捷按钮的那句不放回框里
-    ar.used = '';
-  }
+  arStop();
   arFlush();
   ar.acc = st.accountId;
   ar.key = key;
+  ar.emptyTitle = st.chatKey ? '' : title;
   arLoad(st.chatKey ? st.aiDraft : null);
+}
+// 正在写的时候换了对话：取消，结果不要；正在改的那句留给那个对话，回去还在框里
+function arStop() {
+  if (!ar.busy) return;
+  window.wa.trReplyCancel();
+  ar.run += 1;
+  if (ar.pend && ar.pendTyped && !ar.ask.trim()) ar.ask = ar.pend; // 快捷按钮的那句不放回框里
+  ar.used = '';
 }
 
 // ---- 起草、接着改 ----
@@ -401,6 +417,14 @@ function arScrollVers() {
   const head = $panel.querySelector('.ar-vers');
   if (head) head.closest('.ar-sec').scrollIntoView({ block: 'nearest' });
 }
+
+// 写字时跳过的重画（见 arRender）：离开框时补上。主进程只在变了的时候推，不补就一直是旧的（比如额度用完了按钮还亮着）
+// 焦点挪到这一页的另一个框里时 arRender 自己会再等
+document.addEventListener('focusout', (e) => {
+  const host = $panel && $panel.querySelector('.ar-host');
+  if (!host || !host.contains(e.target)) return;
+  setTimeout(() => arRender(false), 0);
+});
 
 function arRender(force = false) {
   if (!arVisible()) return;

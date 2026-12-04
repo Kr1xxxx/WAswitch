@@ -76,8 +76,7 @@ const run = async () => {
   window.__push({ aiCtx: { note: false, phrases: 7 } });
   await window.__wait(100);
   out.typing = { same: document.querySelector('.ar-gist') === g0, value: g0.value, focus: document.activeElement === g0, kv: [...document.querySelectorAll('.ar-kv dt')].map((x) => x.textContent) };
-  g0.blur();
-  window.__push({ aiCtx: { note: false, phrases: 7 } });
+  g0.blur(); // 不再推：离开框时自己补画
   await window.__wait(100);
   out.typedLater = { redrawn: document.querySelector('.ar-gist') !== g0, value: document.querySelector('.ar-gist').value, kv: [...document.querySelectorAll('.ar-kv dt')].map((x) => x.textContent) };
   window.__push({ aiCtx: { note: true, phrases: 6 } });
@@ -156,13 +155,31 @@ const run = async () => {
   await window.__wait(100);
   out.quota = { msg: window.__msg(), ask: document.querySelector('.ar-bar .ar-ask').value };
   // 主进程记下用完了（aiOver）：黄字，不能再写，能放；主进程再问到有额度就恢复
+  // 推来的时候正在改回复（焦点在回复框）：先不画；离开框以后不用再推也画上
   window.__trReply = null;
+  const rb = document.querySelector('.ar-reply');
+  rb.focus();
   window.__push({ aiOver: true });
   await window.__wait(100);
+  out.overTyping = { msg: window.__msg(), same: document.querySelector('.ar-reply') === rb };
+  rb.blur();
+  await window.__wait(100);
   out.over = { msg: window.__msg(), off: ['换个说法', '改一版'].map((t) => window.__btn(t).disabled), ask: document.querySelector('.ar-bar .ar-ask').disabled, insert: window.__btn('放进输入框').disabled };
+  const rb2 = document.querySelector('.ar-reply');
+  rb2.focus();
   window.__push({ aiOver: false });
   await window.__wait(100);
+  rb2.blur();
+  await window.__wait(100);
   out.back2 = { msg: window.__msg(), off: ['换个说法', '改一版'].map((t) => window.__btn(t).disabled) };
+  // 某家服务余额不足（也是 quota，但不是这个月额度用完，主进程不记 aiOver）：黄字留着，推来新状态也不消失
+  window.__trReply = async () => ({ error: 'DeepSeek余额不足，请找管理员', kind: 'quota' });
+  window.__btn('短一点').click();
+  await window.__wait(100);
+  window.__push({ aiCtx: { note: true, phrases: 5 } });
+  await window.__wait(100);
+  out.noBalance = { msg: window.__msg(), off: window.__btn('换个说法').disabled };
+  window.__trReply = null;
   // 6) 改的时候换了对话
   document.querySelectorAll('.ar-ver')[0].click(); // 第 3 版（最新的在最上面）
   await window.__wait(50);
@@ -230,6 +247,31 @@ const run = async () => {
     await zhBox('好的 Lukas，每盒 5 美金，起订 100 盒，【交期】发货', '好的，Lukas，每盒 5 美金，最少 100 盒，【交期】后发货', 'dddddddddddddddd'),
     await zhBox('Hallo Lukas, 5 USD pro Schale, 【交期】.', '你好 Lukas，每盒 5 美金，【交期】。', 'eeeeeeeeeeeeeeee'),
   ];
+  // 新开的空对话（还认不出是哪个，chatKey 是空的）里起草：认出来时还是这个人才归到它，换了人不带过去
+  const draftIn = async (title, reply) => {
+    window.__push({ title, chatKey: '', aiDraft: null, items: [] });
+    await window.__wait(100);
+    window.__type('.ar-gist', '报价');
+    window.__btn('起草回复').click();
+    await window.__wait(50);
+    window.__replyDone({ reply, zh: '你好' });
+    await window.__wait(100);
+  };
+  const saved = (chat) => (window.__aiDrafts || []).filter((x) => x.chat === chat && x.d);
+  window.__aiDrafts = [];
+  await draftIn('Emma Wilson', 'Hi Emma, from the new chat.');
+  window.__push({ title: 'Lukas Becker', chatKey: 'ffffffffffffffff', aiDraft: null });
+  await window.__wait(450);
+  out.otherChat = { reply: document.querySelector('.ar-reply') ? document.querySelector('.ar-reply').value : null, gist: !!document.querySelector('.ar-gist'), saved: saved('ffffffffffffffff').length };
+  await draftIn('Emma Wilson', 'Hi Emma, from the new chat.');
+  window.__push({ title: 'Emma Wilson', chatKey: '9999999999999999', aiDraft: null });
+  await window.__wait(450);
+  out.sameChat = { reply: document.querySelector('.ar-reply') ? document.querySelector('.ar-reply').value : null, saved: saved('9999999999999999').map((x) => x.d.versions[0].reply) };
+  // 两个都是还认不出的空对话，换了人：不带过去
+  await draftIn('Emma Wilson', 'Hi Emma, again.');
+  window.__push({ title: 'Lukas Becker', chatKey: '', aiDraft: null });
+  await window.__wait(150);
+  out.otherEmpty = { reply: document.querySelector('.ar-reply') ? document.querySelector('.ar-reply').value : null, gist: document.querySelector('.ar-gist') ? document.querySelector('.ar-gist').value : null };
   return out;
 };
 
@@ -271,7 +313,9 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.err, { msg: { text: '服务器暂时连不上，请稍后再试', bad: true, warn: false }, ask: '加一句可以开发票', vers: 3, pend: false }, j(r.err));
   assert.deepStrictEqual(r.quota, { msg: { text: '本月额度用完了，请找管理员', bad: false, warn: true }, ask: '' }, `额度用完是黄字，快捷按钮的话不放回框里 ${j(r.quota)}`);
   assert.deepStrictEqual(r.over, { msg: { text: '本月额度用完了，请找管理员', bad: false, warn: true }, off: [true, true], ask: true, insert: false }, j(r.over));
-  assert.deepStrictEqual(r.back2, { msg: null, off: [false, false] }, `有额度了就恢复 ${j(r.back2)}`);
+  assert.deepStrictEqual(r.overTyping, { msg: { text: '本月额度用完了，请找管理员', bad: false, warn: true }, same: true }, `写字时先不画（黄字是上一次的） ${j(r.overTyping)}`);
+  assert.deepStrictEqual(r.back2, { msg: null, off: [false, false] }, `有额度了就恢复（写字时推来的，离开框后画上） ${j(r.back2)}`);
+  assert.deepStrictEqual(r.noBalance, { msg: { text: 'DeepSeek余额不足，请找管理员', bad: false, warn: true }, off: false }, `余额不足的黄字留着 ${j(r.noBalance)}`);
   assert.strictEqual(r.switched.cancels, 1, '换对话：取消正在写的');
   assert.strictEqual(r.switched.tab, 'translate', '换对话回到翻译页');
   assert(r.switched.saved && r.switched.saved.d.ask === '正式一点' && r.switched.saved.d.versions.length === 3, `那句留给那个对话 ${j(r.switched.saved)}`);
@@ -287,6 +331,9 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.badge, '99+');
   assert.deepStrictEqual(r.capGone, { tab: 'translate', tabs: ['客户资料', '话术', '翻译'] }, j(r.capGone));
   assert.deepStrictEqual(r.zhDup, [false, false, true], `中文回复不重复列中文意思 ${j(r.zhDup)}`);
+  assert.deepStrictEqual(r.otherChat, { reply: null, gist: true, saved: 0 }, `空对话里写的不归到别人的对话 ${j(r.otherChat)}`);
+  assert.deepStrictEqual(r.sameChat, { reply: 'Hi Emma, from the new chat.', saved: ['Hi Emma, from the new chat.'] }, `同一个对话认出来了：留着、存下 ${j(r.sameChat)}`);
+  assert.deepStrictEqual(r.otherEmpty, { reply: null, gist: '' }, `换到另一个人的空对话：不带过去 ${j(r.otherEmpty)}`);
   for (const [name, l] of [['翻译页（自动翻译开关）', r.layTr], ['还没起草', r.layIdle], ['起草好', r.layDrafted], ['99+ 角标', r.layBadge]]) {
     assert.strictEqual(l.pw, 350, `${name} ${j(l)}`);
     assert(l.fits, `${name}：标签栏放不下 ${j(l)}`);
