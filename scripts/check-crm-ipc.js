@@ -1,0 +1,453 @@
+// 自检：客户资料卡的主进程部分（src/crm/customer-ipc.js）和 peer-clock 报对话（ctx.onPeer）。
+// 用假来财（scripts/fixtures/fake-customers.js），不发任何真实请求。用法：node scripts/check-crm-ipc.js
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const Module = require('module');
+const { setupCustomerIpc, ANSWER_MAX } = require('../src/crm/customer-ipc');
+const { fakeCustomers } = require('./fixtures/fake-customers');
+
+const DE = '4915112345678'; // Salon Schneider（c-1）
+const FR = '33612345678'; // 两位客户：Beauté Martin（c-2）、Studio Rossi（c-3）
+const UK = '447700900999'; // 来财里没有
+
+function harness({ ready = true, panel = true, debounceMs = 0 } = {}) {
+  const fake = fakeCustomers();
+  const h = { fake, ready, panel, key: 'https://cloud.example|tokA', clock: 1_000_000, sent: [], undos: [], handlers: {}, maxes: [] };
+  const ctx = {
+    activeId: 'a',
+    shellView: { webContents: { isDestroyed: () => false, send: (ch, msg) => h.sent.push({ ch, msg }) } },
+    translator: { callCloud: async (route, body, signal, opt) => { h.maxes.push(opt && opt.max); return fake.call(route, body); } },
+    crmReady: () => h.ready,
+    crmKey: () => (h.ready ? h.key : ''),
+    panelShown: () => h.panel,
+    offerUndo: (o, fn) => h.undos.push({ o, fn }),
+    handleShell: (ch, fn) => { h.handlers[ch] = fn; },
+  };
+  h.ctx = ctx;
+  h.ipc = setupCustomerIpc(ctx, { now: () => h.clock, wait: async () => {}, debounceMs });
+  h.flush = async () => { await new Promise((r) => setTimeout(r, debounceMs + 5)); await h.ipc.settle(); await new Promise((r) => setImmediate(r)); };
+  h.last = () => h.sent.filter((s) => s.ch === 'crm:state').at(-1).msg;
+  h.lookups = () => fake.calls.filter((c) => c.route === 'lookup').length;
+  h.open = async (chat, title = '', extra = {}) => { h.ipc.onPeer('a', chat === null ? null : { chat, title, digits: '', why: '', ...extra }); await h.flush(); };
+  return h;
+}
+
+test('不发请求：没登录团队、来财没开、群聊、认不出号码、工作台没开', async () => {
+  let h = harness({ ready: false });
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(h.fake.calls.length, 0);
+  assert.equal(h.last().on, false);
+  assert.equal(h.last().customers.length, 0);
+  assert.equal(h.last().peer, '', '关着时不把号码给界面');
+  const s = await h.handlers['crm:get']();
+  assert.equal(s.on, false);
+  assert.deepEqual(await h.ipc.save({ id: 'c-1', version: 3, fields: { note: 'x' }, base: { note: '' }, peer: DE }), { error: { kind: 'off', text: '', until: 0 } });
+  assert.deepEqual(await h.ipc.create({ peer: UK, name: 'Hair Studio Brown' }), { error: { kind: 'off', text: '', until: 0 } });
+  await h.flush();
+  assert.equal(h.fake.calls.length, 0);
+
+  h = harness();
+  await h.open('120363012345678901@g.us', 'Team DACH');
+  assert.equal(h.last().chat, 'group');
+  await h.open('98765432101234@lid', 'Oliver Brown', { digits: '447700900123', why: 'name' });
+  assert.equal(h.last().chat, 'unknown', '同名联系人查到的号码不用');
+  await h.open('1234567@c.us', 'Tom');
+  assert.equal(h.last().chat, 'unknown');
+  await h.open(null);
+  assert.equal(h.last().chat, 'none');
+  await h.handlers['crm:refresh']({ force: true });
+  await h.flush();
+  assert.equal(h.fake.calls.length, 0);
+
+  h = harness({ panel: false });
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(h.fake.calls.length, 0, '工作台没开：先不查');
+  const g = await h.handlers['crm:get']();
+  assert.equal(g.phase, 'loading');
+  await h.flush();
+  assert.equal(h.lookups(), 1, '界面要卡时查');
+  assert.equal(h.last().customers[0].name, 'Salon Schneider');
+});
+
+test('查到、缓存、查不到也记、10 分钟过期、换成员全清', async () => {
+  const h = harness();
+  await h.open(`${DE}@c.us`, 'Lena');
+  let s = h.last();
+  assert.equal(h.lookups(), 1);
+  assert.deepEqual(h.fake.calls[0].body, { v: 1, peers: [DE] });
+  assert.equal(h.maxes[0], ANSWER_MAX, '查询的回答最多读约 1.2 MB');
+  assert(ANSWER_MAX >= 1024 * 1024);
+  assert.deepEqual([s.on, s.chat, s.peer, s.phase, s.cached, s.error], [true, 'peer', DE, 'ready', false, null]);
+  assert.equal(s.peerShown.replace(/\s/g, ''), `+${DE}`);
+  assert.equal(s.region, 'DE');
+  assert.equal(s.title, 'Lena');
+  assert.equal(s.customers[0].name, 'Salon Schneider');
+  assert.deepEqual(s.can, { save: true, create: true, editable: h.fake.FIELDS });
+  assert.deepEqual(s.payment_methods, h.fake.PAYMENT_METHODS);
+  // 推送的编号一直变大
+  const seqs = h.sent.map((x) => x.msg.seq);
+  assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b));
+  assert.equal(new Set(seqs).size, seqs.length);
+  // 同一个对话每 2 秒报一次：不再查
+  await h.open(`${DE}@c.us`, 'Lena');
+  // 一个号码两位客户
+  await h.open(`${FR}@c.us`, 'Claire');
+  assert.deepEqual(h.last().customers.map((c) => c.id), ['c-2', 'c-3']);
+  // 切回来：缓存命中
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(h.lookups(), 2);
+  assert.equal(h.last().phase, 'ready');
+  // 查不到也记
+  await h.open(`${UK}@c.us`, '+44 7700 900999');
+  assert.deepEqual(h.last().customers, []);
+  assert.equal(h.last().can.create, true);
+  await h.open(`${DE}@c.us`, 'Lena');
+  await h.open(`${UK}@c.us`, '+44 7700 900999');
+  assert.equal(h.lookups(), 3, '查不到的也不再问');
+  // 10 分钟后再问
+  h.clock += 10 * 60 * 1000;
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(h.lookups(), 4);
+  // 刷新：有缓存时先显示缓存（cached），后台再问
+  const r = await h.handlers['crm:refresh']({ force: true });
+  assert.deepEqual([r.phase, r.cached, r.customers.length], ['loading', true, 1]);
+  await h.flush();
+  assert.equal(h.lookups(), 5);
+  assert.deepEqual([h.last().phase, h.last().cached], ['ready', false]);
+  // 换成员（换人登录、令牌换了）：全清
+  h.key = 'https://cloud.example|tokB';
+  await h.handlers['crm:get']();
+  await h.flush();
+  assert.equal(h.lookups(), 6);
+  // 退出登录：reset 清掉
+  h.ipc.reset();
+  assert.equal(h.ipc.cache.map.size, 0);
+});
+
+test('换对话等 300 毫秒：快速翻过的对话不查；只推当前账号', async () => {
+  const h = harness({ debounceMs: 40 });
+  h.ipc.onPeer('a', { chat: `${FR}@c.us`, title: 'Claire' });
+  h.ipc.onPeer('a', { chat: `${DE}@c.us`, title: 'Lena' });
+  await h.flush();
+  assert.equal(h.lookups(), 1);
+  assert.deepEqual(h.fake.calls[0].body.peers, [DE]);
+  const n = h.sent.length;
+  h.ipc.onPeer('b', { chat: `${FR}@c.us`, title: 'Claire' });
+  await h.flush();
+  assert.equal(h.sent.length, n, '别的账号不推');
+});
+
+test('card_cut：不进缓存，单独再查这个号码', async () => {
+  const h = harness();
+  h.fake.next({ cut: true });
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(h.lookups(), 2, '卡没发全：再查一次');
+  assert(h.last().customers[0].card);
+  assert(h.ipc.cache.get(DE), '拿到卡以后进缓存');
+  // 两次都没发全：显示有的，不进缓存
+  h.fake.next({ cut: true }, { cut: true });
+  await h.open(`${FR}@c.us`, 'Claire');
+  assert.equal(h.lookups(), 4);
+  assert.equal(h.ipc.cache.get(FR), null);
+  assert.equal(h.last().customers[0].card_cut, true);
+  // 下次还会再问
+  await h.open(`${DE}@c.us`, 'Lena');
+  await h.open(`${FR}@c.us`, 'Claire');
+  assert.equal(h.lookups(), 5, 'FR 没进缓存：再问');
+});
+
+test('保存：缓存换成回答里的客户（不是发出去的值），给撤销；撤销用新版本号存回旧值', async () => {
+  const h = harness();
+  await h.open(`${DE}@c.us`, 'Lena');
+  const c = h.last().customers[0];
+  // 来财把标签规范了：回答里的才算
+  h.fake.next(({ body }) => {
+    const cust = h.fake.customers[0];
+    cust.tags = ['EU', 'VIP', 'Mink']; cust.version += 1;
+    return { status: 200, body: { ok: true, customer: h.fake.out(cust) }, sent: body };
+  });
+  const r = await h.handlers['crm:save']({ id: c.id, version: c.version, fields: { tags: ['EU', 'VIP', 'mink ', 'Mink'] }, base: { tags: c.tags }, peer: DE });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.customer.tags, ['EU', 'VIP', 'Mink']);
+  assert.deepEqual(h.ipc.cache.get(DE).customers[0].tags, ['EU', 'VIP', 'Mink']);
+  assert.deepEqual(h.ipc.cache.get(DE).customers[0].card.facts.find((f) => f.key === 'tags').items, ['EU', 'VIP', 'Mink']);
+  assert.deepEqual(h.last().customers[0].tags, ['EU', 'VIP', 'Mink'], '推给界面的是新卡');
+  assert.equal(h.undos.length, 1);
+  assert.deepEqual(h.undos[0].o, { kind: 'crm', where: 'panel', text: '已保存客户资料' });
+  // 撤销：旧值 + 最新版本号
+  h.undos[0].fn();
+  await h.flush(); await h.flush();
+  const last = h.fake.calls.at(-1);
+  assert.deepEqual(last.body, { v: 1, id: 'c-1', version: 4, fields: { tags: ['EU', 'VIP'] } });
+  assert.deepEqual(h.ipc.cache.get(DE).customers[0].tags, ['EU', 'VIP']);
+  assert.equal(h.undos.length, 1, '撤销不再给撤销');
+  // 什么都没变（版本没加）：不给撤销
+  const cur = h.ipc.cache.get(DE).customers[0];
+  const same = await h.ipc.save({ id: 'c-1', version: cur.version, fields: { note: cur.note }, base: { note: cur.note }, peer: DE });
+  assert.equal(same.ok, true);
+  assert.equal(h.undos.length, 1);
+});
+
+test('撤销撞上 stale：没冲突悄悄合并；有冲突或失败显示「没撤销成」', async () => {
+  const h = harness();
+  await h.open(`${DE}@c.us`, 'Lena');
+  let c = h.last().customers[0];
+  await h.ipc.save({ id: 'c-1', version: c.version, fields: { note: 'Call on Monday.' }, base: { note: c.note }, peer: DE });
+  // 网页上有人改了国家
+  h.fake.customers[0].country = '奥地利'; h.fake.customers[0].version += 1;
+  h.undos.at(-1).fn();
+  await h.flush(); await h.flush();
+  const saves = h.fake.calls.filter((x) => x.route === 'save');
+  assert.deepEqual(saves.at(-1).body, { v: 1, id: 'c-1', version: 5, fields: { note: 'Likes mink lashes.' } });
+  assert.equal(h.fake.customers[0].note, 'Likes mink lashes.');
+  assert.equal(h.fake.customers[0].country, '奥地利');
+  assert.equal(h.last().notice, '');
+  // 撤销时备注又被别人改了：撤不成
+  c = h.ipc.cache.get(DE).customers[0];
+  await h.ipc.save({ id: 'c-1', version: c.version, fields: { note: 'Second.' }, base: { note: c.note }, peer: DE });
+  h.fake.customers[0].note = 'Changed on the web.'; h.fake.customers[0].version += 1;
+  h.undos.at(-1).fn();
+  await h.flush(); await h.flush();
+  assert.equal(h.last().notice, '没撤销成');
+  assert.equal(h.fake.customers[0].note, 'Changed on the web.');
+  // 撤销时连不上
+  c = h.ipc.cache.get(DE).customers[0];
+  await h.ipc.save({ id: 'c-1', version: c.version, fields: { note: 'Third.' }, base: { note: c.note }, peer: DE });
+  assert.equal(h.last().notice, '', '保存成功清掉提示');
+  h.fake.next('net');
+  h.undos.at(-1).fn();
+  await h.flush(); await h.flush();
+  assert.equal(h.last().notice, '没撤销成');
+});
+
+test('409 stale：没冲突时用新版本号悄悄再发；有冲突回冲突的键和最新的客户', async () => {
+  const h = harness();
+  await h.open(`${DE}@c.us`, 'Lena');
+  const c = h.last().customers[0];
+  h.fake.customers[0].country = '奥地利'; h.fake.customers[0].version += 1; // 网页上刚改了别的
+  let r = await h.ipc.save({ id: 'c-1', version: c.version, fields: { note: 'Prefers mail.' }, base: { note: c.note }, peer: DE });
+  assert.equal(r.ok, true);
+  const saves = h.fake.calls.filter((x) => x.route === 'save');
+  assert.equal(saves.length, 2);
+  assert.deepEqual(saves[1].body, { v: 1, id: 'c-1', version: 4, fields: { note: 'Prefers mail.' } });
+  assert.equal(r.customer.country, '奥地利');
+  assert.equal(r.customer.note, 'Prefers mail.');
+  assert.equal(h.ipc.cache.get(DE).customers[0].version, 5);
+  // 别人也改了备注
+  const now = h.ipc.cache.get(DE).customers[0];
+  h.fake.customers[0].note = 'Changed on the web.'; h.fake.customers[0].version += 1;
+  r = await h.ipc.save({ id: 'c-1', version: now.version, fields: { note: 'Mine.', country: '瑞士' }, base: { note: now.note, country: now.country }, peer: DE });
+  assert.deepEqual(r.conflicts, ['note']);
+  assert.equal(r.customer.note, 'Changed on the web.');
+  assert.equal(r.customer.version, 6);
+  assert.equal(h.ipc.cache.get(DE).customers[0].version, 6, 'stale 的回答也进缓存');
+  assert.equal(h.fake.customers[0].country, '奥地利', '有冲突时什么都不存');
+});
+
+test('保存 404、forbidden：删掉缓存、重新查', async () => {
+  const h = harness();
+  await h.open(`${DE}@c.us`, 'Lena');
+  const c = h.last().customers[0];
+  h.fake.customers.splice(0, 1); // 客户交给了同事
+  let r = await h.handlers['crm:save']({ id: c.id, version: c.version, fields: { note: 'x' }, base: { note: c.note }, peer: DE });
+  assert.deepEqual(r, { gone: true, text: '这位客户已不在你名下' });
+  await h.flush();
+  assert.equal(h.lookups(), 2, '重新查了');
+  assert.deepEqual(h.last().customers, []);
+  assert.equal(h.last().notice, '这位客户已不在你名下');
+  // forbidden：按新的 can 重画
+  await h.open(`${FR}@c.us`, 'Claire');
+  const n = h.lookups();
+  h.fake.can = { save: false, create: false, editable: [] };
+  const fr = h.last().customers[0];
+  r = await h.ipc.save({ id: fr.id, version: fr.version, fields: { note: 'x' }, base: { note: fr.note }, peer: FR });
+  assert.equal(r.error.kind, 'forbidden');
+  await h.flush();
+  assert.equal(h.lookups(), n + 1);
+  assert.equal(h.last().can.save, false);
+  // taken：原因给界面
+  h.fake.can = { save: true, create: true, editable: h.fake.FIELDS };
+  await h.handlers['crm:refresh']({ force: true }); await h.flush();
+  h.fake.takenPhones.set('4930123456789', { owner: 'Lukas' });
+  r = await h.ipc.save({ id: fr.id, version: h.last().customers[0].version, fields: { additional_phones: ['+33 7 00 00 00 01', '+49 30 123456789'] }, base: { additional_phones: ['+33 7 00 00 00 01'] }, peer: FR });
+  assert.deepEqual(r.taken, { reason: 'phone', owner: 'Lukas', text: '这个号码是 Lukas 的客户，请找管理员' });
+  // 格式不对
+  r = await h.ipc.save({ id: fr.id, version: h.last().customers[0].version, fields: { email: 'not-an-email' }, base: { email: '' }, peer: FR });
+  assert.deepEqual(r.error, { kind: 'bad_input', text: '格式不对', until: 0 });
+});
+
+test('新建：先重新查；created true / false；exists 不进缓存；把号码加到同名客户；taken 记 10 分钟；名称被占用', async () => {
+  const h = harness();
+  await h.open(`${UK}@c.us`, '+44 7700 900999');
+  assert.deepEqual(h.last().customers, []);
+  // created: true
+  let r = await h.handlers['crm:create']({ peer: UK, name: 'Hair Studio Brown', fields: { country: '英国', phone: '+44 1' } });
+  assert.equal(r.ok, true);
+  assert.equal(r.created, true);
+  let calls = h.fake.calls.map((x) => x.route);
+  assert.deepEqual(calls.slice(-2), ['lookup', 'create'], '先不用缓存重新查一次');
+  assert.deepEqual(h.fake.calls.at(-1).body, { v: 1, name: 'Hair Studio Brown', peer: UK, fields: { country: '英国' } }, 'phone 不发');
+  assert.equal(h.ipc.cache.get(UK).customers[0].name, 'Hair Studio Brown');
+  assert.equal(h.last().customers[0].name, 'Hair Studio Brown');
+  // 重新查时已经有了：直接给那张卡，不新建
+  const before = h.fake.customers.length;
+  r = await h.ipc.create({ peer: UK, name: 'Something Else' });
+  assert.deepEqual([r.ok, r.created, r.found, r.customer.name], [true, false, true, 'Hair Studio Brown']);
+  assert.equal(h.fake.calls.at(-1).route, 'lookup');
+  assert.equal(h.fake.customers.length, before);
+  // created: false（查的时候还没有，新建时来财说已经是他的）
+  const NL = '31612345678';
+  await h.open(`${NL}@c.us`, '+31 6 12345678');
+  h.fake.next({ status: 200, body: { ok: true, customers: [], can: h.fake.can, payment_methods: h.fake.PAYMENT_METHODS } });
+  h.fake.customers.push({ ...h.fake.customers[1], id: 'c-9', name: 'Kapsalon de Vries', phone: '+31 6 12345678', additional_phones: [], updated_at: '2026-12-04 09:00:00' });
+  r = await h.ipc.create({ peer: NL, name: 'Kapsalon de Vries' });
+  assert.deepEqual([r.ok, r.created, r.customer.id], [true, false, 'c-9']);
+  assert.equal(h.ipc.cache.get(NL).customers[0].id, 'c-9');
+  // exists：他已有同名客户，不进缓存
+  const ES = '34612345678';
+  await h.open(`${ES}@c.us`, 'Salon Schneider');
+  r = await h.ipc.create({ peer: ES, name: 'salon schneider' });
+  assert.equal(r.exists, true);
+  assert.equal(r.customer.id, 'c-1');
+  assert.deepEqual(h.ipc.cache.get(ES).customers, []);
+  assert.deepEqual(h.last().customers, []);
+  // 「把这个号码加到 Salon Schneider」：对那位客户存一次，成了才进这个号码的缓存
+  const ex = r.customer;
+  r = await h.ipc.save({ id: ex.id, version: ex.version, fields: { additional_phones: [...ex.additional_phones, `+${ES}`] }, base: { additional_phones: ex.additional_phones }, peer: ES });
+  assert.equal(r.ok, true);
+  assert.deepEqual(h.ipc.cache.get(ES).customers.map((x) => x.id), ['c-1']);
+  assert.equal(h.last().customers[0].id, 'c-1');
+  // taken（号码是同事的）：记 10 分钟，不再问来财
+  const IT = '393123456789';
+  await h.open(`${IT}@c.us`, '+39 312 345 6789');
+  h.fake.takenPhones.set(IT, { owner: 'Lukas' });
+  r = await h.ipc.create({ peer: IT, name: 'Parrucchiere Bianchi' });
+  assert.deepEqual(r.taken, { reason: 'phone', owner: 'Lukas', text: '这个号码是 Lukas 的客户，请找管理员' });
+  assert.deepEqual(h.last().taken, { text: '这个号码是 Lukas 的客户，请找管理员' });
+  const n = h.fake.calls.length;
+  r = await h.ipc.create({ peer: IT, name: 'Parrucchiere Bianchi' });
+  assert.equal(r.taken.owner, 'Lukas');
+  assert.equal(h.fake.calls.length, n, '10 分钟内不再问');
+  h.clock += 10 * 60 * 1000;
+  assert.equal((await h.handlers['crm:get']()).taken, null, '10 分钟后忘掉');
+  h.fake.takenPhones.delete(IT);
+  r = await h.ipc.create({ peer: IT, name: 'Parrucchiere Bianchi' });
+  assert.equal(r.created, true);
+  // taken name：品牌名框下面说，号码不记
+  const PT = '351912345678';
+  await h.open(`${PT}@c.us`, 'Cabeleireiro Silva');
+  h.fake.takenNames.add('cabeleireiro silva');
+  r = await h.ipc.create({ peer: PT, name: 'Cabeleireiro Silva' });
+  assert.deepEqual(r.taken, { reason: 'name', text: '这个客户已经有人在跟进，请找管理员' });
+  assert.equal(h.last().taken, null);
+  h.fake.takenNames.clear();
+  r = await h.ipc.create({ peer: PT, name: 'Cabeleireiro Silva' });
+  assert.equal(r.created, true);
+  // 不对的输入不发
+  const m = h.fake.calls.length;
+  assert.equal((await h.ipc.create({ peer: '0123456789', name: 'X' })).error.kind, 'failed');
+  assert.equal((await h.ipc.create({ peer: UK, name: '  ' })).error.kind, 'failed');
+  assert.equal(h.fake.calls.length, m);
+});
+
+test('503 悄悄再试一次；429 记下到什么时候，期间不发', async () => {
+  const h = harness();
+  h.fake.next({ status: 503, error: 'busy', extra: { retry_after_s: 2 } });
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(h.lookups(), 2);
+  assert.equal(h.last().phase, 'ready');
+  // 还是忙：来财正忙
+  h.fake.next({ status: 503, error: 'busy', extra: { retry_after_s: 2 } }, { status: 503, error: 'busy', extra: { retry_after_s: 2 } });
+  await h.open(`${FR}@c.us`, 'Claire');
+  assert.deepEqual([h.last().phase, h.last().error.text], ['error', '来财正忙']);
+  // 429：until 到之前不发
+  h.fake.next({ status: 429, error: 'rate_limited', extra: { retry_after_s: 120 } });
+  await h.open(`${UK}@c.us`, 'x');
+  assert.deepEqual(h.last().error, { kind: 'rate', text: '操作太频繁，2 分钟后再试', until: h.clock + 120_000 });
+  const n = h.fake.calls.length;
+  await h.handlers['crm:refresh']({ force: true }); await h.flush();
+  assert.equal(h.fake.calls.length, n);
+  assert.equal(h.last().error.kind, 'rate');
+  h.clock += 120_000;
+  await h.handlers['crm:refresh']({ force: true }); await h.flush();
+  assert.equal(h.fake.calls.length, n + 1);
+  // 保存的 429 只管保存
+  await h.open(`${DE}@c.us`, 'Lena');
+  const c = h.last().customers[0];
+  h.fake.next({ status: 429, error: 'rate_limited', extra: { retry_after_s: 3600 } });
+  let r = await h.ipc.save({ id: c.id, version: c.version, fields: { note: 'x' }, base: { note: c.note }, peer: DE });
+  assert.equal(r.error.text, '操作太频繁，60 分钟后再试');
+  const m = h.fake.calls.length;
+  r = await h.ipc.save({ id: c.id, version: c.version, fields: { note: 'x' }, base: { note: c.note }, peer: DE });
+  assert.equal(r.error.kind, 'rate');
+  assert.equal(h.fake.calls.length, m);
+  r = await h.ipc.create({ peer: '4930123456789', name: 'Friseur Weber' });
+  assert.equal(r.created, true, '新建不受保存的限流影响');
+  // 连不上：缓存的卡还在
+  h.fake.next('net');
+  await h.handlers['crm:refresh']({ force: true }); await h.flush();
+  assert.deepEqual([h.last().phase, h.last().error.text, h.last().customers.length], ['error', '连不上来财', 1]);
+  // 500
+  r = await h.ipc.save({ id: c.id, version: c.version, fields: { address: 'x' }, base: { address: c.address }, peer: DE });
+  assert.equal(r.error.kind, 'rate', '保存的 429 还没过');
+  h.clock += 3600_000;
+  h.fake.next({ status: 500, error: 'failed' });
+  r = await h.ipc.save({ id: c.id, version: c.version, fields: { address: 'x' }, base: { address: c.address }, peer: DE });
+  assert.deepEqual(r.error, { kind: 'server', text: '保存没成功', until: 0 });
+});
+
+test('peer-clock：每次读到对话都报给 ctx.onPeer（带 why；轻量号的映射是 lid:lite；没打开对话是 null）', async () => {
+  const fakeWaPage = {
+    readChatPeer: async (wc) => wc.page,
+    lookupPeerPhone: async (wc, r) => (wc.db[r.chat] ? { digits: wc.db[r.chat].d, why: wc.db[r.chat].why, stores: [] } : { digits: '', why: 'notfound', stores: [] }),
+  };
+  const orig = Module._load;
+  Module._load = function (req, parent, ...rest) {
+    if (req === './wa-page' && parent && /peer-clock\.js$/.test(parent.filename)) return fakeWaPage;
+    return orig.call(this, req, parent, ...rest);
+  };
+  delete require.cache[require.resolve('../src/peer-clock')];
+  const { setupPeerClock } = require('../src/peer-clock');
+  Module._load = orig;
+  const got = [];
+  let liteJid = '22233344455566@lid';
+  const accs = [{ id: 'a' }, { id: 'l', mode: 'lite' }];
+  const wc = { isDestroyed: () => false, page: { chat: '98765432101234@lid', title: 'Oliver Brown' }, db: { '98765432101234@lid': { d: '447700900123', why: 'lid:contact' }, '11111111111111@lid': { d: '447700900555', why: 'name' } } };
+  const ctx = {
+    page: 'account', locked: false, activeId: 'a', win: { isVisible: () => true, isMinimized: () => false },
+    shellView: { webContents: { isDestroyed: () => false, send: () => {} } },
+    customerStore: { list: () => [] }, findAcc: (id) => accs.find((x) => x.id === id), isLite: (x) => x.mode === 'lite',
+    views: new Map([['a', { webContents: wc }]]), problems: new Set(), parkedCustomer: () => false,
+    liteChat: () => ({ jid: liteJid, view: { jid: liteJid, title: '' } }),
+    liteHost: { peerNumber: async (id, jid) => (jid === '22233344455566@lid' ? '33612345678' : '') },
+    onPeer: (acc, info) => got.push({ acc, info }),
+  };
+  const pc = setupPeerClock(ctx);
+  pc.stop();
+  await pc.tick();
+  assert.deepEqual(got.at(-1), { acc: 'a', info: { chat: '98765432101234@lid', title: 'Oliver Brown', digits: '447700900123', why: 'lid:contact' } });
+  await pc.tick();
+  assert.equal(got.at(-1).info.why, 'lid:contact', '记住的结果也带 why');
+  wc.page = { chat: '11111111111111@lid', title: 'Anna' };
+  await pc.tick();
+  assert.equal(got.at(-1).info.why, 'name');
+  wc.page = null;
+  await pc.tick();
+  assert.deepEqual(got.at(-1), { acc: 'a', info: null });
+  ctx.activeId = 'l';
+  await pc.tick();
+  assert.deepEqual(got.at(-1), { acc: 'l', info: { chat: '22233344455566@lid', title: '', digits: '33612345678', why: 'lid:lite' } });
+  // onPeer 出错不影响顶栏时间
+  ctx.onPeer = () => { throw new Error('boom'); };
+  const warn = console.warn; console.warn = () => {};
+  liteJid = '4915112345678@s.whatsapp.net';
+  await pc.tick();
+  console.warn = warn;
+  // 接起来：peer-clock 报的对话 -> 客户卡用哪个号码
+  const h = harness();
+  h.ipc.onPeer('a', { chat: '98765432101234@lid', title: 'Oliver Brown', digits: '447700900123', why: 'lid:contact' });
+  assert.equal(h.last().peer, '447700900123');
+  h.ipc.onPeer('a', { chat: '11111111111111@lid', title: 'Anna', digits: '447700900555', why: 'name' });
+  assert.equal(h.last().chat, 'unknown');
+  await h.flush();
+});

@@ -64,6 +64,7 @@ const { setupTranslateIpc } = require('./translate-ipc');
 const { createSelTranslate } = require('./sel-translate');
 const { createFocusGuard } = require('./focus-guard');
 const { setupPeerClock, webPeerNumber } = require('./peer-clock');
+const { setupCustomerIpc } = require('./crm/customer-ipc');
 const { zoneOfNumber } = require('./customer-time');
 const { OfflineWatch, LITE_OFFLINE, WEB_OFFLINE, offlineMessage } = require('./offline-watch');
 
@@ -614,6 +615,7 @@ const isLite = (acc) => acc && acc.mode === 'lite';
 
 // 团队模式（在 app ready 之后创建）。被后台收回、电脑被停用、或后台不允许的私人号都“停着”：不运行、不显示，数据保留
 let team = null;
+let crmIpc = null; // 客户资料卡（crm/customer-ipc.js），在 ctx 建好后设置
 const isParked = (acc) => !!(team && acc && team.isParked(acc));
 // 后台要求必须登录、而这台电脑没登录（或被停用、7 天连不上）：所有号停着，只显示登录页。自动更新不看这个
 const loginLocked = () => !!(team && team.locked());
@@ -1113,7 +1115,7 @@ function unrepliedDone() {
 // ---- 来财能做什么（ai/status）：todo = 待跟进（见 followup.js），reply = 工作台的「AI 回复」（见 reply-ai.js）----
 // 问到了 30 分钟后再问，问不到（断网、超时）5 分钟后再问；换了团队登录马上重问。同一时间只问一次
 const CAPS_MS = 30 * 60 * 1000;
-let cloudCaps = { at: 0, key: '', todo: false, reply: false };
+let cloudCaps = { at: 0, key: '', todo: false, reply: false, customers: false };
 let capsAsking = null;
 const capsKey = () => { const c = translator && translator.cloud(); return c ? `${c.server}|${c.token}` : ''; };
 const capsFresh = (key) => cloudCaps.key === key && Date.now() - cloudCaps.at < CAPS_MS;
@@ -1123,11 +1125,13 @@ function askCaps(key) {
     let r = null;
     try { r = await translator.cloudStatus(); } catch { r = null; }
     const was = cloudCaps.key === key && cloudCaps.reply;
+    const crmWas = crmReady();
     // reply：来财开通了、这个月额度没用完、认识这个用途，才显示按钮
     cloudCaps = r && !r.error
-      ? { at: Date.now(), key, todo: r.todo === true, reply: r.reply === true && r.ready === true && !r.overBudget }
-      : { at: Date.now() - CAPS_MS + 5 * 60 * 1000, key, todo: false, reply: false };
+      ? { at: Date.now(), key, todo: r.todo === true, reply: r.reply === true && r.ready === true && !r.overBudget, customers: r.customers === true }
+      : { at: Date.now() - CAPS_MS + 5 * 60 * 1000, key, todo: false, reply: false, customers: false };
     if (cloudCaps.reply !== was) trIpc.pushFloat();
+    if (crmReady() !== crmWas) crmIpc?.push();
   })().finally(() => { capsAsking = null; });
   return capsAsking;
 }
@@ -1149,6 +1153,14 @@ function aiReplyReady() {
   if (!key) return false;
   if (!capsFresh(key)) askCaps(key);
   return cloudCaps.key === key && cloudCaps.reply;
+}
+// 客户资料卡（crm/customer-ipc.js）：登录了团队、来财说有客户接口（customers: true）才查。和 aiReplyReady 一样不等
+function crmReady() {
+  if (locked || loginLocked() || !translator || !team || !team.enrolled()) return false;
+  const key = capsKey();
+  if (!key) return false;
+  if (!capsFresh(key)) askCaps(key);
+  return cloudCaps.key === key && cloudCaps.customers === true;
 }
 const followup = new Followup({
   analyzed: (id, key) => unrepliedStore().analyzed(id, key),
@@ -1286,6 +1298,7 @@ const parkedCustomer = (c) => !!c.accountId && accounts.some((a) => a.id === c.a
 function panelData() {
   const names = new Map(visibleAccounts().map((a) => [a.id, a.name]));
   return {
+    crm: crmReady(), // 客户资料卡能不能用（卡的内容走 crm:state）
     replies: replyStore.list().map(({ id, title, text, updatedAt }) => ({ id, title, text, updatedAt })),
     customers: customerStore.list().filter((c) => !parkedCustomer(c)).map((c) => ({
       id: c.id, accountId: c.accountId, accountName: names.get(c.accountId) || '', name: c.name, phone: c.phone,
@@ -3742,6 +3755,9 @@ const ctx = {
   get customerStore() { return customerStore; },
   get replyStore() { return replyStore; },
   aiReplyReady,
+  crmReady,
+  crmKey: () => capsKey(),
+  onPeer: (accId, info) => crmIpc?.onPeer(accId, info),
   get editorPrefill() { return editorPrefill; },
   get editorColor() { return editorColor; },
   get editorEmoji() { return editorEmoji; },
@@ -3777,6 +3793,8 @@ const selTr = createSelTranslate({
   trEdit: trIpc.trEdit,
 });
 trIpc.useSelTr(selTr);
+// ---- 客户资料卡：来财的客户（在 crm/customer-ipc.js）；当前对话的号码由 peer-clock 报 ----
+crmIpc = setupCustomerIpc(ctx);
 // ---- 顶栏“客户当地时间”（在 peer-clock.js） ----
 setupPeerClock(ctx);
 onShell('collapse', () => toggleSide());
@@ -3799,6 +3817,7 @@ handleShell('team:login', async ({ email, code } = {}) => {
 // 主动退出登录：停止采集，本机还没传的聊天留着（同一个人再登录接着传；换了人登录时 login() 清掉团队号，crmReconcile 再删）
 handleShell('team:logout', async () => {
   const r = await team.logout();
+  crmIpc?.reset(); // 客户资料卡的缓存只属于这个成员
   if (crmQueue && liteHost) for (const id of crmQueue.enabledIds()) liteHost.setCrm(id, 0);
   checkLoginLock();
   return r;
