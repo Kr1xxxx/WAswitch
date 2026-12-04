@@ -588,3 +588,24 @@ test('缓存过期：重新查时显示旧卡；连不上留着旧卡；查到�
   assert.deepEqual([h.last().phase, h.last().cached, h.last().error, h.last().customers[0].note], ['ready', false, null, 'Neue Notiz']);
   assert.equal(h.lookups(), 3);
 });
+
+// 审计 70afbf7：查询出过错（500、忙），后来保存成功了：错误提示不再挂着
+test('查询出错后保存成功：清掉查询的错误', async () => {
+  const h = harness();
+  await h.open(`${DE}@c.us`, 'Lena');
+  h.fake.next({ status: 500, error: 'failed' });
+  await h.handlers['crm:refresh']({ force: true });
+  assert.deepEqual([h.last().phase, h.last().error.kind], ['error', 'failed']);
+  const c = h.last().customers[0];
+  const r = await h.ipc.save({ id: c.id, version: c.version, fields: { note: 'Ruft Freitag an.' }, base: { note: c.note }, peer: DE });
+  assert.equal(r.ok, true);
+  assert.deepEqual([h.last().phase, h.last().error, h.last().customers[0].note], ['ready', null, 'Ruft Freitag an.']);
+  // 撤销（也是保存）同样清掉
+  h.fake.next({ status: 503, error: 'busy', extra: { retry_after_s: 1 } }, { status: 503, error: 'busy', extra: { retry_after_s: 1 } });
+  await h.handlers['crm:refresh']({ force: true });
+  assert.equal(h.last().error.kind, 'busy');
+  h.undos.at(-1).fn();
+  await h.flush();
+  await new Promise((res) => setTimeout(res, 20));
+  assert.deepEqual([h.last().phase, h.last().error, h.last().customers[0].note], ['ready', null, c.note]);
+});

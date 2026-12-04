@@ -203,6 +203,8 @@ function setupCustomerIpc(ctx, opts = {}) {
         const customer = cleanCustomer(r.json && r.json.customer);
         if (!customer) return { error: errOf(classify(200, { ok: false })) };
         store(customer, peer);
+        // 存成了：来财连得上、这份资料是新的，之前查询的错误提示不再挂着
+        if (peer) forPeer(peer, (v) => { v.phase = 'ready'; v.error = null; });
         if (c.kind === 'ok') return { ok: true, customer };
         const m = mergeStale(base, fields, customer);
         if (m.conflicts) return { conflicts: m.conflicts, customer };
