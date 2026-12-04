@@ -300,9 +300,10 @@ function setupCustomerIpc(ctx, opts = {}) {
 
   if (ctx.handleShell) {
     ctx.handleShell('crm:get', () => { sync(); if (ctx.activeId) ensure(ctx.activeId); return stateFor(ctx.activeId); });
-    ctx.handleShell('crm:refresh', (o) => {
+    // force（刷新、重试、点「存到来财」）：等这次查完再回答，界面拿到的就是查完的样子（查到了显示卡，没查到才开新建表单）
+    ctx.handleShell('crm:refresh', async (o) => {
       sync();
-      if (ctx.activeId) { if (o && o.force === true) lookup(ctx.activeId, { force: true }); else ensure(ctx.activeId); }
+      if (ctx.activeId) { if (o && o.force === true) await lookup(ctx.activeId, { force: true }); else ensure(ctx.activeId); }
       return stateFor(ctx.activeId);
     });
     ctx.handleShell('crm:save', (data) => save(data));

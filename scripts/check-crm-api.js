@@ -43,11 +43,12 @@ test('classify：状态表里的每一种', () => {
   const k = (s, j, ra) => C.classify(s, j, ra, now);
   assert.equal(k(0, null).kind, 'offline'); assert.equal(k(0, null).text, '连不上来财');
   assert.equal(k(200, { ok: true }).kind, 'ok');
-  assert.equal(k(200, { ok: false }).text, '保存没成功');
-  for (const e of ['bad_json', 'bad_peers', 'bad_field']) assert.deepEqual([k(400, { error: e }).kind, k(400, { error: e }).text], ['failed', '保存没成功'], e);
+  assert.deepEqual([k(200, { ok: false }).kind, k(200, { ok: false }).text], ['failed', '保存没成功']);
+  // 界面只给 offline、busy、failed 配「重试」：400、413、415 是 rejected（再发也一样，不给重试）
+  for (const e of ['bad_json', 'bad_peers', 'bad_field']) assert.deepEqual([k(400, { error: e }).kind, k(400, { error: e }).text], ['rejected', '保存没成功'], e);
   assert.deepEqual([k(400, { error: 'bad_input' }).kind, k(400, { error: 'bad_input' }).text], ['bad_input', '格式不对']);
-  assert.equal(k(413, { error: 'too_large' }).text, '保存没成功');
-  assert.equal(k(415, { error: 'json_only' }).text, '保存没成功');
+  assert.deepEqual([k(413, { error: 'too_large' }).kind, k(413, { error: 'too_large' }).text], ['rejected', '保存没成功']);
+  assert.deepEqual([k(415, { error: 'json_only' }).kind, k(415, { error: 'json_only' }).text], ['rejected', '保存没成功']);
   // 401、403 revoked：和翻译一样的话（cloudError）
   assert.deepEqual([k(401, { error: 'login_required' }).kind, k(401, { error: 'login_required' }).text], ['auth', T.cloudError(401, {}).text]);
   assert.equal(k(403, { error: 'revoked', revoked: true }).text, '这台电脑已被管理员停用');
@@ -64,7 +65,8 @@ test('classify：状态表里的每一种', () => {
   assert.equal(r.text, '操作太频繁，2 分钟后再试');
   r = k(429, { error: 'rate_limited' }, 30_000); // 只有 Retry-After 头
   assert.deepEqual([r.text, r.until], ['操作太频繁，1 分钟后再试', now + 30_000]);
-  assert.deepEqual([k(500, { error: 'failed' }).kind, k(500, { error: 'failed' }).text], ['server', '保存没成功']);
+  assert.deepEqual([k(500, { error: 'failed' }).kind, k(500, { error: 'failed' }).text], ['failed', '保存没成功'], '500：保存没成功，界面给重试');
+  assert.equal(k(502, null).kind, 'failed');
   r = k(503, { error: 'busy', retry_after_s: 5 });
   assert.deepEqual([r.kind, r.text, r.until], ['busy', '来财正忙', now + 5000]);
   assert.equal(k(503, { error: 'busy', retry_after_s: 600 }).until, now + 60_000, '503 最多等 60 秒');

@@ -108,11 +108,14 @@ test('查到、缓存、查不到也记、10 分钟过期、换成员全清', as
   h.clock += 10 * 60 * 1000;
   await h.open(`${DE}@c.us`, 'Lena');
   assert.equal(h.lookups(), 4);
-  // 刷新：有缓存时先显示缓存（cached），后台再问
+  // 刷新：有缓存时先推缓存（cached），再问；force 的回答等查完才回（界面靠它决定开不开新建表单）
+  const before = h.sent.length;
   const r = await h.handlers['crm:refresh']({ force: true });
-  assert.deepEqual([r.phase, r.cached, r.customers.length], ['loading', true, 1]);
-  await h.flush();
+  const mid = h.sent.slice(before).map((x) => x.msg).find((m) => m.phase === 'loading');
+  assert.deepEqual([mid.cached, mid.customers.length], [true, 1], '查的时候先推缓存的卡');
+  assert.deepEqual([r.phase, r.cached, r.customers.length], ['ready', false, 1], 'force 的回答是查完的样子');
   assert.equal(h.lookups(), 5);
+  await h.flush();
   assert.deepEqual([h.last().phase, h.last().cached], ['ready', false]);
   // 换成员（换人登录、令牌换了）：全清
   h.key = 'https://cloud.example|tokB';
@@ -345,8 +348,8 @@ test('新建：先重新查；created true / false；exists 不进缓存；把�
   assert.equal(r.created, true);
   // 不对的输入不发
   const m = h.fake.calls.length;
-  assert.equal((await h.ipc.create({ peer: '0123456789', name: 'X' })).error.kind, 'failed');
-  assert.equal((await h.ipc.create({ peer: UK, name: '  ' })).error.kind, 'failed');
+  assert.equal((await h.ipc.create({ peer: '0123456789', name: 'X' })).error.kind, 'rejected');
+  assert.equal((await h.ipc.create({ peer: UK, name: '  ' })).error.kind, 'rejected');
   assert.equal(h.fake.calls.length, m);
 });
 
@@ -393,7 +396,11 @@ test('503 悄悄再试一次；429 记下到什么时候，期间不发', async 
   h.clock += 3600_000;
   h.fake.next({ status: 500, error: 'failed' });
   r = await h.ipc.save({ id: c.id, version: c.version, fields: { address: 'x' }, base: { address: c.address }, peer: DE });
-  assert.deepEqual(r.error, { kind: 'server', text: '保存没成功', until: 0 });
+  assert.deepEqual(r.error, { kind: 'failed', text: '保存没成功', until: 0 });
+  // 查询 500：卡上的错误是 failed（界面给「重试」）
+  h.fake.next({ status: 500, error: 'failed' });
+  await h.handlers['crm:refresh']({ force: true }); await h.flush();
+  assert.deepEqual([h.last().phase, h.last().error.kind, h.last().error.text], ['error', 'failed', '保存没成功']);
 });
 
 test('peer-clock：每次读到对话都报给 ctx.onPeer（带 why；轻量号的映射是 lid:lite；没打开对话是 null）', async () => {
@@ -450,4 +457,20 @@ test('peer-clock：每次读到对话都报给 ctx.onPeer（带 why；轻量号�
   h.ipc.onPeer('a', { chat: '11111111111111@lid', title: 'Anna', digits: '447700900555', why: 'name' });
   assert.equal(h.last().chat, 'unknown');
   await h.flush();
+});
+
+test('crm:refresh force：查完才回答（查不到时回 ready + 空，界面才开新建表单）', async () => {
+  const h = harness();
+  await h.open(`${UK}@c.us`, '+44 7700 900999');
+  const n = h.lookups();
+  const r = await h.handlers['crm:refresh']({ force: true });
+  assert.equal(h.lookups(), n + 1);
+  assert.deepEqual([r.phase, r.customers.length, r.can.create, r.error], ['ready', 0, true, null]);
+  // 连不上：回答里就带着错误，不开表单
+  h.fake.next('net');
+  const r2 = await h.handlers['crm:refresh']({ force: true });
+  assert.deepEqual([r2.phase, r2.error && r2.error.kind], ['error', 'offline']);
+  // 不 force：不等，照旧马上回
+  const r3 = await h.handlers['crm:refresh']({});
+  assert.equal(typeof r3.seq, 'number');
 });

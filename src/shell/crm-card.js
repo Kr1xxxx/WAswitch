@@ -479,11 +479,13 @@ function create(api) {
       replaceCustomer(r.customer, peer);
       const keys = Array.isArray(r.conflicts) ? r.conflicts : Object.keys(r.conflicts);
       flash = { peer, text: keys.map((k) => `来财里刚改成：${shownValue(r.customer[k])}`).join('\n'), bad: false };
-    } else if (r.gone) flash = { peer, text: typeof r.gone === 'string' ? r.gone : '这位客户已不在你名下', bad: true };
+    } else if (r.gone) flash = { peer, text: goneText(r), bad: true };
     else if (r.taken) flash = { peer, text: r.taken.text || '', bad: true };
     else if (r.error) flash = { peer, text: errText(r.error), bad: true };
     render();
   }
+  // 主进程回 { gone: true, text }
+  const goneText = (r) => (typeof r.gone === 'string' ? r.gone : typeof r.text === 'string' && r.text ? r.text : '这位客户已不在你名下');
   const errText = (e) => (e && (e.kind === 'bad_input' || e === 'bad_input' || e.error === 'bad_input') ? BAD : (e && e.text) || '保存没成功');
 
   // ---- 表单共用 ----
@@ -714,7 +716,7 @@ function create(api) {
       render();
       return;
     }
-    if (r.gone) { form = null; flash = { peer: f.peer, text: typeof r.gone === 'string' ? r.gone : '这位客户已不在你名下', bad: true }; render(); return; }
+    if (r.gone) { form = null; flash = { peer: f.peer, text: goneText(r), bad: true }; render(); return; }
     if (r.taken) {
       const reason = r.taken.reason || r.taken.field;
       const key = reason === 'email' ? 'email' : (Object.prototype.hasOwnProperty.call(fields, 'phone') ? 'phone' : 'additional_phones');
@@ -793,7 +795,7 @@ function create(api) {
     f.saving = false;
     if (form !== f) return;
     if (r.ok && r.customer) { form = null; override = { peer: f.peer, customer: r.customer }; render(); return; }
-    f.note = r.taken ? (r.taken.text || '') : r.gone ? '这位客户已不在你名下' : errText(r.error);
+    f.note = r.taken ? (r.taken.text || '') : r.gone ? goneText(r) : errText(r.error);
     render();
   }
   async function submitCreate() {
@@ -816,7 +818,8 @@ function create(api) {
     if (r.ok && r.customer) {
       form = null;
       override = { peer: f.peer, customer: r.customer };
-      flash = r.created === false ? { peer: f.peer, text: '已在来财', bad: false } : null;
+      // found：点保存前重新查时就查到了（不是这次新建撞上的），直接显示那张卡，不说「已在来财」
+      flash = r.created === false && !r.found ? { peer: f.peer, text: '已在来财', bad: false } : null;
       render();
       return;
     }

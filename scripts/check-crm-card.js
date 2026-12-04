@@ -294,6 +294,14 @@ app.whenReady().then(async () => {
     await wait();
     check((await texts('.lc-note')).join() === '已在来财' && await has('.lc-summary .lc-facts'), '已经是他的客户：显示那张卡，顶上「已在来财」');
     await mk(`${F}.state({ customers: [] })`);
+    await click('.lc-create');
+    await wait();
+    await type('.lc-creating .lc-in[aria-label=品牌名]', 'Salon Schneider');
+    await page(`window.__replies.push({ ok: true, created: false, found: true, customer: ${F}.customer() }); 1`);
+    await click('.lc-creating .lc-save');
+    await wait();
+    check(!(await has('.lc-note')) && await has('.lc-summary .lc-facts'), '保存前重新查就查到了（found）：只显示那张卡，不说「已在来财」');
+    await mk(`${F}.state({ customers: [] })`);
     await page(`window.__refreshTo = ${F}.state({ seq: 3 }); 1`);
     await click('.lc-create');
     await wait();
@@ -326,6 +334,18 @@ app.whenReady().then(async () => {
     check((await texts('.lc-note.bad')).join() === '来财正忙重试', '503：「来财正忙」和重试');
     await mk(`${F}.state({ phase: 'error', error: { kind: 'failed', text: '保存没成功' } })`);
     check((await texts('.lc-note.bad')).join() === '保存没成功重试', '500：「保存没成功」和重试');
+    await mk(`${F}.state({ phase: 'error', error: { kind: 'rejected', text: '保存没成功' } })`);
+    check((await texts('.lc-note.bad')).join() === '保存没成功' && !(await has('.lc-note.bad .lc-ghost')), '400、413、415（rejected）：「保存没成功」，不给重试');
+    await mk(`${F}.state({ phase: 'error', error: { kind: 'auth', text: '这台电脑已被管理员停用' } })`);
+    check((await texts('.lc-note.bad')).join() === '这台电脑已被管理员停用' && !(await has('.lc-note.bad .lc-ghost')), '401、停用：和翻译一样的话，不给重试');
+    // 保存时 404：主进程回 { gone: true, text }，照它的话说
+    await mk(`${F}.state()`);
+    await page("window.__replies.push({ gone: true, text: '这位客户已不在你名下' }); 1");
+    await click('.lc-sched-act');
+    await wait();
+    await clickText('.lc-seg button', '明天');
+    await wait();
+    check((await texts('.lc-note.bad')).join() === '这位客户已不在你名下', '保存时 404：「这位客户已不在你名下」');
 
     // 两位客户：切换
     await mk(`${F}.state({ customers: [${F}.customer(), (() => { const c = ${F}.customer({ id: 'c-2002', name: 'Schneider Haarstudio' }); c.card.facts[0].text = 'Schneider Haarstudio'; return c; })()] })`);

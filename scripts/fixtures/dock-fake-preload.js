@@ -17,6 +17,12 @@ window.wa = new Proxy({}, { get: (_t, k) => {
   if (k === 'panelTab') return (tab) => { (window.__panelTabs = window.__panelTabs || []).push(tab); };
   if (k === 'panelCopy') return async (t) => { (window.__copies = window.__copies || []).push(t); return window.__copyOk !== false; };
   if (k === 'panelInsert') return async (id, t) => { (window.__inserted = window.__inserted || []).push(t); return window.__insertResult || null; };
+  // 来财客户卡：window.__crm 是 crmGet 回的状态，推送用 window.__cbs.crm；保存、新建的回答取 window.__crmReplies 里最前的一条
+  if (k === 'onCrm') return (cb) => { window.__cbs.crm = cb; };
+  if (k === 'crmGet') return async () => { window.__crmGets = (window.__crmGets || 0) + 1; return window.__crm || null; };
+  if (k === 'crmRefresh') return async (force) => { (window.__crmRefreshes = window.__crmRefreshes || []).push(force); return window.__crmRefresh ? window.__crmRefresh(force) : window.__crm || null; };
+  if (k === 'crmSave' || k === 'crmCreate') return async (req) => { (window.__crmCalls = window.__crmCalls || []).push([k, JSON.parse(JSON.stringify(req))]); const r = (window.__crmReplies || []).shift(); return typeof r === 'function' ? r(req) : r || { error: { kind: 'failed', text: '保存没成功', until: 0 } }; };
+  if (k === 'openLink') return (url) => { (window.__links = window.__links || []).push(url); };
   if (k === 'trPage') return async (a) => { (window.__trCalls = window.__trCalls || []).push(a); return window.__trPage ? window.__trPage(a) : null; };
   return async () => null;
 } });

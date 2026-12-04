@@ -69,6 +69,12 @@ jobs:
         run: xvfb-run -a npx electron --no-sandbox scripts/check-dock-ai.js
       - name: 删除不弹确认、撤销提示自检
         run: xvfb-run -a npx electron --no-sandbox scripts/check-undo-ui.js
+      - name: 来财客户卡：查询、保存、新建、缓存、冲突合并（假来财），卡的纯逻辑
+        run: npm run check:crm
+      - name: 来财客户卡界面（只照 card 画、编辑、新建、各种状态，350px 宽）
+        run: xvfb-run -a -s "-screen 0 1920x2000x24" npx electron --no-sandbox scripts/check-crm-card.js
+      - name: 工作台里的来财客户卡（翻译页那一条、编辑时换对话不跳、卡和列表一起滚）
+        run: xvfb-run -a -s "-screen 0 1920x2000x24" npx electron --no-sandbox scripts/check-crm-panel.js
       - name: 侧栏 + 号（添加账号、添加分组）自检
         run: xvfb-run -a npx electron --no-sandbox scripts/check-add-menu.js
       - name: 页面右键菜单（右键图片有复制图片，文字、输入框、拼写建议不变）自检
