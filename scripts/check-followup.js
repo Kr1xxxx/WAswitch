@@ -349,7 +349,7 @@ const msg = (id, out, text, when = T0 - 5 * MIN) => ({ id, out, text, t: { at: w
   {
     const cloud = fakeCloud();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fu'));
-    const tr = new T.Translator({ dir, sessionFor: () => cloud.session, cloud: cloud.login, retryMs: 5 });
+    const tr = new T.Translator({ dir, fetch: (u, o) => cloud.session.fetch(u, o), cloud: cloud.login, retryMs: 5 });
     let now = Date.now();
     const store = new Unreplied({ now: () => now });
     let status = null;

@@ -24,13 +24,6 @@ function setupTranslateIpc(ctx) {
     handleShell, onShell, findAcc, isLite, views, problems, parkedCustomer, panelShown, liteChat,
   } = ctx;
 
-  // 翻译请求（发给来财）用单独的内存会话，和任何 WhatsApp 账号都不共用 cookie 和代理；跟随系统代理，和团队同步一样
-  function translateSession() {
-    return session.fromPartition('wa-translate');
-  }
-  async function applyTranslateNet() {
-    await translateSession().setProxy({ mode: 'system' });
-  }
   const trState = () => ({ config: ctx.translator.publicConfig(), modes: ctx.modeStore.list() });
   handleShell('tr:config', () => trState());
   // 设置页的提醒：来财那边开通了没有、这个月额度用完没有（{ ready, overBudget } 或 { error, kind }）
@@ -786,8 +779,6 @@ function setupTranslateIpc(ctx) {
   });
 
   return {
-    translateSession,
-    applyTranslateNet,
     retryCloudErrors,
     setupFloatCore,
     pushFloat,

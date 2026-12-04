@@ -52,6 +52,7 @@ const { isSafeLink, isOfficialReleaseUrl, OFFICIAL_RELEASE_URL } = require('./li
 const { clearSessionCache } = require('./cache');
 const { Updater, request: updateRequest, FEED: UPDATE_FEED } = require('./updater');
 const { TeamSync } = require('./team');
+const cloudNet = require('./cloud-net');
 const { CrmQueue, keepQueue } = require('./crm/queue');
 const crmWeb = require('./crm/web');
 const { CrmUploader } = require('./crm/upload');
@@ -1856,9 +1857,8 @@ async function onNetworkChange() {
       reconnect(acc.id);
     }
   }
-  const tr = trIpc.translateSession(); // 翻译（发给来财）跟随系统代理
-  await tr.forceReloadProxyConfig().catch(() => {});
-  await tr.closeAllConnections().catch(() => {});
+  // 发给来财的请求（同步、聊天上传、翻译、客户卡；更新按它设会话）：重新跟随系统代理，断开旧连接
+  await cloudNet.netChanged().catch(() => {});
   // 等着自动重翻的、停着的后台补翻：换了线路马上再试（刚掉线那一下不试，试了也是白白用掉一次）
   if (trIpc.floatCore && electronNet.isOnline()) trIpc.floatCore.netChanged();
   reconnectStuck();
@@ -3220,6 +3220,8 @@ function setupTeam() {
     safeStorage,
     appVersion: app.getVersion(),
     platform: process.platform,
+    // 和翻译、客户卡、更新同一条路：跟随系统代理，代理连不上时改直连（src/cloud-net）
+    fetchImpl: cloudNet.fetch,
     hooks: {
       accounts: () => accounts,
       save: () => saveAccounts(),
@@ -3369,10 +3371,11 @@ app.whenReady().then(async () => {
   } catch (e) { console.warn(`旧翻译模式清理失败：${e.message}`); }
   try { updateModes(modeStore); } catch (e) { console.warn(`翻译模式更新失败：${e.message}`); }
   // 翻译、纠错、语音转文字都走来财，用团队登录的设备令牌（team 在后面 setupTeam 里才建，这里用到时再读）
-  translator = new Translator({ dir: app.getPath('userData'), sessionFor: trIpc.translateSession,
+  // 和团队同步走同一条路（src/cloud-net）；发之前先等这次运行的第一次同步（最多 10 秒），刚更新完时来财才知道新版本号
+  translator = new Translator({ dir: app.getPath('userData'), fetch: cloudNet.fetch,
     cloud: () => (team && team.enrolled() ? { server: team.server, token: team.tokenPlain() } : null),
+    ready: () => (team ? team.whenSynced(10000) : Promise.resolve()),
     onUpgradeRequired: () => { if (team) team.noteUpgrade(); else onUpgradeRequired(); } });
-  trIpc.applyTranslateNet().catch(() => {});
   trIpc.setupFloatCore();
   setInterval(checkFollowUps, 60 * 1000);
   setTimeout(checkFollowUps, 15 * 1000);

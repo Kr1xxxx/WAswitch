@@ -4,7 +4,8 @@
 //
 // 规则（设计文档 + 审计）：
 // - 只在主进程里跑，只读一份白名单状态，不碰账号的 session、页面、分区目录、轻量号密钥。
-// - 同步请求走本机网络，不经过任何账号的代理，不带任何账号的 cookie；不跟随跳转。
+// - 同步请求走 src/cloud-net（主进程传进来的 fetchImpl）：跟随系统代理，代理连不上时改直连；不经过任何账号的代理，
+//   不带任何账号的 cookie；不跟随跳转。
 // - 后台发来的东西只当数据：显示/隐藏、名称、颜色、备注。没有命令、网址、代理。
 // - 只有显式的 403 { revoked: true, device_id: 本机 } 才算停用；401 = 令牌失效（退出过、管理员按了“重新登录”），
 //   回到登录页，设备、团队号和本机队列都留着；其它任何错误都当离线，照常工作。
@@ -90,6 +91,8 @@ class TeamSync {
     this.timers = timers;
     this.timer = null;
     this.inflight = null;
+    this.synced = false; // 这次运行第一次同步结束了没有（whenSynced）
+    this.syncWaiters = [];
     this.failures = 0;
     this.lastSig = '';
     this.foreign = false;
@@ -556,8 +559,29 @@ class TeamSync {
       return { skipped: true };
     }
     if (this.inflight) return this.inflight;
-    this.inflight = this.doSync().finally(() => { this.inflight = null; });
+    this.inflight = this.doSync().finally(() => { this.inflight = null; this.markSynced(); });
     return this.inflight;
+  }
+
+  // 这次运行的第一次同步结束了（成功、失败都算）；没登录、被停用、令牌读不出来时马上结束；最多等 maxMs。
+  // 翻译、客户卡这些发给来财的请求先等它：刚更新完时来财记着的还是旧版本号，第一次同步报上新版本号之前会回「版本太旧」
+  whenSynced(maxMs) {
+    if (this.synced || !this.enrolled() || !this.tokenPlain()) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => { this.timers.clearTimeout(timer); resolve(); };
+      const timer = this.timers.setTimeout(() => {
+        this.syncWaiters = this.syncWaiters.filter((f) => f !== done);
+        resolve();
+      }, maxMs);
+      if (timer && timer.unref) timer.unref();
+      this.syncWaiters.push(done);
+    });
+  }
+  markSynced() {
+    this.synced = true;
+    const waiters = this.syncWaiters;
+    this.syncWaiters = [];
+    for (const f of waiters) f();
   }
 
   async doSync() {
