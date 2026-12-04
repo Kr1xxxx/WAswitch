@@ -201,9 +201,7 @@ const fakeSafe = {
     let trUpgradeHits = 0;
     const tr = new Translator({
       dir,
-      sessionFor: () => ({
-        fetch: async () => new Response(JSON.stringify({ ok: false, error: 'old_version' }), { status: 426, headers: { 'content-type': 'application/json' } }),
-      }),
+      fetch: async () => new Response(JSON.stringify({ ok: false, error: 'old_version' }), { status: 426, headers: { 'content-type': 'application/json' } }),
       cloud: () => ({ server: 'https://laicrm.com', token: 'tok-1' }),
       onUpgradeRequired: () => { trUpgradeHits += 1; },
     });
@@ -223,7 +221,7 @@ const fakeSafe = {
     const fnStart = mainSrc.indexOf('function onUpgradeRequired()');
     const fnEnd = mainSrc.indexOf('function openOfficialDownload()', fnStart);
     const trStart = mainSrc.indexOf('translator = new Translator(');
-    const trEnd = mainSrc.indexOf('trIpc.applyTranslateNet()', trStart);
+    const trEnd = mainSrc.indexOf('trIpc.setupFloatCore()', trStart);
     assert.ok(fnStart > 0 && fnEnd > fnStart && trStart > 0 && trEnd > trStart, '能定位 main.js 的 onUpgradeRequired 与 Translator 接线代码');
     const snippet = `${mainSrc.slice(fnStart, fnEnd)}\n${mainSrc.slice(trStart, trEnd)}\n({ translator, onUpgradeRequired });`;
 
@@ -243,10 +241,8 @@ const fakeSafe = {
       const ctx = {
         Translator,
         app: { getPath: () => dir },
-        trIpc: {
-          translateSession: () => ({
-            fetch: async () => new Response(JSON.stringify({ ok: false, error: 'old_version' }), { status: 426, headers: { 'content-type': 'application/json' } }),
-          }),
+        cloudNet: {
+          fetch: async () => new Response(JSON.stringify({ ok: false, error: 'old_version' }), { status: 426, headers: { 'content-type': 'application/json' } }),
         },
         get team() { return team; },
         get updater() { return fakeUpdater; },
@@ -277,6 +273,9 @@ const fakeSafe = {
       team.state.deviceId = '11111111-2222-4333-8444-555555555555';
 
       assert.strictEqual(team.snapshot().upgradeRequired, false, '初始 upgradeRequired 为 false');
+      // Translator 发给来财之前先等这次运行的第一次同步（main.js 的 ready）：这里先同步一次（假后台回 {}，按离线算），再数刷新
+      await team.syncNow();
+      refreshes = 0;
       const mode = { name: '标准', direction: 'both', prompt: 'translate', temperature: 0.3 };
       const r = await wired.translator.translate({ text: 'Hello', mode });
       check(r.kind === 'config' && team.snapshot().upgradeRequired === true && refreshes === 1

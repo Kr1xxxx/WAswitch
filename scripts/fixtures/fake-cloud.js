@@ -1,7 +1,7 @@
 // 自检用的假来财：照 #209 的「Desktop ↔ cloud contract」回答 /api/device/ai/chat、ai/transcribe、ai/status。
 // 只在内存里，不发任何真实请求。用法：
-//   const cloud = fakeCloud();                     // cloud.session 交给 Translator 的 sessionFor
-//   new Translator({ dir, sessionFor: () => cloud.session, cloud: cloud.login })
+//   const cloud = fakeCloud();                     // cloud.session.fetch 交给 Translator 的 fetch
+//   new Translator({ dir, fetch: (u, o) => cloud.session.fetch(u, o), cloud: cloud.login })
 //   cloud.calls：每次请求 { route, url, opt, body }；cloud.next(...)：下几次请求怎么回答
 // 请求不合约定（没带令牌、v 不是 1、messages 不对、音频太大……）就按约定回 400 / 401 / 426，自检会因此失败。
 const SERVER = 'https://cloud.example';

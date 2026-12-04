@@ -2,7 +2,7 @@
 // 只在内存里，不发任何真实请求，示例全是欧美客户、.example 邮箱。用法：
 //   const fake = fakeCustomers();
 //   fake.call(route, body)        // route 'customers/lookup' 等，返回 translator.callCloud 的样子 { ok, status, json, retryAfter }
-//   fake.session                  // 交给 Translator 的 sessionFor（走真的 callCloud）
+//   fake.session                  // fake.session.fetch 交给 Translator 的 fetch（走真的 callCloud）
 //   fake.calls                    // 每次请求 { route, body }
 //   fake.next(...plan)            // 下几次请求怎么回答：'net' | { status, error?, extra?, body?, headers? } | (req) => 上面那些 | { cut: true }（这次查询的卡都不发）
 //   fake.customers                // 现在存着的客户（可以直接改，模拟网页上刚改过）

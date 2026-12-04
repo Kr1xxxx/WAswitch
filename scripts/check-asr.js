@@ -55,7 +55,7 @@ function splitting() {
 async function translator() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asr-'));
   const cloud = fakeCloud();
-  const tr = new T.Translator({ dir, sessionFor: () => cloud.session, cloud: cloud.login, retryMs: 1, random: () => 0 });
+  const tr = new T.Translator({ dir, fetch: (u, o) => cloud.session.fetch(u, o), cloud: cloud.login, retryMs: 1, random: () => 0 });
   const calls = () => cloud.calls.filter((c) => c.route === 'ai/transcribe');
   // 没登录团队：不发请求
   cloud.logout();

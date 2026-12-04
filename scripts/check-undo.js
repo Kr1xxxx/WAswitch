@@ -69,7 +69,7 @@ assert.deepEqual(log.load().map((e) => e.kind + e.id), ['downa1', 'upa1', 'downa
 assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'net.json'), 'utf8')).length, 3, '放回后马上写盘');
 
 // 4. 翻译服务商的删除和撤销没有了（#209：只走来财，没有服务商可删）
-const tr = new T.Translator({ dir, sessionFor: () => ({}), cloud: () => null });
+const tr = new T.Translator({ dir, fetch: async () => { throw new Error('不联网'); }, cloud: () => null });
 assert.equal(typeof tr.deleteProvider, 'undefined');
 assert.equal(typeof tr.restoreProvider, 'undefined');
 assert.equal(cs.restore({ id: 'empty', name: '', phone: '' }), false, '空记录不放回');

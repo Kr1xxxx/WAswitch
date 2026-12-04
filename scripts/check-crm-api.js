@@ -206,7 +206,7 @@ test('readLookup：只留对的类型', () => {
 test('translate.js：cloudStatus 只在 customers: true 时说能用；callCloud 的 { max } 放大能读的回答', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-api-'));
   const cloud = fakeCloud();
-  const tr = new T.Translator({ dir, sessionFor: () => cloud.session, cloud: cloud.login, retryMs: 5 });
+  const tr = new T.Translator({ dir, fetch: (u, o) => cloud.session.fetch(u, o), cloud: cloud.login, retryMs: 5 });
   cloud.next({ status: 200, body: { ok: true, ready: true, over_budget: false, customers: true } });
   assert.equal((await tr.cloudStatus()).customers, true);
   cloud.next({ status: 200, body: { ok: true, ready: true, over_budget: false, customers: 1 } });
@@ -215,7 +215,7 @@ test('translate.js：cloudStatus 只在 customers: true 时说能用；callCloud
   assert.equal((await tr.cloudStatus()).customers, false);
   // 约 600 KB 的查询回答：默认 256 KB 读不了，{ max: 1.2 MB } 能读
   const fake = fakeCustomers();
-  const tr2 = new T.Translator({ dir, sessionFor: () => fake.session, cloud: fake.login, retryMs: 5 });
+  const tr2 = new T.Translator({ dir, fetch: (u, o) => fake.session.fetch(u, o), cloud: fake.login, retryMs: 5 });
   const big = { ok: true, customers: [{ ...fake.out(fake.customers[0], '4915112345678'), note: 'x'.repeat(600 * 1024) }], can: { save: true, create: true, editable: [] }, payment_methods: [] };
   fake.next({ status: 200, body: big });
   await assert.rejects(tr2.callCloud('customers/lookup', { peers: ['4915112345678'] }, new AbortController().signal), (e) => e.kind === 'big');

@@ -532,6 +532,73 @@ await test('来财：登录后同步，本机的号自动加入；/join 出错�
   const sync = L.calls.filter((c) => c.path === '/api/device/sync').pop().body;
   assert.deepEqual(sync.status.map((x) => x.phone), ['+49301234567', '']);
 });
+await test('whenSynced：没登录马上结束；登录着等这次运行的第一次同步（成功、失败都算），最多等 maxMs；翻译、客户卡发给来财前先等它', async () => {
+  const UUID9 = '00000000-0000-4000-8000-000000000009';
+  let syncStatus = 200;
+  let storedVersion = '1.0.21'; // 来财记着的版本号：更新前的旧版本，同步报上新版本号才改
+  const L = laicai((p, b) => {
+    if (p === '/api/device/login') return [200, { device_id: UUID9, token: 'K'.repeat(43), user: { name: 'Emma Schulz' }, allow_private: false, login: 'required' }];
+    if (p === '/api/device/sync' && syncStatus === 200) storedVersion = b.device.app_version || storedVersion;
+    if (p === '/api/device/sync') return syncStatus === 200 ? [200, { ok: true, device_id: UUID9, seats: [], cursor: 0, more: false, allow_private: false, login: 'required', user: { name: 'Emma Schulz' }, confirm_hides: false, next_sync_s: 120, server_time: clock.t }] : [syncStatus, { ok: false, error: 'x' }];
+    if (p === '/api/device/ai/status') return storedVersion === '1.0.21' ? [426, { ok: false, error: 'old_version' }] : [200, { ok: true, ready: true }];
+    return null;
+  });
+  // 定时器只记下来，测试里手动触发
+  const pending = [];
+  const timers = { setTimeout: (fn, ms) => { const t = { fn, ms, on: true }; pending.push(t); return t; }, clearTimeout: (t) => { if (t) t.on = false; } };
+  const make = () => new TeamSync({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'team-ws-')), safeStorage: fakeSafe, server: SERVER, fetchImpl: L.fetchLai, now: () => clock.t, timers,
+    hooks: { ...A.team.hooks, accounts: () => [], save: () => {}, park: () => {}, unpark: () => {}, refresh: () => {} } });
+  const state = (p) => Promise.race([p.then(() => 'done'), new Promise((r) => setImmediate(() => r('waiting')))]);
+  // 没登录：马上结束
+  let T = make();
+  assert.equal(await state(T.whenSynced(10000)), 'done', '没登录：不等');
+  // 登录着、这次运行还没同步：等第一次同步
+  T = make();
+  assert.deepEqual(await T.login({ email: 'emma@example.com', code: '123456' }), { ok: true });
+  T = new TeamSync({ dir: T.dir, safeStorage: fakeSafe, server: SERVER, fetchImpl: L.fetchLai, now: () => clock.t, timers, hooks: T.hooks }); // 重新打开软件
+  assert.equal(T.loginState(), 'ok');
+  let w = T.whenSynced(10000);
+  assert.equal(await state(w), 'waiting', '第一次同步之前在等');
+  assert.equal(pending.filter((t) => t.on && t.ms === 10000).length, 1, '最多等 10 秒');
+  syncStatus = 503;
+  assert.equal((await T.syncNow()).offline, true);
+  assert.equal(await state(w), 'done', '第一次同步失败了也不再等');
+  assert.equal(pending.filter((t) => t.on && t.ms === 10000).length, 0, '等的定时器清掉了');
+  assert.equal(await state(T.whenSynced(10000)), 'done', '同步过一次之后不再等');
+  // 来财一直没回答：最多等 maxMs
+  syncStatus = 200;
+  T = new TeamSync({ dir: T.dir, safeStorage: fakeSafe, server: SERVER, fetchImpl: L.fetchLai, now: () => clock.t, timers, hooks: T.hooks });
+  w = T.whenSynced(10000);
+  assert.equal(await state(w), 'waiting');
+  const tm = pending.filter((t) => t.on && t.ms === 10000).pop();
+  tm.on = false;
+  tm.fn();
+  assert.equal(await state(w), 'done', '到了 maxMs 就不等了');
+  // 翻译器（main.js 的接线：ready = team.whenSynced(10000)）：ai/status 等第一次同步之后才发
+  const { Translator } = require('../src/translate.js');
+  T = new TeamSync({ dir: T.dir, safeStorage: fakeSafe, appVersion: '1.0.27', server: SERVER, fetchImpl: L.fetchLai, now: () => clock.t, timers, hooks: T.hooks });
+  // 不等第一次同步（改之前）：来财按旧版本号回 426，翻译、客户卡提示版本太旧
+  const trOld = new Translator({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'team-ws-old-')), fetch: L.fetchLai, cloud: () => (T.enrolled() ? { server: SERVER, token: T.tokenPlain() } : null) });
+  assert.equal((await trOld.cloudStatus()).kind, 'config', '不等同步：刚更新完第一次问 ai/status 是「版本太旧」');
+  const tr = new Translator({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'team-ws-tr-')), fetch: L.fetchLai,
+    cloud: () => (T.enrolled() ? { server: SERVER, token: T.tokenPlain() } : null), ready: () => T.whenSynced(10000) });
+  L.calls.length = 0;
+  const st = tr.cloudStatus();
+  assert.equal(await state(st), 'waiting');
+  assert.deepEqual(L.calls.map((c) => c.path), [], '第一次同步之前不发 ai/status');
+  assert.deepEqual(await T.syncNow(), { ok: true });
+  const got = await st;
+  assert.equal(got.ready, true, JSON.stringify(got));
+  assert.deepEqual(L.calls.map((c) => c.path), ['/api/device/sync', '/api/device/ai/status'], '先同步报上版本号，再问 ai/status');
+  assert.equal(L.calls[0].body.device.app_version, '1.0.27', '同步带着这次运行的版本号');
+  // 同步过了：直接发
+  L.calls.length = 0;
+  assert.equal((await tr.cloudStatus()).ready, true);
+  assert.deepEqual(L.calls.map((c) => c.path), ['/api/device/ai/status']);
+  // 没登录：不等、不发，直接说要先登录
+  const tr2 = new Translator({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'team-ws-tr2-')), fetch: L.fetchLai, cloud: () => null, ready: () => new Promise(() => {}) });
+  assert.equal((await tr2.cloudStatus()).kind, 'auth');
+});
 // ---- 按来财 /api/device/* 规矩的小假后台：设备只在 device_id 和人都对上时沿用；/join 按 (设备, 本机编号) 去重；坐席按设备给 ----
 function laicaiCloud() {
   const c = { devices: [], numbers: [], seats: [], calls: [], loseJoin: 0, answer: null, seq: 0 };

@@ -17,7 +17,7 @@ let max = 0;
 const slow = (ms) => ({ delay: ms, ok: true });
 const realFetch = cloud.session.fetch;
 cloud.session.fetch = async (url, opt) => { now += 1; max = Math.max(max, now); try { return await realFetch(url, opt); } finally { now -= 1; } };
-const tr = new T.Translator({ dir, sessionFor: () => cloud.session, cloud: cloud.login, retryMs: 5 });
+const tr = new T.Translator({ dir, fetch: (u, o) => cloud.session.fetch(u, o), cloud: cloud.login, retryMs: 5 });
 tr.setLashTerms(false);
 tr.setWigTerms(false);
 const mode = { prompt: '把用户的文字翻译成中文。', direction: 'in' };
