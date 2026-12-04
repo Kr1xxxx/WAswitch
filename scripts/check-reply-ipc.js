@@ -15,7 +15,7 @@ const now = 1_800_000_000_000;
 const key = 'https://team.example|tok';
 const ok = { todo: true, reply: true, ready: true, overBudget: false };
 let caps = C.capsAfterPoll(C.NO_CAPS, key, ok, now);
-assert.deepStrictEqual(caps, { at: now, key, todo: true, reply: true, over: false });
+assert.deepStrictEqual(caps, { at: now, key, todo: true, reply: true, over: false, customers: false });
 // 写回复时服务器说额度用完了：记下 over；已经记着就原样返回；换了团队登录不记
 const q = C.capsOnQuota(caps, key);
 assert.deepStrictEqual(q, { ...caps, over: true });
@@ -25,10 +25,21 @@ assert.strictEqual(C.capsOnQuota(caps, ''), caps);
 // 问不到（断网、超时、{ error }）：留着 reply / over，todo 当 false，5 分钟后再问
 for (const r of [null, { error: 'network' }]) {
   const f = C.capsAfterPoll(q, key, r, now + 1000);
-  assert.deepStrictEqual(f, { at: now + 1000 - C.CAPS_MS + C.CAPS_RETRY_MS, key, todo: false, reply: true, over: true }, JSON.stringify(r));
+  assert.deepStrictEqual(f, { at: now + 1000 - C.CAPS_MS + C.CAPS_RETRY_MS, key, todo: false, reply: true, over: true, customers: false }, JSON.stringify(r));
 }
 // 换了团队登录又问不到：全当 false
-assert.deepStrictEqual(C.capsAfterPoll(q, 'other|tok', null, now), { at: now - C.CAPS_MS + C.CAPS_RETRY_MS, key: 'other|tok', todo: false, reply: false, over: false });
+assert.deepStrictEqual(C.capsAfterPoll(q, 'other|tok', null, now), { at: now - C.CAPS_MS + C.CAPS_RETRY_MS, key: 'other|tok', todo: false, reply: false, over: false, customers: false });
+// 客户卡（customers）：问到了照回答；问不到时同一个团队登录留着；换了团队登录不算
+const cu = C.capsAfterPoll(C.NO_CAPS, key, { ...ok, customers: true }, now);
+assert.strictEqual(cu.customers, true);
+assert.strictEqual(C.capsCustomers(cu, key), true);
+assert.strictEqual(C.capsCustomers(cu, 'other|tok'), false, '换了团队登录：不算');
+assert.strictEqual(C.capsCustomers(cu, ''), false);
+assert.strictEqual(C.capsCustomers(C.NO_CAPS, ''), false);
+assert.strictEqual(C.capsAfterPoll(cu, key, null, now + 1000).customers, true, '断一下网：客户卡不消失');
+assert.strictEqual(C.capsAfterPoll(cu, 'other|tok', null, now).customers, false);
+assert.strictEqual(C.capsAfterPoll(cu, key, ok, now).customers, false, '来财说没有：关掉');
+assert.strictEqual(C.capsSig(cu, key), 'true|false', '客户卡不影响 AI 回复页要不要重画');
 // 问到了：照回答，管理员补了额度 over 就清掉；没准备好（ready 不是 true）不算能用
 assert.strictEqual(C.capsAfterPoll(q, key, ok, now).over, false, '问到了：over 清掉');
 assert.strictEqual(C.capsAfterPoll(q, key, { ...ok, overBudget: true }, now).over, true);

@@ -1,0 +1,231 @@
+/* 来财客户资料卡（工作台「客户资料」页签最上面，src/shell/crm-card.js 画）：照抄来财客户详情右栏「客户资料」卡。
+   字号、圆角、细线、动效用 WAswitch 的变量（AGENTS.md）；颜色用来财的，只在下面第一段 :root 里定义成 --lai-*
+   （shen 12-04 定的例外，check:colors 只放过这一段，--lai-* 只许这个文件和 crm-card.js 用）。 */
+
+/* 来财 palette, owner 2026-12-04 */
+:root {
+  --lai-text: #141413;          /* --sp-text */
+  --lai-text-2: #5e5d59;        /* --sp-text-2：小标题、图标、次要字 */
+  --lai-dt: #66655f;            /* 资料项名称 dt */
+  --lai-surface: #ffffff;       /* --sp-surface：卡片底 */
+  --lai-border: #e8e6dc;        /* --sp-border：卡片边、分隔线 */
+  --lai-border-soft: #eeece3;   /* 联系人之间的分隔线 */
+  --lai-field: #d9d7cd;         /* 输入框边 */
+  --lai-chip: #e8e6dc;          /* 标签底 */
+  --lai-hover: #f5f4ee;         /* 悬停、分段选择底 */
+  --lai-primary: #2f6396;       /* --primary：「展开更多资料」 */
+  --lai-accent: #d97757;        /* 主按钮「保存」 */
+  --lai-danger: #c5280c;        /* --danger */
+  --lai-warn: #7a5a12;          /* --warning：永久备注标题 */
+  --lai-warn-bar: #a87b12;      /* 永久备注左边条 */
+  --lai-warn-line: rgba(168, 123, 18, .26);
+  --lai-warn-bg: #faf2da;       /* --warning-bg */
+  --lai-main-bg: #dde8f3;       /* 「主」 */
+  --lai-main-fg: #2b4f73;
+  --lai-day: #29a046;           /* 当地时间白天的点 */
+  --lai-level-a: #4c1d95;       /* 客户等级 A 的圆 */
+  --lai-pay-ali: #e67e22;       /* 付款方式胶囊的点（--oc-pay-*） */
+  --lai-pay-paypal: #2563eb;
+  --lai-pay-tt: #475569;
+  --lai-pay-stripe: #6366f1;
+  --lai-pay-cash: #16a34a;
+  --lai-level-ink: #ffffff;     /* 客户等级圆标：A、B 白字 */
+  --lai-level-b: #7c3aed;
+  --lai-level-c: #c4b5fd;
+  --lai-level-c-ink: #4c1d95;
+  --lai-level-d: #ede9fe;
+  --lai-level-d-line: #c4b5fd;
+  --lai-level-d-ink: #5b21b6;
+  --lai-level-e-line: #a78bfa;
+  --lai-level-e-ink: #6d28d9;
+  --lai-level-f-line: #d1cfc5;  /* F 和自定义等级 */
+  --lai-level-f-ink: #5e5d59;
+}
+
+
+/* 客户资料页：右栏几张卡和本地列表一起滚 */
+.cc-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; }
+.cc-scroll .pn-list { flex: none; overflow: visible; }
+/* 滚动条和工作台别处一样细（shell.css 末尾那段） */
+.cc-scroll { --sb-thumb: var(--sand-a5); --sb-thumb-h: var(--sand-a7); }
+@supports not selector(::-webkit-scrollbar) { .cc-scroll { scrollbar-width: thin; scrollbar-color: var(--sb-thumb) transparent; } }
+.cc-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+.cc-scroll::-webkit-scrollbar-button { display: none; }
+.cc-scroll::-webkit-scrollbar-track { background: transparent; }
+.cc-scroll::-webkit-scrollbar-thumb { background: var(--sb-thumb); border-radius: var(--r-full); }
+.cc-scroll::-webkit-scrollbar-thumb:hover { background: var(--sb-thumb-h); }
+.cc-wrap { padding: 10px 10px 4px; display: flex; flex-direction: column; gap: 16px; }
+
+/* ---------- 永久备注（来财 lcd-pin-note） ---------- */
+.lc-pin { padding: 12px; border: var(--hair) solid var(--lai-warn-line); border-left: 3px solid var(--lai-warn-bar); border-radius: var(--r-m); background: var(--lai-warn-bg); }
+.lc-pin-head { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; font-size: var(--fs-s); font-weight: 600; line-height: 18px; color: var(--lai-warn); }
+.lc-pin p { margin: 0; font-size: var(--fs-m); line-height: 1.5; color: var(--lai-text); white-space: pre-line; overflow-wrap: anywhere; }
+
+/* ---------- 卡（来财 lcd-card k-card） ---------- */
+.lc-card { background: var(--lai-surface); border: var(--hair) solid var(--lai-border); border-radius: var(--r-l); color: var(--lai-text); font-size: var(--fs-m); line-height: 20px; }
+.lc-summary { padding: 16px; }
+.lc-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; min-height: 28px; }
+.lc-head h3, .lc-sec-head h3 { flex: 1; margin: 0; font-size: var(--fs-s); font-weight: 550; line-height: 22px; color: var(--lai-text-2); white-space: nowrap; }
+.lc-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 12px; border: var(--hair) solid transparent; border-radius: var(--r-m); background: transparent; font: inherit; font-size: var(--fs-m); font-weight: 550; line-height: 14px; color: var(--lai-text-2); white-space: nowrap; cursor: pointer; }
+.lc-ghost:hover:not(:disabled) { background: var(--lai-hover); color: var(--lai-text); }
+.lc-ghost:disabled { opacity: .45; cursor: default; }
+.lc-ic { width: 28px; padding: 0; }
+.lc-primary { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 14px; border: var(--hair) solid var(--lai-accent); border-radius: var(--r-m); background: var(--lai-accent); font: inherit; font-size: var(--fs-m); font-weight: 550; color: var(--lai-text); white-space: nowrap; cursor: pointer; }
+.lc-primary:disabled { opacity: .5; cursor: default; }
+.lc-primary.wide { width: 100%; height: 36px; }
+
+/* 资料项：左 88px 名称，右值（来财 lcd-facts） */
+.lc-facts { margin: 0; display: flex; flex-direction: column; gap: 10px; }
+.lc-field { display: grid; grid-template-columns: 88px minmax(0, 1fr); column-gap: 12px; align-items: start; }
+.lc-field dt { color: var(--lai-dt); font-weight: 450; white-space: nowrap; }
+.lc-field dd { margin: 0; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
+.lc-field dd.lc-plain { font-weight: 450; white-space: pre-line; }
+.lc-muted { font-size: var(--fs-s); font-weight: 450; color: var(--lai-text-2); }
+.lc-inline { display: inline-flex; align-items: center; gap: 6px; vertical-align: top; }
+.lc-level { display: block; flex: none; }
+/* 圆和字的颜色由 crm-card.js 按等级（levelStyle）写在 style 上 */
+.lc-level text { font-size: var(--fs-s); font-weight: 650; }
+.lc-country { display: inline-flex; align-items: center; gap: 8px; font-weight: 450; }
+.lc-dot { width: 6px; height: 6px; border-radius: var(--r-full); background: var(--lai-day); flex: none; }
+.lc-dot.night { background: var(--lai-text-2); opacity: .5; }
+.lc-time { font-variant-numeric: tabular-nums; }
+.lc-copy { width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--r-s); background: transparent; color: var(--lai-text-2); display: inline-flex; align-items: center; justify-content: center; flex: none; cursor: pointer; }
+.lc-copy:hover { background: var(--lai-hover); }
+.lc-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 24px; margin-top: -2px; }
+.lc-tag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--r-s); background: var(--lai-chip); font-size: var(--fs-s); font-weight: 550; color: var(--lai-text); white-space: nowrap; }
+.lc-addtag { width: 24px; height: 24px; }
+
+/* 展开更多资料（来财 lcd-facts-more） */
+.lc-more-wrap { margin-top: 12px; padding-top: 8px; border-top: var(--hair) solid var(--lai-border); }
+.lc-more { display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; border: 0; background: transparent; font: inherit; font-size: var(--fs-s); font-weight: 500; line-height: 18px; color: var(--lai-primary); cursor: pointer; white-space: nowrap; }
+.lc-caret { display: inline-block; color: var(--lai-text-2); line-height: 1; }
+.lc-more .lc-caret { transform: translateY(-3px); }
+.lc-more[aria-expanded="true"] .lc-caret { transform: rotate(180deg) translateY(-3px); }
+.lc-more-wrap .lc-facts { margin-top: 10px; }
+
+/* ---------- 计划日程、联系人（来财 lcd-schedule、lcd-contacts） ---------- */
+.lc-sec { padding: 0 16px; }
+.lc-sec-head { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.lc-contacts .lc-sec-head { border-bottom: var(--hair) solid var(--lai-border-soft); }
+.lc-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; font: inherit; font-size: var(--fs-s); font-weight: 550; color: var(--lai-text-2); white-space: nowrap; }
+.lc-toggle .lc-caret { transform: translateY(-3px); }
+.lc-sched { display: flex; align-items: center; gap: 8px; padding-bottom: 12px; color: var(--lai-text-2); white-space: nowrap; }
+.lc-sched .lc-late { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--r-s); background: var(--lai-warn-bg); color: var(--lai-warn); font-size: var(--fs-s); font-weight: 550; }
+.lc-sched .lc-late.bad { background: var(--red-3); color: var(--lai-danger); }
+.lc-sched > svg { flex: none; }
+.lc-sched-day { font-variant-numeric: tabular-nums; }
+.lc-opts { padding-bottom: 12px; }
+.lc-optbox { position: relative; }
+/* 「选日期」用的日期框：看不见，只用来弹系统的日期选择 */
+.lc-date { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; }
+.lc-contact { padding: 12px 0; }
+.lc-contact + .lc-contact { border-top: var(--hair) solid var(--lai-border-soft); }
+.lc-contact-title { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; min-height: 28px; }
+.lc-contact-title strong { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.lc-main { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--r-s); background: var(--lai-main-bg); color: var(--lai-main-fg); font-size: var(--fs-s); font-weight: 550; flex: none; }
+.lc-cfields { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.lc-cfield { display: grid; grid-template-columns: 16px 72px minmax(0, 1fr); column-gap: 6px; align-items: start; }
+.lc-cfield > span:first-child { display: flex; align-items: center; height: 20px; color: var(--lai-text-2); }
+.lc-cfield dt { color: var(--lai-dt); white-space: nowrap; }
+.lc-cfield dd { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.lc-copyrow { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.lc-copyrow > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- 编辑（来财编辑页 customer-editor 的 ce-field / k-input / 付款方式胶囊） ---------- */
+.lc-form { display: flex; flex-direction: column; gap: 12px; }
+.lc-group { display: flex; flex-direction: column; gap: 12px; }
+.lc-group + .lc-group { padding-top: 12px; border-top: var(--hair) solid var(--lai-border); }
+.lc-group-title { font-size: var(--fs-s); font-weight: 550; color: var(--lai-text-2); }
+.lc-ce { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.lc-ce > label, .lc-ce > .lc-label { font-weight: 550; color: var(--lai-text); line-height: 20px; }
+.lc-ce .lc-ro { color: var(--lai-text-2); font-weight: 450; }
+.lc-in, .lc-sel, .lc-ta { width: 100%; min-width: 0; border: var(--hair) solid var(--lai-field); border-radius: var(--r-m); background: var(--lai-surface); font: inherit; font-size: var(--fs-m); color: var(--lai-text); }
+.lc-in, .lc-sel { height: 32px; padding: 0 10px 0 12px; }
+.lc-in[readonly] { background: var(--lai-hover); color: var(--lai-text-2); }
+.lc-in.bad { border-color: var(--lai-danger); }
+.lc-sel { -webkit-appearance: none; appearance: none; padding-right: 30px; background: var(--lai-surface) var(--icon-chevron) no-repeat right 10px center / 12px 12px; }
+.lc-ta { min-height: 88px; padding: 6px 12px; line-height: 1.5; resize: vertical; display: block; }
+/* 焦点环全软件一种（AGENTS.md 第 1 节） */
+.lc-in:focus-visible, .lc-sel:focus-visible, .lc-ta:focus-visible, .lc-chipedit:focus-within { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }
+.lc-chipedit input:focus-visible { outline: 0; }
+.cc-card button:focus-visible, .cc-card a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.lc-row2 { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.lc-row2 .lc-in { flex: 1; }
+.lc-err { font-size: var(--fs-s); line-height: 18px; color: var(--lai-danger); }
+.lc-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.lc-pill { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: var(--hair) solid var(--lai-border); border-radius: var(--r-full); background: var(--lai-surface); font: inherit; font-size: var(--fs-s); font-weight: 500; line-height: 1; color: var(--lai-text-2); white-space: nowrap; }
+.lc-pill i { width: 6px; height: 6px; border-radius: var(--r-full); background: var(--lai-text-2); flex: none; }
+.lc-pill.on { background: var(--lai-text); border-color: var(--lai-text); color: var(--lai-surface); }
+.lc-pill.on i { box-shadow: 0 0 0 1px var(--lai-surface); }
+.lc-pill[data-t=ali] i { background: var(--lai-pay-ali); }
+.lc-pill[data-t=paypal] i { background: var(--lai-pay-paypal); }
+.lc-pill[data-t=tt] i { background: var(--lai-pay-tt); }
+.lc-pill[data-t=stripe] i { background: var(--lai-pay-stripe); }
+.lc-pill[data-t=cash] i { background: var(--lai-pay-cash); }
+.lc-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 3px; border-radius: var(--r-m); background: var(--lai-hover); }
+.lc-seg button { height: 26px; padding: 0 4px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-m); font-weight: 500; color: var(--lai-text-2); white-space: nowrap; }
+.lc-seg button.on { background: var(--lai-surface); color: var(--lai-text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--lai-field); }
+.lc-chipedit { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 32px; padding: 3px 6px; border: var(--hair) solid var(--lai-field); border-radius: var(--r-m); background: var(--lai-surface); }
+.lc-chipedit .lc-tag { padding-right: 2px; gap: 2px; }
+.lc-chipedit .lc-tag button { width: 16px; height: 16px; padding: 0; border: 0; border-radius: var(--r-s); background: transparent; color: var(--lai-text-2); display: flex; align-items: center; justify-content: center; }
+.lc-chipedit input { flex: 1; min-width: 60px; height: 24px; border: 0; padding: 0 4px; font: inherit; font-size: var(--fs-m); background: transparent; }
+.lc-chipedit input::placeholder, .lc-in::placeholder { color: var(--lai-text-2); opacity: .7; }
+.lc-foldbtn { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: transparent; font: inherit; font-size: var(--fs-s); font-weight: 550; color: var(--lai-text-2); white-space: nowrap; }
+.lc-foldbtn .lc-caret { transform: translateY(-3px); }
+.lc-foldbtn[aria-expanded="false"] .lc-caret { transform: rotate(-90deg); }
+.lc-acts { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
+.lc-acts.start { justify-content: flex-start; }
+.lc-acts .lc-primary.grow-ok { display: block; line-height: 32px; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* 冲突：来财里刚改成（来财的提醒色） */
+.lc-conf { padding: 8px 10px; border: var(--hair) solid var(--lai-warn-line); border-left: 3px solid var(--lai-warn-bar); border-radius: var(--r-m); background: var(--lai-warn-bg); font-size: var(--fs-s); line-height: 18px; color: var(--lai-warn); overflow-wrap: anywhere; }
+.lc-conf span { color: var(--lai-text); }
+.lc-conf .lc-acts { margin-top: 6px; justify-content: flex-start; }
+.lc-conf .lc-ghost, .lc-conf .lc-primary { height: 26px; font-size: var(--fs-s); padding: 0 10px; }
+
+/* 状态条 */
+.lc-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: var(--r-m); font-size: var(--fs-s); }
+.lc-note.bad { background: var(--red-3); color: var(--lai-danger); }
+.lc-note.plain { background: var(--lai-hover); color: var(--lai-text-2); }
+.lc-note .lc-ghost { height: 24px; padding: 0 8px; font-size: var(--fs-s); }
+.lc-say { font-size: var(--fs-m); color: var(--lai-text); }
+.lc-num { font-size: var(--fs-s); color: var(--lai-text-2); font-variant-numeric: tabular-nums; }
+.lc-stack { display: flex; flex-direction: column; gap: 8px; }
+
+/* ---------- 翻译页：页签下面一条（WAswitch 自己的样子） ---------- */
+.cc-strip { flex: none; display: flex; align-items: center; width: 100%; min-width: 0; height: 36px; padding: 0 6px 0 12px; border: 0; border-bottom: var(--hair) solid var(--line); background: var(--white); font: inherit; font-size: var(--fs-s); color: var(--soft); text-align: left; white-space: nowrap; cursor: pointer; }
+.cc-strip:hover { background: var(--well); }
+.cc-strip .seg { flex: none; }
+.cc-strip .cc-sname { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-m); font-weight: 600; color: var(--text); }
+.cc-strip .grow { flex: 1; }
+.cc-strip > span:last-child { color: var(--sand-11); }
+.cc-strip.act { cursor: default; padding: 0 12px; }
+.cc-strip.act .pn-btn { height: 26px; padding: 0 10px; }
+
+/* ---------- WAswitch 加的 ---------- */
+.cc-card { flex: none; }
+/* 卡上的字可以选中复制（壳默认禁选） */
+.lc-field dd, .lc-cfield dd, .lc-pin p, .lc-contact-title strong, .lc-ro, .lc-say, .lc-taken .lc-num { user-select: text; }
+.lc-field dd.lc-inline-dd { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.lc-field dd.lc-items { display: flex; flex-direction: column; gap: 2px; }
+.lc-link { color: var(--lai-primary); text-decoration: none; overflow-wrap: anywhere; }
+.lc-link:hover { text-decoration: underline; }
+.lc-tagin { width: 96px; height: 24px; padding: 0 8px; font-size: var(--fs-s); }
+.lc-head .lc-switch { font-size: var(--fs-s); padding: 0 8px; }
+.lc-seg button:disabled { opacity: .45; cursor: default; }
+.lc-ce .lc-ro { overflow-wrap: anywhere; }
+.lc-form .lc-in[data-peer] { background: var(--lai-hover); color: var(--lai-text-2); }
+/* 表单外框：只用来一起变成只读 */
+.lc-fs { margin: 0; padding: 0; border: 0; min-width: 0; }
+.lc-fs .lc-group + .lc-group { margin-top: 12px; }
+.lc-creating .lc-acts { margin-top: 16px; }
+.lc-formerr { margin-top: 12px; }
+.lc-gap { display: inline-block; width: 8px; }
+.lc-primary .lc-num { font-size: inherit; color: inherit; }
+.lc-exists { margin-top: 12px; }
+.lc-taken { display: flex; flex-direction: column; gap: 4px; }
+.lc-taken .lc-say { font-weight: 550; }
+/* 保存中的转圈 */
+.lc-spin { width: 14px; height: 14px; margin-right: 6px; border: 2px solid currentColor; border-right-color: transparent; border-radius: var(--r-full); flex: none; animation: spin .9s linear infinite; }
+.lc-note { white-space: pre-line; }
+.lc-note > span { min-width: 0; overflow-wrap: anywhere; }

@@ -369,10 +369,11 @@ function asrError(status, j, after = null) {
 }
 const parseJson = (t) => { try { const j = JSON.parse(t); return j && typeof j === 'object' ? j : null; } catch { return null; } };
 
-async function readCapped(res) {
+// max：回答最多多大（默认 256 KB；客户资料的查询回答最多约 1 MB，由 callCloud 的 { max } 放大）
+async function readCapped(res, max = MAX_BODY) {
   if (!res.body || !res.body.getReader) {
     const t = await res.text();
-    if (t.length > MAX_BODY) throw Object.assign(new Error('too big'), { kind: 'big' });
+    if (t.length > max) throw Object.assign(new Error('too big'), { kind: 'big' });
     return t;
   }
   const reader = res.body.getReader();
@@ -382,7 +383,7 @@ async function readCapped(res) {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.length;
-    if (size > MAX_BODY) { try { await reader.cancel(); } catch {} throw Object.assign(new Error('too big'), { kind: 'big' }); }
+    if (size > max) { try { await reader.cancel(); } catch {} throw Object.assign(new Error('too big'), { kind: 'big' }); }
     chunks.push(Buffer.from(value));
   }
   return Buffer.concat(chunks).toString('utf8');
@@ -640,7 +641,7 @@ class Translator {
 
   // 发请求并读回文字：{ ok, status, text, json, retryAfter }；连不上、超时、取消、太大都抛出 { kind, text }
   // 走 sessionFor(false)：翻译专用的内存会话，跟随系统代理（和团队同步去 laicrm.com 一样）
-  async post(url, headers, body, signal) {
+  async post(url, headers, body, signal, max = MAX_BODY) {
     const ses = this.deps.sessionFor(false);
     const stopped = () => ({ kind: signal.reason === 'timeout' ? 'timeout' : 'cancel', text: signal.reason === 'timeout' ? '超过 30 秒没有回应' : '已取消' });
     let res;
@@ -653,7 +654,7 @@ class Translator {
     let after = null;
     try { after = retryAfterMs(res.headers && typeof res.headers.get === 'function' ? res.headers.get('retry-after') : null); } catch {}
     try {
-      const text = await readCapped(res);
+      const text = await readCapped(res, max);
       return { ok: res.ok, status: res.status, text, json: parseJson(text), retryAfter: after };
     } catch (e) {
       if (e && e.kind === 'big') throw { kind: 'big', text: '来财返回的内容太大，已丢弃' };
@@ -662,12 +663,13 @@ class Translator {
     }
   }
 
-  // 发给来财的一个接口（ai/chat、ai/transcribe、ai/status）。没登录团队抛出 NO_LOGIN
-  async callCloud(route, body, signal) {
+  // 发给来财的一个接口（ai/chat、ai/transcribe、ai/status、customers/*）。没登录团队抛出 NO_LOGIN
+  // max：回答最多读多少字节（客户资料的查询最多约 1 MB，见 crm/customer-ipc.js），默认 256 KB
+  async callCloud(route, body, signal, { max } = {}) {
     const c = this.cloud();
     if (!c) throw { ...NO_LOGIN };
     const res = await this.post(`${c.server.replace(/\/+$/, '')}/api/device/${route}`,
-      { 'Content-Type': 'application/json', Authorization: `Bearer ${c.token}` }, { v: PROTOCOL, ...body }, signal);
+      { 'Content-Type': 'application/json', Authorization: `Bearer ${c.token}` }, { v: PROTOCOL, ...body }, signal, Number.isFinite(max) && max > 0 ? max : MAX_BODY);
     if (res.status === 426 && typeof this.deps.onUpgradeRequired === 'function') {
       try { this.deps.onUpgradeRequired(); } catch {}
     }
@@ -697,7 +699,8 @@ class Translator {
       if (!j || j.ok !== true) return { error: '来财没有回答', kind: 'other' };
       // todo：来财能做「待跟进」分析（purpose: 'todo' 只走聊天大模型）。旧的来财没有这个字段
       // reply：来财能写「AI 回复」（purpose: 'reply' 只走聊天大模型）。没有这个字段就不显示按钮
-      return { ready: j.ready === true, overBudget: j.over_budget === true, todo: j.todo === true, reply: j.reply === true };
+      // customers：来财有客户资料卡的接口（customers/lookup、save、create），只认 true
+      return { ready: j.ready === true, overBudget: j.over_budget === true, todo: j.todo === true, reply: j.reply === true, customers: j.customers === true };
     } catch (e) {
       return { error: (e && e.text) || '连不上来财', kind: (e && e.kind) || 'network' };
     } finally {

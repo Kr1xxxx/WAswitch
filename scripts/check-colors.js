@@ -109,6 +109,45 @@ const SAMPLES_OK = {
 for (const [kind, list] of Object.entries(SAMPLES_BAD)) for (const t of list) if (!checkText(t, kind).length) bad.push(`脚本自检：没抓到违规写法 ${t}`);
 for (const [kind, list] of Object.entries(SAMPLES_OK)) for (const t of list) { const f = checkText(t, kind); if (f.length) bad.push(`脚本自检：误报了合规写法 ${t}（${f[0].what}）`); }
 
+// 例外（shen 2026-12-04）：来财客户卡用来财的颜色。只放过 src/shell/crm-card.css 的第一段 :root{}，而且这一段里
+// 每条声明都得是 --lai-…: 的变量；别的文件不许定义 --lai-*，var(--lai-…) 只许 crm-card.css 和 crm-card.js 用。
+const LAI_FILE = 'src/shell/crm-card.css';
+const LAI_USERS = new Set([LAI_FILE, 'src/shell/crm-card.js']);
+const LAI_DEF = /--lai-[a-z0-9-]+\s*:/g;
+// 返回 { text: 去掉例外那段后的文字, bad: [{ line, what }] }
+function laiCheck(rel, text, kind) {
+  const bad = [];
+  let src = stripComments(text, kind);
+  const lineAt = (i) => src.slice(0, i).split('\n').length;
+  if (rel === LAI_FILE) {
+    const m = /:root\s*\{([^{}]*)\}/.exec(src);
+    if (!m) bad.push({ line: 1, what: '没找到放 --lai-* 颜色的第一段 :root{}' });
+    else {
+      const decls = m[1].split(';').map((d) => d.trim()).filter(Boolean);
+      const wrong = decls.find((d) => !/^--lai-[a-z0-9-]+\s*:/.test(d));
+      if (wrong) bad.push({ line: lineAt(m.index), what: `第一段 :root 里只能放 --lai-* 变量：${wrong.slice(0, 60)}` });
+      else { src = src.slice(0, m.index) + blank(m[0]) + src.slice(m.index + m[0].length); text = src; }
+    }
+  }
+  for (const d of src.matchAll(LAI_DEF)) bad.push({ line: lineAt(d.index), what: `--lai-* 只能定义在 ${LAI_FILE} 的第一段 :root 里：${d[0]}` });
+  if (!LAI_USERS.has(rel)) for (const u of src.matchAll(/var\(\s*--lai-/g)) bad.push({ line: lineAt(u.index), what: `--lai-* 只给来财客户卡用（${[...LAI_USERS].join('、')}）` });
+  return { text, bad };
+}
+const LAI_BAD = [
+  [LAI_FILE, ':root { --lai-text: #141413; color: #fff; }', 'css'],
+  [LAI_FILE, ':root { --lai-text: #141413; }\n.a { --lai-x: #fff; }', 'css'],
+  [LAI_FILE, ':root { --lai-text: #141413; }\n:root { --lai-more: #fff; }', 'css'],
+  ['src/shell/shell.css', ':root { --lai-text: #141413; }', 'css'],
+  ['src/shell/shell.css', '.a { color: var(--lai-text); }', 'css'],
+  ['src/shell/shell.js', "el.style.color = 'var(--lai-text)';", 'js'],
+];
+const LAI_OK = [
+  [LAI_FILE, ':root {\n  --lai-text: #141413; /* 字 */\n  --lai-line: rgba(168, 123, 18, .26);\n}\n.a { color: var(--lai-text); }', 'css'],
+  ['src/shell/crm-card.js', "c.style.fill = 'var(--lai-level-a)';", 'js'],
+];
+for (const [rel, t, kind] of LAI_BAD) { const r = laiCheck(rel, t, kind); if (!r.bad.length && !checkText(r.text, kind).length) bad.push(`脚本自检：没抓到 --lai-* 违规写法 ${rel}: ${t}`); }
+for (const [rel, t, kind] of LAI_OK) { const r = laiCheck(rel, t, kind); const f = [...r.bad, ...checkText(r.text, kind)]; if (f.length) bad.push(`脚本自检：误报了 --lai-* 合规写法 ${rel}: ${t}（${f[0].what}）`); }
+
 // 要扫的地方：软件界面（src）、团队后台网页（server/public）。
 // 不扫的：App 图标和安装器背景图（assets/、build/art，黑金品牌色，和 logo 一套），账号头像 emoji 图（src/emoji）
 const SKIP = new Set([
@@ -135,6 +174,9 @@ for (const file of files) {
   const ext = path.extname(file);
   let text = fs.readFileSync(file, 'utf8');
   let found;
+  const lai = laiCheck(rel.split(path.sep).join('/'), text, ext === '.css' ? 'css' : ext === '.html' || ext === '.svg' ? 'html' : 'js');
+  for (const f of lai.bad) bad.push(`${rel}:${f.line} ${f.what}`);
+  text = lai.text;
   if (ext === '.html' || ext === '.svg') {
     // <style> 当 CSS 查，其余当 HTML 查（<script> 里的当 JS）
     const styles = [], scripts = [];

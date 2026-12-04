@@ -744,7 +744,8 @@ function hideUndo() {
 function undoRect(where) {
   const visible = (el) => el && !el.hidden && el.getBoundingClientRect().width > 0;
   const panel = document.getElementById('panel');
-  const list = panel && panel.querySelector('.pn-list');
+  // 客户资料页的列表在 .cc-scroll 里、跟卡一起滚，列表本身比看得到的高：按滚动区放
+  const list = panel && (panel.querySelector('.cc-scroll') || panel.querySelector('.pn-list'));
   if (where === 'panel' && visible(panel)) return { r: (visible(list) ? list : panel).getBoundingClientRect(), at: 'bottom' };
   const hist = document.querySelector('.tp-hist');
   if (where === 'tp-hist' && s.page === 'translate' && visible(hist)) return { r: hist.getBoundingClientRect(), at: 'middle' };
@@ -1147,10 +1148,90 @@ async function panelLoad() {
 window.wa.onPanelChanged(async () => {
   if (!pn.loaded) return;
   try { pn.data = await window.wa.panelData(); } catch { return; }
-  if (pn.edit || pn.tab !== 'customers' || $panel.hidden) return;
+  if (pn.edit || crmBusy() || pn.tab !== 'customers' || $panel.hidden) return;
   const list = $panel.querySelector('.pn-list');
   if (list) list.replaceChildren(...customerItems());
 });
+// ---------- 来财客户卡（crm-card.js 画，主进程 crm/customer-ipc.js 查和存） ----------
+// 卡只建一次，放在 crm.host 里；renderPanel 每次把 crm.host 挪进新的 .cc-scroll，表单里填的字不丢。
+// 状态带 seq：invoke 的回复可能比后面的推送晚到，只留编号最大的（testing-pitfalls）。window.wa.crm* 都先判断有没有（替身 preload 没有）
+const crm = { card: null, host: null, st: null, seq: -1, wantCreate: '', wantAt: 0 };
+const crmFn = (k) => (window.wa && typeof window.wa[k] === 'function' ? window.wa[k] : null);
+function crmBusy() { return !!(crm.card && crm.card.busy()); }
+function crmTake(st) {
+  if (!st || typeof st !== 'object' || !('phase' in st)) return false;
+  const n = Number.isFinite(st.seq) ? st.seq : 0;
+  if (n < crm.seq) return false;
+  crm.seq = n;
+  crm.st = st;
+  return true;
+}
+function crmCard() {
+  if (crm.card || typeof CrmCard === 'undefined') return crm.card;
+  const off = { error: { kind: 'off', text: '', until: 0 } };
+  crm.card = CrmCard.create({
+    save: (req) => (crmFn('crmSave') ? window.wa.crmSave(req) : off),
+    create: (req) => (crmFn('crmCreate') ? window.wa.crmCreate(req) : off),
+    // force 的回答等主进程查完才回；交给卡的是手上最新的那份（回复晚到时不用旧的）
+    refresh: async (force) => { if (!crmFn('crmRefresh')) return null; crmTake(await window.wa.crmRefresh(force === true)); return crm.st; },
+    openLink: (url) => { if (crmFn('openLink')) window.wa.openLink(url); },
+    copy: (text) => (crmFn('panelCopy') ? window.wa.panelCopy(text) : false),
+  });
+  crm.host = h('div', { class: 'cc-host' });
+  crm.card.mount(crm.host);
+  if (crm.st) crm.card.update(crm.st);
+  return crm.card;
+}
+// 工作台显示出来、换了页：问主进程要一次（主进程这时才去查没缓存的号码）
+async function crmFetch() {
+  if (!crmFn('crmGet')) return;
+  let st = null;
+  try { st = await window.wa.crmGet(); } catch { return; }
+  if (crmTake(st)) crmShow();
+}
+function crmShow() {
+  if (crmCard()) crm.card.update(crm.st);
+  crmStrip();
+}
+if (crmFn('onCrm')) window.wa.onCrm((st) => { if (crmTake(st)) crmShow(); });
+// 翻译页页签下面那一条：Salon Schneider　报价中　下次跟进 明天 ›，点了打开客户资料；查不到能新建时只有「存到来财」
+function crmStripEl() {
+  const st = crm.st;
+  if (!st || st.accountId !== s.activeId || typeof CrmCard === 'undefined') return null;
+  const info = CrmCard.stripInfo(st, Date.now());
+  if (!info) return null;
+  if (info.create) {
+    return h('div', { class: 'cc-strip act' }, h('button', { class: 'pn-btn primary', type: 'button', onclick: () => { crm.wantCreate = st.peer; crm.wantAt = Date.now(); window.wa.panelTab('customers'); } }, '存到来财'));
+  }
+  const parts = segs(info.name, info.stage, info.follow ? `下次跟进 ${info.follow}` : '');
+  if (parts[0] && info.name) parts[0].classList.add('cc-sname');
+  return h('button', { class: 'cc-strip', type: 'button', title: '打开客户资料', onclick: () => window.wa.panelTab('customers') },
+    ...parts, h('span', { class: 'grow' }), h('span', { 'aria-hidden': 'true' }, icon('right', 14)));
+}
+function crmStrip() {
+  if ($panel.hidden || s.panelTab !== 'translate') return;
+  const old = $panel.querySelector(':scope > .cc-strip');
+  const el = crmStripEl();
+  if (old && el) old.replaceWith(el);
+  else if (old) old.remove();
+  else if (el) { const tabs = $panel.querySelector(':scope > .wb-tabs'); if (tabs) tabs.after(el); }
+}
+// 客户资料页：卡放进滚动区最上面；从翻译页点了「存到来财」就接着开新建
+function crmPlace(scroll) {
+  if (!crmCard()) return;
+  const at = document.activeElement;
+  const refocus = at && crm.host.contains(at) ? at : null;
+  scroll.prepend(crm.host);
+  if (refocus) refocus.focus({ preventScroll: true });
+  crm.card.tick();
+  const want = Date.now() - crm.wantAt < 5000 ? crm.wantCreate : '';
+  crm.wantCreate = '';
+  if (want && crm.st && want === crm.st.peer) {
+    const b = crm.host.querySelector('.lc-create');
+    if (b && !b.disabled) b.click();
+  }
+}
+
 // 导入结果：新加几条，已经有的、内容不全的各跳过几条
 const importSay = (r, unit) => `导入了 ${r.added} ${unit}${r.dup ? `，${r.dup} ${unit}已经有了` : ''}${r.bad ? `，${r.bad} ${unit}内容不全跳过` : ''}`;
 function panelSay(msg, bad = false) { pn.msg = msg; pn.bad = bad; renderPanel(true); }
@@ -1446,16 +1527,19 @@ function translatePage(page) {
 
 // force：用户在面板里操作了；不 force 时，面板里正在输入就不重画
 function renderPanel(force = false) {
+  const wasHidden = $panel.hidden;
   const show = !!s.panelOpen && !s.locked && s.page === 'account';
   $panel.hidden = !show;
   if (!show) { dk.info = null; return; }
   if (!pn.loaded) { pn.loaded = true; panelLoad(); }
   const tab = s.panelTab || 'translate';
   const sig = `${s.activeId}|${tab}|${s.accounts.map((a) => a.id + a.name).join(',')}`;
+  if (wasHidden || sig !== pn.sig) crmFetch(); // 工作台刚显示、换了页或号：要一次来财客户卡
   if (!force && sig === pn.sig && $panel.firstChild) return;
   if (!force && pn.tab === tab && $panel.contains(document.activeElement) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
   pn.sig = sig;
   const tabChanged = fxChanged('wb-tab', tab, false);
+  // 来财客户卡的表单（crmBusy）不在这里清：卡只建一次，换页时整块挪走、回来原样放回
   if (pn.tab !== tab) { pn.edit = null; pn.q = ''; pn.msg = ''; dk.info = null; }
   pn.tab = tab;
   pn.accountId = s.activeId; // 面板画出来时记下目标账号，插入时要对得上
@@ -1463,7 +1547,7 @@ function renderPanel(force = false) {
   $panel.setAttribute('aria-label', '工作台');
   if (tab === 'translate') {
     const host = h('div', { class: 'dk-host' });
-    $panel.replaceChildren(panelHead(), host);
+    $panel.replaceChildren(...kids(panelHead(), crmStripEl(), host));
     dockRender(true);
     // 从设置页回来（可能刚改了翻译设置）：主进程那时不推状态，这里重新拿一次
     if (dk.st) dockFetch();
@@ -1505,6 +1589,13 @@ function renderPanel(force = false) {
     pn.edit ? null : h('div', { class: 'pn-foot' },
       h('button', { class: 'pn-btn', onclick: () => io('import') }, '导入'),
       h('button', { class: 'pn-btn', onclick: () => io('csv') }, '导出'))));
+  if (!replies && !pn.edit) {
+    // 客户资料：来财客户卡、搜索框、勾选、本地列表放进一个滚动区一起滚，导入导出固定在下面
+    const foot = $panel.querySelector(':scope > .pn-foot');
+    const scroll = h('div', { class: 'cc-scroll' }, ...[...$panel.children].slice(1, -1));
+    $panel.insertBefore(scroll, foot);
+    crmPlace(scroll);
+  }
   // 切了页或打开/关掉编辑表单：下面的内容淡入
   const editChanged = fxChanged('pn-edit', !!pn.edit, false);
   if (tabChanged || editChanged) [...$panel.children].slice(1).forEach((el) => fxPlay(el, 'fx-fade'));

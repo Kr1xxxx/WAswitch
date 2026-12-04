@@ -19,6 +19,7 @@
 - 色值的唯一来源是 `src/colors/radix.js`（Radix UI Colors 3.0.0）。`npm run make:colors` 生成 `src/colors/radix.css`。
 - 暖纸浅色主区优先用暖灰与暖纸色阶（`var(--gold-2)` 暖纸底、`var(--gold-4)` 细线、`var(--sand-11)` 次要字、`var(--sand-12)` 主字、`var(--sand-a3)` 悬停），配合 `var(--green-9)` 等语义色；深炭左侧栏只用 `var(--charcoal-1)` 等深炭变量；JS 写 `RADIX.hex('sand', 11)`、`RADIX.WHITE`、`RADIX.TRANSPARENT`、`RADIX.SIDEBAR_BG`；`RADIX.hexDark` 见第 0 节。
 - 界面代码里不许直接写颜色：不写 `#hex`、`rgb()`、`hsl()`、颜色名。
+- 唯一例外（shen 2026-12-04）：来财客户卡用来财的颜色，只在 `src/shell/crm-card.css` 第一段 `:root` 里定义成 `--lai-*` 变量，只许 `crm-card.css` 和 `crm-card.js` 用（`check:colors` 会查）。
 - 按 Radix 的分阶用：1–2 页面底色，3–5 控件底色（3 常态、4 悬停、5 按下或选中），6–8 边框和分割线，9–10 实心色块，11–12 文字（11 次要，12 主要）。
 - 焦点环全软件一种：`outline: 2px solid var(--focus)`（`--focus` = blue 8）。
 
