@@ -45,6 +45,7 @@ const MAX_DEVICES = 20; // devices 表（邮箱 → 设备）最多记这么多�
 const DEFAULT_POLICY = 'required'; // 没问到策略时按必须登录
 const JOIN_RETRY_MIN_MS = 5 * 1000; // 加入后有号没拿到团队号：5 秒后再试，之后翻倍
 const JOIN_RETRY_MAX_MS = 5 * 60 * 1000;
+const UPGRADE_TEXT = '这个版本太旧，请更新 WAswitch';
 
 // 这个号自己的号码，给来财的格式：'+数字'；读不到或不像号码就是 ''
 function phoneOf(acc) {
@@ -109,6 +110,7 @@ class TeamSync {
     this.failures = 0;
     this.lastSig = '';
     this.foreign = false;
+    this.upgradeRequired = false;
     this.noWrite = false; // 启动时 team.json 读不出来：这次运行不写它（见 load）
     this.state = this.load();
     // 以前登录的是别的后台（旧版连的 wa.laicrm.com）：那边给的团队号在来财不认，当作还没加入的号，登录后重新自动加入。
@@ -237,6 +239,7 @@ class TeamSync {
       login: this.loginState(),
       policy: this.state.policy,
       locked: this.locked(),
+      upgradeRequired: this.upgradeRequired === true,
       userName: this.state.userName,
       email: this.state.email,
       lastOkAt: this.state.lastOkAt,
@@ -253,6 +256,20 @@ class TeamSync {
   }
 
   // ---------- 网络 ----------
+  noteUpgrade() {
+    const changed = !this.upgradeRequired;
+    this.upgradeRequired = true;
+    if (this.hooks.onUpgradeRequired) {
+      try { this.hooks.onUpgradeRequired(); } catch {}
+    }
+    if (changed && this.hooks.refresh) this.hooks.refresh();
+  }
+  clearUpgrade() {
+    if (!this.upgradeRequired) return false;
+    this.upgradeRequired = false;
+    return true;
+  }
+
   post(pathname, body, token) { return this.request('POST', pathname, body, token); }
   async request(method, pathname, body, token) {
     const ctl = new AbortController();
@@ -271,6 +288,7 @@ class TeamSync {
       if (type.startsWith('application/json') && text.length <= MAX_BODY) {
         try { data = JSON.parse(text); } catch { data = null; }
       }
+      if (res.status === 426) this.noteUpgrade();
       return { status: res.status, data };
     } finally {
       this.timers.clearTimeout(t);
@@ -314,8 +332,11 @@ class TeamSync {
   async fetchPolicy() {
     let r;
     try { r = await this.request('GET', '/api/device/policy'); } catch { return { offline: true }; }
+    if (r.status === 426) return { offline: true, upgradeRequired: true, status: 426, error: UPGRADE_TEXT };
     if (r.status !== 200 || !r.data || !POLICIES.includes(r.data.login)) return { offline: true };
+    const cleared = this.clearUpgrade();
     if (this.setPolicy(r.data.login)) { this.persist(); this.hooks.refresh(); }
+    else if (cleared) this.hooks.refresh();
     return { ok: true, policy: this.state.policy };
   }
 
@@ -340,6 +361,7 @@ class TeamSync {
     }
     const d = r.data || {};
     if (r.status === 200 && d.ok === true) {
+      if (this.clearUpgrade()) this.hooks.refresh();
       const n = Number.isInteger(d.resend_after_s) && d.resend_after_s > 0 ? Math.min(d.resend_after_s, 600) : 60;
       return { ok: true, resendAfterS: n };
     }
@@ -347,7 +369,7 @@ class TeamSync {
     if (r.status === 429) return TeamSync.tooMany(d);
     if (r.status === 503) return { error: '验证码发不出去，请稍后再试' };
     if (r.status === 400) return { error: '邮箱格式不对' };
-    if (r.status === 426) return { error: '这个版本太旧，请更新 WAswitch' };
+    if (r.status === 426) return { error: UPGRADE_TEXT, upgradeRequired: true, status: 426 };
     return { error: '连不上团队后台', offline: true, detail: `HTTP ${r.status}` };
   }
 
@@ -377,7 +399,7 @@ class TeamSync {
     // 本机上次的设备被管理员停用了：照样留着 device_id（不换新设备绕过停用），告诉员工找管理员
     if (r.status === 403 && d.revoked === true) return { error: '这台电脑已被管理员停用', disabled: true };
     if (r.status === 429) return TeamSync.tooMany(d);
-    if (r.status === 426) return { error: '这个版本太旧，请更新 WAswitch' };
+    if (r.status === 426) return { error: UPGRADE_TEXT, upgradeRequired: true, status: 426 };
     if (r.status !== 200 || typeof d.token !== 'string' || !d.token || !UUID_RE.test(d.device_id)) {
       return { error: '连不上团队后台', offline: true, detail: `HTTP ${r.status}` };
     }
@@ -406,6 +428,7 @@ class TeamSync {
       removed: this.state.removed, // 换人也不清：编号不会撞，同一台电脑换回原来的人时删掉的号也不能回来
       lastError: '', lastErrorDetail: '', lastOkAt: this.now(), userName: '', email: addr,
     };
+    this.clearUpgrade();
     this.setUserName(d.user);
     this.setPolicy(d.login);
     this.failures = 0;
@@ -454,10 +477,12 @@ class TeamSync {
       unanswered();
       return { error: unreachable(e), detail: errtext.rawOf(e) };
     }
+    if (r.status === 426) return { error: UPGRADE_TEXT, upgradeRequired: true, status: 426 };
     if (r.status !== 200 || !r.data || !Array.isArray(r.data.accounts)) {
       if (r.status >= 500 || r.status === 200) unanswered();
       return { error: `加入团队没成功（${r.status}）`, detail: r.data && typeof r.data.error === 'string' ? r.data.error.slice(0, 80) : '' };
     }
+    this.clearUpgrade();
     this.mapTeamIds(r.data.accounts, new Set(list.filter((a) => a.phone).map((a) => a.local_id)));
     const done = new Set(r.data.accounts.map((m) => m && m.local_id));
     this.state.joinSent = (this.state.joinSent || []).filter((id) => !done.has(id));
@@ -593,11 +618,12 @@ class TeamSync {
     }
     // 401：令牌没了（退出过、管理员按了“重新登录”），回到登录页；设备、团队号、本机队列都留着，同一个人再登录接着用
     if (r.status === 401) return this.tokenGone('登录已失效，请重新登录');
+    if (r.status === 426) return { ...this.offline(UPGRADE_TEXT), upgradeRequired: true, status: 426 };
     if (r.status !== 200 || !r.data || r.data.ok !== true || !Array.isArray(r.data.seats)) {
-      const why = r.status === 426 ? '这个版本太旧，请更新 WAswitch' : `后台暂时不可用（${r.status}）`;
-      return this.offline(why);
+      return this.offline(`后台暂时不可用（${r.status}）`);
     }
     // 成功：已发出的事件从队列里去掉
+    this.clearUpgrade();
     this.state.events.splice(0, events.length);
     if (this.state.revoked) { this.state.revoked = false; this.state.cursor = 0; } // 管理员恢复了：从头拿一遍坐席
     this.setPolicy(r.data.login);

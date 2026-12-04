@@ -81,12 +81,12 @@ const page = (title, msgs) => `<!doctype html><html><head><meta charset="utf-8">
 
   const profile = path.join(home, 'waswitch');
   fs.mkdirSync(profile, { recursive: true });
-  const fp = (seed, region) => ({ version: 2, os: process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux', region, seed });
+  const fp = (seed) => ({ version: 2, os: process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux', seed });
   const deadPort = await freePort();
   fs.writeFileSync(path.join(profile, 'accounts.json'), JSON.stringify([
-    { id: '1', name: '德国号', color: '#16A34A', proxy: '', mode: 'web', primary: true, fingerprint: fp(1, 'DE'), phone: '+49 151 1111111', phoneManual: true },
-    { id: '2', name: '轻量号', color: '#2563EB', proxy: `socks5://127.0.0.1:${deadPort}`, mode: 'lite', primary: false, fingerprint: fp(2, 'FR') },
-    { id: '3', name: '英国号', color: '#D97706', proxy: '', mode: 'web', primary: false, fingerprint: fp(3, 'GB') },
+    { id: '1', name: '德国号', color: '#16A34A', proxy: '', mode: 'web', primary: true, fingerprint: fp(1), phone: '+49 151 1111111', phoneManual: true },
+    { id: '2', name: '轻量号', color: '#2563EB', proxy: `socks5://127.0.0.1:${deadPort}`, mode: 'lite', primary: false, fingerprint: fp(2) },
+    { id: '3', name: '英国号', color: '#D97706', proxy: '', mode: 'web', primary: false, fingerprint: fp(3), zoom: 1, zoomSet: true },
   ]));
   const port = await freePort();
   const env = { ...process.env, XDG_CONFIG_HOME: home, HOME: home, ...teamOff(profile) };
@@ -112,13 +112,13 @@ const page = (title, msgs) => `<!doctype html><html><head><meta charset="utf-8">
     const waTs = targets.filter((t) => t.url.includes('web.whatsapp.com'));
     if (!shellT || waTs.length < 2) throw new Error('页面没打开');
     const shell = await cdp(shellT.webSocketDebuggerUrl);
-    // 两个网页页面按时区认：德国号 Europe/Berlin，英国号 Europe/London
+    // 两个网页页面按缩放认（网页号时区都是新加坡，认不出）：德国号默认 90%，英国号 100%
     const pages = {};
     for (const t of waTs) {
       const c = await cdp(t.webSocketDebuggerUrl);
-      let tz = '';
-      await waitFor(async () => { tz = await c.evaluate('Intl.DateTimeFormat().resolvedOptions().timeZone').catch(() => ''); return tz === 'Europe/Berlin' || tz === 'Europe/London'; }, 15000);
-      pages[tz === 'Europe/London' ? 'gb' : 'de'] = c;
+      let ratio = 0;
+      await waitFor(async () => { ratio = await c.evaluate('window.devicePixelRatio').catch(() => 0); return Math.abs(ratio - 0.9) < 0.01 || ratio === 1; }, 15000);
+      pages[ratio === 1 ? 'gb' : 'de'] = c;
     }
     if (!pages.de || !pages.gb) throw new Error(`认不出两个网页号的页面：${Object.keys(pages)}`);
     const header = (who) => pages[who].evaluate("document.querySelector('#main header span[title]')?.getAttribute('title') || ''").catch(() => '');

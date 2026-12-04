@@ -41,24 +41,40 @@ for (const v of named) if (!defined.has(v)) bad.push(`AGENTS.md 写了 ${v}，�
 const scripts = require(path.join(ROOT, 'package.json')).scripts || {};
 for (const m of doc.matchAll(/npm run ([\w:-]+)/g)) if (!scripts[m[1]]) bad.push(`AGENTS.md 写了 npm run ${m[1]}，package.json 里没有`);
 
-// ---------- 3. 没有新的深色模式 ----------
-const DARK = [/prefers-color-scheme\s*:\s*dark/i, /color-scheme\s*:\s*(?:light\s+)?dark/i, /data-theme/i, /themeSource\s*=\s*['"`](?:dark|system)/, /shouldUseDarkColors/, /radix-dark\.css/];
+// ---------- 3. 没有深色模式切换，深炭色阶只限固定左侧栏与 WA 内联译文 ----------
+const DARK = [/prefers-color-scheme\s*:\s*dark/i, /data-theme/i, /themeSource\s*=\s*['"`](?:dark|system)/, /shouldUseDarkColors/, /radix-dark\.css/];
+const COLOR_SCHEME_DARK = /color-scheme\s*:\s*(?:light\s+)?dark/i;
+// 仅主壳深炭侧栏（src/shell/shell.css 中带 #side-dark-scrollbar 标记的局部声明）允许 color-scheme: dark
+const SIDE_SCHEME_OK = (name, line) => name === 'src/shell/shell.css' && /\/\*\s*side-dark-scrollbar\s*\*\//.test(line);
 // Radix 深色色阶只给 WhatsApp 页面里的译文块用：radix.js 定义（admin 里是它的生成副本），translate-ipc.js 的 inlineLook 取
 const DARK_OK = new Set(['src/colors/radix.js', 'server/public/admin/radix.js', 'src/translate-ipc.js']);
 const RADIX_DARK = [/\bhexDark\b/, /\.dark\b\s*[.\[]/];
+// --charcoal-* 变量只许 radix.* 定义、src/shell/shell.css 消费（其余主区/浮窗/后台不准用深炭变量）
+const CHARCOAL_OK = new Set(['src/colors/radix.js', 'src/colors/radix.css', 'server/public/admin/radix.js', 'server/public/admin/radix.css', 'src/shell/shell.css']);
+const CHARCOAL_VAR = /--charcoal-/;
 function darkProblems(name, text) {
   const out = [];
   text.split('\n').forEach((line, i) => {
-    if (DARK.some((re) => re.test(line))) out.push(`${name}:${i + 1} 不做深色模式：${line.trim().slice(0, 100)}`);
+    if (DARK.some((re) => re.test(line))) out.push(`${name}:${i + 1} 不做深色模式切换：${line.trim().slice(0, 100)}`);
+    else if (COLOR_SCHEME_DARK.test(line) && !SIDE_SCHEME_OK(name, line)) out.push(`${name}:${i + 1} color-scheme: dark 仅限深炭侧栏滚动条：${line.trim().slice(0, 100)}`);
     else if (!DARK_OK.has(name) && RADIX_DARK.some((re) => re.test(line))) out.push(`${name}:${i + 1} Radix 深色色阶只给 WhatsApp 页面里的译文块用（translate-ipc.js 的 inlineLook）：${line.trim().slice(0, 100)}`);
+    else if (!CHARCOAL_OK.has(name) && CHARCOAL_VAR.test(line)) out.push(`${name}:${i + 1} --charcoal-* 只给固定深炭侧栏用：${line.trim().slice(0, 100)}`);
   });
   return out;
 }
 for (const f of files) bad.push(...darkProblems(rel(f), fs.readFileSync(f, 'utf8')));
 // 故意违规的样例，确认抓得到
-const sample = ["const c = RADIX.hexDark('slate', 11);", 'const d = RADIX.dark.slate[0];', '@media (prefers-color-scheme: dark) { a { b: c } }'];
+const sample = [
+  "const c = RADIX.hexDark('slate', 11);",
+  'const d = RADIX.dark.slate[0];',
+  '@media (prefers-color-scheme: dark) { a { b: c } }',
+  ':root { color-scheme: dark; }',
+  '.box { background: var(--charcoal-1); }',
+];
 for (const line of sample) if (!darkProblems('src/some-ui.js', line).length) bad.push(`深色检查漏掉了样例：${line}`);
 if (darkProblems('src/translate-ipc.js', sample[0]).length) bad.push('translate-ipc.js 取 hexDark 不该报错');
+if (darkProblems('src/shell/shell.css', '#side .list { color-scheme: dark; /* side-dark-scrollbar */ }').length) bad.push('深炭侧栏滚动条声明 color-scheme: dark 不该报错');
+if (!darkProblems('src/shell/shell.css', ':root { color-scheme: dark; }').length) bad.push('shell.css 全局 color-scheme: dark 必须拦截');
 
 if (bad.length) {
   console.error('AGENTS.md 检查没过：\n' + bad.map((b) => '  ' + b).join('\n'));

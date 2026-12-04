@@ -8,21 +8,21 @@
   <link rel="stylesheet" href="../fonts/fonts.css">
   <link rel="stylesheet" href="../tokens.css">
   <style>
-    /* 和主界面同一套样式（字体、开关、圆角按钮） */
-    :root { --text: var(--slate-12); --muted: var(--slate-11); --line: var(--slate-6); --ok: var(--green-11); --danger: var(--red-11); }
+    /* 和主界面同一套暖纸样式（字体、开关、圆角按钮、细滚动条） */
+    :root { --paper: var(--gold-2); --well: var(--gold-3); --text: var(--sand-12); --muted: var(--sand-11); --line: var(--gold-4); --field: var(--sand-7); --ok: var(--green-11); --danger: var(--red-11); }
     /* 细线：高分屏 0.5px，普通屏 1px */
     :root { --hair: 1px; }
     @media (min-resolution: 2dppx) { :root { --hair: .5px; } }
     * { box-sizing: border-box; }
-    body { margin: 0; padding: 28px 32px; font: var(--fs-m)/1.5 var(--font-ui); color: var(--text); background: var(--white); }
+    body { margin: 0; padding: 28px 32px; font: var(--fs-m)/1.5 var(--font-ui); color: var(--text); background: var(--paper); user-select: none; }
     h1 { margin: 0 0 6px; font-size: var(--fs-xl); letter-spacing: -.01em; }
     h2 { margin: 26px 0 8px; font-size: var(--fs-l); }
     p, li { line-height: 1.6; }
     .hint { color: var(--muted); font-size: var(--fs-s); }
     .switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: var(--hair) solid var(--line); font-weight: 600; cursor: pointer; }
     .switch.sub { font-weight: 400; }
-    .switch input { appearance: none; -webkit-appearance: none; flex: none; order: 2; width: 42px; height: 24px; margin: 0; border-radius: var(--r-full); background: var(--slate-7); position: relative; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
-    .switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: var(--r-full); background: var(--white); box-shadow: 0 1px 2px var(--slate-a6); transition: left var(--fx) var(--fx-ease); }
+    .switch input { appearance: none; -webkit-appearance: none; flex: none; order: 2; width: 42px; height: 24px; margin: 0; border-radius: var(--r-full); background: var(--sand-7); position: relative; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
+    .switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: var(--r-full); background: var(--white); box-shadow: 0 1px 2px var(--sand-a6); transition: left var(--fx) var(--fx-ease); }
     .switch input:checked { background: var(--green-9); }
     .switch input:checked::after { left: 20px; }
     .switch input:disabled { opacity: .5; cursor: default; }
@@ -32,13 +32,14 @@
     #state { font-size: var(--fs-m); min-height: 20px; margin-top: 6px; }
     #state.ok { color: var(--ok); }
     #state.bad { color: var(--danger); }
-    pre { margin: 0; padding: 12px 14px; background: var(--slate-2); border: var(--hair) solid var(--slate-6); border-radius: var(--r-m); font: var(--fs-s)/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; user-select: text; }
+    pre { margin: 0; padding: 12px 14px; background: var(--white); border: var(--hair) solid var(--line); border-radius: var(--r-m); font: var(--fs-s)/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; user-select: text; }
+    input, textarea, td, .ailog .what, #state { user-select: text; }
     .block { display: flex; flex-direction: column; gap: 8px; }
     .actions { display: flex; gap: 10px; }
-    button { height: 36px; padding: 0 16px; border-radius: var(--r-m); border: var(--hair) solid var(--slate-6); background: var(--white); color: inherit; font: inherit; font-size: var(--fs-m); cursor: pointer; }
-    button:hover { background: var(--slate-2); }
-    table { width: 100%; border-collapse: collapse; font-size: var(--fs-m); }
-    th, td { text-align: left; padding: 8px 4px; border-bottom: var(--hair) solid var(--line); }
+    button { height: 36px; padding: 0 16px; border-radius: var(--r-m); border: var(--hair) solid var(--field); background: var(--white); color: inherit; font: inherit; font-size: var(--fs-m); cursor: pointer; }
+    button:hover { background: var(--well); border-color: var(--sand-8); }
+    table { width: 100%; border-collapse: collapse; font-size: var(--fs-m); background: var(--white); border: var(--hair) solid var(--line); border-radius: var(--r-m); overflow: hidden; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: var(--hair) solid var(--line); }
     th { color: var(--muted); font-weight: 600; font-size: var(--fs-s); }
     [hidden] { display: none !important; }
     .ailog { list-style: none; padding: 0; max-height: 320px; overflow-y: auto; }
@@ -56,6 +57,17 @@
     @keyframes copy-pop { from { transform: scale(.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
     @keyframes copy-draw { to { stroke-dashoffset: 0; } }
     @media (prefers-reduced-motion: reduce) { .copy-ok svg, .copy-ok svg path { animation: none; stroke-dashoffset: 0; } }
+    @supports not selector(::-webkit-scrollbar) {
+      html, body, .ailog, pre { scrollbar-width: thin; scrollbar-color: var(--sand-a5) transparent; }
+    }
+    @supports selector(::-webkit-scrollbar) {
+      html, body, .ailog, pre { scrollbar-width: auto; scrollbar-color: auto; }
+      html::-webkit-scrollbar, body::-webkit-scrollbar, .ailog::-webkit-scrollbar, pre::-webkit-scrollbar { width: 6px; height: 6px; }
+      html::-webkit-scrollbar-button, body::-webkit-scrollbar-button, .ailog::-webkit-scrollbar-button, pre::-webkit-scrollbar-button { display: none; }
+      html::-webkit-scrollbar-track, body::-webkit-scrollbar-track, .ailog::-webkit-scrollbar-track, pre::-webkit-scrollbar-track { background: transparent; }
+      html::-webkit-scrollbar-thumb, body::-webkit-scrollbar-thumb, .ailog::-webkit-scrollbar-thumb, pre::-webkit-scrollbar-thumb { background: var(--sand-a5); border-radius: var(--r-full); }
+      html::-webkit-scrollbar-thumb:hover, body::-webkit-scrollbar-thumb:hover, .ailog::-webkit-scrollbar-thumb:hover, pre::-webkit-scrollbar-thumb:hover { background: var(--sand-a7); }
+    }
   </style>
 </head>
 <body>

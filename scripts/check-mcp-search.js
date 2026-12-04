@@ -52,7 +52,6 @@ function fakeHooks() {
   return {
     state,
     listAccounts: () => accounts.map((a) => ({ ...a, active: a.id === 'a1' })),
-    regions: () => [{ key: 'auto', label: '自动' }],
     activate: () => 'done',
     openAddAccount: () => 'done',
     renameAccount: () => true,

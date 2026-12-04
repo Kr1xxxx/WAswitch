@@ -25,7 +25,6 @@ function fakeHooks() {
   return {
     state,
     listAccounts: () => [{ id: 'a1', name: '工作号', muted: false, unread: 0, status: 'ready', problem: '', active: true }],
-    regions: () => [{ key: 'auto', label: '自动' }],
     activate: () => 'done',
     openAddAccount: () => 'done',
     renameAccount: () => true,

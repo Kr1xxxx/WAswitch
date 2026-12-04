@@ -99,6 +99,23 @@ function adopt(dir, home) {
   try { return claimOwner(dir, home); } catch { return false; }
 }
 
+// 当前 Windows 用户是否实际拥有 D:\WAswitch（data/owner.json）所有权。
+// 供译文目录选择（trstore.pickDir）复用，防止多用户共用 D:\WAswitch\translations
+function ownsRoot({ root = ROOT, home = '', dataStart = null } = {}) {
+  const effRoot = root === ROOT && dataStart && typeof dataStart.root === 'string' && dataStart.root ? dataStart.root : root;
+  const dataDir = dataDirOf(effRoot);
+  if (dataStart && typeof dataStart === 'object') {
+    if (dataStart.fallback || dataStart.shared) return false;
+    const h = home || dataStart.home || '';
+    if (dataStart.active && dataStart.dir && sameHome(dataStart.dir, dataDir)) return true;
+    return !!h && ownerOf(dataDir, h) === 'mine';
+  }
+  if (home) return ownerOf(dataDir, home) === 'mine';
+  // 未传身份信息（兼容早期单测）：只要 data 目录已有 owner.json 或账号数据就绝不误用
+  if (exists(path.join(dataDir, OWNER)) || hasData(dataDir)) return false;
+  return true;
+}
+
 // D:\WAswitch 存在，能在里面建 data 并写文件
 function rootUsable(root) {
   if (!isDir(root)) return false;
@@ -346,4 +363,4 @@ function fallbackText(start) {
   return '';
 }
 
-module.exports = { ROOT, POINTER, STATE, OWNER, ownerOf, KEEP, SKIP, apply, resolve, shouldMove, noteAttempt, move, cleanOld, measure, hasData, readPointer, readState, waitForExit, takeLock, MOVE_WAIT_MS, fallbackText, MAX_TRIES, RETRY_MS };
+module.exports = { ROOT, POINTER, STATE, OWNER, ownerOf, ownsRoot, KEEP, SKIP, apply, resolve, shouldMove, noteAttempt, move, cleanOld, measure, hasData, readPointer, readState, waitForExit, takeLock, MOVE_WAIT_MS, fallbackText, MAX_TRIES, RETRY_MS };

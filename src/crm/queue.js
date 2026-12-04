@@ -198,12 +198,13 @@ class CrmQueue {
     const a = this.load().get(accId);
     return !!a && !a.backfilled;
   }
-  // 重新加入的号：再补传一次（main.js crmReconcile 看 teamRebackfill）
+  // 重新加入或轻量号退出登录重扫码：标记重新补传并立即落盘，避免重启后丢失标记
   rebackfill(accId) {
     const a = this.load().get(accId);
-    if (!a || !a.backfilled) return;
+    if (!a) return;
+    if (!a.backfilled && !this.timer) return;
     a.backfilled = false;
-    this.saveSoon();
+    this.saveNow();
   }
   markBackfilled(accId) {
     const a = this.load().get(accId);

@@ -1,6 +1,6 @@
 // 自检脚本：不需要联网，不需要 WhatsApp 账号。
 // 检查三件事：
-//   1. 两个账号的浏览器标识、语言、时区各自生效、互不影响
+//   1. 两个账号的浏览器标识、语言生效，时区固定新加坡（老版本存的地区不再用）
 //   2. 设了代理的账号，流量确实走代理
 //   3. 页面刷新后以上设置仍然生效
 //   4. 代理连不上时，请求失败，而不是悄悄改成直连
@@ -50,8 +50,8 @@ app.whenReady().then(async () => {
   const fake = await startFakeProxy();
   const results = {};
 
-  for (const [name, region] of [['A', 'SG'], ['B', 'US']]) {
-    const fp = fingerprint.generate(region);
+  // B 是老版本存了地区（美国）的号：地区不再用，时区一样是新加坡
+  for (const [name, fp] of [['A', fingerprint.generate()], ['B', fingerprint.normalize({ version: 2, os: 'mac', region: 'US', seed: 7 })]]) {
     const ses = session.fromPartition(`check-${name}`);
     const r = fingerprint.resolve(fp);
     ses.setUserAgent(r.userAgent, r.acceptLanguage);
@@ -68,11 +68,12 @@ app.whenReady().then(async () => {
     const ch = await w.webContents.executeJavaScript(PROBE);
     results[name].chPlatform = ch.chPlatform;
     results[name].chBrands = ch.chBrands;
-    console.log(`账号 ${name}（${region}）：`, JSON.stringify(results[name]));
+    console.log(`账号 ${name}：`, JSON.stringify(results[name]));
     w.destroy();
   }
 
-  check(results.A.timezone === 'Asia/Singapore' && results.B.timezone === 'America/New_York', '两个账号的时区各自生效');
+  check(results.A.timezone === 'Asia/Singapore' && results.B.timezone === 'Asia/Singapore', `网页号的时区固定新加坡（${results.A.timezone}、${results.B.timezone}）`);
+  check(!('region' in fingerprint.normalize({ region: 'US' })), '读取账号时丢掉老版本存的地区');
   check(['A', 'B'].every((n) => results[n].languages[0] === 'zh-CN'), '两个账号的界面语言都是中文（不跟地区走）');
   check(!/Electron|waswitch/i.test(results.A.ua), 'UA 里没有 Electron 或应用名');
   check(['A', 'B'].every((n) => {
@@ -82,22 +83,7 @@ app.whenReady().then(async () => {
   check(results.A.chBrands && results.A.chBrands.includes('Google Chrome'), 'Client Hints 里有 Google Chrome');
   check(results.A.body === 'via-proxy' && fake.hits.length === 4, '设了代理的账号流量走代理');
 
-  // 预设里没有的出口（如加拿大）：直接用测到的时区
-  const regions = require('../src/regions');
-  check(regions.regionForTimezone('Asia/Tokyo') === 'JP' && regions.regionForTimezone('America/Toronto') === 'tz:America/Toronto', '出口时区有预设用预设，没有就直接存时区');
-  check(!regions.regionForTimezone('Not/AZone') && !regions.isValidRegion('tz:Not/AZone') && !regions.isValidRegion('tz:') && !regions.isValidRegion('XX'), '无效的时区和地区被拒绝');
-  check(fingerprint.normalize({ region: 'tz:Not/AZone' }).region === 'auto' && fingerprint.normalize({ region: 'tz:Australia/Sydney' }).region === 'tz:Australia/Sydney', '读取账号时无效时区回到“跟随本机”，有效的保留');
-  {
-    const fp = fingerprint.generate('tz:America/Toronto');
-    const tw = new BrowserWindow({ show: false, webPreferences: { session: session.fromPartition('check-tz'), sandbox: true } });
-    await fingerprint.attach(tw.webContents, fp);
-    await tw.loadURL('about:blank');
-    const got = await tw.webContents.executeJavaScript('Intl.DateTimeFormat().resolvedOptions().timeZone');
-    check(got === 'America/Toronto', `自定义出口时区生效（${got}）`);
-    tw.destroy();
-  }
-
-  // 后台线程：按软件的做法设好一个美国号，在 Worker、Shared Worker、Service Worker 里读 UA、语言、时区。
+  // 后台线程：按软件的做法设好一个号，在 Worker、Shared Worker、Service Worker 里读 UA、语言、时区。
   // Service Worker 要安全来源，用 localhost
   {
     const READ = '({ ua: navigator.userAgent, lang: navigator.languages[0], tz: Intl.DateTimeFormat().resolvedOptions().timeZone })';
@@ -115,7 +101,7 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));`);
       res.end('<title>w</title>');
     });
     await new Promise((resolve) => wsrv.listen(0, '127.0.0.1', resolve));
-    const fp = fingerprint.generate('US');
+    const fp = fingerprint.generate();
     const wses = session.fromPartition('check-workers');
     const r = fingerprint.resolve(fp);
     wses.setUserAgent(r.userAgent, r.acceptLanguage);
@@ -139,7 +125,7 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));`);
       const g = got[k];
       check(g && typeof g === 'object' && g.ua === got.page.ua && !/Electron|waswitch/i.test(g.ua), `${k} 里的 UA 和页面一样，没有 Electron 或软件名`);
       check(g && g.lang === 'zh-CN', `${k} 里的语言是中文（${g && g.lang}）`);
-      check(g && g.tz === 'America/New_York', `${k} 里的时区跟账号走（${g && g.tz}）`);
+      check(g && g.tz === 'Asia/Singapore', `${k} 里的时区也是新加坡（${g && g.tz}）`);
     }
     // main.js 一开头确实这样设了（这个脚本不加载 main.js）
     const mainSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'src', 'main.js'), 'utf8');

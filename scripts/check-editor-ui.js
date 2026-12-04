@@ -13,8 +13,8 @@ app.whenReady().then(async () => {
     const js = code => win.webContents.executeJavaScript(code);
     await js(`(() => {
       window.__editor = { id: null, isNew: true, name: 'Synthetic lite', color: '#30a46c',
-        proxy: 'http://tester@127.0.0.1:8080', hasPassword: false, region: 'auto',
-        regions: [{ key: 'auto', label: '自动' }], mode: 'lite', primary: false,
+        proxy: 'http://tester@127.0.0.1:8080', hasPassword: false,
+        mode: 'lite', primary: false,
         primaryName: 'Synthetic primary', otherDirect: [], otherLiteDirect: [], liteAvailable: true,
         platform: 'darwin', groups: [] };
       const old = window.wa;
