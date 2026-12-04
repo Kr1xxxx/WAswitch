@@ -564,9 +564,11 @@ class TeamSync {
   }
 
   // 这次运行的第一次同步结束了（成功、失败都算）；没登录、被停用、令牌读不出来时马上结束；最多等 maxMs。
-  // 翻译、客户卡这些发给来财的请求先等它：刚更新完时来财记着的还是旧版本号，第一次同步报上新版本号之前会回「版本太旧」
+  // 翻译、客户卡这些发给来财的请求先等它：刚更新完时来财记着的还是旧版本号，第一次同步报上新版本号之前会回「版本太旧」。
+  // 第一次同步还没开始（启动后 5 秒才排上）就现在开始，只等一个来回；排着的那次到点时这次还没完就并进来，完了按回答重新排
   whenSynced(maxMs) {
     if (this.synced || !this.enrolled() || !this.tokenPlain()) return Promise.resolve();
+    if (!this.inflight) this.syncNow().catch(() => {});
     return new Promise((resolve) => {
       const done = () => { this.timers.clearTimeout(timer); resolve(); };
       const timer = this.timers.setTimeout(() => {

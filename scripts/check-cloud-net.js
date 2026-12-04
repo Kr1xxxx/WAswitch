@@ -1,5 +1,5 @@
 // 自检：发给来财的请求走的那条路（src/cloud-net）。假会话 + 假时钟，不需要 Electron，不联网。
-// - 先跟随系统代理；连不上代理本身时改直连再发一次，之后 10 分钟都直连，过了 10 分钟或网络变了回到跟随系统代理；
+// - 先跟随系统代理；连不上代理本身（报代理的错，或代理回 407 要密码）时改直连再发一次，之后 10 分钟都直连，过了 10 分钟或网络变了回到跟随系统代理；
 // - 连接被断开、超时、取消、域名解析不了：不重发（请求可能已经到了来财），原样报错；
 // - mode() 给自动更新用；netChanged() 重新读系统代理、断开两个会话的旧连接，断开没回话也不会卡住。
 // 运行：node scripts/check-cloud-net.js
@@ -11,7 +11,7 @@ const check = (ok, text) => { console.log(`${ok ? '通过' : '失败'}：${text}
 function fakeElectron() {
   const made = [];
   const log = []; // [会话名, 地址]
-  const plan = { [SYSTEM_PARTITION]: [], [DIRECT_PARTITION]: [] }; // 下几次请求怎么回答：'ok' 或一个 Error
+  const plan = { [SYSTEM_PARTITION]: [], [DIRECT_PARTITION]: [] }; // 下几次请求怎么回答：'ok'、一个 Error、或者一个 { status } 回答
   const sessions = {};
   const session = {
     fromPartition(name, opts) {
@@ -24,6 +24,7 @@ function fakeElectron() {
             log.push([name, url, init]);
             const p = plan[name].length ? plan[name].shift() : 'ok';
             if (p instanceof Error) throw p;
+            if (p && typeof p === 'object') return p;
             return { ok: true, status: 200, via: name };
           },
           async forceReloadProxyConfig() { this.reloads += 1; },
@@ -68,6 +69,37 @@ const err = (code) => new Error(`net::${code}`);
   E.log.length = 0;
   r = await net.fetch(URL_SYNC, init);
   check(r.via === SYSTEM_PARTITION && E.log.length === 1 && net.mode() === 'system', '满 10 分钟：回到跟随系统代理');
+
+  // 代理要密码（Chromium 不报错，回一个 407）：丢掉这个回答，改直连再发一次，之后 10 分钟都直连
+  {
+    await net.netChanged();
+    E.log.length = 0;
+    let cancelled = 0;
+    const r407 = { ok: false, status: 407, via: SYSTEM_PARTITION, body: { cancel: async () => { cancelled += 1; throw new Error('net::ERR_TUNNEL_CONNECTION_FAILED'); } } };
+    E.plan[SYSTEM_PARTITION].push(r407);
+    r = await net.fetch(URL_SYNC, init);
+    await new Promise((res) => setImmediate(res));
+    check(r.via === DIRECT_PARTITION && E.log.length === 2 && E.log[1][2] === init && net.mode() === 'direct' && cancelled === 1,
+      `代理回 407：丢掉那个回答，改直连再发一次，mode() 变成 direct（${JSON.stringify(E.log.map((x) => x[0]))}，丢掉 ${cancelled} 个）`);
+    E.log.length = 0;
+    r = await net.fetch(URL_SYNC, init);
+    check(r.via === DIRECT_PARTITION && E.log.length === 1, '代理回 407 之后 10 分钟内直接走直连');
+    // 回 407 时已经取消了：不改直连，不重发，报取消
+    await net.netChanged();
+    E.log.length = 0;
+    const ac = new AbortController();
+    E.plan[SYSTEM_PARTITION].push({ ok: false, status: 407, get body() { ac.abort(); return null; } });
+    let got = null;
+    try { await net.fetch(URL_SYNC, { ...init, signal: ac.signal }); } catch (e) { got = e; }
+    check(got && got.name === 'AbortError' && E.log.length === 1 && net.mode() === 'system', `回 407 时已经取消了：报取消，不重发，不改直连（${got && got.name}）`);
+    // 别的 4xx、5xx 是来财的回答：原样交回，不重发
+    for (const status of [401, 403, 426, 429, 502]) {
+      E.log.length = 0;
+      E.plan[SYSTEM_PARTITION].push({ ok: false, status, via: SYSTEM_PARTITION });
+      r = await net.fetch(URL_SYNC, init);
+      check(r.status === status && E.log.length === 1 && net.mode() === 'system', `来财回 ${status}：原样交回，不重发，不改直连`);
+    }
+  }
 
   // 直连也连不上：报直连的错，不再试第三次
   E.log.length = 0;
