@@ -1,5 +1,5 @@
 // 自检：自动更新模块。
-// 1. 静态检查：updater 不碰任何账号的会话；和团队同步一样直连（不用系统代理，也不用任何账号的代理）；不再连 GitHub。
+// 1. 静态检查：updater 不碰任何账号的会话；代理方式跟着 src/cloud-net（和团队同步、翻译同一条路），不用任何账号的代理；不再连 GitHub。
 // 2. 只允许来财的更新地址（laicrm.com/api/device/update/）；版本比较；解析 latest-mac.yml；失败原因的中文（401、403、下载时的 status 401）。
 // 3. Mac 流程（自己下载 zip、解压、App 退出后脚本替换）：用假的 electron.net 跑一遍——每个请求带设备令牌、没登录团队不检查、
 //    正常下载并校验通过、sha512 不对时删掉、任何重定向都失败、已是最新版时不下载、连续失败 3 次标黄、新版本还在上传（404）时不算失败。
@@ -21,7 +21,8 @@ const code = src.replace(/\/\/.*$/gm, ''); // 去掉注释再查
 check(!/persist:/.test(code) && !/wa-/.test(code), 'updater 不引用账号分区（persist: / wa-）');
 check(!/require\(['"]\.\/proxy['"]\)/.test(code), 'updater 不引用 proxy 模块');
 check(!/defaultSession/.test(code), 'updater 不用默认会话（默认会话跟随系统代理）');
-check((code.match(/setProxy\(\{ mode: 'direct' \}\)/g) || []).length === 2 && !/setProxy\(\{(?! mode: 'direct' \})/.test(code), 'Mac 和 Windows 两条路都直连（和团队同步一样），不设任何别的代理');
+check((code.match(/setProxy\(\{ mode \}\)/g) || []).length === 2 && !/setProxy\(\{(?! mode \})/.test(code) && (code.match(/const mode = cloudNet\.mode\(\);/g) || []).length === 2,
+  'Mac 和 Windows 两条路都按 cloudNet.mode() 设代理（和团队同步、翻译同一条路），不设任何别的代理');
 check(/redirect:\s*'manual'/.test(code) && !/requestWith\([^)]*next/.test(code), 'Mac 下载不跟重定向（令牌不会带到别处）');
 check(!/github|releases\.atom|releases\/download/i.test(code), 'updater 不再连 GitHub');
 check(/require\('\.\/team'\)/.test(code) && /const FEED = `\$\{TEAM_SERVER\}\/api\/device\/update\/`/.test(code), '更新地址和团队同步是同一个来财（TEAM_SERVER）');
@@ -109,7 +110,16 @@ const fakeElectron = {
   net: fakeNet,
   session: {
     defaultSession: { name: 'default' },
-    fromPartition(name) { return { name, async setProxy(c) { proxies.push([name, c.mode]); } }; },
+    fromPartition(name) {
+      return {
+        name,
+        async setProxy(c) { proxies.push([name, c.mode]); },
+        // src/cloud-net 的两个会话：跟随系统代理的那个连不上代理，直连的那个能连上
+        async fetch() { if (name === 'wa-cloud') throw new Error('net::ERR_PROXY_CONNECTION_FAILED'); return { ok: true, status: 200 }; },
+        async forceReloadProxyConfig() {},
+        async closeAllConnections() {},
+      };
+    },
   },
   shell: { showItemInFolder: (f) => opened.push(f), openPath: async (f) => { opened.push(f); return ''; } },
 };
@@ -127,6 +137,10 @@ Module._load = function load(request, ...rest) {
 Object.defineProperty(process, 'platform', { value: 'darwin' });
 
 const { Updater, UPDATER_PARTITION, FEED, NO_TOKEN_TEXT, allowedUrl, compareVersions, parseLatestYml, updateErrorText } = require('../src/updater');
+const cloudNet = require('../src/cloud-net'); // 和 updater 用的是同一份
+// 让 cloudNet 发现系统代理连不上、改成直连：发一个请求（假会话里跟随系统代理的那个报 ERR_PROXY_CONNECTION_FAILED）
+const cloudDirect = () => cloudNet.fetch(`${FEED}x`, { method: 'GET' });
+const updaterProxies = () => proxies.filter((p) => p[0] === UPDATER_PARTITION).map((p) => p[1]).join();
 
 // ---------- 2. 小工具 ----------
 check(FEED === 'https://laicrm.com/api/device/update/', `更新地址是来财（${FEED}）`);
@@ -217,14 +231,21 @@ const tried = () => { try { return JSON.parse(fs.readFileSync(triedFile, 'utf8')
   check(requested.length === 2 && requested[0] === ymlUrl && requested[1] === asset && requested.every((x) => allowedUrl(x)), `Mac：只请求来财的 latest-mac.yml 和 zip（${requested.join(' ')}）`);
   check(sentHeaders.length === 2 && sentHeaders.every((h) => h.authorization === 'Bearer tok-1'), 'Mac：每个请求都带设备令牌');
 
-  check(proxies.length === 1 && proxies[0][0] === UPDATER_PARTITION && proxies[0][1] === 'direct', `Mac：更新专用会话直连（${JSON.stringify(proxies)}）`);
+  check(proxies.length === 1 && proxies[0][0] === UPDATER_PARTITION && proxies[0][1] === 'system', `Mac：更新专用会话跟随系统代理（cloudNet.mode() 默认 system）（${JSON.stringify(proxies)}）`);
   check(usedSessions.size === 1 && usedSessions.has(UPDATER_PARTITION), 'Mac：所有请求都走更新专用会话（不走默认会话）');
 
-  // 已下载并校验过：不再下载
+  // 已下载并校验过：不再下载。这时 cloudNet 刚发现系统代理连不上：更新会话也改成直连
   requested.length = 0;
+  await cloudDirect();
+  check(cloudNet.mode() === 'direct', `cloudNet 连不上系统代理后改直连（${cloudNet.mode()}）`);
   u = make();
   await u.check();
   check(u.state.status === 'downloaded' && !requested.includes(asset), 'Mac：已下好的安装包不重复下载');
+  check(updaterProxies() === 'system,direct', `Mac：cloudNet 改直连后，更新会话下一个请求前也设成直连（${updaterProxies()}）`);
+  await cloudNet.netChanged();
+  u = make();
+  await u.check();
+  check(updaterProxies() === 'system,direct,system', `Mac：网络变了以后回到跟随系统代理（${updaterProxies()}）`);
 
   // sha512 不对：失败并删除
   fs.rmSync(updatesDir, { recursive: true, force: true });
@@ -333,14 +354,17 @@ const tried = () => { try { return JSON.parse(fs.readFileSync(triedFile, 'utf8')
       async checkForUpdates() { seen = this.requestHeaders; const e = new Error('Cannot find latest.yml'); e.code = 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND'; throw e; },
     };
     await w.check();
-    check(winProxy.join() === 'direct', 'Windows：检查前把 electron-updater 的会话设成直连');
+    check(winProxy.join() === 'system', 'Windows：检查前把 electron-updater 的会话按 cloudNet.mode() 设好（默认跟随系统代理）');
     check(seen && seen.authorization === 'Bearer tok-1', 'Windows：检查（和随后的下载）带设备令牌');
     check(w.state.status === 'none' && w.state.failures === 0 && w.pendingTimer, `Windows：latest.yml 还没传上去时不算失败（${w.state.lastResult}）`);
     clearTimeout(w.pendingTimer);
-    // 下载时来财回 401：electron-updater 只给一句 "status 401"
+    // 下载时来财回 401：electron-updater 只给一句 "status 401"。这次之前 cloudNet 改成了直连：检查前会话也设成直连
     w.updater.checkForUpdates = async () => { throw new Error('Cannot download "https://laicrm.com/api/device/update/WAswitch-Setup-0.3.0.exe", status 401: Unauthorized'); };
+    await cloudDirect();
     await w.check();
     check(w.state.status === 'error' && /登录已过期/.test(w.state.lastResult), `Windows：下载时 401 提示重新登录（${w.state.lastResult}）`);
+    check(winProxy.join() === 'system,direct', `Windows：cloudNet 改直连后，检查前 electron-updater 的会话也设成直连（${winProxy.join()}）`);
+    await cloudNet.netChanged();
     // 没登录团队：不调 checkForUpdates
     token = '';
     let called = false;
@@ -349,7 +373,7 @@ const tried = () => { try { return JSON.parse(fs.readFileSync(triedFile, 'utf8')
     check(!called && w.state.status === 'none' && w.state.needLogin, 'Windows：没登录团队不检查');
     token = 'tok-1';
     w.updater.netSession.setProxy = async () => { throw new Error('设不了'); };
-    w.netReady = false;
+    w.netMode = '';
     await w.check();
     check(!called && w.state.status === 'error', 'Windows：会话设不好就不检查');
   }

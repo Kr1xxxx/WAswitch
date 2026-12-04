@@ -389,8 +389,21 @@ async function readCapped(res, max = MAX_BODY) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+// 请求被取消或超时时抛出的那一句（signal.reason 是 'timeout' 就是超时）
+const stoppedBy = (signal) => ({ kind: signal.reason === 'timeout' ? 'timeout' : 'cancel', text: signal.reason === 'timeout' ? '超过 30 秒没有回应' : '已取消' });
+
+// 等 p（出错也当等完），signal 取消了就不等了
+function waitUnlessStopped(p, signal) {
+  if (!signal) return p.catch(() => {});
+  if (signal.aborted) return Promise.resolve();
+  let onAbort;
+  const stop = new Promise((resolve) => { onAbort = resolve; signal.addEventListener('abort', onAbort, { once: true }); });
+  return Promise.race([p.catch(() => {}), stop]).finally(() => signal.removeEventListener('abort', onAbort));
+}
+
 class Translator {
-  // deps: { dir, sessionFor(local) -> Electron session, cloud() -> { server, token } | null（没登录团队）, now?, random?, retryMs? }
+  // deps: { dir, fetch(url, init) -> Response（主进程传 src/cloud-net 的 fetch）, cloud() -> { server, token } | null（没登录团队）,
+  //         ready?() -> Promise（发给来财之前先等它：这次运行的第一次团队同步）, now?, random?, retryMs? }
   constructor(deps) {
     this.deps = deps;
     this.file = path.join(deps.dir, 'translate.json');
@@ -640,13 +653,12 @@ class Translator {
   }
 
   // 发请求并读回文字：{ ok, status, text, json, retryAfter }；连不上、超时、取消、太大都抛出 { kind, text }
-  // 走 sessionFor(false)：翻译专用的内存会话，跟随系统代理（和团队同步去 laicrm.com 一样）
+  // 走 deps.fetch（src/cloud-net）：和团队同步、聊天上传是同一条路，跟随系统代理，代理连不上时改直连
   async post(url, headers, body, signal, max = MAX_BODY) {
-    const ses = this.deps.sessionFor(false);
-    const stopped = () => ({ kind: signal.reason === 'timeout' ? 'timeout' : 'cancel', text: signal.reason === 'timeout' ? '超过 30 秒没有回应' : '已取消' });
+    const stopped = () => stoppedBy(signal);
     let res;
     try {
-      res = await ses.fetch(url, { method: 'POST', headers, body: JSON.stringify(body), redirect: 'error', signal });
+      res = await this.deps.fetch(url, { method: 'POST', headers, body: JSON.stringify(body), redirect: 'error', signal });
     } catch (e) {
       if (signal.aborted) throw stopped();
       throw { kind: 'network', text: '连不上来财', detail: String((e && e.message) || e || '').slice(0, 200) };
@@ -666,7 +678,14 @@ class Translator {
   // 发给来财的一个接口（ai/chat、ai/transcribe、ai/status、customers/*）。没登录团队抛出 NO_LOGIN
   // max：回答最多读多少字节（客户资料的查询最多约 1 MB，见 crm/customer-ipc.js），默认 256 KB
   async callCloud(route, body, signal, { max } = {}) {
-    const c = this.cloud();
+    if (!this.cloud()) throw { ...NO_LOGIN };
+    // 刚更新完：等这次运行的第一次同步把新版本号报给来财（最多等 10 秒，见 main.js），不然来财按旧版本号回「版本太旧」。
+    // 等的时候取消或超时了：马上结束，不发
+    if (typeof this.deps.ready === 'function') {
+      await waitUnlessStopped(Promise.resolve().then(() => this.deps.ready()), signal);
+      if (signal && signal.aborted) throw stoppedBy(signal);
+    }
+    const c = this.cloud(); // 等的时候可能退出了登录
     if (!c) throw { ...NO_LOGIN };
     const res = await this.post(`${c.server.replace(/\/+$/, '')}/api/device/${route}`,
       { 'Content-Type': 'application/json', Authorization: `Bearer ${c.token}` }, { v: PROTOCOL, ...body }, signal, Number.isFinite(max) && max > 0 ? max : MAX_BODY);
