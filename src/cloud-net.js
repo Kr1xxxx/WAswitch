@@ -34,6 +34,10 @@ function createCloudNet({ session, now = Date.now, timers = { setTimeout, clearT
   }
 
   const holding = () => now() < directUntil;
+  // 这个会话发这个地址时走不走代理（resolveProxy 回 'DIRECT' 就是不走）；问不出来当作走代理
+  async function viaProxy(ses, url) {
+    try { return String(await ses.resolveProxy(url)).trim().toUpperCase() !== 'DIRECT'; } catch { return true; }
+  }
   const isProxyFail = (e) => PROXY_FAIL_RE.test(String((e && e.message) || e || ''));
 
   // 和 fetch 一样的用法；init.body 只用字符串（连不上代理时要原样再发一次）
@@ -50,6 +54,8 @@ function createCloudNet({ session, now = Date.now, timers = { setTimeout, clearT
     }
     if (res) {
       if (res.status !== 407) return res;
+      // 这个地址根本没走代理（系统代理里写了不走代理的，或没设系统代理）：407 是对方自己回的，原样交回
+      if (!(await viaProxy(s.system, url))) return res;
       // 代理要密码：这个回答丢掉（读它的内容会报 ERR_TUNNEL_CONNECTION_FAILED），改直连
       try { if (res.body && typeof res.body.cancel === 'function') res.body.cancel().catch(() => {}); } catch {}
       if (aborted()) throw new DOMException('This operation was aborted', 'AbortError');

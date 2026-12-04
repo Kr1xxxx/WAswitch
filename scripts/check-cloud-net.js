@@ -20,6 +20,8 @@ function fakeElectron() {
         sessions[name] = {
           name, proxy: null, reloads: 0, closes: 0, hangClose: false,
           async setProxy(c) { this.proxy = c.mode; },
+          via: 'PROXY 127.0.0.1:7890', // resolveProxy 的回答
+          async resolveProxy() { return this.via; },
           async fetch(url, init) {
             log.push([name, url, init]);
             const p = plan[name].length ? plan[name].shift() : 'ok';
@@ -92,6 +94,15 @@ const err = (code) => new Error(`net::${code}`);
     let got = null;
     try { await net.fetch(URL_SYNC, { ...init, signal: ac.signal }); } catch (e) { got = e; }
     check(got && got.name === 'AbortError' && E.log.length === 1 && net.mode() === 'system', `回 407 时已经取消了：报取消，不重发，不改直连（${got && got.name}）`);
+    // 这个地址根本不走代理（resolveProxy 回 DIRECT）：407 是对方自己回的，原样交回，不重发，不改直连
+    E.log.length = 0;
+    E.sessions[SYSTEM_PARTITION].via = 'DIRECT';
+    let cancelled2 = 0;
+    E.plan[SYSTEM_PARTITION].push({ ok: false, status: 407, via: SYSTEM_PARTITION, body: { cancel: async () => { cancelled2 += 1; } } });
+    r = await net.fetch(URL_SYNC, init);
+    check(r.status === 407 && r.via === SYSTEM_PARTITION && E.log.length === 1 && net.mode() === 'system' && cancelled2 === 0,
+      `没走代理时回 407：原样交回，只发一次，不改直连（${JSON.stringify(E.log.map((x) => x[0]))}）`);
+    E.sessions[SYSTEM_PARTITION].via = 'PROXY 127.0.0.1:7890';
     // 别的 4xx、5xx 是来财的回答：原样交回，不重发
     for (const status of [401, 403, 426, 429, 502]) {
       E.log.length = 0;
