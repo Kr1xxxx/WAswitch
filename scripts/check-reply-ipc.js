@@ -39,6 +39,8 @@ assert.strictEqual(C.capsSig(q, 'other|tok'), 'false|false');
 
 // ---- 2) tr:reply ----
 const ud = fs.mkdtempSync(path.join(os.tmpdir(), 'reply-ipc-'));
+// 退出时删临时目录（成功、失败都删）：译文存储是过一会儿才写盘的，在最后一条断言后面删会被它重新建出来
+process.on('exit', () => fs.rmSync(ud, { recursive: true, force: true }));
 const load = Module._load;
 Module._load = function (req, ...rest) {
   if (req === 'electron') return { app: { getPath: () => ud }, session: { fromPartition: () => ({ setProxy: async () => {} }) }, shell: {}, ipcMain: { handle() {}, on() {} }, BrowserWindow: class {} };
@@ -138,6 +140,5 @@ const chatLines = () => sent[1].content.split('</chat>')[0].split('\n').filter((
   over = false;
   // 对话变了：不写
   assert.strictEqual((await reply({ gist: 'x', chatKey: 'ffffffffffffffff' })).kind, 'input');
-  fs.rmSync(ud, { recursive: true, force: true });
   console.log('AI 回复主进程（服务器能力、tr:reply）：通过');
-})().catch((e) => { console.error(e); process.exit(1); });
+})().catch((e) => { console.error(e); process.exitCode = 1; });

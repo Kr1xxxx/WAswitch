@@ -7,6 +7,7 @@
 // 5) 出错：红字，改的那句放回框里；额度用完：黄字，不能再写，已有的照样能放，主进程说有额度了就恢复；
 // 6) 写的时候换了对话：取消、结果不要、那句留给那个对话，回到翻译页；7) 放进输入框后删掉存的；清空能撤销；
 // 8) 两个选择（读几条、留几版）发给主进程，留的版数改少马上删；↑ 找回改过的话；
+// 11) 真鼠标按住按钮时有推迟的重画：点一次起草一次；Tab 到按钮焦点不丢；
 // 10) 客户写中文：回复大半是汉字时不再列「中文意思」；
 // 9) 900×600、工作台 350px：四个页签加自动翻译开关、99+ 角标都放得下，中文不折行，主按钮在工作台里。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-dock-ai.js
@@ -282,6 +283,37 @@ app.whenReady().then(async () => {
   await w.loadFile(path.join(__dirname, '..', 'src', 'shell', 'index.html'));
   await w.webContents.executeJavaScript(`(${helpers})()`);
   const r = await w.webContents.executeJavaScript(`(${run})()`);
+  // 11) 真鼠标：写着要点时主进程推来新状态（先不画），按住「起草回复」100ms 再松开，要真的起草一次（按下时不能重画把按钮换掉）；
+  //     Tab 到按钮上焦点也留在按钮上
+  const wc = w.webContents;
+  const prep = () => wc.executeJavaScript(`(async () => {
+    window.__push({ title: 'Emma Wilson', chatKey: '7777777777777777', aiDraft: null, aiReply: true, aiOver: false, items: [] });
+    await window.__wait(150);
+    window.__replyCalls = [];
+    window.__trReply = async () => ({ error: '已取消', kind: 'cancel' });
+    const g = document.querySelector('.ar-gist'); g.value = ''; g.dispatchEvent(new Event('input', { bubbles: true }));
+    window.__type('.ar-gist', '报价');
+    window.__push({ aiCtx: { note: false, phrases: 9 } });
+    await window.__wait(100);
+    const b = window.__btn('起草回复').getBoundingClientRect();
+    return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) };
+  })()`);
+  const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  const clicks = [];
+  for (let i = 0; i < 2; i++) {
+    const p = await prep();
+    wc.sendInputEvent({ type: 'mouseMove', x: p.x, y: p.y });
+    wc.sendInputEvent({ type: 'mouseDown', x: p.x, y: p.y, button: 'left', clickCount: 1 });
+    await sleep(100);
+    wc.sendInputEvent({ type: 'mouseUp', x: p.x, y: p.y, button: 'left', clickCount: 1 });
+    await sleep(200);
+    clicks.push(await wc.executeJavaScript('(window.__replyCalls || []).length'));
+  }
+  await prep();
+  wc.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });
+  wc.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' });
+  await sleep(150);
+  const tabbed = await wc.executeJavaScript(`(() => { const a = document.activeElement; return a && a.tagName === 'BUTTON' ? a.textContent.trim() : (a && a.tagName); })()`);
   const j = (x) => JSON.stringify(x);
   assert.deepStrictEqual(r.noCap.tabs, ['客户资料', '话术', '翻译'], j(r.noCap));
   assert(!r.noCap.oldBtn && r.noCap.head === '回复', `翻译页没有 AI 回复按钮 ${j(r.noCap)}`);
@@ -334,6 +366,8 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.otherChat, { reply: null, gist: true, saved: 0 }, `空对话里写的不归到别人的对话 ${j(r.otherChat)}`);
   assert.deepStrictEqual(r.sameChat, { reply: 'Hi Emma, from the new chat.', saved: ['Hi Emma, from the new chat.'] }, `同一个对话认出来了：留着、存下 ${j(r.sameChat)}`);
   assert.deepStrictEqual(r.otherEmpty, { reply: null, gist: '' }, `换到另一个人的空对话：不带过去 ${j(r.otherEmpty)}`);
+  assert.deepStrictEqual(clicks, [1, 1], `按住再松开起草回复：各起草一次 ${j(clicks)}`);
+  assert.strictEqual(tabbed, '起草回复', `Tab 到按钮：焦点留在按钮上 ${j(tabbed)}`);
   for (const [name, l] of [['翻译页（自动翻译开关）', r.layTr], ['还没起草', r.layIdle], ['起草好', r.layDrafted], ['99+ 角标', r.layBadge]]) {
     assert.strictEqual(l.pw, 350, `${name} ${j(l)}`);
     assert(l.fits, `${name}：标签栏放不下 ${j(l)}`);

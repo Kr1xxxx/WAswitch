@@ -155,7 +155,8 @@ function arAdd(r, by) {
 }
 async function arDraft() {
   const st = dk.st;
-  if (ar.busy || !st || !ar.cap || arOver() || ar.versions.length) return;
+  if (ar.busy || !st || ar.versions.length) return;
+  if (!ar.cap || arOver()) return arRender(true); // 页上还是旧样子（写字时跳过的重画）：画上，让人看到为什么不写
   const gist = ar.ask.trim();
   const target = arTarget(st);
   const p = { run: ++ar.run };
@@ -173,7 +174,8 @@ async function arRefine(ask, by = ask) {
   const st = dk.st;
   ask = String(ask || '').trim();
   const v = arShown();
-  if (!ask || !v || ar.busy || !st || !ar.cap || arOver()) return;
+  if (!ask || !v || ar.busy || !st) return;
+  if (!ar.cap || arOver()) return arRender(true);
   arGapEnd();
   const typed = ar.ask.trim() === ask;
   const target = arTarget(st);
@@ -419,10 +421,11 @@ function arScrollVers() {
 }
 
 // 写字时跳过的重画（见 arRender）：离开框时补上。主进程只在变了的时候推，不补就一直是旧的（比如额度用完了按钮还亮着）
-// 焦点挪到这一页的另一个框里时 arRender 自己会再等
+// 焦点还在这一页里（点了按钮、Tab 到下一个）就不画：按下按钮时重画会把它换掉，这一下就点空了
 document.addEventListener('focusout', (e) => {
   const host = $panel && $panel.querySelector('.ar-host');
   if (!host || !host.contains(e.target)) return;
+  if (e.relatedTarget && host.contains(e.relatedTarget)) return;
   setTimeout(() => arRender(false), 0);
 });
 
