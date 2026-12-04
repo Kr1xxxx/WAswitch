@@ -1,4 +1,4 @@
-// 编辑页：直连网页号不显示时区下拉，标签写「跟随系统代理出口」；填了代理就出现下拉。
+// 编辑页：网页号时区固定新加坡，没有时区下拉；直连和填了代理都一样。
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { app, BrowserWindow } = require('electron');
@@ -13,7 +13,6 @@ app.whenReady().then(async () => {
     const js = code => win.webContents.executeJavaScript(code);
     await js(`(() => {
       window.__editor = { id: 'a1', isNew: false, name: 'Emma', color: '#30a46c', proxy: '', hasPassword: false,
-        region: 'US_W', regions: [{ key: 'auto', label: '跟随本机' }, { key: 'US_W', label: '美国（洛杉矶）' }, { key: 'HK', label: '香港' }],
         mode: 'web', primary: true, primaryName: 'Emma', otherDirect: [], otherLiteDirect: [], liteAvailable: true,
         platform: 'darwin', groups: [] };
       const old = window.wa;
@@ -23,17 +22,17 @@ app.whenReady().then(async () => {
       return true;
     })()`);
     await wait(150);
-    const look = () => js(`({ hidden: document.querySelector('[aria-label="地区"]').hidden,
+    const look = () => js(`({ select: !!document.querySelector('[aria-label="地区"]'),
       tag: [...document.querySelectorAll('#content .tags .tag')].map((t) => t.textContent).find((t) => t.startsWith('时区')) })`);
     let r = await look();
-    assert.equal(r.hidden, true, '直连网页号不显示时区下拉');
-    assert.equal(r.tag, '时区：跟随系统代理出口');
+    assert.equal(r.select, false, '直连网页号没有时区下拉');
+    assert.equal(r.tag, '时区：新加坡');
     await js(`(() => { const i = document.querySelector('[aria-label="代理地址"]'); i.value = 'socks5://127.0.0.1:7891'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
     await wait(50);
     r = await look();
-    assert.equal(r.hidden, false, '填了代理出现下拉');
-    assert.equal(r.tag, '时区：美国（洛杉矶）');
-    console.log('PASS: 直连网页号编辑页时区跟随系统代理出口');
+    assert.equal(r.select, false, '填了代理也没有时区下拉');
+    assert.equal(r.tag, '时区：新加坡');
+    console.log('PASS: 编辑页时区固定新加坡');
     win.destroy(); app.exit(0);
   } catch (error) { console.error(error); win.destroy(); app.exit(1); }
 }).catch(error => { console.error(error); app.exit(1); });

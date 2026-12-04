@@ -25,7 +25,6 @@ const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const root = path.join(__dirname, '..');
 const hooks = {
   listAccounts: () => [{ id: 'a1', name: '工作号', active: true, unread: 0, muted: false, status: 'ready', login: 'logged_in', problem: '' }],
-  regions: () => [{ key: 'auto', label: '自动' }],
   activate: () => 'done',
   openAddAccount: () => 'done',
   renameAccount: () => true,

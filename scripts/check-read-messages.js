@@ -85,7 +85,6 @@ async function main() {
   const state = { confirmAnswers: [], confirmCalls: [], readCalls: [], onConfirm: null };
   const hooks = {
     listAccounts: () => accounts.map((a) => ({ ...a, active: a.id === 'w1', unread: 0, muted: false, status: 'ready', login: 'logged_in', problem: '' })),
-    regions: () => [],
     checkLogin: async (id) => (state.qr === id ? 'needs_qr' : 'logged_in'),
     readChatList: async () => ({ ok: true, filtered: false, total: 0, unrecognized: 0, chats: [] }),
     confirmRead: async (opts) => {

@@ -26,7 +26,6 @@ const { dndMenuItem } = dnd;
 const macDnd = process.platform === 'darwin' || (!app.isPackaged && process.env.WASWITCH_TEST_MAC_DND === '1');
 const { pageMenuTemplate } = require('./page-menu');
 const ports = require('./ports');
-const { regionLabel } = require('./regions');
 const { Notifier } = require('./notify');
 const { PopupWindow } = require('./popup');
 const waSound = require('./wa-sound');
@@ -61,7 +60,6 @@ const { setupEditorIpc } = require('./editor-ipc');
 const { createDownloads } = require('./downloads');
 const { newAccountId } = require('./account-id');
 const { setupCheckIpc } = require('./check-ipc');
-const { createDirectTz, createProxyTz } = require('./direct-tz');
 const { setupTranslateIpc } = require('./translate-ipc');
 const { createSelTranslate } = require('./sel-translate');
 const { createFocusGuard } = require('./focus-guard');
@@ -551,7 +549,6 @@ async function watchExits() {
       exitIps.set(acc.id, res.ip);
       acc.lastExit = { ip: res.ip, at: Date.now() };
       acc.exitLabel = label;
-      await proxyTz.seen(acc, res.timezone).catch((e) => console.warn('代理号时区同步失败', e));
     }
     saveAccounts();
     refresh();
@@ -603,7 +600,7 @@ let editorColor = null;
 let editorEmoji = null; // 新建账号时编辑页先随机给的 emoji，重新渲染编辑页时不变
 let quitting = false;
 // MCP 想切号或打开添加页、但用户正在打字时，先挂起，在窗口顶部问用户
-let aiRequest = null; // { kind: 'switch' | 'add' | 'draft' | 'open', id?, name?, region? }（draft 见 draft-place.js，open 见 chat-open.js）
+let aiRequest = null; // { kind: 'switch' | 'add' | 'draft' | 'open', id?, name? }（draft 见 draft-place.js，open 见 chat-open.js）
 let lastTypedAt = 0;
 
 // 轻量模式（在 app ready 之后创建）
@@ -766,11 +763,10 @@ const mcpHooks = guardMcp({
     login: loginStates.get(a.id) || 'unknown',
     problem: problems.get(a.id)?.text || '',
   })),
-  regions: () => Object.entries(fingerprint.regions).map(([key, v]) => ({ key, label: v.label })),
   // MCP 引起的切换不抢键盘焦点；用户正在打字时不切，改为在窗口顶部问用户。返回 'done' | 'pending' | 'hidden'（添加页开在托盘里的窗口）
   activate: (id) => aiAsk({ kind: 'switch', id }),
   // 不直接创建：打开“添加账号”页面并预填，由人确认代理后保存，避免新号先用真实 IP 联网
-  openAddAccount: ({ name, region }) => aiAsk({ kind: 'add', name, region }),
+  openAddAccount: ({ name }) => aiAsk({ kind: 'add', name }),
   renameAccount: (id, name) => {
     const acc = accounts.find((a) => a.id === id);
     if (!acc) return false;
@@ -1521,9 +1517,6 @@ function pushState() {
         memMB: memoryManager.usageMB.get(acc.id) || 0,
         lastRecycle: memoryManager.recycleInfo.get(acc.id) || null, // 上次自动/手动刷新回收：{ at, mb }
         proxyLabel: proxyLabel(acc),
-        regionLabel: regionLabel(acc.fingerprint.region),
-        // 顶栏的“当地时间”：账号的时区；跟随本机时为 null
-        timezone: fingerprint.resolve(acc.fingerprint).timezone || null,
         exitIp: exitIps.get(acc.id) || (acc.lastExit ? acc.lastExit.ip : ''),
         exitAt: acc.lastExit ? acc.lastExit.at : 0,
         exitChange: exitChanges.get(acc.id) || null,
@@ -1668,7 +1661,7 @@ async function unparkAccount(acc) {
 function createTeamSeat(seat) {
   const acc = {
     id: newAccountId(accounts), name: seat.name, color: RADIX.accountColor(seat.color) || nextColor(), emoji: nextEmoji(), proxy: '', proxyPassword: '', exitLabel: '',
-    fingerprint: fingerprint.generate('auto'), muted: false, mode: seat.mode, primary: false,
+    fingerprint: fingerprint.generate(), muted: false, mode: seat.mode, primary: false,
     liteKey: seat.mode === 'lite' ? newLiteKey() : '', loggedIn: false, allowCalls: false,
     teamId: seat.teamId, teamHidden: false, teamNeedsProxy: true, teamNote: seat.note, teamExpected: seat.expected, teamCrm: seat.crm === true,
   };
@@ -1852,39 +1845,10 @@ async function onNetworkChange() {
   // 等着自动重翻的、停着的后台补翻：换了线路马上再试（刚掉线那一下不试，试了也是白白用掉一次）
   if (trIpc.floatCore && electronNet.isOnline()) trIpc.floatCore.netChanged();
   reconnectStuck();
-  directTz.sync().catch(() => {});
   // 轻量号要等心跳发现旧连接断了才进入“重连中”，30 秒后再补一次
   setTimeout(reconnectStuck, 30000);
 }
-const directTz = createDirectTz({
-  accounts: visibleAccounts,
-  isDirectWeb: (acc) => !isLite(acc) && !proxy.parse(acc.proxy),
-  testSystem: () => proxy.testSystem(),
-  save: saveAccounts,
-  viewOf: (id) => views.get(id)?.webContents,
-  idleSeconds: () => powerMonitor.getSystemIdleTime(),
-  onChange: (changed, region) => {
-    console.log(`系统代理出口变了，直连号时区改成 ${regionLabel(region)}：${changed.map((a) => a.name).join('、')}`);
-    refresh();
-  },
-});
-// 走代理的网页号：出口巡检看到出口换了时区，确认后时区跟着改（页面不重开）
-const proxyTz = createProxyTz({
-  follows: (acc) => findAcc(acc.id) === acc && !isLite(acc) && !!proxy.parse(acc.proxy),
-  test: async (acc) => {
-    const proxyAtStart = acc.proxy;
-    const res = await proxy.test(acc.proxy, proxy.decryptPassword(acc.proxyPassword));
-    return res.ok && acc.proxy === proxyAtStart ? res.timezone : null;
-  },
-  apply: (acc, region) => directTz.apply(acc, region),
-  onChange: (acc, region) => {
-    console.log(`[出口巡检] ${acc.name}：出口换了时区，时区改成 ${regionLabel(region)}`);
-    saveAccounts();
-    refresh();
-  },
-});
 function watchNetwork() {
-  directTz.start();
   // 自检用：开发版收到 SIGUSR2 就当网络变了（scripts/check-blank-view.js）
   if (!app.isPackaged && process.env.WASWITCH_TEST_NET_SIGNAL) process.on('SIGUSR2', () => onNetworkChange().catch((e) => console.warn('网络切换后重连失败', e)));
   setInterval(async () => {
@@ -2139,7 +2103,7 @@ const downloads = createDownloads({
 
 async function createView(acc, loadDelay = 0) {
   const ses = session.fromPartition(`persist:wa-${acc.id}`);
-  const r = fingerprint.resolve(acc.fingerprint);
+  const r = fingerprint.resolve();
   // 网络请求层面的 UA 和语言（包括 Service Worker 发出的请求）
   ses.setUserAgent(r.userAgent, r.acceptLanguage);
   setupPermissions(ses);
@@ -2271,7 +2235,7 @@ async function createView(acc, loadDelay = 0) {
     });
     return view;
   }
-  await fingerprint.attach(wc, acc.fingerprint);
+  await fingerprint.attach(wc);
   if (loadDelay) {
     pendingLoad.add(acc.id);
     setTimeout(() => {
@@ -2640,7 +2604,7 @@ function runAiRequest(req, byUser) {
     page = 'account';
     activate(req.id, { focus: false });
   } else {
-    openEditor(null, { name: req.name, region: req.region });
+    openEditor(null, { name: req.name });
   }
 }
 
@@ -2672,7 +2636,7 @@ function showPage(next) {
   refresh();
 }
 
-// prefill：新建账号时预填的名称和地区（MCP 的 add_account 用）
+// prefill：新建账号时预填的名称（MCP 的 add_account 用）
 let editorPrefill = null;
 function openEditor(id, prefill = null) {
   if (loginLocked()) return;
@@ -3430,7 +3394,6 @@ app.whenReady().then(async () => {
   powerMonitor.on('resume', () => checkDndEnd());
   powerMonitor.on('resume', () => {
     offlineWatch.restart();
-    setTimeout(() => directTz.sync().catch(() => {}), 10000);
     crmQueue?.sweep();
     setTimeout(reconnectStuck, 5000);
   });
@@ -3763,7 +3726,6 @@ handleShell('panel:import', async ({ kind } = {}) => {
 // ---------- 拆出去的接口模块（editor-ipc.js、check-ipc.js、translate-ipc.js）共用的上下文 ----------
 // 会重新赋值的状态用 getter：模块里读 ctx.activeId 拿到的总是现在的值；写 ctx.page = 'account' 就是改这里的变量
 const ctx = {
-  directTz,
   dataStart,
   get accounts() { return accounts; },
   get groups() { return groups; },
