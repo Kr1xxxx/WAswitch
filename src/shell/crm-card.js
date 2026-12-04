@@ -1,0 +1,951 @@
+// 工作台「客户资料」页签最上面的来财客户卡（2026-12-04）。只照来财发来的 card 画，不自己决定显示什么；
+// 下次跟进（计划日程）、编辑表单、新建表单是 WAswitch 自己的。查询、保存、新建都在主进程做（src/crm/），
+// 这里只画和收输入：window.CrmCard.create(api) → { mount(host), update(state), busy(), tick(now) }。
+// api: { save(req), create(req), refresh(force), openLink(url), copy(text), now?() }，都可以返回 Promise。
+// 颜色用来财的 --lai-* 变量（crm-card.css 第一段 :root，shen 12-04 定的例外）。纯函数在下面单独导出给 node 测。
+(function (root) {
+'use strict';
+
+// ---------- 纯函数 ----------
+
+const pad2 = (n) => String(n).padStart(2, '0');
+const DAY = 86400000;
+const localDayNumber = (t) => Date.UTC(t.getFullYear(), t.getMonth(), t.getDate()) / DAY;
+
+// 客户当地时间：zone {iana} 或 {offset_min}；now 是毫秒。和电脑今天不是同一天时前面加「昨天 」「明天 」或「12/05 」。
+// 返回 { text, day }（day：当地 8 点到 21 点前），认不出时 null。
+function clock(zone, now) {
+  if (!zone || typeof zone !== 'object') return null;
+  const t = new Date(now);
+  let y, mo, d, hh, mm;
+  if (typeof zone.iana === 'string' && zone.iana) {
+    try {
+      const p = {};
+      for (const x of new Intl.DateTimeFormat('en-CA', { timeZone: zone.iana, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(t)) p[x.type] = x.value;
+      y = Number(p.year); mo = Number(p.month); d = Number(p.day); hh = Number(p.hour) % 24; mm = Number(p.minute);
+    } catch (_) { return null; }
+  } else if (typeof zone.offset_min === 'number' && Number.isFinite(zone.offset_min)) {
+    const s = new Date(t.getTime() + zone.offset_min * 60000);
+    y = s.getUTCFullYear(); mo = s.getUTCMonth() + 1; d = s.getUTCDate(); hh = s.getUTCHours(); mm = s.getUTCMinutes();
+  } else return null;
+  if (![y, mo, d, hh, mm].every(Number.isFinite)) return null;
+  const diff = Math.round(Date.UTC(y, mo - 1, d) / DAY - localDayNumber(t));
+  const prefix = diff === 0 ? '' : diff === -1 ? '昨天 ' : diff === 1 ? '明天 ' : `${pad2(mo)}/${pad2(d)} `;
+  return { text: `${prefix}${pad2(hh)}:${pad2(mm)}`, day: hh >= 8 && hh < 21 };
+}
+
+const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+// 'YYYY-MM-DD' 离电脑今天几天（按本地日历），不是日期时 null
+function daysFromToday(date, now) {
+  const m = DATE.exec(String(date || ''));
+  if (!m) return null;
+  return Math.round(Date.UTC(+m[1], +m[2] - 1, +m[3]) / DAY - localDayNumber(new Date(now)));
+}
+const shortDay = (date) => { const m = DATE.exec(String(date || '')); return m ? `${m[2]}/${m[3]}` : String(date || ''); };
+// 计划日程上的小标签：今天（提醒色）、鸽了 N 天（红），其余没有
+function scheduleTag(date, now) {
+  const n = daysFromToday(date, now);
+  if (n === null || n > 0) return null;
+  return n === 0 ? { text: '今天', bad: false } : { text: `鸽了 ${-n} 天`, bad: true };
+}
+// 从电脑今天往后数 n 天的 'YYYY-MM-DD'
+function dayAfter(now, n) {
+  const t = new Date(now);
+  const d = new Date(t.getFullYear(), t.getMonth(), t.getDate() + n);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+const FOLLOW_OPTIONS = [['明天', 1], ['3 天后', 3], ['1 周后', 7], ['2 周后', 14]];
+function followOptions(now) { return FOLLOW_OPTIONS.map(([label, n]) => ({ label, value: dayAfter(now, n) })); }
+
+// 客户等级圆标：圆的底色、边和字色（来财的颜色，--lai-level-*）
+const LEVELS = {
+  A: { fill: 'var(--lai-level-a)', line: '', ink: 'var(--lai-level-ink)' },
+  B: { fill: 'var(--lai-level-b)', line: '', ink: 'var(--lai-level-ink)' },
+  C: { fill: 'var(--lai-level-c)', line: '', ink: 'var(--lai-level-c-ink)' },
+  D: { fill: 'var(--lai-level-d)', line: 'var(--lai-level-d-line)', ink: 'var(--lai-level-d-ink)' },
+  E: { fill: '', line: 'var(--lai-level-e-line)', ink: 'var(--lai-level-e-ink)' },
+  F: { fill: '', line: 'var(--lai-level-f-line)', ink: 'var(--lai-level-f-ink)' },
+};
+function levelStyle(grade) { return LEVELS[grade] || LEVELS.F; }
+
+// 国家地区：和来财网页一样只存列表里的中文名，按洲排
+const CONTINENTS = [
+  ['亚洲', 'CN HK MO TW JP KR KP IN ID MY SG TH VN PH BD PK LK NP BT MM LA KH BN TL AF IR IQ IL JO LB SY SA AE QA BH KW OM YE KZ KG UZ TJ TM MN AM AZ GE TR MV'],
+  ['北美洲', 'US CA MX PA CR GT BZ HN SV NI CU DO HT JM TT BS BB GD LC VC AG KN DM PR'],
+  ['南美洲', 'BR AR CL PE CO VE EC BO PY UY GY SR GF'],
+  ['欧洲', 'GB IE FR DE ES PT IT NL BE LU CH AT PL CZ SK HU RO BG GR CY MT SI HR RS BA ME MK AL XK EE LV LT FI SE NO DK IS UA BY MD RU VA SM LI MC AD'],
+  ['非洲', 'ZA NG EG KE GH MA DZ TN LY SD SS ET UG TZ RW BI CD CG AO MZ ZM ZW BW NA SZ LS MG MU SC SN CI CM GA BF NE ML SO DJ ER GQ GM GN GW LR SL TG BJ CV CF TD MR ST KM MW RE YT EH'],
+  ['大洋洲', 'AU NZ FJ PG SB VU WS TO KI TV NR PW FM MH NC PF GU AS MP CK NU'],
+];
+const FIXED_NAMES = { HK: '中国香港', MO: '中国澳门', TW: '中国台湾' };
+let regionNames = null;
+function countryName(code) {
+  const cc = String(code || '').toUpperCase();
+  if (FIXED_NAMES[cc]) return FIXED_NAMES[cc];
+  try {
+    if (!regionNames) regionNames = new Intl.DisplayNames(['zh'], { type: 'region' });
+    const name = regionNames.of(cc);
+    return name && !/^[A-Z]{2}$/.test(name) ? name : '';
+  } catch (_) { return ''; }
+}
+// [{ label: '亚洲', items: [{ code, name }] }]；认不出的代码去掉，同名的只留第一个
+let groupsCache = null;
+function countryGroups() {
+  if (groupsCache) return groupsCache;
+  const seen = new Set();
+  groupsCache = CONTINENTS.map(([label, codes]) => ({
+    label,
+    items: codes.split(' ').map((code) => ({ code, name: countryName(code) })).filter((x) => x.name && !seen.has(x.name) && seen.add(x.name)),
+  }));
+  return groupsCache;
+}
+// 已存的值不在列表里时照原样多一项，返回 { groups, extra }
+function countryList(stored) {
+  const groups = countryGroups();
+  const v = String(stored || '').trim();
+  const known = v && groups.some((g) => g.items.some((x) => x.name === v));
+  return { groups, extra: v && !known ? v : '' };
+}
+
+// 和来财 readFields 一样的检查（服务器 device-customers.mjs）。返回 { 键: '格式不对' }，空对象就是都对。
+const LIMITS = { contact: 200, country: 100, address: 500, note: 5000, payment_method: 200, phone: 40, phones: 10, email: 254, tags: 20, tag: 40, name: 200 };
+const PHONE = /^[0-9 +().-]*$/;
+const EMAIL = /^[^\s@]+@[^\s@]+$/;
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f]/;
+const BAD = '格式不对';
+const phoneOk = (v) => typeof v === 'string' && v.trim().length <= LIMITS.phone && PHONE.test(v.trim()) && (!v.trim() || /\d/.test(v));
+function dateOk(t) {
+  if (!t) return true;
+  const m = DATE.exec(t);
+  if (!m || Number(m[1]) < 1) return false;
+  const d = new Date(`${t}T00:00:00Z`);
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === t;
+}
+function validate(fields, opts = {}) {
+  const errs = {};
+  const txt = (v, max) => typeof v === 'string' && v.trim().length <= max;
+  for (const [key, v] of Object.entries(fields || {})) {
+    let ok = true;
+    if (key === 'contact' || key === 'country' || key === 'address' || key === 'note' || key === 'payment_method') ok = txt(v, LIMITS[key]);
+    else if (key === 'phone') ok = phoneOk(v);
+    else if (key === 'additional_phones') ok = Array.isArray(v) && v.length <= LIMITS.phones && v.every(phoneOk);
+    else if (key === 'email' || key === 'payment_email') ok = txt(v, LIMITS.email) && (!v.trim() || EMAIL.test(v.trim()));
+    else if (key === 'tags') ok = Array.isArray(v) && v.length <= LIMITS.tags && v.every((t) => typeof t === 'string' && t.trim().length <= LIMITS.tag);
+    else if (key === 'next_follow') ok = typeof v === 'string' && v.trim().length <= 10 && dateOk(v.trim());
+    else ok = false; // 不认识的键服务器回 bad_field
+    if (!ok) errs[key] = BAD;
+  }
+  if (opts.create) {
+    const name = typeof opts.name === 'string' ? opts.name.trim() : '';
+    if (!name || name.length > LIMITS.name || CONTROL.test(name) || name === '__proto__') errs.name = BAD;
+  }
+  return errs;
+}
+
+// 标签：去空、去掉大小写相同的重复，留第一个（和来财一样）
+function tagList(v) {
+  const seen = new Set();
+  return (Array.isArray(v) ? v : []).map((t) => String(t).trim()).filter((t) => { const k = t.toLowerCase(); if (!t || seen.has(k)) return false; seen.add(k); return true; });
+}
+const textOf = (v) => (v === undefined || v === null ? '' : String(v).trim());
+const listOf = (v) => (Array.isArray(v) ? v : []).map((x) => String(x).trim()).filter(Boolean);
+function norm(key, v) {
+  if (key === 'tags') return tagList(v);
+  if (key === 'additional_phones') return listOf(v);
+  return textOf(v);
+}
+// 只留改过的键：{ 键: 新值 }。base 是打开表单时看到的值，form 是现在框里的值，keys 是能改的键
+function diff(base, form, keys) {
+  const out = {};
+  for (const key of keys) {
+    if (!form || !Object.prototype.hasOwnProperty.call(form, key)) continue;
+    const a = norm(key, base && base[key]);
+    const b = norm(key, form[key]);
+    if (JSON.stringify(a) !== JSON.stringify(b)) out[key] = b;
+  }
+  return out;
+}
+
+// 翻译页页签下面那一条用的：{ name, stage, follow } 或 { create: true } 或 null
+function stripInfo(state, now) {
+  if (!state || !state.on || state.chat !== 'peer') return null;
+  const list = Array.isArray(state.customers) ? state.customers : [];
+  if (list.length) {
+    const c = list[0];
+    const n = daysFromToday(c.next_follow, now);
+    const follow = n === null ? '' : n === 0 ? '今天' : n === 1 ? '明天' : shortDay(c.next_follow);
+    return { name: textOf(c.name), stage: textOf(c.stage), follow };
+  }
+  if (state.phase === 'ready' && state.can && state.can.create && !state.taken) return { create: true };
+  return null;
+}
+
+const helpers = { clock, scheduleTag, daysFromToday, shortDay, followOptions, levelStyle, countryName, countryGroups, countryList, validate, diff, tagList, stripInfo };
+
+// ---------- 画 ----------
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const ICONS = {
+  pin: 'M9 4h6M10 4v6l-3 4h10l-3-4V4M12 14v6',
+  copy: 'M9 9h11v11H9zM5 15V5a1 1 0 0 1 1-1h9',
+  clock: 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z',
+  mail: 'M3 6h18v12H3zM3 7l9 6 9-6',
+  phone: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A16 16 0 0 1 4 5a1 1 0 0 1 1-1',
+  place: 'M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11zM12 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  case: 'M4 8h16v11H4zM9 8V5h6v3',
+  caret: 'M7 10l5 5 5-5',
+  plus: 'M12 5v14M5 12h14',
+  x: 'M7 7l10 10M17 7 7 17',
+};
+const ROW_ICON = { email: 'mail', phone: 'phone', address: 'place', contactTitle: 'case' };
+
+function icon(name, size = 14) {
+  const s = document.createElementNS(SVG_NS, 'svg');
+  s.setAttribute('width', String(size)); s.setAttribute('height', String(size)); s.setAttribute('viewBox', '0 0 24 24');
+  s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor'); s.setAttribute('stroke-width', '1.9');
+  s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round'); s.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(SVG_NS, 'path');
+  p.setAttribute('d', ICONS[name]);
+  s.append(p);
+  return s;
+}
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k.startsWith('on') && typeof v === 'function') e.addEventListener(k.slice(2), v);
+    else if (k === 'value') e.value = v;
+    else e.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return e;
+}
+const caret = () => el('span', { class: 'lc-caret', 'aria-hidden': 'true' }, icon('caret', 12));
+function levelBadge(letter, grade) {
+  const st = levelStyle(grade);
+  const s = document.createElementNS(SVG_NS, 'svg');
+  s.setAttribute('class', 'lc-level'); s.setAttribute('width', '16'); s.setAttribute('height', '16'); s.setAttribute('viewBox', '0 0 16 16');
+  s.setAttribute('aria-hidden', 'true'); s.dataset.grade = grade || 'F';
+  const c = document.createElementNS(SVG_NS, 'circle');
+  c.setAttribute('cx', '8'); c.setAttribute('cy', '8'); c.setAttribute('r', st.line ? '7.5' : '8');
+  c.style.fill = st.fill || 'none';
+  if (st.line) { c.style.stroke = st.line; c.style.strokeWidth = '1'; }
+  const t = document.createElementNS(SVG_NS, 'text');
+  t.setAttribute('x', '8'); t.setAttribute('y', '8'); t.setAttribute('text-anchor', 'middle'); t.setAttribute('dominant-baseline', 'central');
+  t.style.fill = st.ink;
+  t.textContent = String(letter || '').slice(0, 2);
+  s.append(c, t);
+  return s;
+}
+const store = {
+  get(k) { try { return root.localStorage ? root.localStorage.getItem(k) : null; } catch (_) { return null; } },
+  set(k, v) { try { if (root.localStorage) root.localStorage.setItem(k, v); } catch (_) { /* 没有本地存储也照样能用 */ } },
+};
+const PAY_DOT = { 阿里信保: 'ali', PayPal: 'paypal', 电汇: 'tt', Stripe: 'stripe', 现金: 'cash' };
+const DEFAULT_PAY = ['阿里信保', 'PayPal', '电汇', 'Stripe', '现金', '其他'];
+const mmss = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${pad2(s % 60)}`; };
+const digitsOf = (v) => String(v || '').replace(/\D/g, '');
+const shownValue = (v) => (Array.isArray(v) ? v.join('、') : textOf(v)) || '空';
+
+function create(api) {
+  api = api || {};
+  const now = () => (typeof api.now === 'function' ? api.now() : Date.now());
+  let host = null;
+  let rootEl = null;
+  let state = null;
+  let form = null;          // 打开的编辑或新建表单
+  let pick = 0;             // 一个号码对上几位客户时显示第几位
+  let pickPeer = '';
+  let schedOpen = false;
+  let addingTag = false;
+  let quick = false;        // 标签「+」、计划日程正在保存
+  let flash = null;         // { peer, text, bad } 这个对话上的一句提示
+  let override = null;      // { peer, customer } 保存、新建成功后回答里的客户
+  let waitCreate = '';      // 点了「存到来财」、等重新查询的号码
+  let timeNodes = [];
+  let countNodes = [];
+  let minuteTimer = null;
+  let secTimer = null;
+
+  const can = () => (state && state.can) || {};
+  const editable = () => (Array.isArray(can().editable) ? can().editable : []);
+  const mayEdit = (key) => !!can().save && editable().includes(key);
+  const offline = () => !!(state && state.error && state.error.kind === 'offline');
+  const rateLeft = () => { const e = state && state.error; return e && e.kind === 'rate' && e.until ? e.until - now() : 0; };
+
+  function customers() {
+    const list = (state && Array.isArray(state.customers)) ? state.customers : [];
+    if (!override || !state || override.peer !== state.peer) return list;
+    const o = override.customer;
+    if (!list.length) return state.phase === 'loading' ? list : [o];
+    return list.map((c) => (c && c.id === o.id && (Number(c.version) || 0) < (Number(o.version) || 0) ? o : c));
+  }
+  function current() {
+    const list = customers();
+    if (!list.length) return null;
+    return list[((pick % list.length) + list.length) % list.length];
+  }
+  // 回答里的客户只画在发请求时那个对话上（换了对话就不用它）
+  function replaceCustomer(c, peer) {
+    if (!c || !peer) return;
+    override = { peer, customer: c };
+  }
+
+  // ---- 状态条 ----
+  function note(text, kind, retry) {
+    return el('div', { class: `lc-note ${kind || 'plain'}`, role: kind === 'bad' ? 'alert' : null },
+      el('span', null, text),
+      retry ? el('button', { class: 'lc-ghost', type: 'button', onclick: () => api.refresh && api.refresh(true) }, '重试') : null);
+  }
+  function errorNote(err) {
+    const k = err.kind;
+    if (k === 'rate') return note(err.text || '操作太频繁，稍后再试', 'plain');
+    if (k === 'offline') return note(err.text || '连不上来财', 'bad', true);
+    if (k === 'busy') return note(err.text || '来财正忙', 'bad', true);
+    if (k === 'failed') return note(err.text || '保存没成功', 'bad', true);
+    return note(err.text || '保存没成功', 'bad');
+  }
+  function countdown(btn, label) {
+    const left = rateLeft();
+    if (left <= 0) return btn;
+    btn.disabled = true;
+    const n = el('span', { class: 'lc-num' }, mmss(left));
+    btn.textContent = '';
+    btn.append(label, el('span', { class: 'lc-gap' }), n);
+    countNodes.push(n);
+    return btn;
+  }
+
+  // ---- 卡 ----
+  function factValue(row, more) {
+    const dd = el('dd', { class: more ? 'lc-plain' : null });
+    const cut = row.cut ? '…' : '';
+    if (row.letter) {
+      dd.append(el('span', { class: 'lc-inline' }, levelBadge(row.letter, row.grade), el('span', null, row.text + cut)));
+    } else if (row.zone) {
+      const c = clock(row.zone, now());
+      const dot = el('span', { class: `lc-dot${c && !c.day ? ' night' : ''}` });
+      const t = el('span', { class: 'lc-time' }, c ? c.text : row.text);
+      dd.append(el('span', { class: 'lc-inline', title: row.title || null }, dot, t, row.tag ? el('span', { class: 'lc-muted' }, row.tag) : null));
+      if (c) timeNodes.push({ zone: row.zone, t, dot });
+      else dot.remove();
+    } else if (row.url) {
+      dd.append(el('a', { href: row.url, class: 'lc-link', onclick: (e) => { e.preventDefault(); if (api.openLink) api.openLink(row.url); } }, row.text + cut));
+    } else if (Array.isArray(row.items) && row.key === 'tags') {
+      dd.append(tagsRow(row));
+    } else if (Array.isArray(row.items)) {
+      dd.classList.add('lc-items');
+      for (const item of row.items) dd.append(copyRow(item));
+      if (cut) dd.append(el('span', null, cut));
+    } else {
+      dd.append(el('span', null, row.text + cut));
+      if (row.by) dd.append(el('span', { class: 'lc-muted' }, `（${row.by}）`));
+      if (row.copy) dd.append(copyBtn(row.text));
+      if (row.copy || row.by) dd.classList.add('lc-inline-dd');
+    }
+    return dd;
+  }
+  function copyBtn(text) {
+    return el('button', { class: 'lc-copy', type: 'button', 'aria-label': '复制', title: '复制', onclick: () => api.copy && api.copy(text) }, icon('copy', 12));
+  }
+  function copyRow(text) { return el('span', { class: 'lc-copyrow' }, el('span', null, text), copyBtn(text)); }
+  function tagsRow(row) {
+    const box = el('div', { class: 'lc-tags' }, ...row.items.map((t) => el('span', { class: 'lc-tag' }, t)));
+    if (row.cut) box.append(el('span', null, '…'));
+    const c = current();
+    if (!c || !mayEdit('tags') || offline() || rateLeft() > 0) return box;
+    if (addingTag) {
+      const input = el('input', { class: 'lc-in lc-tagin', 'aria-label': '加标签', maxlength: String(LIMITS.tag), disabled: quick });
+      const done = (keep) => {
+        const v = input.value.replace(/[,，]/g, '').trim();
+        addingTag = false;
+        if (keep && v) quickSave({ tags: tagList([...(c.tags || []), v]) });
+        else render();
+      };
+      input.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); return; }
+        if (e.key === ',' || e.key === '，') { e.preventDefault(); done(true); return; }
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        done(true);
+      });
+      input.addEventListener('input', () => { if (/[,，]/.test(input.value)) done(true); });
+      input.addEventListener('blur', () => { if (addingTag && !input.value.trim()) done(false); });
+      box.append(input);
+      setTimeout(() => input.focus(), 0);
+    } else {
+      box.append(el('button', { class: 'lc-ghost lc-ic lc-addtag', type: 'button', 'aria-label': '加标签', title: '加标签', disabled: quick, onclick: () => { addingTag = true; render(); } }, icon('plus', 14)));
+    }
+    return box;
+  }
+  function facts(rows, more) {
+    return el('dl', { class: 'lc-facts' }, ...rows.map((row) => el('div', { class: 'lc-field', 'data-key': row.key },
+      el('dt', null, row.label), factValue(row, more))));
+  }
+  function summary(c) {
+    const card = c.card;
+    const list = customers();
+    const head = el('div', { class: 'lc-head' }, el('h3', null, '客户资料'));
+    if (list.length > 1) head.append(el('button', { class: 'lc-ghost lc-switch', type: 'button', onclick: () => { pick += 1; schedOpen = false; addingTag = false; render(); } }, `${list.length} 位客户`));
+    if (can().save) {
+      const b = el('button', { class: 'lc-ghost lc-edit', type: 'button', disabled: offline() || quick || rateLeft() > 0, onclick: () => openEdit(c) }, '编辑');
+      head.append(b);
+    }
+    const box = el('section', { class: 'lc-card lc-summary', 'aria-label': '客户资料' }, head, facts(card.facts || [], false));
+    const more = card.more || [];
+    if (more.length) {
+      const open = store.get('crmCard.more') === '1';
+      const btn = el('button', { class: 'lc-more', type: 'button', 'aria-expanded': open ? 'true' : 'false', onclick: () => { store.set('crmCard.more', open ? '0' : '1'); render(); } },
+        open ? '收起更多资料' : `展开更多资料（${more.length}）`, caret());
+      box.append(el('div', { class: 'lc-more-wrap' }, btn, open ? facts(more, true) : null));
+    }
+    return box;
+  }
+  function optionGrid(value, choose, withClear, dateBtnLabel) {
+    const t = now();
+    const opts = followOptions(t);
+    const hit = opts.some((o) => o.value === value);
+    const date = el('input', { type: 'date', class: 'lc-date', tabindex: '-1', 'aria-hidden': 'true', value: DATE.test(value || '') ? value : null });
+    date.addEventListener('change', () => { if (date.value) choose(date.value); });
+    const pickBtn = el('button', { type: 'button', class: !hit && value ? 'on' : null, 'data-v': 'pick', onclick: () => {
+      try { date.showPicker(); } catch (_) { date.focus(); date.click(); }
+    } }, !hit && value && dateBtnLabel ? shortDay(value) : '选日期');
+    const grid = el('div', { class: 'lc-seg', role: 'group', 'aria-label': '下次跟进' },
+      ...opts.map((o) => el('button', { type: 'button', class: o.value === value ? 'on' : null, 'data-v': o.value, onclick: () => choose(o.value === value && !withClear ? '' : o.value) }, o.label)),
+      pickBtn,
+      withClear && value ? el('button', { type: 'button', 'data-v': '', onclick: () => choose('') }, '清掉') : null);
+    return el('div', { class: 'lc-optbox' }, grid, date);
+  }
+  function schedule(c) {
+    const date = textOf(c.next_follow);
+    const editOk = mayEdit('next_follow') && !offline() && rateLeft() <= 0;
+    const head = el('div', { class: 'lc-sec-head' }, el('h3', null, `计划日程（${date ? 1 : 0}）`));
+    if (editOk) head.append(el('button', { class: 'lc-ghost lc-sched-act', type: 'button', disabled: quick, 'aria-expanded': schedOpen ? 'true' : 'false', onclick: () => { schedOpen = !schedOpen; render(); } }, date ? '修改' : '添加'));
+    const box = el('section', { class: 'lc-card lc-sec lc-schedule', 'aria-label': '计划日程' }, head);
+    if (date) {
+      const tag = scheduleTag(date, now());
+      box.append(el('div', { class: 'lc-sched' }, icon('clock', 16), el('span', { class: 'lc-sched-day' }, shortDay(date)), el('span', null, '客户跟进'),
+        tag ? el('span', { class: `lc-late${tag.bad ? ' bad' : ''}` }, tag.text) : null));
+    }
+    if (editOk && schedOpen) box.append(el('div', { class: 'lc-opts' }, optionGrid(date, (v) => { schedOpen = false; quickSave({ next_follow: v }); }, true, false)));
+    return box;
+  }
+  function contacts(card) {
+    const list = Array.isArray(card.contacts) ? card.contacts : [];
+    const n = list.length + (Number(card.contacts_more) || 0);
+    if (!n) return null;
+    const open = store.get('crmCard.contacts') !== '0';
+    const head = el('div', { class: 'lc-sec-head' },
+      el('button', { class: 'lc-toggle', type: 'button', 'aria-expanded': open ? 'true' : 'false', onclick: () => { store.set('crmCard.contacts', open ? '0' : '1'); render(); } }, caret(), `联系人（${n}）`));
+    const box = el('section', { class: `lc-card lc-sec lc-contacts${open ? '' : ' shut'}`, 'aria-label': '联系人' }, head);
+    if (!open) return box;
+    for (const p of list) {
+      const rows = (p.rows || []).map((r) => {
+        const dd = el('dd', null);
+        if (Array.isArray(r.items) && (r.key === 'email' || r.key === 'phone')) for (const item of r.items) dd.append(copyRow(item));
+        else dd.append(el('span', null, (Array.isArray(r.items) ? r.items.join('、') : r.text) + (r.cut ? '…' : '')));
+        if (Array.isArray(r.items) && r.cut) dd.append(el('span', null, '…'));
+        return el('div', { class: 'lc-cfield', 'data-key': r.key }, el('span', null, ROW_ICON[r.key] ? icon(ROW_ICON[r.key], 14) : null), el('dt', null, r.label), dd);
+      });
+      box.append(el('div', { class: 'lc-contact' },
+        el('div', { class: 'lc-contact-title' }, el('strong', null, (p.name || '') + (p.cut ? '…' : '')), p.main ? el('span', { class: 'lc-main' }, '主') : null),
+        rows.length ? el('dl', { class: 'lc-cfields' }, ...rows) : null));
+    }
+    if (card.contacts_more) box.append(el('div', { class: 'lc-contact lc-muted' }, `还有 ${card.contacts_more} 位联系人`));
+    return box;
+  }
+
+  // ---- 标签「+」、计划日程：点了马上存 ----
+  async function quickSave(fields) {
+    const c = current();
+    if (!c || !api.save) return;
+    const base = {};
+    for (const k of Object.keys(fields)) base[k] = c[k];
+    const peer = state && state.peer;
+    quick = true;
+    render();
+    let r;
+    try { r = await api.save({ id: c.id, version: c.version, fields, base, peer }); } catch (_) { r = { error: { text: '保存没成功' } }; }
+    quick = false;
+    afterQuick(r || {}, peer);
+  }
+  function afterQuick(r, peer) {
+    if (r.ok && r.customer) { replaceCustomer(r.customer, peer); flash = null; }
+    else if (r.conflicts && r.customer) {
+      replaceCustomer(r.customer, peer);
+      const keys = Array.isArray(r.conflicts) ? r.conflicts : Object.keys(r.conflicts);
+      flash = { peer, text: keys.map((k) => `来财里刚改成：${shownValue(r.customer[k])}`).join('\n'), bad: false };
+    } else if (r.gone) flash = { peer, text: typeof r.gone === 'string' ? r.gone : '这位客户已不在你名下', bad: true };
+    else if (r.taken) flash = { peer, text: r.taken.text || '', bad: true };
+    else if (r.error) flash = { peer, text: errText(r.error), bad: true };
+    render();
+  }
+  const errText = (e) => (e && (e.kind === 'bad_input' || e === 'bad_input' || e.error === 'bad_input') ? BAD : (e && e.text) || '保存没成功');
+
+  // ---- 表单共用 ----
+  function field(label, control, key, f) {
+    const box = el('div', { class: 'lc-ce', 'data-key': key });
+    if (f && f.conflicts && Object.prototype.hasOwnProperty.call(f.conflicts, key)) {
+      box.append(el('div', { class: 'lc-conf' }, '来财里刚改成：', el('span', null, shownValue(f.conflicts[key]))));
+    }
+    box.append(typeof label === 'string' ? el('div', { class: 'lc-label' }, label) : label, control);
+    if (f && f.errs && f.errs[key]) box.append(el('div', { class: 'lc-err' }, f.errs[key]));
+    return box;
+  }
+  function input(f, key, attrs) {
+    const i = el('input', Object.assign({ class: `lc-in${f.errs[key] ? ' bad' : ''}`, value: f.val[key] || '' }, attrs));
+    i.addEventListener('input', () => { f.val[key] = i.value; changed(); });
+    return i;
+  }
+  function countrySelect(f) {
+    const { groups, extra } = countryList(f.val.country || '');
+    const s = el('select', { class: 'lc-sel', 'aria-label': '国家地区' },
+      el('option', { value: '' }, '不选'),
+      extra ? el('option', { value: extra }, extra) : null,
+      ...groups.map((g) => el('optgroup', { label: g.label }, ...g.items.map((x) => el('option', { value: x.name }, x.name)))));
+    s.value = f.val.country || '';
+    s.addEventListener('change', () => { f.val.country = s.value; changed(); });
+    return s;
+  }
+  function pills(f) {
+    const list = (state && Array.isArray(state.payment_methods) && state.payment_methods.length) ? state.payment_methods : DEFAULT_PAY;
+    const legacy = textOf(f.base.payment_method);
+    const all = legacy && !list.includes(legacy) ? [...list, legacy] : list;
+    const box = el('div', { class: 'lc-pills', role: 'group', 'aria-label': '客户付款方式' });
+    const draw = () => {
+      box.textContent = '';
+      for (const m of all) {
+        const on = textOf(f.val.payment_method) === m;
+        box.append(el('button', { type: 'button', class: `lc-pill${on ? ' on' : ''}`, 'data-t': PAY_DOT[m] || null, 'aria-pressed': on ? 'true' : 'false',
+          onclick: () => { f.val.payment_method = on ? '' : m; draw(); changed(); } }, el('i', null), m));
+      }
+    };
+    draw();
+    return box;
+  }
+  function tagEditor(f) {
+    const box = el('div', { class: 'lc-chipedit' });
+    const draw = (focus) => {
+      box.textContent = '';
+      const tags = f.val.tags || [];
+      tags.forEach((t, i) => box.append(el('span', { class: 'lc-tag' }, t,
+        el('button', { type: 'button', 'aria-label': `删掉标签 ${t}`, onclick: () => { f.val.tags = tags.filter((_, j) => j !== i); draw(true); changed(); } }, icon('x', 10)))));
+      const i = el('input', { 'aria-label': '加标签', placeholder: '加标签', maxlength: String(LIMITS.tag) });
+      const add = () => {
+        const v = i.value.replace(/[,，]/g, '').trim();
+        if (!v) return false;
+        f.val.tags = tagList([...(f.val.tags || []), v]);
+        draw(true); changed();
+        return true;
+      };
+      i.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === ',' || e.key === '，') { e.preventDefault(); add(); return; }
+        if (e.key === 'Backspace' && !i.value && tags.length) { f.val.tags = tags.slice(0, -1); draw(true); changed(); return; }
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!add()) submitForm();
+      });
+      i.addEventListener('input', () => { if (/[,，]/.test(i.value)) add(); });
+      box.append(i);
+      if (focus) i.focus();
+    };
+    draw(false);
+    return box;
+  }
+  function followField(f, withClear) {
+    const box = el('div', null);
+    const draw = () => { box.textContent = ''; box.append(optionGrid(f.val.next_follow || '', (v) => { f.val.next_follow = v; draw(); changed(); }, withClear, true)); };
+    draw();
+    return box;
+  }
+  function phonesField(f) {
+    const box = el('div', { class: 'lc-stack' });
+    const peer = state && state.peer;
+    const isPeer = (v) => peer && digitsOf(v) === peer;
+    const draw = (focusLast) => {
+      box.textContent = '';
+      const rows = [];
+      if (f.keys.includes('phone')) rows.push(['phone', -1, f.val.phone || '']);
+      if (f.keys.includes('additional_phones')) (f.val.additional_phones || []).forEach((v, i) => rows.push(['additional_phones', i, v]));
+      const plus = f.keys.includes('additional_phones') && (f.val.additional_phones || []).length < LIMITS.phones;
+      rows.forEach(([key, i, v], n) => {
+        const ro = isPeer(v);
+        const inp = el('input', { class: `lc-in${f.errs[key] ? ' bad' : ''}`, value: v, readonly: ro, 'aria-label': i < 0 ? '联系电话' : '其他电话', inputmode: 'tel', 'data-peer': ro ? '1' : null });
+        inp.addEventListener('input', () => {
+          if (key === 'phone') f.val.phone = inp.value;
+          else { const a = [...f.val.additional_phones]; a[i] = inp.value; f.val.additional_phones = a; }
+          changed();
+        });
+        const last = n === rows.length - 1;
+        box.append(el('div', { class: 'lc-row2' }, inp,
+          last && plus ? el('button', { class: 'lc-ghost lc-ic', type: 'button', 'aria-label': '加一个电话', title: '加一个电话', onclick: () => { f.val.additional_phones = [...(f.val.additional_phones || []), '']; draw(true); changed(); } }, icon('plus', 14)) : null));
+        if (focusLast && last) setTimeout(() => inp.focus(), 0);
+      });
+      if (!rows.length && plus) {
+        box.append(el('button', { class: 'lc-ghost lc-ic', type: 'button', 'aria-label': '加一个电话', title: '加一个电话', onclick: () => { f.val.additional_phones = ['']; draw(true); changed(); } }, icon('plus', 14)));
+      }
+    };
+    draw(false);
+    return box;
+  }
+  function changed() {
+    if (!form || !form.saveBtn) return;
+    form.saveBtn.disabled = !canSubmit();
+  }
+  function canSubmit() {
+    if (!form || form.saving || rateLeft() > 0) return false;
+    if (form.kind === 'create') return !!textOf(form.name);
+    return Object.keys(diff(form.base, form.val, form.keys)).length > 0;
+  }
+  function onFormKey(e) {
+    if (!form) return;
+    if (e.key === 'Escape') { e.preventDefault(); if (!form.saving) cancelForm(); return; }
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+    const t = e.target;
+    if (!t || t.tagName !== 'INPUT' || t.type === 'date') return;
+    e.preventDefault();
+    submitForm();
+  }
+  function saveButton(label) {
+    const b = el('button', { class: 'lc-primary lc-save', type: 'button', onclick: submitForm });
+    if (form.saving) { b.disabled = true; b.append(el('span', { class: 'lc-spin', 'aria-hidden': 'true' }), label); return b; }
+    b.append(label);
+    b.disabled = !canSubmit();
+    form.saveBtn = b;
+    return countdown(b, label);
+  }
+  function cancelForm() {
+    form = null;
+    render();
+  }
+  function submitForm() {
+    if (!form || !canSubmit()) return;
+    if (form.kind === 'edit') submitEdit(); else submitCreate();
+  }
+
+  // ---- 编辑 ----
+  const EDIT_TOP = ['country', 'payment_email', 'payment_method', 'tags', 'next_follow', 'note'];
+  const EDIT_CONTACT = ['contact', 'phone', 'additional_phones', 'email', 'address'];
+  function valuesOf(c, keys) {
+    const v = {};
+    for (const k of keys) v[k] = k === 'tags' ? tagList(c.tags) : k === 'additional_phones' ? listOf(c.additional_phones) : textOf(c[k]);
+    return v;
+  }
+  function openEdit(c) {
+    flash = null;
+    addingTag = false; schedOpen = false;
+    const keys = [...EDIT_TOP, ...EDIT_CONTACT].filter((k) => editable().includes(k) && Object.prototype.hasOwnProperty.call(c, k));
+    form = { kind: 'edit', id: c.id, version: c.version, name: textOf(c.name), keys, base: valuesOf(c, keys), val: valuesOf(c, keys), errs: {}, conflicts: {}, saving: false, note: '', peer: state && state.peer };
+    render();
+  }
+  function editForm() {
+    const f = form;
+    const head = el('div', { class: 'lc-head' }, el('h3', null, '客户资料'),
+      el('button', { class: 'lc-ghost lc-cancel', type: 'button', disabled: f.saving, onclick: cancelForm }, '取消'), saveButton('保存'));
+    const top = el('div', { class: 'lc-group' }, el('div', { class: 'lc-ce', 'data-key': 'name' }, el('div', { class: 'lc-label' }, '品牌名'), el('div', { class: 'lc-ro' }, f.name)));
+    const has = (k) => f.keys.includes(k);
+    if (has('country')) top.append(field('国家地区', countrySelect(f), 'country', f));
+    if (has('payment_email')) top.append(field('付款邮箱', input(f, 'payment_email', { type: 'email', 'aria-label': '付款邮箱' }), 'payment_email', f));
+    if (has('payment_method')) top.append(field('客户付款方式', pills(f), 'payment_method', f));
+    if (has('tags')) top.append(field('标签', tagEditor(f), 'tags', f));
+    if (has('next_follow')) top.append(field('下次跟进', followField(f, true), 'next_follow', f));
+    if (has('note')) {
+      const ta = el('textarea', { class: 'lc-ta', 'aria-label': '客户备注', rows: '4' });
+      ta.value = f.val.note || '';
+      ta.addEventListener('input', () => { f.val.note = ta.value; changed(); });
+      top.append(field('客户备注', ta, 'note', f));
+    }
+    const groups = [top];
+    if (EDIT_CONTACT.some(has)) {
+      const g = el('div', { class: 'lc-group' }, el('div', { class: 'lc-group-title' }, '客户与联系方式'));
+      if (has('contact')) g.append(field('客户名', input(f, 'contact', { 'aria-label': '客户名' }), 'contact', f));
+      if (has('phone') || has('additional_phones')) {
+        const key = f.errs.phone ? 'phone' : 'additional_phones';
+        const fake = { conflicts: f.conflicts, errs: f.errs };
+        const box = field('联系电话', phonesField(f), key, fake);
+        if (key === 'additional_phones' && Object.prototype.hasOwnProperty.call(f.conflicts, 'phone')) box.prepend(el('div', { class: 'lc-conf' }, '来财里刚改成：', el('span', null, shownValue(f.conflicts.phone))));
+        g.append(box);
+      }
+      if (has('email')) g.append(field('邮箱', input(f, 'email', { type: 'email', 'aria-label': '邮箱' }), 'email', f));
+      if (has('address')) g.append(field('地址', input(f, 'address', { 'aria-label': '地址' }), 'address', f));
+      groups.push(g);
+    }
+    const fs = el('fieldset', { class: 'lc-fs lc-form', disabled: f.saving }, ...groups);
+    if (f.note) fs.append(el('div', { class: 'lc-err lc-formerr', role: 'alert' }, f.note));
+    const card = el('section', { class: 'lc-card lc-summary lc-editing', 'aria-label': '改客户资料' }, head, fs);
+    card.addEventListener('keydown', onFormKey);
+    return card;
+  }
+  async function submitEdit() {
+    const f = form;
+    const fields = diff(f.base, f.val, f.keys);
+    const keys = Object.keys(fields);
+    if (!keys.length) return;
+    f.errs = validate(fields);
+    f.note = '';
+    if (Object.keys(f.errs).length) { render(); return; }
+    const base = {};
+    for (const k of keys) base[k] = f.base[k];
+    f.saving = true;
+    render();
+    let r;
+    try { r = await api.save({ id: f.id, version: f.version, fields, base, peer: f.peer }); } catch (_) { r = { error: { text: '保存没成功' } }; }
+    r = r || {};
+    f.saving = false;
+    if (form !== f) return;
+    if (r.ok && r.customer) { form = null; replaceCustomer(r.customer, f.peer); flash = null; render(); return; }
+    if (r.conflicts && r.customer) {
+      const c = r.customer;
+      const ckeys = Array.isArray(r.conflicts) ? r.conflicts : Object.keys(r.conflicts);
+      f.conflicts = {};
+      for (const k of ckeys) f.conflicts[k] = c[k];
+      const latest = valuesOf(c, f.keys);
+      // 他没改的项换成最新的；他改了的留在框里；下次保存用最新的版本号
+      for (const k of f.keys) if (!Object.prototype.hasOwnProperty.call(fields, k)) f.val[k] = latest[k];
+      f.base = latest;
+      f.version = c.version;
+      replaceCustomer(c, f.peer);
+      render();
+      return;
+    }
+    if (r.gone) { form = null; flash = { peer: f.peer, text: typeof r.gone === 'string' ? r.gone : '这位客户已不在你名下', bad: true }; render(); return; }
+    if (r.taken) {
+      const reason = r.taken.reason || r.taken.field;
+      const key = reason === 'email' ? 'email' : (Object.prototype.hasOwnProperty.call(fields, 'phone') ? 'phone' : 'additional_phones');
+      f.errs = { [key]: r.taken.text || '' };
+      if (Object.prototype.hasOwnProperty.call(f.base, key)) f.val[key] = Array.isArray(f.base[key]) ? [...f.base[key]] : f.base[key];
+      render();
+      return;
+    }
+    f.note = errText(r.error);
+    render();
+  }
+
+  // ---- 新建 ----
+  function openCreate() {
+    const s = state;
+    if (!s || s.chat !== 'peer' || !s.peer) return;
+    flash = null;
+    const title = textOf(s.title);
+    const titleIsNumber = !title || digitsOf(title) === s.peer || /^[+\d\s().-]+$/.test(title);
+    const prefill = titleIsNumber ? '' : title;
+    const keys = ['contact', 'country', 'next_follow', 'tags', 'note', 'address', 'payment_method', 'payment_email'].filter((k) => editable().includes(k));
+    const val = { contact: prefill, country: s.region ? countryName(s.region) : '', next_follow: '', tags: [], note: '', address: '', payment_method: '', payment_email: '' };
+    form = { kind: 'create', peer: s.peer, peerShown: s.peerShown || `+${s.peer}`, name: prefill, keys, base: {}, val, errs: {}, conflicts: {}, saving: false, note: '', more: false, focusName: !prefill, exists: null };
+    render();
+  }
+  function createForm() {
+    const f = form;
+    const has = (k) => f.keys.includes(k);
+    const nameIn = el('input', { class: `lc-in${f.errs.name ? ' bad' : ''}`, value: f.name, 'aria-label': '品牌名', maxlength: String(LIMITS.name), 'aria-required': 'true' });
+    nameIn.addEventListener('input', () => { f.name = nameIn.value; changed(); });
+    const g = el('div', { class: 'lc-group' },
+      el('div', { class: 'lc-ce', 'data-key': 'peer' }, el('div', { class: 'lc-label' }, '号码'), el('div', { class: 'lc-ro' }, f.peerShown)),
+      field('品牌名', nameIn, 'name', f));
+    if (has('contact')) g.append(field('客户名', input(f, 'contact', { 'aria-label': '客户名' }), 'contact', f));
+    if (has('country')) g.append(field('国家地区', countrySelect(f), 'country', f));
+    if (has('next_follow')) g.append(field('下次跟进', followField(f, false), 'next_follow', f));
+    const moreKeys = ['tags', 'note', 'address', 'payment_method', 'payment_email'].filter(has);
+    if (moreKeys.length) {
+      g.append(el('button', { class: 'lc-foldbtn', type: 'button', 'aria-expanded': f.more ? 'true' : 'false', onclick: () => { f.more = !f.more; render(); } }, caret(), '更多'));
+      if (f.more) {
+        if (has('tags')) g.append(field('标签', tagEditor(f), 'tags', f));
+        if (has('note')) {
+          const ta = el('textarea', { class: 'lc-ta', 'aria-label': '客户备注', rows: '4' });
+          ta.value = f.val.note || '';
+          ta.addEventListener('input', () => { f.val.note = ta.value; });
+          g.append(field('客户备注', ta, 'note', f));
+        }
+        if (has('address')) g.append(field('地址', input(f, 'address', { 'aria-label': '地址' }), 'address', f));
+        if (has('payment_method')) g.append(field('客户付款方式', pills(f), 'payment_method', f));
+        if (has('payment_email')) g.append(field('付款邮箱', input(f, 'payment_email', { type: 'email', 'aria-label': '付款邮箱' }), 'payment_email', f));
+      }
+    }
+    const fs = el('fieldset', { class: 'lc-fs lc-form', disabled: f.saving }, g);
+    if (f.exists) fs.append(existsBlock(f));
+    if (f.note) fs.append(el('div', { class: 'lc-err lc-formerr', role: 'alert' }, f.note));
+    const acts = el('div', { class: 'lc-acts' }, el('button', { class: 'lc-ghost lc-cancel', type: 'button', disabled: f.saving, onclick: cancelForm }, '取消'), saveButton('存到来财'));
+    const card = el('section', { class: 'lc-card lc-summary lc-creating', 'aria-label': '存到来财' },
+      el('div', { class: 'lc-head' }, el('h3', null, '存到来财')), fs, acts);
+    card.addEventListener('keydown', onFormKey);
+    if (f.focusName) { f.focusName = false; setTimeout(() => nameIn.focus(), 0); }
+    return card;
+  }
+  function existsBlock(f) {
+    const c = f.exists;
+    const others = listOf(c.additional_phones);
+    const ok = can().save && editable().includes('additional_phones') && others.length < LIMITS.phones;
+    return el('div', { class: 'lc-stack lc-exists' }, el('div', { class: 'lc-say' }, '你已有同名客户'),
+      ok ? el('div', { class: 'lc-acts start' }, el('button', { class: 'lc-primary grow-ok', type: 'button', onclick: () => addToExisting(f, c) }, `把这个号码加到 ${textOf(c.name)}`)) : null);
+  }
+  async function addToExisting(f, c) {
+    const others = listOf(c.additional_phones);
+    f.saving = true; render();
+    let r;
+    try { r = await api.save({ id: c.id, version: c.version, fields: { additional_phones: [...others, `+${f.peer}`] }, base: { additional_phones: others }, peer: f.peer }); } catch (_) { r = { error: { text: '保存没成功' } }; }
+    r = r || {};
+    f.saving = false;
+    if (form !== f) return;
+    if (r.ok && r.customer) { form = null; override = { peer: f.peer, customer: r.customer }; render(); return; }
+    f.note = r.taken ? (r.taken.text || '') : r.gone ? '这位客户已不在你名下' : errText(r.error);
+    render();
+  }
+  async function submitCreate() {
+    const f = form;
+    const fields = {};
+    for (const k of f.keys) {
+      const v = norm(k, f.val[k]);
+      if (Array.isArray(v) ? v.length : v) fields[k] = v;
+    }
+    f.errs = validate(fields, { create: true, name: f.name });
+    f.note = '';
+    if (Object.keys(f.errs).length) { render(); return; }
+    f.saving = true; f.exists = null;
+    render();
+    let r;
+    try { r = await api.create({ peer: f.peer, name: textOf(f.name), fields }); } catch (_) { r = { error: { text: '保存没成功' } }; }
+    r = r || {};
+    f.saving = false;
+    if (form !== f) return;
+    if (r.ok && r.customer) {
+      form = null;
+      override = { peer: f.peer, customer: r.customer };
+      flash = r.created === false ? { peer: f.peer, text: '已在来财', bad: false } : null;
+      render();
+      return;
+    }
+    if (r.exists && r.customer) { f.exists = r.customer; render(); return; }
+    if (r.taken) {
+      if (r.taken.reason === 'name') { f.errs = { name: r.taken.text || '这个客户已经有人在跟进，请找管理员' }; render(); return; }
+      form = null;
+      flash = { peer: f.peer, text: r.taken.text || '', bad: false, taken: true };
+      render();
+      return;
+    }
+    f.note = errText(r.error);
+    render();
+  }
+  function startCreate(btn) {
+    if (!state || !state.peer) return;
+    const peer = state.peer;
+    waitCreate = peer;
+    btn.disabled = true;
+    Promise.resolve(api.refresh ? api.refresh(true) : null).catch(() => null).then((s) => {
+      if (s && typeof s === 'object' && 'phase' in s) update(s);
+      if (waitCreate !== peer) return;
+      waitCreate = '';
+      if (!state || state.peer !== peer || form) return;
+      if (customers().length || offline() || (state.error && state.error.kind === 'rate') || state.taken) { render(); return; }
+      openCreate();
+    });
+  }
+
+  // ---- 整块 ----
+  function blocks() {
+    const out = [];
+    const s = state;
+    if (!s || !s.on || s.chat === 'none' || s.chat === 'group') return out;
+    if (s.chat === 'unknown') { out.push(note('认不出这个对话的号码', 'plain')); return out; }
+    if (s.error && s.error.kind) out.push(errorNote(s.error));
+    if (s.notice) out.push(note(String(s.notice), 'plain'));
+    if (flash && flash.peer === s.peer && flash.text && flash.text !== s.notice && !flash.taken) out.push(note(flash.text, flash.bad ? 'bad' : 'plain'));
+    const list = customers();
+    if (list.length) {
+      const c = current();
+      if (!c.card) { out.push(note('读取中…', 'plain')); return out; }
+      if (c.card.pin_note) out.push(el('div', { class: 'lc-pin', role: 'note' }, el('div', { class: 'lc-pin-head' }, icon('pin', 12), '永久备注'), el('p', null, c.card.pin_note + (c.card.pin_note_cut ? '…' : ''))));
+      out.push(summary(c));
+      if (Object.prototype.hasOwnProperty.call(c, 'next_follow')) out.push(schedule(c));
+      const people = contacts(c.card);
+      if (people) out.push(people);
+      return out;
+    }
+    if (s.phase === 'loading' || waitCreate === s.peer) { out.push(note('读取中…', 'plain')); return out; }
+    const taken = (s.taken && s.taken.text) || (flash && flash.peer === s.peer && flash.taken ? flash.text : '');
+    if (taken) { out.push(el('div', { class: 'lc-card lc-summary lc-taken' }, el('div', { class: 'lc-num' }, s.peerShown || `+${s.peer}`), el('div', { class: 'lc-say' }, taken))); return out; }
+    if (s.phase === 'ready' && can().create && !offline()) {
+      const b = el('button', { class: 'lc-primary wide lc-create', type: 'button' }, '存到来财');
+      b.addEventListener('click', () => startCreate(b));
+      out.push(countdown(b, '存到来财'));
+    }
+    return out;
+  }
+  function render() {
+    if (!rootEl) return;
+    timeNodes = [];
+    countNodes = [];
+    rootEl.textContent = '';
+    const parts = form ? [state && state.error && state.error.kind === 'rate' ? errorNote(state.error) : null, form.kind === 'edit' ? editForm() : createForm()].filter(Boolean) : blocks();
+    rootEl.append(...parts);
+    rootEl.hidden = !parts.length;
+    armTimers();
+  }
+
+  // ---- 走表 ----
+  function tick(t) {
+    const at = typeof t === 'number' ? t : now();
+    for (const n of timeNodes) {
+      const c = clock(n.zone, at);
+      if (!c) continue;
+      if (n.t.textContent !== c.text) n.t.textContent = c.text;
+      n.dot.classList.toggle('night', !c.day);
+    }
+    if (countNodes.length) {
+      const left = state && state.error && state.error.until ? state.error.until - at : 0;
+      if (left <= 0) { if (!form || !form.saving) render(); return; }
+      for (const n of countNodes) { const v = mmss(left); if (n.textContent !== v) n.textContent = v; }
+    }
+  }
+  function armTimers() {
+    if (typeof setTimeout !== 'function' || !rootEl || !rootEl.isConnected) return;
+    if (timeNodes.length && !minuteTimer) {
+      const next = () => { minuteTimer = setTimeout(() => { minuteTimer = null; tick(now()); if (timeNodes.length) next(); }, 60000 - (Date.now() % 60000) + 50); };
+      next();
+    }
+    if (countNodes.length && !secTimer) {
+      secTimer = setInterval(() => { tick(now()); if (!countNodes.length) { clearInterval(secTimer); secTimer = null; } }, 1000);
+    }
+  }
+
+  function update(s) {
+    const prevPeer = state && state.peer;
+    state = s || null;
+    const peer = state && state.peer;
+    if (peer !== prevPeer) {
+      if (pickPeer !== peer) { pick = 0; pickPeer = peer; }
+      schedOpen = false; addingTag = false;
+      if (waitCreate && waitCreate !== peer) waitCreate = '';
+    }
+    if (override && (!state || override.peer !== state.peer)) override = null;
+    if (override && state) {
+      const same = (state.customers || []).find((c) => c && c.id === override.customer.id);
+      if (same && (Number(same.version) || 0) >= (Number(override.customer.version) || 0)) override = null;
+    }
+    // 表单开着时不换掉它（换对话也不丢他填的）；保存或取消后再画最新的
+    if (form) return;
+    render();
+  }
+
+  return {
+    mount(h) {
+      host = h;
+      rootEl = el('div', { class: 'cc-wrap cc-card' });
+      host.append(rootEl);
+      render();
+    },
+    update,
+    busy() { return !!form; },
+    tick,
+  };
+}
+
+const api = Object.assign({ create }, helpers);
+if (typeof module !== 'undefined' && module.exports) module.exports = api;
+else root.CrmCard = api;
+})(typeof window !== 'undefined' ? window : globalThis);
