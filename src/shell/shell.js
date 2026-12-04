@@ -668,16 +668,17 @@ function renderTop() {
   fitTop();
 }
 
-// 右侧工作台顶部的切页：客户资料 / 话术 / 翻译（翻译有未读数）。翻译页时右边是自动翻译开关；
-// 没有收起按钮了（shen 2026-10-27），收起用顶栏的“工作台”按钮或 Ctrl/Cmd + Shift + K
+// 右侧工作台顶部的切页：客户资料 / 话术 / 翻译（翻译有未读数）/ AI 回复（服务器开通了才有，见 ai-reply.js）。翻译页时右边是自动翻译开关；
+// 没有收起按钮了（shen 2026-10-27），收起用顶栏的“工作台”按钮或 Ctrl/Cmd + Shift + K。
+// 四页放得下 350px：页签都不带图标（2026-12-04 去掉了翻译的）
 function panelHead() {
-  const tab = (id, label, ic) => {
+  const tab = (id, label) => {
     const on = s.panelTab === id;
     const badge = id === 'translate' && !on && dk.unread > 0 ? h('span', { class: 'tb-badge', 'aria-label': `${dk.unread} 条新消息` }, dk.unread > 99 ? '99+' : String(dk.unread)) : null;
-    return h('button', { class: `tb-tab${on ? ' on' : ''}`, role: 'tab', 'aria-selected': String(on), onclick: () => { if (!on) window.wa.panelTab(id); } }, ic ? icon(ic, 15) : null, label, badge);
+    return h('button', { class: `tb-tab${on ? ' on' : ''}`, role: 'tab', 'aria-selected': String(on), onclick: () => { if (!on) window.wa.panelTab(id); } }, label, badge);
   };
   return h('div', { class: 'wb-tabs', role: 'tablist', 'aria-label': '工作台' },
-    tab('customers', '客户资料'), tab('replies', '话术'), tab('translate', '翻译', 'translate'),
+    tab('customers', '客户资料'), tab('replies', '话术'), tab('translate', '翻译'), ar.cap ? tab('ai', 'AI 回复') : null,
     h('span', { class: 'grow' }),
     s.panelTab === 'translate' ? dockTabTools() : null);
 }
@@ -1458,13 +1459,21 @@ function renderPanel(force = false) {
   if (pn.tab !== tab) { pn.edit = null; pn.q = ''; pn.msg = ''; dk.info = null; }
   pn.tab = tab;
   pn.accountId = s.activeId; // 面板画出来时记下目标账号，插入时要对得上
-  $panel.classList.toggle('dock', tab === 'translate');
+  $panel.classList.toggle('dock', tab === 'translate' || tab === 'ai');
   $panel.setAttribute('aria-label', '工作台');
   if (tab === 'translate') {
     const host = h('div', { class: 'dk-host' });
     $panel.replaceChildren(panelHead(), host);
     dockRender(true);
     // 从设置页回来（可能刚改了翻译设置）：主进程那时不推状态，这里重新拿一次
+    if (dk.st) dockFetch();
+    if (tabChanged) fxPlay(host, 'fx-fade');
+    return;
+  }
+  if (tab === 'ai') {
+    const host = h('div', { class: 'ar-host' });
+    $panel.replaceChildren(panelHead(), host);
+    arRender(true);
     if (dk.st) dockFetch();
     if (tabChanged) fxPlay(host, 'fx-fade');
     return;

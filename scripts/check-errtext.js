@@ -52,6 +52,10 @@ assert.equal(T.cloudError(402, { error: 'no_balance', provider: 'DeepSeek' }).te
 assert.equal(T.cloudError(422, { error: 'bad_key', provider: '智谱' }).text, '来财的智谱密钥不对，请找管理员');
 assert.equal(T.cloudError(502, { error: 'unreachable', provider: 'DeepL' }).text, '来财连不上DeepL，请稍后再试');
 assert.equal(T.cloudError(402, { error: 'over_budget' }).text, '本月翻译额度用完了，请找管理员');
+// 402 分两种：余额不足（no_balance）和这个月额度用完（budget），AI 回复页只在后一种变黄
+assert.equal(T.cloudError(402, { error: 'no_balance' }).code, 'no_balance');
+assert.equal(T.cloudError(402, { error: 'over_budget' }).code, 'budget');
+assert.equal(T.cloudError(402, {}).code, 'budget');
 assert.deepEqual(T.cloudError(429, { error: 'rate_limited', retry_after_s: 2 }), { kind: 'overload', text: '来财请求太频繁，请重试', retryAfter: 2000 });
 assert.equal(T.cloudError(429, {}, 3000).retryAfter, 3000, '没给 retry_after_s 用 Retry-After 头');
 assert.equal(T.cloudError(418, null).text, '来财返回了错误（418）');
