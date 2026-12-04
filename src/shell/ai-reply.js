@@ -312,7 +312,7 @@ function arHint(st) {
 // 还没起草：AI 会看什么
 function arReads(st) {
   const c = st.aiCtx || {};
-  const rows = [['对话', arMsgsSel()], c.note ? ['备注', '有'] : null, c.phrases ? ['话术', `${c.phrases} 条`] : null, ['回复用', arTarget(st)]].filter(Boolean);
+  const rows = [['对话', arMsgsSel()], c.note ? ['备注', '有'] : null, ['回复用', arTarget(st)]].filter(Boolean);
   return h('div', { class: 'ar-sec' }, h('span', { class: 'dk-label' }, 'AI 会看'),
     h('dl', { class: 'ar-kv' }, rows.flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)])));
 }

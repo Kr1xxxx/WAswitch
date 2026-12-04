@@ -663,14 +663,14 @@ function renderTop() {
     // 右边三个按钮放成一组：刷新、工作台、账号菜单（shen 2026-10-27 把刷新挪到最前）
     h('span', { class: 'top-acts' },
       h('button', { class: 'icon-btn', title: lite ? '重新连接' : '刷新', 'aria-label': lite ? '重新连接' : '刷新', onclick: () => window.wa.reload(acc.id) }, icon('reload', 15)),
-      h('button', { class: `icon-btn${s.panelOpen ? ' on' : ''}`, title: `工作台：客户资料、话术、翻译（${s.platform === 'darwin' ? 'Cmd' : 'Ctrl'} + Shift + K）`, 'aria-label': '工作台', 'aria-pressed': String(!!s.panelOpen), onclick: () => window.wa.panelToggle() }, icon('book', 15)),
+      h('button', { class: `icon-btn${s.panelOpen ? ' on' : ''}`, title: `工作台：客户资料、翻译、AI 回复（${s.platform === 'darwin' ? 'Cmd' : 'Ctrl'} + Shift + K）`, 'aria-label': '工作台', 'aria-pressed': String(!!s.panelOpen), onclick: () => window.wa.panelToggle() }, icon('book', 15)),
       h('button', { class: 'icon-btn', title: '账号菜单（右键账号也可以打开）', 'aria-label': '账号菜单', onclick: () => window.wa.context(acc.id, 'top') }, icon('more', 15)))));
   fitTop();
 }
 
-// 右侧工作台顶部的切页：客户资料 / 话术 / 翻译（翻译有未读数）/ AI 回复（服务器开通了才有，见 ai-reply.js）。翻译页时右边是自动翻译开关；
+// 右侧工作台顶部的切页：客户资料 / 翻译（翻译有未读数）/ AI 回复（服务器开通了才有，见 ai-reply.js）。翻译页时右边是自动翻译开关；
 // 没有收起按钮了（shen 2026-10-27），收起用顶栏的“工作台”按钮或 Ctrl/Cmd + Shift + K。
-// 四页放得下 350px：页签都不带图标（2026-12-04 去掉了翻译的）
+// 页签都不带图标（2026-12-04 去掉了翻译的）；话术页 2026-12-04 去掉了（存着的话术留在本机，MCP 的 list_quick_replies 还能读）
 function panelHead() {
   const tab = (id, label) => {
     const on = s.panelTab === id;
@@ -678,7 +678,7 @@ function panelHead() {
     return h('button', { class: `tb-tab${on ? ' on' : ''}`, role: 'tab', 'aria-selected': String(on), onclick: () => { if (!on) window.wa.panelTab(id); } }, label, badge);
   };
   return h('div', { class: 'wb-tabs', role: 'tablist', 'aria-label': '工作台' },
-    tab('customers', '客户资料'), tab('replies', '话术'), tab('translate', '翻译'), ar.cap ? tab('ai', 'AI 回复') : null,
+    tab('customers', '客户资料'), tab('translate', '翻译'), ar.cap ? tab('ai', 'AI 回复') : null,
     h('span', { class: 'grow' }),
     s.panelTab === 'translate' ? dockTabTools() : null);
 }
@@ -1137,9 +1137,9 @@ function openNumPage(entering) {
   return page;
 }
 
-// ---------- 右侧面板：话术库和客户名单 ----------
-// 只存本机。点“复制”放进剪贴板；点“插入”等于帮你按一次 Ctrl+V 贴进当前聊天框（会覆盖剪贴板），不会自动发送
-const pn = { tab: 'replies', q: '', all: false, edit: null, msg: '', bad: false, data: { replies: [], customers: [] }, loaded: false, accountId: null, sig: '' };
+// ---------- 右侧面板：客户名单 ----------
+// 只存本机。panelInsert 给翻译页、AI 回复页的「放进输入框」用：等于帮你按一次 Ctrl+V 贴进当前聊天框（会覆盖剪贴板），不会自动发送
+const pn = { tab: 'translate', q: '', all: false, edit: null, msg: '', bad: false, data: { customers: [] }, loaded: false, accountId: null, sig: '' };
 async function panelLoad() {
   try { pn.data = await window.wa.panelData(); pn.loaded = true; } catch {}
   renderPanel(true);
@@ -1257,20 +1257,6 @@ async function panelInsert(text) {
 }
 const fmtDue = (t) => new Date(t).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const toLocalInput = (t) => { if (!t) return ''; const d = new Date(t); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
-function replyForm() {
-  const r = pn.edit;
-  const title = h('input', { value: r.title || '', maxlength: '60', placeholder: '标题（可不填）', 'aria-label': '标题' });
-  const text = h('textarea', { maxlength: '2000', placeholder: '话术内容', 'aria-label': '话术内容' }, r.text || '');
-  requestAnimationFrame(() => (r.title ? text : title).focus());
-  return h('div', { class: 'pn-form' }, title, text,
-    h('div', { class: 'pn-item acts', style: { border: 'none', padding: 0, background: 'none', flexDirection: 'row' } },
-      h('button', { class: 'pn-btn primary', onclick: async () => {
-        const d = await window.wa.replySave({ id: r.id, title: title.value, text: text.value });
-        if (!d) return panelSay('内容不能是空的', true);
-        pn.data = d; pn.edit = null; panelSay('已保存');
-      } }, '保存'),
-      h('button', { class: 'pn-btn', onclick: () => { pn.edit = null; renderPanel(true); } }, '取消')));
-}
 function customerForm() {
   const c = pn.edit;
   const name = h('input', { value: c.name || '', maxlength: '60', placeholder: '名字', 'aria-label': '名字' });
@@ -1294,19 +1280,6 @@ function customerForm() {
         pn.data = d; pn.edit = null; panelSay('已保存');
       } }, '保存'),
       h('button', { class: 'pn-btn', onclick: () => { pn.edit = null; renderPanel(true); } }, '取消')));
-}
-function replyItems() {
-  const q = pn.q.toLowerCase();
-  const list = pn.data.replies.filter((r) => !q || `${r.title}\n${r.text}`.toLowerCase().includes(q)).sort((a, b) => b.updatedAt - a.updatedAt);
-  if (!list.length) return [h('div', { class: 'hint', style: { padding: '8px 2px' } }, pn.data.replies.length ? '没有找到。' : '还没有话术。')];
-  return list.map((r) => h('div', { class: 'pn-item' },
-    r.title ? h('span', { class: 't' }, r.title) : null,
-    h('span', { class: 'x' }, r.text),
-    h('span', { class: 'acts' },
-      h('button', { class: 'pn-btn primary', title: '贴进当前聊天框（会覆盖剪贴板），不会自动发送', onclick: () => panelInsert(r.text) }, '插入'),
-      h('button', { class: 'pn-btn', onclick: async (e) => { const b = e.currentTarget; if (await window.wa.panelCopy(r.text)) copyFlash(b); } }, '复制'),
-      h('button', { class: 'pn-btn', onclick: () => { pn.edit = { ...r }; renderPanel(true); } }, '编辑'),
-      h('button', { class: 'pn-btn', onclick: async () => { pn.data = await window.wa.replyDelete(r.id); pn.msg = ''; renderPanel(true); } }, '删除'))));
 }
 function customerItems() {
   const q = pn.q.toLowerCase();
@@ -1562,12 +1535,12 @@ function renderPanel(force = false) {
     if (tabChanged) fxPlay(host, 'fx-fade');
     return;
   }
-  const replies = tab === 'replies';
+  // 剩下的只有客户资料页
   if (!tr.cfg) trLoad(); // 客户表单里的语言选项要用
-  const search = h('input', { type: 'search', value: pn.q, placeholder: replies ? '搜索话术' : '搜索名字、电话、标签', 'aria-label': '搜索' });
-  search.addEventListener('input', () => { pn.q = search.value; const list = $panel.querySelector('.pn-list'); if (list) list.replaceChildren(...(pn.tab === 'replies' ? replyItems() : customerItems())); });
+  const search = h('input', { type: 'search', value: pn.q, placeholder: '搜索名字、电话、标签', 'aria-label': '搜索' });
+  search.addEventListener('input', () => { pn.q = search.value; const list = $panel.querySelector('.pn-list'); if (list) list.replaceChildren(...customerItems()); });
   const io = async (what) => {
-    const kind = replies ? 'replies' : 'customers';
+    const kind = 'customers';
     if (what === 'import') {
       const r = await window.wa.panelImport(kind);
       if (!r) return;
@@ -1581,15 +1554,15 @@ function renderPanel(force = false) {
   $panel.replaceChildren(...kids(
     panelHead(),
     pn.edit ? null : h('div', { class: 'pn-tools' }, search,
-      h('button', { class: 'pn-btn primary', onclick: () => { pn.edit = replies ? { title: '', text: '' } : { accountId: pn.accountId, tags: [] }; pn.msg = ''; renderPanel(true); } }, '新建')),
-    !replies && !pn.edit ? h('label', { class: 'hint', style: { padding: '0 12px 6px', display: 'flex', gap: '6px', alignItems: 'center' } },
+      h('button', { class: 'pn-btn primary', onclick: () => { pn.edit = { accountId: pn.accountId, tags: [] }; pn.msg = ''; renderPanel(true); } }, '新建')),
+    !pn.edit ? h('label', { class: 'hint', style: { padding: '0 12px 6px', display: 'flex', gap: '6px', alignItems: 'center' } },
       h('input', { type: 'checkbox', checked: pn.all, onchange: (e) => { pn.all = e.target.checked; renderPanel(true); } }), '显示所有号的客户') : null,
     pn.msg ? fx('pn-msg', pn.msg, h('div', { class: `pn-msg${pn.bad ? ' bad' : ''}` }, pn.msg)) : null,
-    pn.edit ? (replies ? replyForm() : customerForm()) : h('div', { class: 'pn-list' }, replies ? replyItems() : customerItems()),
+    pn.edit ? customerForm() : h('div', { class: 'pn-list' }, customerItems()),
     pn.edit ? null : h('div', { class: 'pn-foot' },
       h('button', { class: 'pn-btn', onclick: () => io('import') }, '导入'),
       h('button', { class: 'pn-btn', onclick: () => io('csv') }, '导出'))));
-  if (!replies && !pn.edit) {
+  if (!pn.edit) {
     // 客户资料：来财客户卡、搜索框、勾选、本地列表放进一个滚动区一起滚，导入导出固定在下面
     const foot = $panel.querySelector(':scope > .pn-foot');
     const scroll = h('div', { class: 'cc-scroll' }, ...[...$panel.children].slice(1, -1));
@@ -2613,4 +2586,10 @@ function render(forceContent = false) {
   shown = key;
 }
 
-window.wa.onState((state) => { s = state; render(); });
+// 工作台只有客户资料、翻译、AI 回复三页：不认得的页（比如 2026-12-04 去掉的话术 'replies'）当翻译
+const WB_TABS = ['customers', 'translate', 'ai'];
+window.wa.onState((state) => {
+  if (state && state.panelTab && !WB_TABS.includes(state.panelTab)) state.panelTab = 'translate';
+  s = state;
+  render();
+});

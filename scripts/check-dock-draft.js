@@ -178,7 +178,7 @@ const part3 = async () => {
   return out;
 };
 
-// 工作台回到“翻译”（shen 2026-10-29）：换号、从一个认得出的对话换到另一个，并且停在客户资料或话术时，调 panelTab('translate')；
+// 工作台回到“翻译”（shen 2026-10-29）：换号、从一个认得出的对话换到另一个，并且停在客户资料时，调 panelTab('translate')；
 // 同一个对话不跳；还没认出对话不跳；正在填表单（pn.edit）不跳
 const part4 = async () => {
   const A = 'aaaaaaaaaaaaaaaa'; const B = 'bbbbbbbbbbbbbbbb';
@@ -215,7 +215,7 @@ const part4 = async () => {
   window.__push({ chatKey: A });
   await window.__wait(50);
   out.alreadyTr = calls(); // 已经在翻译页：不用再切
-  state('replies');
+  state('customers');
   window.__push({ accountId: 'a2', chatKey: '', title: '', items: [], readable: 'loading' });
   await window.__wait(50);
   out.acc = calls();
@@ -366,7 +366,7 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r4.chat, ['translate'], `换了客户对话，客户资料页回到翻译 ${JSON.stringify(r4.chat)}`);
   assert.deepStrictEqual(r4.viaUnknown, ['translate'], `换对话中间读不出对话也要回到翻译 ${JSON.stringify(r4.viaUnknown)}`);
   assert.deepStrictEqual(r4.alreadyTr, [], '已经在翻译页不用再切');
-  assert.deepStrictEqual(r4.acc, ['translate'], `换号，话术页回到翻译 ${JSON.stringify(r4.acc)}`);
+  assert.deepStrictEqual(r4.acc, ['translate'], `换号，客户资料页回到翻译 ${JSON.stringify(r4.acc)}`);
   assert.deepStrictEqual(r4.editing, [], `填着表单时换对话、换号都不切 ${JSON.stringify(r4.editing)}`);
   assert.deepStrictEqual(r4.afterEdit, ['translate'], `表单关了以后换对话照样切 ${JSON.stringify(r4.afterEdit)}`);
   await w.loadFile(path.join(__dirname, '..', 'src', 'shell', 'index.html'));

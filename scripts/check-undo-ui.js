@@ -1,5 +1,5 @@
 // 删除不再弹确认框，删完给「撤销」：提示放在刚才操作的地方，不被 WhatsApp 页面盖住（shen 2026-10-28「能撤回的操作直接做，不弹确认」）。
-// 真的 shell 页面 + 假的主进程。检查：1) 点话术的“删除”马上删、不出确认框；2) 撤销提示在右侧面板里，点“撤销”带回编号并放回；
+// 真的 shell 页面 + 假的主进程。检查：1) 点客户资料的“删除”马上删、不出确认框；2) 撤销提示在右侧面板里，点“撤销”带回编号并放回；
 // 3) 设置页在内容区底部，账号页（侧栏解散分组）在顶栏，换页时跟着挪。SHOT_DIR 设了就存截图。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-undo-ui.js
 const path = require('path');
@@ -28,8 +28,8 @@ app.whenReady().then(async () => {
     return { ok: a.left >= b.left - 0.5 && a.right <= b.right + 0.5 && a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5, a: [a.left, a.top, a.right, a.bottom], b: [b.left, b.top, b.right, b.bottom], text: u.textContent };
   }, sel);
 
-  // 1) 账号页打开话术面板，点第一条的“删除”
-  await js((s) => window.__cbs.state({ ...s, page: 'account', panelOpen: true, panelTab: 'replies' }), base);
+  // 1) 账号页打开客户资料，点第一条的“删除”（话术页 2026-12-04 去掉了）
+  await js((s) => window.__cbs.state({ ...s, page: 'account', panelOpen: true, panelTab: 'customers' }), base);
   await wait(300);
   const del = await js(() => {
     const b = [...document.querySelectorAll('#panel .pn-item .pn-btn')].find((x) => x.textContent === '删除');
@@ -39,11 +39,11 @@ app.whenReady().then(async () => {
   });
   assert(!del.error, del.error);
   await wait(200);
-  assert.deepStrictEqual(await js(() => window.__calls), [['replyDelete', 'r1']], '点删除要马上删');
+  assert.deepStrictEqual(await js(() => window.__calls), [['custDelete', 'c1']], '点删除要马上删');
   assert.strictEqual(await js(() => !!document.querySelector('[role=alertdialog]')), false, '不该出确认框');
   let r = await inside('#panel');
   assert(r.ok, `撤销提示应在右侧面板里 ${JSON.stringify(r)}`);
-  assert.strictEqual(r.text, '已删除「Price」撤销');
+  assert.strictEqual(r.text, '已删除「Emma Wilson」撤销');
   await shot('panel');
   await js(() => document.querySelector('.undo-btn').click());
   await wait(200);

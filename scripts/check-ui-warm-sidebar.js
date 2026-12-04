@@ -61,7 +61,6 @@ app.whenReady().then(async () => {
       get(t, k) {
         if (k === 'panelData') return async () => ({
           customers: [{ id: 'c1', name: 'Emma Wilson', phone: '+44 7700 900123', accountId: 'a1', tags: ['VIP'], note: 'Weekly wholesale order' }],
-          replies: [{ id: 'r1', title: '样品报价', text: 'Here is our wholesale price list.', group: '报价' }],
         });
         if (k === 'trConfig') return async () => ({ auto: {}, dailyCaps: [500], modes: [], display: 'panel' });
         if (k === 'trFloatState') return async () => ({ items: [], seq: 1 });
@@ -129,15 +128,15 @@ app.whenReady().then(async () => {
   for (const k of ['body', 'side', 'brand', 'rowName', 'topbar', 'who', 'chip', 'content', 'wbTabs', 'tbTab']) {
     assert.strictEqual(mainSel[k], 'none', `主壳 UI 元素 ${k} 必须为 user-select: none，实际 ${mainSel[k]}`);
   }
-  // 切到话术与独立翻译页，验证搜索输入框、话术正文与翻译文本框可选
-  await push({ activeId: 'a1', page: 'account', panelOpen: true, panelTab: 'replies' });
+  // 切到客户资料与独立翻译页，验证搜索输入框、客户电话与翻译文本框可选（话术页 2026-12-04 去掉了）
+  await push({ activeId: 'a1', page: 'account', panelOpen: true, panelTab: 'customers' });
   const pnSel = await js(() => {
     const u = (sel) => { const el = document.querySelector(sel); return el ? getComputedStyle(el).userSelect : 'MISSING'; };
     return { search: u('.pn-tools input[type=search]'), title: u('.pn-item .t'), text: u('.pn-item .x') };
   });
   assert.strictEqual(pnSel.search, 'text', `工作台搜索框必须为 user-select: text，实际 ${pnSel.search}`);
-  assert.strictEqual(pnSel.title, 'none', `话术标题应为 user-select: none，实际 ${pnSel.title}`);
-  assert.strictEqual(pnSel.text, 'text', `话术正文应为 user-select: text，实际 ${pnSel.text}`);
+  assert.strictEqual(pnSel.title, 'none', `客户名字应为 user-select: none，实际 ${pnSel.title}`);
+  assert.strictEqual(pnSel.text, 'text', `客户电话应为 user-select: text，实际 ${pnSel.text}`);
 
   await push({ page: 'translate', panelOpen: false });
   const tpSel = await js(() => {

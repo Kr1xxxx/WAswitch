@@ -78,7 +78,9 @@ const ctx = {
   findAcc: (id) => (id === 'a1' ? { id: 'a1' } : null), isLite: () => false, views: new Map([['a1', view]]), problems: new Set(),
   parkedCustomer: () => false, panelShown: () => false, liteChat: () => ({}),
   activeId: 'a1', aiReplyReady: () => true, aiReplyOver: () => over, aiReplyQuota: () => { quota += 1; },
-  customerStore: { list: () => [] }, replyStore: { list: () => [] },
+  customerStore: { list: () => [] },
+  // 本机还存着话术也不给 AI（2026-12-04 去掉了话术页）
+  replyStore: { list: () => [{ id: 'r1', title: 'MOQ', text: '100 trays', updatedAt: 1 }] },
   translator: { reply: async (messages) => { sent = messages; return '{"reply":"Hi Lukas","zh":"你好 Lukas"}'; }, publicConfig: () => ({}), setFloat() {}, cloud: () => null, raceSet: () => [] },
   modeStore: { list: () => [], get: () => null },
 };
@@ -96,6 +98,7 @@ const chatLines = () => sent[1].content.split('</chat>')[0].split('\n').filter((
   let r = await reply({ gist: 'Preis 5 USD' });
   assert.deepStrictEqual(r, { reply: 'Hi Lukas', zh: '你好 Lukas' });
   assert(sent[1].content.includes('<gist>\nPreis 5 USD\n</gist>') && !sent[1].content.includes('<draft>') && !sent[1].content.includes('<ask>'));
+  assert(!/phrases|话术|100 trays/.test(JSON.stringify(sent)), '话术不进提示词');
   assert.strictEqual(chatLines().length, 20);
   assert.strictEqual(reads.length, 0, '20 条：不另读');
   // 接着改：没写改的话不发

@@ -137,7 +137,7 @@ const SIDE_COLLAPSED = 64;
 const GAP = 8; // 右侧卡片和窗口边缘的间距
 const TOPBAR = 44; // 卡片顶栏高度
 const AIBAR = 44; // “AI 想切换账号”横幅的高度
-const PANEL_W = 350; // 右侧工作台（客户资料 / 话术 / 翻译）的宽度；要和 shell.css 的 #panel 一致
+const PANEL_W = 350; // 右侧工作台（客户资料 / 翻译 / AI 回复）的宽度；要和 shell.css 的 #panel 一致
 // 窗口窄时给 WhatsApp 让地方：小于 1200 宽侧栏自动只显示图标，小于 1000 宽工作台默认收起（设计复查第 1 条）。
 // 窄窗口里用户自己点开的，这次保持打开，直到窗口再变宽
 const NARROW_SIDE = 1200;
@@ -1287,10 +1287,10 @@ function checkIdleLock() {
 
 // 所有账号视图大小相同，只显示当前账号。其他账号设为隐藏，
 // Chromium 会把它们当作后台页面处理（降低优先级、节流、释放画面缓存），但消息照常接收。
-// ---------- 右侧面板：话术库和客户名单（只存本机，不同步、不上传） ----------
+// ---------- 右侧面板：客户名单（只存本机，不同步、不上传）；话术页 2026-12-04 去掉了，存着的话术留在本机（MCP 的 list_quick_replies 还能读，panel:export/import 的 replies 也留着） ----------
 // 一打开软件就展开（shen 2026-10-28：右侧翻译栏每个客户都默认打开）；用户点顶栏按钮或 Ctrl/Cmd+Shift+K 收起后，这次运行内保持收起
 let panelOpen = true;
-let panelTab = 'translate'; // replies | customers | translate；每次启动都是翻译，不记在设置里（换号、换客户对话时界面会切回翻译）
+let panelTab = 'translate'; // customers | translate | ai；每次启动都是翻译，不记在设置里（换号、换客户对话时界面会切回翻译）
 let replyStore = null;
 let customerStore = null;
 let modeStore = null; // 翻译模式
@@ -1308,7 +1308,6 @@ const parkedCustomer = (c) => !!c.accountId && accounts.some((a) => a.id === c.a
 function panelData() {
   const names = new Map(visibleAccounts().map((a) => [a.id, a.name]));
   return {
-    replies: replyStore.list().map(({ id, title, text, updatedAt }) => ({ id, title, text, updatedAt })),
     customers: customerStore.list().filter((c) => !parkedCustomer(c)).map((c) => ({
       id: c.id, accountId: c.accountId, accountName: names.get(c.accountId) || '', name: c.name, phone: c.phone,
       note: c.note, tags: c.tags, followUpAt: c.followUpAt, updatedAt: c.updatedAt, lang: c.lang,
@@ -2873,7 +2872,7 @@ app.on('web-contents-created', (_e, wc) => {
       }
       return;
     }
-    // Ctrl+Shift+K（Mac 是 Cmd+Shift+K）：打开/收起右侧的话术和客户面板
+    // Ctrl+Shift+K（Mac 是 Cmd+Shift+K）：打开/收起右侧的工作台
     if (mod && input.shift && input.key.toLowerCase() === 'k') {
       event.preventDefault();
       togglePanel();
@@ -3554,21 +3553,13 @@ handleShell('netlog:clear', () => {
 });
 // ---- 面板 ----
 onShell('panel:toggle', (on) => togglePanel(typeof on === 'boolean' ? on : !panelWanted()));
-// 顶栏的“话术 / 客户 / 翻译”：点哪个就打开面板到哪一页
+// 工作台的“客户资料 / 翻译 / AI 回复”：点哪个就打开面板到哪一页
 onShell('panel:tab', (tab) => {
   if (!memory.PANEL_TABS.includes(tab)) return;
   panelTab = tab;
   togglePanel(true);
 });
 handleShell('panel:data', () => panelData());
-handleShell('reply:save', (data) => (data && typeof data === 'object' && replyStore.upsert({ id: data.id, title: data.title, text: data.text }) ? panelData() : null));
-handleShell('reply:delete', (id) => {
-  const old = typeof id === 'string' ? replyStore.remove(id) : false;
-  if (old) {
-    offerUndo({ kind: 'panel', where: 'panel', text: `已删除「${shortName(old.title || old.text)}」` }, () => replyStore.restore(old));
-  }
-  return panelData();
-});
 handleShell('cust:save', (data) => {
   if (!data || typeof data !== 'object') return null;
   const existing = typeof data.id === 'string' ? customerStore.get(data.id) : null;
@@ -3588,7 +3579,7 @@ handleShell('cust:delete', (id) => {
 });
 // 返回有没有真的写进剪贴板：界面只在成功时打对勾
 handleShell('panel:copy', (text) => copyText(text));
-// 插入到聊天框（翻译页的「放进输入框」、话术的「插入」）：做法见 compose-insert.js。
+// 插入到聊天框（翻译页、AI 回复页的「放进输入框」）：做法见 compose-insert.js。
 // 面板画出来时记下的账号必须还是当前账号，并且没锁、页面正常，否则拒绝，免得贴到别的号里
 const insertBlocked = (accountId) => {
   const acc = findAcc(accountId);
@@ -3747,7 +3738,6 @@ const ctx = {
   get translator() { return translator; },
   get modeStore() { return modeStore; },
   get customerStore() { return customerStore; },
-  get replyStore() { return replyStore; },
   aiReplyReady,
   aiReplyOver,
   aiReplyQuota,

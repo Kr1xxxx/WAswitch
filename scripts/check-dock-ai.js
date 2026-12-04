@@ -1,4 +1,5 @@
 // 工作台「AI 回复」页自检（src/shell/ai-reply.js）：真的 shell 页面 + 假的主进程（fixtures/dock-fake-preload.js）。
+// AI 会看的只列对话、备注、回复用的语言，不列话术（本机的话术不给 AI 看）。
 // 1) 服务器没说支持（aiReply 不是 true）：没有这一页，正在看时回到翻译；翻译页没有「AI 回复」按钮了；
 // 2) 还没起草：列出 AI 会看什么、要点框、唯一的主按钮「起草回复」；起草带上要点、语言、对话，起草中可取消；
 // 3) 起草好：回复、待填（点了选中空位，填完换进中文意思，不算手动修改）、放进输入框被空位拦住（不放、不报红）；
@@ -9,7 +10,7 @@
 // 8) 两个选择（读几条、留几版）发给主进程，留的版数改少马上删；↑ 找回改过的话；
 // 11) 真鼠标按住按钮时有推迟的重画：点一次起草一次；Tab 到按钮焦点不丢；
 // 10) 客户写中文：回复大半是汉字时不再列「中文意思」；
-// 9) 900×600、工作台 350px：四个页签加自动翻译开关、99+ 角标都放得下，中文不折行，主按钮在工作台里。
+// 9) 900×600、工作台 350px：三个页签（客户资料、翻译、AI 回复，话术页 2026-12-04 去掉了）加自动翻译开关、99+ 角标都放得下，中文不折行，主按钮在工作台里。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-dock-ai.js
 const path = require('path');
 const fs = require('fs');
@@ -24,7 +25,7 @@ const helpers = () => {
     items: [], paused: '', auto: true, dailyCap: 500, hasProvider: true, primaryId: 'cloud', fallbackId: '',
     providers: [{ id: 'cloud', name: 'Cloud', model: 'DeepSeek' }], modes: { out: [{ id: 'o', name: '标准' }], in: [{ id: 'i', name: '收到' }] }, inModeId: 'i',
     langs: ['英语', '德语'], target: '英语', targetSrc: 'default', autoTarget: '英语', canRemember: true, aiReply: true, aiOver: false,
-    aiDraft: null, aiCtx: { note: true, phrases: 6 }, aiPrefs: { msgs: 20, keep: 5 }, ...over });
+    aiDraft: null, aiCtx: { note: true }, aiPrefs: { msgs: 20, keep: 5 }, ...over });
   window.__n = 0;
   window.__over = {};
   window.__push = (over) => { window.__n += 1; Object.assign(window.__over, over); const d = window.__base({ seq: window.__n, ...window.__over }); window.__dock = d; window.__cbs.dock(JSON.parse(JSON.stringify(d))); };
@@ -74,13 +75,13 @@ const run = async () => {
   // 正在写要点时主进程推来新状态（AI 会看的变了）：框不换、字不丢、焦点还在；写完离开再画
   const g0 = document.querySelector('.ar-gist');
   window.__type('.ar-gist', '报价 5 美金');
-  window.__push({ aiCtx: { note: false, phrases: 7 } });
+  window.__push({ aiCtx: { note: false } });
   await window.__wait(100);
   out.typing = { same: document.querySelector('.ar-gist') === g0, value: g0.value, focus: document.activeElement === g0, kv: [...document.querySelectorAll('.ar-kv dt')].map((x) => x.textContent) };
   g0.blur(); // 不再推：离开框时自己补画
   await window.__wait(100);
   out.typedLater = { redrawn: document.querySelector('.ar-gist') !== g0, value: document.querySelector('.ar-gist').value, kv: [...document.querySelectorAll('.ar-kv dt')].map((x) => x.textContent) };
-  window.__push({ aiCtx: { note: true, phrases: 6 } });
+  window.__push({ aiCtx: { note: true } });
   await window.__wait(100);
   window.__type('.ar-gist', '，起订 100');
   window.__btn('起草回复').click();
@@ -132,7 +133,7 @@ const run = async () => {
   // 起草好以后在底部框写着字，主进程推来新状态：框不换、字不丢
   const a0 = document.querySelector('.ar-bar .ar-ask');
   window.__type('.ar-bar .ar-ask', '加');
-  window.__push({ aiCtx: { note: false, phrases: 1 }, seq: 99 });
+  window.__push({ aiCtx: { note: false }, seq: 99 });
   await window.__wait(100);
   out.typing2 = { same: document.querySelector('.ar-bar .ar-ask') === a0, value: a0.value, focus: document.activeElement === a0 };
   a0.value = ''; a0.dispatchEvent(new Event('input', { bubbles: true }));
@@ -177,7 +178,7 @@ const run = async () => {
   window.__trReply = async () => ({ error: 'DeepSeek余额不足，请找管理员', kind: 'quota' });
   window.__btn('短一点').click();
   await window.__wait(100);
-  window.__push({ aiCtx: { note: true, phrases: 5 } });
+  window.__push({ aiCtx: { note: true } });
   await window.__wait(100);
   out.noBalance = { msg: window.__msg(), off: window.__btn('换个说法').disabled };
   window.__trReply = null;
@@ -293,7 +294,7 @@ app.whenReady().then(async () => {
     window.__trReply = async () => ({ error: '已取消', kind: 'cancel' });
     const g = document.querySelector('.ar-gist'); g.value = ''; g.dispatchEvent(new Event('input', { bubbles: true }));
     window.__type('.ar-gist', '报价');
-    window.__push({ aiCtx: { note: false, phrases: 9 } });
+    window.__push({ aiCtx: { note: false } });
     await window.__wait(100);
     const b = window.__btn('起草回复').getBoundingClientRect();
     return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) };
@@ -315,12 +316,12 @@ app.whenReady().then(async () => {
   await sleep(150);
   const tabbed = await wc.executeJavaScript(`(() => { const a = document.activeElement; return a && a.tagName === 'BUTTON' ? a.textContent.trim() : (a && a.tagName); })()`);
   const j = (x) => JSON.stringify(x);
-  assert.deepStrictEqual(r.noCap.tabs, ['客户资料', '话术', '翻译'], j(r.noCap));
+  assert.deepStrictEqual(r.noCap.tabs, ['客户资料', '翻译'], j(r.noCap));
   assert(!r.noCap.oldBtn && r.noCap.head === '回复', `翻译页没有 AI 回复按钮 ${j(r.noCap)}`);
-  assert.deepStrictEqual(r.cap, ['客户资料', '话术', '翻译', 'AI 回复']);
-  assert.deepStrictEqual(r.idle, { kv: ['对话', '备注', '话术', '回复用'], msgsSel: '20', gist: true, prim: 'btn primary', placeholder: false }, j(r.idle));
-  assert.deepStrictEqual(r.typing, { same: true, value: '报价 5 美金', focus: true, kv: ['对话', '备注', '话术', '回复用'] }, `写字时不重画 ${j(r.typing)}`);
-  assert.deepStrictEqual(r.typedLater, { redrawn: true, value: '报价 5 美金', kv: ['对话', '话术', '回复用'] }, `写完再画 ${j(r.typedLater)}`);
+  assert.deepStrictEqual(r.cap, ['客户资料', '翻译', 'AI 回复']);
+  assert.deepStrictEqual(r.idle, { kv: ['对话', '备注', '回复用'], msgsSel: '20', gist: true, prim: 'btn primary', placeholder: false }, j(r.idle));
+  assert.deepStrictEqual(r.typing, { same: true, value: '报价 5 美金', focus: true, kv: ['对话', '备注', '回复用'] }, `写字时不重画 ${j(r.typing)}`);
+  assert.deepStrictEqual(r.typedLater, { redrawn: true, value: '报价 5 美金', kv: ['对话', '回复用'] }, `写完再画 ${j(r.typedLater)}`);
   assert.deepStrictEqual(r.typing2, { same: true, value: '加', focus: true }, `起草后写字时不重画 ${j(r.typing2)}`);
   assert.deepStrictEqual(r.call1, { accountId: 'a1', chatKey: 'aaaaaaaaaaaaaaaa', gist: '报价 5 美金，起订 100', target: '英语' }, j(r.call1));
   assert.deepStrictEqual(r.drafting, { btn: true, ro: true, prim: 0 }, j(r.drafting));
@@ -361,7 +362,7 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.undone, { vers: 3, saved: 3 }, `撤销拿回来 ${j(r.undone)}`);
   assert.deepStrictEqual(r.keep, { prefs: [{ keep: 3 }], vers: 3, label: '留 3 版' }, j(r.keep));
   assert.strictEqual(r.badge, '99+');
-  assert.deepStrictEqual(r.capGone, { tab: 'translate', tabs: ['客户资料', '话术', '翻译'] }, j(r.capGone));
+  assert.deepStrictEqual(r.capGone, { tab: 'translate', tabs: ['客户资料', '翻译'] }, j(r.capGone));
   assert.deepStrictEqual(r.zhDup, [false, false, true], `中文回复不重复列中文意思 ${j(r.zhDup)}`);
   assert.deepStrictEqual(r.otherChat, { reply: null, gist: true, saved: 0 }, `空对话里写的不归到别人的对话 ${j(r.otherChat)}`);
   assert.deepStrictEqual(r.sameChat, { reply: 'Hi Emma, from the new chat.', saved: ['Hi Emma, from the new chat.'] }, `同一个对话认出来了：留着、存下 ${j(r.sameChat)}`);

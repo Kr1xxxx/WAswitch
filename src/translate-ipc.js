@@ -131,8 +131,7 @@ function setupTranslateIpc(ctx) {
       });
       if (run.ac.signal.aborted) return { error: '已取消', kind: 'cancel' };
       const c = replyCustomer(acc.id, v.title);
-      const phrases = ctx.replyStore ? ctx.replyStore.list().map(({ title, text }) => ({ title, text })) : [];
-      const messages = buildReplyMessages({ msgs: chatMsgs, note: c ? c.note : '', phrases, gist: dr.trim() ? '' : g, draft: dr, ask: a, target, limit });
+      const messages = buildReplyMessages({ msgs: chatMsgs, note: c ? c.note : '', gist: dr.trim() ? '' : g, draft: dr, ask: a, target, limit });
       const r = parseReply(await ctx.translator.reply(messages, run.ac.signal));
       return r || { error: '没写出来，再试一次', kind: 'other' };
     } catch (e) {
@@ -155,14 +154,11 @@ function setupTranslateIpc(ctx) {
   });
   // AI 回复页上的两个选择（读最近几条聊天、每个对话留几版）：所有对话共用，存在本机
   onShell('ai:prefs', (p) => { aiStore().setPrefs(p); pushFloat(); });
-  // AI 回复页空着时列出 AI 会看什么：最近几条聊天、有没有备注、几条话术
+  // AI 回复页空着时列出 AI 会看什么：最近几条聊天、有没有备注（本机的话术不给 AI 看）
   function aiCtxOf(acc, v) {
-    if (!acc || !floatCore) return { note: false, phrases: 0 };
+    if (!acc || !floatCore) return { note: false };
     const c = replyCustomer(acc.id, v.title);
-    return {
-      note: !!(c && String(c.note || '').trim()),
-      phrases: ctx.replyStore ? ctx.replyStore.list().filter((p) => p && String(p.text || '').trim()).length : 0,
-    };
+    return { note: !!(c && String(c.note || '').trim()) };
   }
   // 左侧栏「翻译」页：不跟任何对话绑定，忠实翻译，不带上下文、不用发出译文的缓存。
   // 没指定原文语言时顺便返回本机认出来的语言（只用来显示）

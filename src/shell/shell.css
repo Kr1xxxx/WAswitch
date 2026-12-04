@@ -486,10 +486,6 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
 #body > #content, #body > #lock { flex: 1; min-width: 0; }
 #panel { flex: none; width: 350px; border-left: var(--hair) solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--paper); font-size: var(--fs-m); }
 #panel[hidden] { display: none; }
-.pn-tabs { display: flex; gap: 4px; padding: 8px 10px 6px; border-bottom: var(--hair) solid var(--line); align-items: center; }
-.pn-tab { border: none; background: transparent; padding: 5px 10px; border-radius: var(--r-s); font: inherit; font-weight: 600; color: var(--muted); }
-.pn-tab:hover { color: var(--text); }
-.pn-tab.on { background: var(--well); color: var(--text); }
 .pn-tools { display: flex; gap: 6px; padding: 8px 10px; align-items: center; }
 .pn-tools .pn-btn { height: 30px; }
 .pn-tools input[type=search] { flex: 1; min-width: 0; height: 30px; border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 0 8px; font: inherit; background: var(--white); }
@@ -552,7 +548,7 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
 .tr-form input, .tr-form textarea { border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 6px 8px; font: inherit; background: var(--white); box-sizing: border-box; }
 .tr-form textarea { width: 100%; resize: vertical; }
 
-/* 右侧工作台顶部的切页：客户资料 / 话术 / 翻译 / AI 回复（四页加自动翻译开关放得下 350px：页签不带图标，左右各 8px） */
+/* 右侧工作台顶部的切页：客户资料 / 翻译 / AI 回复（三页加自动翻译开关放得下 350px：页签不带图标，左右各 8px） */
 .wb-tabs { flex: none; display: flex; align-items: stretch; gap: 2px; height: 42px; padding: 0 6px 0 4px; border-bottom: var(--hair) solid var(--line); background: var(--white); }
 .wb-tools { display: flex; align-items: center; gap: 8px; min-width: 0; padding-right: 6px; }
 .wb-tools .dk-mini { min-width: 0; max-width: 84px; }

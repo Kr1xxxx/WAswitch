@@ -24,7 +24,7 @@ Module._load = function load(req, ...rest) {
   }
   return realLoad.call(this, req, ...rest);
 };
-const { MemoryManager, loadSettings, saveSettings, applyStartupSwitches } = require('../src/memory');
+const { MemoryManager, loadSettings, saveSettings, applyStartupSwitches, PANEL_TABS } = require('../src/memory');
 
 // 0. 工作台每次打开都在“翻译”，不记上次的页：老设置文件里留着的 panelTab 读的时候就丢掉，下次保存后文件里也没有
 assert.strictEqual(loadSettings().panelTab, undefined, '设置里不再有 panelTab');
@@ -34,6 +34,8 @@ for (const old of ['customers', 'replies', 'bogus']) {
 }
 saveSettings(loadSettings());
 assert.ok(!('panelTab' in JSON.parse(fs.readFileSync(path.join(userData, 'settings.json'), 'utf8'))), '保存后设置文件里不应有 panelTab');
+// 话术页 2026-12-04 去掉了：主进程不再认 'replies'（发来就不切页）
+assert.deepStrictEqual(PANEL_TABS, ['customers', 'translate', 'ai'], '工作台只有客户资料、翻译、AI 回复');
 console.log('✓ 设置里不再记工作台停在哪一页');
 
 // 0b. Windows 启动时关掉窗口遮挡检测（从任务栏缩略图切回白屏），保留别人传的 disable-features，只在 Windows
