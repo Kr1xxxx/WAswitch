@@ -62,9 +62,10 @@ async function cdp(wsUrl) {
     const pageC = await cdp(before[0].webSocketDebuggerUrl);
     pageC.send('Page.crash');
     await sleep(150);
+    // 改代理让保存时重建页面；端口 1 上没人听，和启动时一样连不上（别用紧挨着的端口，可能正好是调试端口）
     const res = await shellC.evaluate(`(async () => {
       const d = await window.wa.editorLoad('1');
-      return window.wa.editorSave({ id: '1', name: d.name, color: d.color, proxy: d.proxy, password: '', region: d.region === 'US' ? 'SG' : 'US', mode: 'web', primary: d.primary });
+      return window.wa.editorSave({ id: '1', name: d.name, color: d.color, proxy: 'socks5://127.0.0.1:1', password: '', mode: 'web', primary: d.primary });
     })()`);
     check(res && res.ok, `崩溃后马上保存设置成功（${JSON.stringify(res)}）`);
     await sleep(400);

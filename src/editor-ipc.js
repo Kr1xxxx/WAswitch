@@ -5,7 +5,6 @@ const crypto = require('crypto');
 const fingerprint = require('./fingerprint');
 const proxy = require('./proxy');
 const ports = require('./ports');
-const { isValidRegion, regionForTimezone, regionLabel } = require('./regions');
 const { canEncrypt } = require('./secure-storage');
 const { newAccountId } = require('./account-id');
 const EMOJI = require('./emoji/list');
@@ -43,9 +42,6 @@ function setupEditorIpc(ctx) {
       emoji: acc ? acc.emoji : ctx.editorEmoji || nextEmoji(),
       proxy: acc ? acc.proxy : '',
       hasPassword: !!(acc && acc.proxyPassword),
-      region: acc ? acc.fingerprint.region : (fingerprint.regions[ctx.editorPrefill?.region] ? ctx.editorPrefill.region : 'auto'),
-      regions: Object.entries(fingerprint.regions).map(([key, v]) => ({ key, label: v.label })),
-      regionLabel: acc ? regionLabel(acc.fingerprint.region) : '',
       uiLanguage: fingerprint.UI_LANGUAGE_LABEL,
       mode: acc ? acc.mode : 'web',
       allowCalls: !!(acc && acc.allowCalls),
@@ -94,8 +90,6 @@ function setupEditorIpc(ctx) {
     if (direct) res = lite ? await proxy.testDirect() : await proxy.testSystem();
     else res = await proxy.test(String(proxyText || ''), proxy.passwordFor(acc ? acc.proxy : '', acc ? acc.proxyPassword : '', String(proxyText || ''), password));
     if (!res.ok) return res;
-    res.region = regionForTimezone(res.timezone);
-    if (res.region) res.regionLabel = regionLabel(res.region);
     res.country = regionName(res.country);
     const same = ctx.accounts.find((a) => a.id !== id && exitIps.get(a.id) === res.ip);
     const before = same ? null : ctx.accounts.find((a) => a.id !== id && a.lastExit && a.lastExit.ip === res.ip);
@@ -103,11 +97,11 @@ function setupEditorIpc(ctx) {
     else if (before) { res.sameAs = before.name; res.sameAt = before.lastExit.at; }
     if (direct) res.direct = lite ? 'real' : 'system';
     // 包含模式、账号和实际凭据；旧测试晚返回也不能覆盖新的测试结果。
-    if (generation === testGeneration) lastTest = { identity, ip: res.ip, label: res.country, region: res.region };
+    if (generation === testGeneration) lastTest = { identity, ip: res.ip, label: res.country };
     return res;
   });
 
-  handleShell('editor:save', async ({ id, name, note, phone, color, emoji, proxy: proxyText, password, region, mode, primary, liteConfirm, allowCalls, groupId } = {}) => {
+  handleShell('editor:save', async ({ id, name, note, phone, color, emoji, proxy: proxyText, password, mode, primary, liteConfirm, allowCalls, groupId } = {}) => {
     name = String(name || '').trim().slice(0, 40);
     note = cleanNote(note);
     phone = cleanPhone(phone);
@@ -116,7 +110,6 @@ function setupEditorIpc(ctx) {
     if (!EMOJI.valid(emoji)) emoji = findAcc(id)?.emoji || nextEmoji();
     const parsed = proxy.parse(String(proxyText || ''));
     if (parsed && parsed.error) return { error: parsed.error };
-    if (!isValidRegion(region)) region = 'auto';
     const proxyStored = parsed ? parsed.display : '';
     // 允许通话只对网页版直连号有意义
     const callsWanted = allowCalls === true && !parsed && mode !== 'lite';
@@ -156,31 +149,6 @@ function setupEditorIpc(ctx) {
     } catch (e) {
       return { error: e.message };
     }
-    // 测试过的出口所在地显示在侧栏
-    let tested = testedNow;
-    // 网页版时区还没定（“跟随本机”）：没测过就先测一次，按出口所在地填好时区。
-    // 直连号按系统代理测（它就是这么上网的）。测不通也照样保存；用户自己选了地区的不改。
-    // 代理号只改名字、备注、颜色时不测（不然每次保存都要等几秒）：只有新号、代理或密码变了、
-    // 还不知道出口所在地、或刚从别的地区改回“跟随本机”时才测
-    const exitUnknown = !acc || acc.proxy !== proxyStored || (plan.kind === 'new' && !keepOld) || !acc.exitLabel || acc.fingerprint.region !== 'auto';
-    let directTested = !parsed && lastTest && lastTest.identity === identity ? lastTest : null;
-    // 直连网页号的时区跟着系统代理出口走（见 direct-tz.js），编辑页里不让选：
-    // 刚测过就用测到的，老的直连号保持现有的，其他情况下面按出口测一次
-    if (mode === 'web' && !parsed) {
-      region = (directTested && directTested.region) || (acc && !isLite(acc) && !acc.proxy ? acc.fingerprint.region : 'auto');
-    }
-    if (mode === 'web' && region === 'auto') {
-      if (parsed && !tested && exitUnknown) {
-        const res = await proxy.test(String(proxyText || ''), proxy.passwordFor(acc ? acc.proxy : '', acc ? acc.proxyPassword : '', String(proxyText || ''), password));
-        if (res.ok) tested = { proxy: parsed.rules, ip: res.ip, label: regionName(res.country), region: regionForTimezone(res.timezone) };
-      } else if (!parsed && !directTested) {
-        const res = await proxy.testSystem();
-        if (res.ok) directTested = { region: regionForTimezone(res.timezone) };
-      }
-      const pick = parsed ? tested : directTested;
-      if (pick && pick.region) region = pick.region;
-    }
-
     let liteKey = '';
     if (mode === 'lite' && !acc) {
       try { liteKey = newLiteKey(); } catch (e) { return { error: e.message }; }
@@ -195,9 +163,9 @@ function setupEditorIpc(ctx) {
     const teamFirstSave = !!(acc && acc.teamNeedsProxy);
     if (teamFirstSave) { acc.teamNeedsProxy = false; problems.delete(acc.id); }
     if (!acc) {
-      acc = { id: newAccountId(ctx.accounts), name, note, phone, phoneManual: !!phone, color, emoji, proxy: proxyStored, proxyPassword: encPassword, exitLabel: tested ? tested.label : '', fingerprint: fingerprint.generate(region), muted: false, mode, primary: wantPrimary, liteKey, loggedIn: false, allowCalls: callsWanted };
+      acc = { id: newAccountId(ctx.accounts), name, note, phone, phoneManual: !!phone, color, emoji, proxy: proxyStored, proxyPassword: encPassword, exitLabel: testedNow ? testedNow.label : '', fingerprint: fingerprint.generate(), muted: false, mode, primary: wantPrimary, liteKey, loggedIn: false, allowCalls: callsWanted };
       ctx.accounts.push(acc);
-      if (tested) recordExit(acc, tested.ip);
+      if (testedNow) recordExit(acc, testedNow.ip);
       saveAccounts();
       ctx.page = 'account';
       ctx.activeId = acc.id;
@@ -206,7 +174,7 @@ function setupEditorIpc(ctx) {
     } else if (isLite(acc)) {
       const changed = acc.proxy !== proxyStored || acc.proxyPassword !== encPassword;
       if (acc.proxy !== proxyStored) { acc.exitLabel = ''; acc.lastExit = null; exitIps.delete(acc.id); exitChanges.delete(acc.id); }
-      if (tested) { acc.exitLabel = tested.label; recordExit(acc, tested.ip); }
+      if (testedNow) { acc.exitLabel = testedNow.label; recordExit(acc, testedNow.ip); }  // 测试过的出口所在地显示在侧栏
       acc.name = name;
       acc.note = note;
       applyPhone(acc, phone);
@@ -223,10 +191,10 @@ function setupEditorIpc(ctx) {
       refresh();
     } else {
       acc.primary = wantPrimary;
-      const changed = acc.proxy !== proxyStored || acc.proxyPassword !== encPassword || acc.fingerprint.region !== region || acc.allowCalls !== callsWanted;
+      const changed = acc.proxy !== proxyStored || acc.proxyPassword !== encPassword || acc.allowCalls !== callsWanted;
       acc.allowCalls = callsWanted;
       if (acc.proxy !== proxyStored) { acc.exitLabel = ''; acc.lastExit = null; exitIps.delete(acc.id); exitChanges.delete(acc.id); }
-      if (tested) { acc.exitLabel = tested.label; recordExit(acc, tested.ip); }
+      if (testedNow) { acc.exitLabel = testedNow.label; recordExit(acc, testedNow.ip); }  // 测试过的出口所在地显示在侧栏
       acc.name = name;
       acc.note = note;
       applyPhone(acc, phone);
@@ -234,8 +202,6 @@ function setupEditorIpc(ctx) {
       acc.emoji = emoji;
       acc.proxy = proxyStored;
       acc.proxyPassword = encPassword;
-      // 只改地区（时区），浏览器标识保持不变
-      acc.fingerprint.region = region;
       saveAccounts();
       ctx.page = 'account';
       ctx.activeId = acc.id;

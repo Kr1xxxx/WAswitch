@@ -63,7 +63,6 @@ async function main() {
       { id: 'a1', name: 'Sales DE', active: true, unread: 0, muted: false, status: 'ready', login: 'logged_in', problem: '' },
       { id: 'a2', name: 'Support US', active: false, unread: 0, muted: false, status: 'ready', login: 'logged_in', problem: '' },
     ],
-    regions: () => [{ key: 'auto', label: '自动' }],
     listCustomers: () => { state.listCalls += 1; return store.map((c) => ({ ...c, tags: [...c.tags] })); },
     confirmCustomers: async (opts) => { state.confirms.push(opts); return state.answers.shift() || 'deny'; },
   };

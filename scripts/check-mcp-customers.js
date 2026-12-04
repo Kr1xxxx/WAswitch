@@ -39,7 +39,6 @@ async function main() {
   let changes = 0;
   const hooks = {
     listAccounts: () => accounts.filter((a) => !a.parked).map((a) => ({ id: a.id, name: a.name, active: a.id === 'a1', unread: 0, muted: false, status: 'ready', problem: '' })),
-    regions: () => [{ key: 'auto', label: '自动' }],
     ...customerHooks({
       store: () => store,
       findAcc,
