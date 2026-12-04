@@ -497,7 +497,7 @@ function settingsGroups() {
     ['', [['quick', '快捷设置']]],
     ['分项设置', [['general', '通用'], ['translate', '翻译'], ['notify', '通知'], ['memory', '内存']]],
     ['诊断', [['check', '隔离自检'], ['net', '连接记录']]],
-    ['其他', [showTeam ? ['team', '团队'] : null, ['mcp', 'AI 接口'], ['about', '关于']].filter(Boolean)],
+    ['其他', [['tips', '使用提示'], showTeam ? ['team', '团队'] : null, ['mcp', 'AI 接口'], ['about', '关于']].filter(Boolean)],
   ];
 }
 
@@ -2195,6 +2195,8 @@ function settingsPage() {
         setRow('快捷键', `${s.platform === 'darwin' ? 'Cmd' : 'Ctrl'} + 1 到 9 切换到第几个账号；${s.platform === 'darwin' ? 'Cmd' : 'Ctrl'} + L 立即锁定聊天。`, h('span'))));
   } else if (settingsTab === 'net') {
     netPage(page);
+  } else if (settingsTab === 'tips') {
+    tipsPage(page);
   } else if (settingsTab === 'translate') {
     translatePage(page);
   } else if (settingsTab === 'team') {
@@ -2239,6 +2241,41 @@ function settingsPage() {
         h('button', { class: 'btn', onclick: () => window.wa.openTrDir() }, '打开译文文件夹')));
   }
   return page;
+}
+
+// ---------- 设置 › 使用提示 ----------
+// 给业务员看的注意事项（shen 2026-12-04 要的，说明文字只放在这一页）。Mac 才有的两条只在 Mac 上显示。
+// 「14 天」「30 天」是 WhatsApp 关联设备的规则：faq.whatsapp.com/647349420360876
+function tipsList() {
+  const mac = s.platform === 'darwin';
+  return [
+    ['别让号掉线', [
+      '每个号的手机至少两周打开一次 WhatsApp。手机超过 14 天没联网，电脑上的这个号会被退出，要重新扫码。',
+      '电脑上超过 30 天没打开 WAswitch，号也会被退出。',
+      '在手机里退出这台电脑、换手机、重装 WhatsApp，电脑上的号也会跟着退出。',
+    ]],
+    ['代理', [
+      '一个号固定用一个节点，长期不换；几个号不要共用一个节点。',
+      '不要选「自动选择」「故障转移」这类会自己换的节点，IP 变来变去容易被风控。',
+      '代理断开时这个号会断网，不会改用本机网络。',
+      '走代理的号不能在电脑上打语音和视频电话，要打请用手机。',
+    ]],
+    ['时间和翻译', [
+      '网页号里的消息时间按新加坡时间显示，和北京时间一样，不跟着节点变。',
+      '译文不对时，点译文末尾的小铅笔，可以直接改，也可以点「纠错」重翻。',
+    ]],
+    ['更新', [
+      '新版本会自己下载。离开电脑 5 分钟或把软件缩到托盘时，自动安装并重新打开，不用管。',
+      mac ? 'WAswitch 要放在「应用程序」文件夹里才能自动更新。' : null,
+      mac ? '更新后如果弹出「钥匙串」窗口，输入电脑开机密码，点「始终允许」。' : null,
+    ].filter(Boolean)],
+  ];
+}
+function tipsPage(page) {
+  page.append(h('h1', null, '使用提示'),
+    ...tipsList().map(([title, items]) => h('section', { class: 'tips' },
+      h('h2', { class: 'ov-h2' }, title),
+      h('ul', null, items.map((t) => h('li', null, t))))));
 }
 
 // ---------- 设置 › AI 接口（MCP） ----------

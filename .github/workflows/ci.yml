@@ -126,6 +126,8 @@ jobs:
         run: xvfb-run -a npx electron --no-sandbox scripts/check-tr-wait.js
       - name: 设置 › 翻译只走来财（没有密钥框、没开通或额度用完时一行提示、900×600 不裁）
         run: xvfb-run -a npx electron --no-sandbox scripts/check-tr-settings.js
+      - name: 设置 › 使用提示（Mac 的两条只在 Mac 显示、900×600 不超出）
+        run: xvfb-run -a npx electron --no-sandbox scripts/check-settings-tips.js
       - name: 团队后台和团队模式自检
         run: npm run check:team
       - name: 并发、账号隔离和采集隐私回归
