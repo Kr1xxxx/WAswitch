@@ -22,7 +22,7 @@ const AUTO_MAX_CHARS = 1000;
 // 翻好的消息文字变了（展开「阅读更多」、客户改了消息）重翻时：最多 4000 字也自动翻（是用户自己点开的），每条最多自动重翻 5 次
 const RETEXT_MAX_CHARS = 4000;
 const RETEXT_MAX = 5;
-const RECENT = 30; // 每个号记住当前对话最近 30 条（双方），给上下文用
+const RECENT = 40; // 每个号记住当前对话最近 40 条（双方），给上下文用；「AI 回复」最多读 40 条
 const CONTEXT_N = 8; // 翻译时带上前面 8 条
 const VOICE_MAX_S = 300; // 超过 5 分钟的语音不自动转（点「转文字」只转前 5 分钟，见 asr.js）
 const VOICE_TRIP = 3; // 网页号连续 3 条语音读不到（存储改版等）：这次运行里不再自动去读，新语音只给「转文字」按钮
@@ -33,13 +33,14 @@ const TEMP_FAIL = new Set(['network', 'timeout', 'server', 'overload', 'other'])
 const HIST_MAX = 150; // 往上翻看到的旧消息（见 history）每个号最多记 150 条，最近看到的留着
 const KEEP_VIEW = VIEW_MAX; // 40（和 trstore.js 存的条数一样）。读页面只读最后 20 条，被挤出去的旧消息也留在翻译栏上，加起来最多 40 条（轻量号一次读到更多就按读到的条数）
 
-// 从最近消息里截上下文：这条消息之前的几条；这条不在里面就不给（别的对话的内容不能串进来）
+// 从最近消息里截上下文：这条消息之前的几条；这条不在里面就不给（别的对话的内容不能串进来）。
+// 没转文字的语音（「[语音]」那几行）只给「AI 回复」看，翻译的上下文不要；这条本身是这样的语音也不给（和以前一样）
 function contextFrom(list, h) {
   if (h) {
     const i = list.findIndex((m) => m.h === h);
-    list = i >= 0 ? list.slice(0, i) : [];
+    list = i >= 0 && !list[i].voice ? list.slice(0, i) : [];
   }
-  return list.slice(-CONTEXT_N).map(({ out, text }) => ({ out, text }));
+  return list.filter((m) => !m.voice).slice(-CONTEXT_N).map(({ out, text }) => ({ out, text }));
 }
 const hashOf = (accId, dataId) => crypto.createHash('sha256').update(`${accId}|${dataId}`).digest('hex').slice(0, 16);
 // data-id: false_<对话>_<消息编号>[_<群成员>]，第二段是对话
@@ -361,7 +362,10 @@ class FloatCore {
     let filled = false;
     // 当前对话最近的消息（双方都有），入队时从这里截上下文；只在内存里，不含 data-id。
     // 下面判断“和上次读到的接不接得上”还要用上次的 st.recent，所以最后才写回
-    const recent = msgs.filter((m) => String(m.text || '').trim()).slice(-RECENT).map((m) => ({ h: msgHash(accId, m.id), out: !!m.out, text: String(m.text).slice(0, 1000) }));
+    // 没文字的语音记成「[语音]」（带 voice 标记，翻译的上下文跳过它，见 contextFrom）：AI 回复要知道客户发过语音
+    const recent = msgs.filter((m) => String(m.text || '').trim() || isVoice(m)).slice(-RECENT).map((m) => (String(m.text || '').trim()
+      ? { h: msgHash(accId, m.id), out: !!m.out, text: String(m.text).slice(0, 1000) }
+      : { h: msgHash(accId, m.id), out: !!m.out, text: '[语音]', voice: true }));
     for (const m of msgs) {
       if (m.out) { this.dropOwn(accId, st, m.id); continue; }
       if (!shown(m)) continue;
@@ -803,7 +807,15 @@ class FloatCore {
   }
 
   // 翻译用的上下文：这条消息之前的最近几条（不传 h 就是整个对话最近几条，写回复时用）
-  // 当前对话最近读到的几条（双方，从旧到新，最多 30 条）：[{ out, text }]。「AI 回复」用
+  // 当前对话最近读到的几条（双方，从旧到新，最多 40 条，没转文字的语音是「[语音]」）：[{ out, text }]。「AI 回复」用
+  // 「AI 回复」另外读的一段（最近 40 条）是不是现在这个对话：上次读到的最后一条在里面才算
+  sameChat(accId, msgs) {
+    const st = this.accs.get(accId);
+    if (!st || !st.recent.length || !Array.isArray(msgs)) return false;
+    const last = st.recent[st.recent.length - 1].h;
+    return msgs.some((m) => m && m.id && msgHash(accId, m.id) === last);
+  }
+
   recentOf(accId) {
     const st = this.accs.get(accId);
     return st ? st.recent.map(({ out, text }) => ({ out, text })) : [];
@@ -1127,4 +1139,9 @@ class FloatCore {
   }
 }
 
-module.exports = { FloatCore, inlineEntry, inlineClicks, viaOf, fromLite, liteText, hashOf, chatOf, msgKey, msgHash, noWords, dropGist, PER_MINUTE, BACKFILL, AUTO_MAX_CHARS, VOICE_MAX_S, VOICE_TRIP };
+// 读到的消息 -> 「AI 回复」看的聊天：[{ out, text }]，没转文字的语音是「[语音]」，空的不要
+const aiMsgs = (msgs) => (Array.isArray(msgs) ? msgs : [])
+  .filter((m) => m && (String(m.text || '').trim() || isVoice(m)))
+  .map((m) => ({ out: !!m.out, text: String(m.text || '').trim() ? String(m.text).slice(0, 1000) : '[语音]' }));
+
+module.exports = { FloatCore, aiMsgs, inlineEntry, inlineClicks, viaOf, fromLite, liteText, hashOf, chatOf, msgKey, msgHash, noWords, dropGist, PER_MINUTE, BACKFILL, AUTO_MAX_CHARS, VOICE_MAX_S, VOICE_TRIP };

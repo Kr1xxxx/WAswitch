@@ -36,6 +36,7 @@ const { Unreplied, createUnrepliedOpener, withTimeout, todoKey } = require('./un
 const { Followup, chatOf } = require('./followup');
 const { customerHooks } = require('./customer-mcp');
 const { Translator, DEFAULT_MODES, retireModes, updateModes } = require('./translate');
+const { CAPS_MS, NO_CAPS, capsAfterPoll, capsOnQuota, capsSig, capsCustomers } = require('./cloud-caps');
 const memory = require('./memory');
 const waPage = require('./wa-page');
 const { createDraftPlacer } = require('./draft-place');
@@ -1113,9 +1114,8 @@ function unrepliedDone() {
   return unrepliedStore().doneList(new Set(visibleAccounts().map((a) => a.id)));
 }
 // ---- 来财能做什么（ai/status）：todo = 待跟进（见 followup.js），reply = 工作台的「AI 回复」（见 reply-ai.js）----
-// 问到了 30 分钟后再问，问不到（断网、超时）5 分钟后再问；换了团队登录马上重问。同一时间只问一次
-const CAPS_MS = 30 * 60 * 1000;
-let cloudCaps = { at: 0, key: '', todo: false, reply: false, customers: false };
+// 问到了 30 分钟后再问，问不到（断网、超时）5 分钟后再问；换了团队登录马上重问。同一时间只问一次（怎么记见 cloud-caps.js）
+let cloudCaps = { ...NO_CAPS };
 let capsAsking = null;
 const capsKey = () => { const c = translator && translator.cloud(); return c ? `${c.server}|${c.token}` : ''; };
 const capsFresh = (key) => cloudCaps.key === key && Date.now() - cloudCaps.at < CAPS_MS;
@@ -1124,14 +1124,12 @@ function askCaps(key) {
   capsAsking = (async () => {
     let r = null;
     try { r = await translator.cloudStatus(); } catch { r = null; }
-    const was = cloudCaps.key === key && cloudCaps.reply;
+    const was = capsSig(cloudCaps, key);
     const crmWas = crmReady();
-    // reply：来财开通了、这个月额度没用完、认识这个用途，才显示按钮
-    cloudCaps = r && !r.error
-      ? { at: Date.now(), key, todo: r.todo === true, reply: r.reply === true && r.ready === true && !r.overBudget, customers: r.customers === true }
-      : { at: Date.now() - CAPS_MS + 5 * 60 * 1000, key, todo: false, reply: false, customers: false };
-    if (cloudCaps.reply !== was) trIpc.pushFloat();
-    if (crmReady() !== crmWas) crmIpc?.push();
+    // reply：服务器开通了、认识这个用途，就有「AI 回复」页；over：这个月额度用完了，页还在，只是不能再写（已有的几版照样能放进输入框）
+    cloudCaps = capsAfterPoll(cloudCaps, key, r);
+    if (capsSig(cloudCaps, key) !== was) trIpc.pushFloat();
+    if (crmReady() !== crmWas) crmIpc?.push(); // 客户卡：开关变了马上推（customer-ipc 的 kick 接着去查）
   })().finally(() => { capsAsking = null; });
   return capsAsking;
 }
@@ -1160,7 +1158,19 @@ function crmReady() {
   const key = capsKey();
   if (!key) return false;
   if (!capsFresh(key)) askCaps(key);
-  return cloudCaps.key === key && cloudCaps.customers === true;
+  return capsCustomers(cloudCaps, key);
+}
+// 「AI 回复」这个月额度用完了（跟着 aiReplyReady 一起问到的，不另外问）
+function aiReplyOver() {
+  return !!(aiReplyReady() && cloudCaps.over);
+}
+// 写回复时服务器说额度用完了：先记下（AI 回复页马上变黄），再问一次服务器；管理员补了额度，问到的 over 是 false 就恢复
+function aiReplyQuota() {
+  const key = capsKey();
+  if (!key || cloudCaps.key !== key) return;
+  const next = capsOnQuota(cloudCaps, key);
+  if (next !== cloudCaps) { cloudCaps = next; trIpc.pushFloat(); }
+  askCaps(key);
 }
 const followup = new Followup({
   analyzed: (id, key) => unrepliedStore().analyzed(id, key),
@@ -3754,6 +3764,8 @@ const ctx = {
   get customerStore() { return customerStore; },
   get replyStore() { return replyStore; },
   aiReplyReady,
+  aiReplyOver,
+  aiReplyQuota,
   crmReady,
   crmKey: () => capsKey(),
   onPeer: (accId, info) => crmIpc?.onPeer(accId, info),
@@ -4091,6 +4103,7 @@ app.on('before-quit', (event) => {
   if (netLog) netLog.flush();
   if (trIpc.trStore) trIpc.trStore.flush(); // 还没写盘的译文
   if (trIpc.drafts) trIpc.drafts.flush(); // 回复框的草稿
+  if (trIpc.aiReplies) trIpc.aiReplies.flush(); // AI 回复页的几版
   // 还没写盘的通知记录马上写
   if (notifLogTimer) {
     clearTimeout(notifLogTimer);
@@ -4103,7 +4116,7 @@ app.on('before-quit', (event) => {
   }
 });
 // 关窗口时界面最后一次存的草稿可能晚于 before-quit 到：退出前再写一次
-app.on('will-quit', () => { if (trIpc.drafts) trIpc.drafts.flush(); });
+app.on('will-quit', () => { if (trIpc.drafts) trIpc.drafts.flush(); if (trIpc.aiReplies) trIpc.aiReplies.flush(); });
 // 窗口只是隐藏，不因为“没有可见窗口”而退出
 app.on('window-all-closed', () => {});
 // macOS 点 Dock 图标时重新显示窗口

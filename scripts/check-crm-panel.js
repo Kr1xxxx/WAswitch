@@ -3,7 +3,7 @@
 // 查：翻译页那一条（字、点了去客户资料）；「存到来财」那一种（点了去客户资料、接着开新建表单）；没缓存在读时不显示；
 // 编辑时换对话不跳回翻译、表单还在，取消后显示新对话的卡；客户资料页只有一个滚动区，卡和本地列表一起滚，导入导出固定在下面；
 // 字不被裁、不一字一行；撤销条在滚动区里面。窗口 900×600，工作台 350px。
-// 用法：xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-crm-panel.js（SHOT_DIR=目录 时存两张截图）
+// 用法：xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-crm-panel.js（SHOT_DIR=目录 时存截图）
 const path = require('path');
 const fs = require('fs');
 const { app, BrowserWindow } = require('electron');
@@ -163,6 +163,23 @@ app.whenReady().then(async () => {
     await page(`__app({ panelTab: 'replies' }); 1`);
     await sleep(100);
     check(await page('!__q("#panel .cc-scroll") && !!__q("#panel > .pn-list")'), '话术页照旧');
+    await page(`__app({ panelTab: 'customers' }); 1`);
+    await sleep(100);
+
+    // ---------- 「AI 回复」页：没有那一条，翻译页照旧有 ----------
+    await page(`__app({ panelTab: 'ai' }); 1`);
+    await sleep(200);
+    check(await page('!!__q("#panel .ar-host")') && !(await page('!!__q("#panel .cc-strip")')), 'AI 回复页没有客户那一条');
+    await page(`__pushCrm({ customers: [CrmFake.customer({ next_follow: __tomorrow() })] }); 1`);
+    await sleep(50);
+    check(!(await page('!!__q("#panel .cc-strip")')), 'AI 回复页上来了新的客户状态：也不加那一条');
+    lay = await page('__layout()');
+    check(!lay.oneChar.length && !lay.clipped.length, `AI 回复页：没有一字一行、没有被裁的字（${JSON.stringify(lay)}）`);
+    await shot('ai-tab.png');
+    await page(`__app({ panelTab: 'translate' }); 1`);
+    await sleep(200);
+    check((await page('__text("#panel > .cc-strip .cc-sname")')) === 'Salon Schneider' && (await page('[...document.getElementById("panel").children].map((e) => e.classList[0]).slice(0, 3).join()')) === 'wb-tabs,cc-strip,dk-host', '回到翻译页：那一条还在页签下面');
+    await shot('crm-strip.png');
     await page(`__app({ panelTab: 'customers' }); 1`);
     await sleep(100);
 

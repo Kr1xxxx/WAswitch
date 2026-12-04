@@ -1,4 +1,4 @@
-// 翻译页滚动、翻译页 ⇄、回复草稿自检用：假的主进程接口，只记下回调和存草稿的调用，其余调用什么都不做
+// 翻译页滚动、翻译页 ⇄、回复草稿、AI 回复页自检用：假的主进程接口，只记下回调和存草稿的调用，其余调用什么都不做
 window.__cbs = {};
 window.wa = new Proxy({}, { get: (_t, k) => {
   if (k === 'onState') return (cb) => { window.__cbs.state = cb; };
@@ -10,8 +10,9 @@ window.wa = new Proxy({}, { get: (_t, k) => {
   // 「AI 回复」：window.__trReply 给结果（没给就一直等，等取消）
   if (k === 'trReply') return (a) => { (window.__replyCalls = window.__replyCalls || []).push(a); return window.__trReply ? window.__trReply(a) : new Promise((r) => { window.__replyDone = r; }); };
   if (k === 'trReplyCancel') return async () => { window.__replyCancels = (window.__replyCancels || 0) + 1; if (window.__replyDone) window.__replyDone({ error: '已取消', kind: 'cancel' }); return true; };
-  if (k === 'trReplyUndo') return async (d) => { (window.__replyUndos = window.__replyUndos || []).push(JSON.parse(JSON.stringify(d))); return true; };
-  if (k === 'onReplyUndo') return (cb) => { window.__cbs.replyUndo = cb; };
+  // AI 回复页存的几版：记下每次发的（null = 删掉）
+  if (k === 'aiPrefs') return (p) => { (window.__aiPrefs = window.__aiPrefs || []).push(p); };
+  if (k === 'aiDraft') return (acc, chat, d) => { (window.__aiDrafts = window.__aiDrafts || []).push({ acc, chat, d: d === null ? null : JSON.parse(JSON.stringify(d)) }); };
   if (k === 'dockLang') return async () => window.__dock || null;
   if (k === 'panelData') return async () => ({ replies: [], customers: [] });
   if (k === 'panelTab') return (tab) => { (window.__panelTabs = window.__panelTabs || []).push(tab); };
