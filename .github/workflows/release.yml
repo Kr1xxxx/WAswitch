@@ -1,11 +1,11 @@
-# 打 tag（例如 v0.2.0）时自动打包 macOS 安装包（Windows 看下面的开关 WINDOWS），发到公开的 Kr1xxxx/WAswitch 的 Releases。
-# 也可以在 Actions 里对 main 手动运行：tag 取 package.json 的版本号，发布时建（推不了 tag 的环境用）。
+# 在 Actions 里对 main 手动运行：打包 macOS 安装包（Windows 看下面的开关 WINDOWS），发到公开的 Kr1xxxx/WAswitch 的 Releases。
+# tag 取 package.json 的版本号，发布时由这次运行建；推 tag 不会触发发版（旁支上的 tag 会把缺了已合并改动的版本发给所有电脑）。
 # 源码和安装包都在公开仓库 Kr1xxxx/WAswitch。下面「拆仓库时」的步骤只在源码另放一个仓库时运行，现在不跑。
 # 已装的软件（1.0.7 起）从来财（laicrm.com/api/device/update/）更新、下载 MCP 文件，带团队登录的设备令牌
 # （package.json 的 build.publish、src/updater.js、src/mcp-module.js）。GitHub Releases 只留历史。
 # 发完 GitHub Release 后，scripts/upload-cloud-release.mjs 把安装包、Mac 的 zip、MCP 文件和 latest.yml / latest-mac.yml
 # 传到来财，再让来财换成新版本（来财只留新旧两个版本）。认证用 GitHub Actions 的 OIDC 令牌（publish 有 id-token: write），
-# 来财只认本仓库 main 或 v* tag 上的 release.yml，不用密钥。传不上去时整个 job 失败。
+# 来财只认本仓库 main 上手动运行的 release.yml，不用密钥。传不上去时整个 job 失败。
 # 1.0.6 及更早的版本只认 GitHub，更新不到 1.0.7：要手动装一次 1.0.7（覆盖安装，数据都在）。
 # 拆仓库时发到公开仓库用密钥 RELEASES_TOKEN（只能写 Kr1xxxx/WAswitch 的 Contents），本仓库自带的 GITHUB_TOKEN 只读。
 # 所有 action 按 commit 固定版本。
@@ -21,8 +21,6 @@
 name: release
 
 on:
-  push:
-    tags: ['v*']
   # 手动运行只认 main，版本号的 tag 不能已经存在；tag 由下面发布时建在这次运行的提交上
   workflow_dispatch:
 
@@ -56,6 +54,13 @@ jobs:
       GH_TOKEN: ${{ github.repository == 'Kr1xxxx/WAswitch' && secrets.GITHUB_TOKEN || secrets.RELEASES_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # 下一步要查这次运行的提交在不在 main 上，需要完整历史
+      - name: 只发 main 上的提交
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::只能对 main 运行发版（现在是 $GITHUB_REF）"; exit 1; }
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::提交 $GITHUB_SHA 不在 main 上，不发版"; exit 1; }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -65,13 +70,9 @@ jobs:
         id: tag
         run: |
           v="v$(node -p "require('./package.json').version")"
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            test "$v" = "$GITHUB_REF_NAME"
-          else
-            test "$GITHUB_REF_NAME" = main || { echo "::error::手动运行只认 main"; exit 1; }
-            if git ls-remote --exit-code --tags origin "refs/tags/$v" >/dev/null; then
-              echo "::error::$v 已经发过了，先改 package.json 的版本号"; exit 1
-            fi
+          test "$GITHUB_REF_NAME" = main || { echo "::error::手动运行只认 main"; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/$v" >/dev/null; then
+            echo "::error::$v 已经发过了，先改 package.json 的版本号"; exit 1
           fi
           echo "tag=$v" >> "$GITHUB_OUTPUT"
           # 打包时间只取一次，Mac 和 Windows 安装包里一样；关于页按台北时间显示成「最后更新」的日期
@@ -84,7 +85,7 @@ jobs:
       - name: 打包 MCP 模块并自检
         run: npm run check:mcp
       # 拆开后 target 用公开仓库的 main：私有仓库的提交号在那边不存在，tag 会建在公开仓库的 main 上。
-      # 没拆时 tag 在本仓库：打 tag 运行时已经有了，手动运行时发布那一刻建在这次运行的提交上。
+      # 没拆时 tag 在本仓库：发布那一刻建在这次运行的提交上。
       - name: 建草稿 Release，传上 MCP 文件
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -120,10 +121,6 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: tag 和 package.json 的版本号一致
-        if: github.event_name == 'push'
-        shell: bash
-        run: test "v$(node -p "require('./package.json').version")" = "${GITHUB_REF_NAME}"
       - name: 从草稿 Release 下载 MCP 文件的校验值
         shell: bash
         run: gh release download "$TAG" --repo "$PUBLIC_REPO" -p mcp-module.json -D dist-mcp

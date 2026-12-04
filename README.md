@@ -8,7 +8,7 @@
 
 源码和安装包都在公开仓库 `Kr1xxxx/WAswitch`（2026-11-03 定下不拆仓库；2026-11-02 到 11-12 是私有的）。已装的软件（1.0.7 起）从来财（laicrm.com）检查更新、下载 MCP 文件，GitHub Releases 只留历史。
 
-发版：给 `v*` 标签，或在 Actions 里对 main 手动运行 `.github/workflows/release.yml`。打包后发到本仓库自己的 Releases（用本仓库的 `GITHUB_TOKEN`），再由 `scripts/upload-cloud-release.mjs` 用 GitHub Actions 的 OIDC 令牌（不用密钥）把安装包、Mac 的 zip、MCP 文件和 `latest*.yml` 传到来财，让来财换成新版本（只留新旧两个版本）。release.yml 里拆仓库时用的步骤（密钥 `RELEASES_TOKEN`、同步下载说明、不登录下载检查）在本仓库不运行。
+发版：在 Actions 里对 main 手动运行 `.github/workflows/release.yml`（推 tag 不会发版）。打包后发到本仓库自己的 Releases（用本仓库的 `GITHUB_TOKEN`），再由 `scripts/upload-cloud-release.mjs` 用 GitHub Actions 的 OIDC 令牌（不用密钥）把安装包、Mac 的 zip、MCP 文件和 `latest*.yml` 传到来财，让来财换成新版本（只留新旧两个版本）。release.yml 里拆仓库时用的步骤（密钥 `RELEASES_TOKEN`、同步下载说明、不登录下载检查）在本仓库不运行。
 
 ## 原理
 
@@ -260,9 +260,9 @@ npm run dist
 
 产物在 `dist/` 目录。
 
-推送 `v` 开头的 tag（例如 `v0.2.0`）时，GitHub Actions 会自动打包 Windows 和 macOS 安装包并发布到 Releases（标为预发布）。`release.yml` 顶上的 `WINDOWS` 改成 `'false'` 就只打 Mac，这时来财只换 Mac 的更新，Windows 用户停在上一个 Windows 版本。
+在 Actions 里对 main 手动运行 `release.yml` 时，GitHub Actions 会打包 Windows 和 macOS 安装包并发布到 Releases（标为预发布）。`release.yml` 顶上的 `WINDOWS` 改成 `'false'` 就只打 Mac，这时来财只换 Mac 的更新，Windows 用户停在上一个 Windows 版本。
 
-自动更新依赖这一步传到来财的 `latest.yml`、`latest-mac.yml`、安装包、zip 和 dmg（`.blockmap` 不传，更新用不到）。发布新版时：先改 `package.json` 的 `version`（必须比上一版大，更新只升不降），再推送同名 tag（带 `v`）。不要手动往 Release 里传安装包。建议给 GitHub 账号开两步验证并保护 `v*` tag：能发布 Release 就等于能给所有电脑装软件。
+自动更新依赖这一步传到来财的 `latest.yml`、`latest-mac.yml`、安装包、zip 和 dmg（`.blockmap` 不传，更新用不到）。发布新版时：先改 `package.json` 的 `version`（必须比上一版大，更新只升不降），合并到 main 后，在 Actions 里对 main 手动运行 `release.yml`（tag 由它建，不要自己推 tag）。不要手动往 Release 里传安装包。建议给 GitHub 账号开两步验证并保护 `v*` tag：能发布 Release 就等于能给所有电脑装软件。
 
 ## 后续计划
 
