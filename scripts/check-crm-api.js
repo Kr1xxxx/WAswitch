@@ -19,10 +19,10 @@ test('peerOf：只认来财要的号码，不按名字猜', () => {
   // 标题是 +49… 的号码
   assert.deepEqual(C.peerOf({ chat: '98765432101234@lid', title: '+49 151 12345678' }), { chat: 'peer', peer: '4915112345678' });
   assert.deepEqual(C.peerOf({ chat: '', title: '0049 151 12345678' }), { chat: 'peer', peer: '4915112345678' });
-  // 隐私编号查到的号码：why 以 lid: 开头才用；轻量号记成 lid:lite，或者 lite: true
+  // 隐私编号查到的号码：why 以 lid: 开头才用；轻量号记成 lid:lite（peer-clock 只这样报，没有 lite 字段）
   assert.deepEqual(C.peerOf({ chat: '98765432101234@lid', title: 'Oliver', digits: '447700900123', why: 'lid:contact' }), { chat: 'peer', peer: '447700900123' });
   assert.deepEqual(C.peerOf({ chat: '22233344455566@lid', title: '', digits: '33612345678', why: 'lid:lite' }), { chat: 'peer', peer: '33612345678' });
-  assert.deepEqual(C.peerOf({ chat: '22233344455566@lid', digits: '33612345678', lite: true }), { chat: 'peer', peer: '33612345678' });
+  assert.deepEqual(C.peerOf({ chat: '22233344455566@lid', digits: '33612345678', why: 'lite' }), { chat: 'unknown', peer: '' });
   // 同名联系人（why:'name'）不用
   assert.deepEqual(C.peerOf({ chat: '98765432101234@lid', title: 'Oliver', digits: '447700900123', why: 'name' }), { chat: 'unknown', peer: '' });
   assert.deepEqual(C.peerOf({ chat: '98765432101234@lid', title: 'Oliver', digits: '447700900123' }), { chat: 'unknown', peer: '' });
@@ -66,6 +66,10 @@ test('classify：状态表里的每一种', () => {
   r = k(429, { error: 'rate_limited' }, 30_000); // 只有 Retry-After 头
   assert.deepEqual([r.text, r.until], ['操作太频繁，1 分钟后再试', now + 30_000]);
   assert.deepEqual([k(500, { error: 'failed' }).kind, k(500, { error: 'failed' }).text], ['failed', '保存没成功'], '500：保存没成功，界面给重试');
+  // 查询出错：「没读到客户资料」，不说保存
+  for (const [st, j, kind] of [[500, { error: 'failed' }, 'failed'], [403, { error: 'forbidden' }, 'forbidden'], [400, { error: 'bad_peers' }, 'rejected'], [200, { ok: false }, 'failed']]) {
+    assert.deepEqual([C.classify(st, j, null, now, 'lookup').kind, C.classify(st, j, null, now, 'lookup').text], [kind, '没读到客户资料'], `${st}`);
+  }
   assert.equal(k(502, null).kind, 'failed');
   r = k(503, { error: 'busy', retry_after_s: 5 });
   assert.deepEqual([r.kind, r.text, r.until], ['busy', '来财正忙', now + 5000]);

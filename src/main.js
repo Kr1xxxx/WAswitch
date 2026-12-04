@@ -1298,7 +1298,6 @@ const parkedCustomer = (c) => !!c.accountId && accounts.some((a) => a.id === c.a
 function panelData() {
   const names = new Map(visibleAccounts().map((a) => [a.id, a.name]));
   return {
-    crm: crmReady(), // 客户资料卡能不能用（卡的内容走 crm:state）
     replies: replyStore.list().map(({ id, title, text, updatedAt }) => ({ id, title, text, updatedAt })),
     customers: customerStore.list().filter((c) => !parkedCustomer(c)).map((c) => ({
       id: c.id, accountId: c.accountId, accountName: names.get(c.accountId) || '', name: c.name, phone: c.phone,

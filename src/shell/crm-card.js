@@ -274,7 +274,10 @@ function create(api) {
   const editable = () => (Array.isArray(can().editable) ? can().editable : []);
   const mayEdit = (key) => !!can().save && editable().includes(key);
   const offline = () => !!(state && state.error && state.error.kind === 'offline');
-  const rateLeft = () => { const e = state && state.error; return e && e.kind === 'rate' && e.until ? e.until - now() : 0; };
+  const rateUntil = () => { const e = state && state.error; return e && e.kind === 'rate' && e.until ? e.until : 0; };
+  const rateLeft = () => { const u = rateUntil(); return u ? u - now() : 0; };
+  // 表单的按钮：查询的 429，加上保存或新建自己的 429（state.wait，主进程按接口记的）
+  const formUntil = () => { const w = (state && state.wait) || {}; return Math.max(rateUntil(), Number(w[form && form.kind === 'create' ? 'create' : 'save']) || 0); };
 
   function customers() {
     const list = (state && Array.isArray(state.customers)) ? state.customers : [];
@@ -308,14 +311,14 @@ function create(api) {
     if (k === 'failed') return note(err.text || '保存没成功', 'bad', true);
     return note(err.text || '保存没成功', 'bad');
   }
-  function countdown(btn, label) {
-    const left = rateLeft();
+  function countdown(btn, label, until = rateUntil()) {
+    const left = until ? until - now() : 0;
     if (left <= 0) return btn;
     btn.disabled = true;
     const n = el('span', { class: 'lc-num' }, mmss(left));
     btn.textContent = '';
     btn.append(label, el('span', { class: 'lc-gap' }), n);
-    countNodes.push(n);
+    countNodes.push({ n, until });
     return btn;
   }
 
@@ -536,7 +539,7 @@ function create(api) {
       const tags = f.val.tags || [];
       tags.forEach((t, i) => box.append(el('span', { class: 'lc-tag' }, t,
         el('button', { type: 'button', 'aria-label': `删掉标签 ${t}`, onclick: () => { f.val.tags = tags.filter((_, j) => j !== i); draw(true); changed(); } }, icon('x', 10)))));
-      const i = el('input', { 'aria-label': '加标签', placeholder: '加标签', maxlength: String(LIMITS.tag) });
+      const i = el('input', { 'aria-label': '加标签', maxlength: String(LIMITS.tag) });
       const add = () => {
         const v = i.value.replace(/[,，]/g, '').trim();
         if (!v) return false;
@@ -568,7 +571,7 @@ function create(api) {
   }
   function phonesField(f) {
     const box = el('div', { class: 'lc-stack' });
-    const peer = state && state.peer;
+    const peer = f.peer; // 打开表单时那个对话的号码：换了对话、重画后也不能删、不能改
     const isPeer = (v) => peer && digitsOf(v) === peer;
     const draw = (focusLast) => {
       box.textContent = '';
@@ -601,7 +604,7 @@ function create(api) {
     form.saveBtn.disabled = !canSubmit();
   }
   function canSubmit() {
-    if (!form || form.saving || rateLeft() > 0) return false;
+    if (!form || form.saving || formUntil() > now()) return false;
     if (form.kind === 'create') return !!textOf(form.name);
     return Object.keys(diff(form.base, form.val, form.keys)).length > 0;
   }
@@ -620,7 +623,7 @@ function create(api) {
     b.append(label);
     b.disabled = !canSubmit();
     form.saveBtn = b;
-    return countdown(b, label);
+    return countdown(b, label, formUntil());
   }
   function cancelForm() {
     form = null;
@@ -900,9 +903,8 @@ function create(api) {
       n.dot.classList.toggle('night', !c.day);
     }
     if (countNodes.length) {
-      const left = state && state.error && state.error.until ? state.error.until - at : 0;
-      if (left <= 0) { if (!form || !form.saving) render(); return; }
-      for (const n of countNodes) { const v = mmss(left); if (n.textContent !== v) n.textContent = v; }
+      if (countNodes.some((c) => c.until - at <= 0)) { if (!form || !form.saving) render(); return; }
+      for (const { n, until } of countNodes) { const v = mmss(until - at); if (n.textContent !== v) n.textContent = v; }
     }
   }
   function armTimers() {

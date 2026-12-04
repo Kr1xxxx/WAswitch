@@ -215,6 +215,38 @@ app.whenReady().then(async () => {
     check(pc.length === 1 && JSON.stringify(pc[0].fields) === JSON.stringify({ tags: ['假发', '批发', '回头客', '样品'], additional_phones: ['+49 30 1234 5678', '+33 6 12 34 56 78'] }), '一次请求发电话和标签');
     check((await texts('.lc-formerr')).join() === '格式不对' && await has('.lc-editing'), '服务器回 bad_input：保存上面「格式不对」，表单不关');
 
+    // 审计 917970c：在 A 对话开的表单，换到 B 对话再重画，A 的号码还是只读
+    await mk(`${F}.state()`);
+    await click('.lc-edit');
+    await page(`card.update(${F}.state({ seq: 2, peer: '33612345678', peerShown: '+33 6 12 34 56 78', customers: [] })); 1`);
+    await click('.lc-editing .lc-ce[data-key=additional_phones] .lc-ghost');
+    await wait();
+    await type('.lc-editing .lc-ce[data-key=additional_phones] .lc-row2:last-child input', 'abc');
+    await click('.lc-save');
+    await wait();
+    check(await has('.lc-editing .lc-ce[data-key=additional_phones] .lc-err') && await js(() => { const i = document.querySelector('.lc-editing input[aria-label=联系电话]'); return !!i && i.value === '+49 151 2345 6789' && i.readOnly && i.dataset.peer === '1'; }), '换了对话、重画后：打开表单时那个对话的号码还是只读');
+    // 标签框没有占位提示（AGENTS 第 7 节）
+    check(await js(() => [...document.querySelectorAll('.lc-editing input, .lc-editing textarea')].every((i) => !i.placeholder)), '表单里的框没有占位提示');
+    // 保存的 429：保存按钮上倒计时 m:ss，时间到了恢复
+    await mk(`${F}.state()`);
+    await click('.lc-edit');
+    await setVal('.lc-editing .lc-in[aria-label=客户名]', 'Emma S.');
+    await page(`window.__replies.push(() => { card.update(${F}.state({ seq: 3, wait: { save: ${F}.NOW + 90000, create: 0 } })); return Promise.resolve({ error: { kind: 'rate', text: '操作太频繁，2 分钟后再试', until: ${F}.NOW + 90000 } }); }); 1`);
+    await click('.lc-save');
+    await wait();
+    check((await texts('.lc-editing .lc-save')).join() === '保存1:30' && await js(() => document.querySelector('.lc-editing .lc-save').disabled) && (await texts('.lc-formerr')).join() === '操作太频繁，2 分钟后再试', `保存的 429：保存按钮倒计时 1:30（${(await texts('.lc-editing .lc-save')).join()}）`);
+    await page(`card.tick(${F}.NOW + 2000); 1`);
+    check((await texts('.lc-editing .lc-save')).join() === '保存1:28', '倒计时跟着走');
+    await page(`window.__now = ${F}.NOW + 90000; card.tick(${F}.NOW + 90000); 1`);
+    check((await texts('.lc-editing .lc-save')).join() === '保存' && !(await js(() => document.querySelector('.lc-editing .lc-save').disabled)), '时间到了「保存」能点');
+    await page(`window.__now = ${F}.NOW; 1`);
+    // 新建的 429 只管新建表单
+    await mk(`${F}.state({ customers: [], wait: { save: 0, create: ${F}.NOW + 60000 } })`);
+    await click('.lc-create');
+    await wait();
+    await type('.lc-creating .lc-in[aria-label=品牌名]', 'Salon Lumière');
+    check((await texts('.lc-creating .lc-save')).join() === '存到来财1:00', '新建的 429：「存到来财」倒计时');
+
     // 冲突：来财里刚改成
     await mk(`${F}.state()`);
     await click('.lc-edit');

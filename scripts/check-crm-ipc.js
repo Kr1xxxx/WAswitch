@@ -140,23 +140,29 @@ test('换对话等 300 毫秒：快速翻过的对话不查；只推当前账号
   assert.equal(h.sent.length, n, '别的账号不推');
 });
 
-test('card_cut：不进缓存，单独再查这个号码', async () => {
+test('card_cut：只查了这一个号码就不再重查；不进缓存，但 10 分钟内 crm:get 不再问', async () => {
   const h = harness();
   h.fake.next({ cut: true });
-  await h.open(`${DE}@c.us`, 'Lena');
-  assert.equal(h.lookups(), 2, '卡没发全：再查一次');
-  assert(h.last().customers[0].card);
-  assert(h.ipc.cache.get(DE), '拿到卡以后进缓存');
-  // 两次都没发全：显示有的，不进缓存
-  h.fake.next({ cut: true }, { cut: true });
   await h.open(`${FR}@c.us`, 'Claire');
-  assert.equal(h.lookups(), 4);
-  assert.equal(h.ipc.cache.get(FR), null);
+  assert.equal(h.lookups(), 1, '查的就是这一个号码：不再单独重查');
+  assert.equal(h.ipc.cache.get(FR), null, '卡没发全的不进缓存');
   assert.equal(h.last().customers[0].card_cut, true);
-  // 下次还会再问
+  assert.equal(h.last().phase, 'ready');
+  // 界面再要（换页、工作台再打开）：不再问
+  await h.handlers['crm:get']();
+  await h.handlers['crm:get']();
+  await h.flush();
+  assert.equal(h.lookups(), 1, 'crm:get 不再花查询次数');
+  // 换走再切回：10 分钟内也不问
   await h.open(`${DE}@c.us`, 'Lena');
   await h.open(`${FR}@c.us`, 'Claire');
-  assert.equal(h.lookups(), 5, 'FR 没进缓存：再问');
+  assert.equal(h.lookups(), 2);
+  // 10 分钟后再问
+  h.clock += 10 * 60 * 1000;
+  await h.handlers['crm:get']();
+  await h.flush();
+  assert.equal(h.lookups(), 3, '过了 10 分钟再问');
+  assert(h.ipc.cache.get(FR), '这次卡发全了：进缓存');
 });
 
 test('保存：缓存换成回答里的客户（不是发出去的值），给撤销；撤销用新版本号存回旧值', async () => {
@@ -400,7 +406,7 @@ test('503 悄悄再试一次；429 记下到什么时候，期间不发', async 
   // 查询 500：卡上的错误是 failed（界面给「重试」）
   h.fake.next({ status: 500, error: 'failed' });
   await h.handlers['crm:refresh']({ force: true }); await h.flush();
-  assert.deepEqual([h.last().phase, h.last().error.kind, h.last().error.text], ['error', 'failed', '保存没成功']);
+  assert.deepEqual([h.last().phase, h.last().error.kind, h.last().error.text], ['error', 'failed', '没读到客户资料']);
 });
 
 test('peer-clock：每次读到对话都报给 ctx.onPeer（带 why；轻量号的映射是 lid:lite；没打开对话是 null）', async () => {
@@ -473,4 +479,88 @@ test('crm:refresh force：查完才回答（查不到时回 ready + 空，界面
   // 不 force：不等，照旧马上回
   const r3 = await h.handlers['crm:refresh']({});
   assert.equal(typeof r3.seq, 'number');
+});
+
+// 审计 917970c：来财开关后来才打开（ai/status 晚回）、换成员后，没换对话也要去查，不能一直「读取中…」
+test('开关后打开：主进程 push 时就去查', async () => {
+  const h = harness({ ready: false });
+  await h.open(`${DE}@c.us`, 'Lena');
+  await h.handlers['crm:get']();
+  assert.equal(h.lookups(), 0);
+  h.ready = true;
+  h.ipc.push(); // main.js askCaps：customers:true 回来了
+  await h.flush();
+  assert.equal(h.lookups(), 1, '开关打开就查');
+  assert.deepEqual([h.last().on, h.last().phase, h.last().customers.length], [true, 'ready', 1]);
+  // peer-clock 接着报同一个对话：不重复查
+  await h.open(`${DE}@c.us`, 'Lena');
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(h.lookups(), 1);
+});
+
+test('开关后打开、主进程没 push：peer-clock 下一次报同一个对话时去查', async () => {
+  const h = harness({ ready: false });
+  await h.open(`${DE}@c.us`, 'Lena');
+  h.ready = true;
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(h.lookups(), 1);
+  assert.deepEqual([h.last().phase, h.last().customers.length], ['ready', 1]);
+});
+
+test('换成员（重新登录、令牌换了）：清掉旧的、重新查，不显示空的 can', async () => {
+  const h = harness();
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(h.lookups(), 1);
+  h.key = 'https://cloud.example|tokB';
+  h.ipc.push();
+  const mid = h.sent.at(-1).msg;
+  assert.equal(mid.customers.length, 0, '旧成员的卡不给新成员看');
+  assert.equal(mid.phase, 'loading', '在重新查：读取中');
+  await h.flush();
+  assert.equal(h.lookups(), 2, '换成员后马上重新查');
+  assert.deepEqual([h.last().phase, h.last().customers.length, h.last().can.save], ['ready', 1, true]);
+  // reset（退出登录再登回来）：也重新查
+  h.ipc.reset();
+  await h.flush();
+  assert.equal(h.lookups(), 3);
+  assert.equal(h.last().customers.length, 1);
+});
+
+test('查不到也不重复查；查询出错不自己一直重查', async () => {
+  const h = harness();
+  h.fake.next({ status: 500, error: 'failed' });
+  await h.open(`${DE}@c.us`, 'Lena');
+  h.ipc.push();
+  await h.open(`${DE}@c.us`, 'Lena');
+  await h.flush();
+  assert.equal(h.lookups(), 1, '出错后等用户点重试');
+  assert.deepEqual([h.last().phase, h.last().error.kind, h.last().error.text], ['error', 'failed', '没读到客户资料']);
+});
+
+test('查询出错说「没读到客户资料」，保存出错还说「保存没成功」', async () => {
+  const h = harness();
+  h.fake.next({ status: 403, error: 'forbidden' });
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(h.last().error.text, '没读到客户资料');
+  h.fake.next({ status: 400, error: 'bad_peers' });
+  await h.handlers['crm:refresh']({ force: true });
+  assert.deepEqual([h.last().error.kind, h.last().error.text], ['rejected', '没读到客户资料']);
+  await h.handlers['crm:refresh']({ force: true });
+  const c = h.last().customers[0];
+  h.fake.next({ status: 500, error: 'failed' });
+  const r = await h.ipc.save({ id: c.id, version: c.version, fields: { note: 'x' }, base: { note: c.note }, peer: DE });
+  assert.equal(r.error.text, '保存没成功');
+});
+
+test('保存、新建的 429：状态里带 wait，界面在按钮上倒计时', async () => {
+  const h = harness();
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.deepEqual(h.last().wait, { save: 0, create: 0 });
+  const c = h.last().customers[0];
+  h.fake.next({ status: 429, error: 'rate_limited', extra: { retry_after_s: 90 } });
+  await h.ipc.save({ id: c.id, version: c.version, fields: { note: 'x' }, base: { note: c.note }, peer: DE });
+  assert.deepEqual(h.last().wait, { save: h.clock + 90_000, create: 0 }, '回答前推的状态里就有');
+  assert.equal(h.last().error, null, '查询没出错：卡上不说');
+  h.clock += 90_000;
+  assert.deepEqual((await h.handlers['crm:get']()).wait, { save: 0, create: 0 }, '时间到了清掉');
 });

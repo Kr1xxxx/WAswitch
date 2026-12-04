@@ -2,7 +2,7 @@
 // 结果推给界面（crm:state，带 seq：invoke 的回复可能比后面的推送晚到，界面只留编号最大的）。
 // 只在登录了团队、来财说能用（ai/status 的 customers: true）、单聊时查；别的时候不发任何请求。
 // 规则见 customers.js；会变的状态（activeId、translator 等）通过 ctx 读，见 main.js 里的 ctx。号码不写日志。
-const { peerOf, Client, classify, Cache, mergeStale, readLookup, cleanCustomer, TAKEN_MS, PEER } = require('./customers');
+const { peerOf, Client, classify, Cache, mergeStale, readLookup, cleanCustomer, TTL_MS, TAKEN_MS, PEER } = require('./customers');
 const { parsePhone } = require('../phone-parse');
 
 const ANSWER_MAX = 1.2 * 1024 * 1024; // 查询的回答最多 1 MB，留点余量
@@ -46,6 +46,11 @@ function setupCustomerIpc(ctx, opts = {}) {
     inflight.clear();
     taken.clear();
     until = Object.fromEntries(ROUTES.map((r) => [r, 0]));
+    relook();
+  }
+  // 缓存清掉了：开着的单聊回到「读取中」，push 时再查（kick）
+  function relook() {
+    for (const v of views.values()) if (v.chat === 'peer') Object.assign(v, { phase: 'loading', error: null, notice: '' });
   }
   const view = (accId) => {
     if (!views.has(accId)) views.set(accId, { chat: 'none', peer: '', title: '', phase: 'ready', error: null, notice: '', timer: null });
@@ -54,7 +59,10 @@ function setupCustomerIpc(ctx, opts = {}) {
   const limited = (route) => now() < until[route];
   const limitErr = (route) => ({ kind: 'rate', text: `操作太频繁，${Math.max(1, Math.ceil((until[route] - now()) / 60000))} 分钟后再试`, until: until[route] });
   const errOf = (c) => ({ kind: c.kind, text: c.text, until: c.until || 0 });
-  const entryOf = (peer) => cache.get(peer) || live.get(cache.key(peer)) || null;
+  // live：卡没发全、不进缓存的回答，也只留 10 分钟（和缓存一样），免得每次 crm:get 都再查
+  const liveGet = (key) => { const hit = live.get(key); if (!hit) return null; if (now() - hit.at >= TTL_MS) { live.delete(key); return null; } return hit.entry; };
+  const liveSet = (key, entry, at = now()) => live.set(key, { at, entry });
+  const entryOf = (peer) => cache.get(peer) || liveGet(cache.key(peer)) || null;
   function takenFor(peer) {
     const hit = taken.get(cache.key(peer));
     if (!hit) return null;
@@ -69,6 +77,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     const s = {
       seq: ++seq, accountId: accId, on, chat: 'none', peer: '', peerShown: '', region: '', title: '', phase: 'ready',
       customers: [], can: { save: false, create: false, editable: [] }, payment_methods: [], cached: false, error: null, taken: null, notice: '',
+      wait: { save: limited('save') ? until.save : 0, create: limited('create') ? until.create : 0 }, // 保存、新建的 429：按钮上倒计时
     };
     if (!on) return s;
     Object.assign(s, { chat: v.chat, title: v.title, notice: v.notice });
@@ -83,6 +92,7 @@ function setupCustomerIpc(ctx, opts = {}) {
   }
   function push(accId = ctx.activeId) {
     if (!accId || accId !== ctx.activeId) return;
+    kick(accId);
     pushedFor = accId;
     const sv = ctx.shellView;
     if (sv && !sv.webContents.isDestroyed()) sv.webContents.send('crm:state', stateFor(accId));
@@ -96,21 +106,16 @@ function setupCustomerIpc(ctx, opts = {}) {
     const key = cache.key(peer);
     if (inflight.has(key)) return inflight.get(key);
     const run = (async () => {
-      let r = await client.lookup([peer]);
-      let c = classify(r.status, r.json, r.retryAfter, now());
-      let entry = c.kind === 'ok' ? readLookup(r.json) : null;
-      if (c.kind === 'ok' && entry && entry.customers.some((x) => x.card_cut === true || !x.card)) {
-        r = await client.lookup([peer]);
-        const c2 = classify(r.status, r.json, r.retryAfter, now());
-        const e2 = c2.kind === 'ok' ? readLookup(r.json) : null;
-        if (e2) entry = e2;
-      }
-      if (c.kind === 'ok' && !entry) c = classify(200, { ok: false }, null, now());
+      // 只查这一个号码：来财保证第一位客户带卡，再查一次也一样，所以 card_cut 不再重查（进 live，不进缓存）
+      const r = await client.lookup([peer]);
+      let c = classify(r.status, r.json, r.retryAfter, now(), 'lookup');
+      const entry = c.kind === 'ok' ? readLookup(r.json) : null;
+      if (c.kind === 'ok' && !entry) c = classify(200, { ok: false }, null, now(), 'lookup');
       if (cache.key(peer) !== key) return { c: { kind: 'gone_member', text: '' }, entry: null }; // 中途换了成员：丢掉
       if (c.kind === 'rate') until.lookup = c.until;
       if (entry) {
         if (cache.set(peer, entry)) live.delete(key);
-        else live.set(key, entry);
+        else liveSet(key, entry);
       }
       forPeer(peer, (v) => {
         v.phase = entry ? 'ready' : 'error';
@@ -127,13 +132,14 @@ function setupCustomerIpc(ctx, opts = {}) {
     const v = view(accId);
     if (!gate() || v.chat !== 'peer') return null;
     const { peer } = v;
-    if (!force && cache.get(peer)) { v.phase = 'ready'; v.error = null; push(accId); return null; }
+    if (!force && entryOf(peer)) { v.phase = 'ready'; v.error = null; push(accId); return null; }
     if (!force && inflight.has(cache.key(peer))) return inflight.get(cache.key(peer));
     if (limited('lookup')) { v.phase = 'error'; v.error = limitErr('lookup'); push(accId); return null; }
     if (force) inflight.delete(cache.key(peer));
     forPeer(peer, (x) => { x.phase = 'loading'; });
+    const run = fetchPeer(peer); // 先记下在查，再推「读取中」（push 里的 kick 看到在查就不再查）
     push(accId);
-    return fetchPeer(peer);
+    return run;
   }
   const panelOn = () => { try { return !ctx.panelShown || ctx.panelShown(); } catch { return true; } };
 
@@ -146,13 +152,13 @@ function setupCustomerIpc(ctx, opts = {}) {
     const title = info && typeof info.title === 'string' ? info.title.slice(0, 200) : '';
     const changed = v.chat !== p.chat || v.peer !== p.peer;
     if (!changed) {
-      if (v.title !== title || pushedFor !== accId) { v.title = title; push(accId); }
+      if (v.title !== title || pushedFor !== accId) { v.title = title; push(accId); } else kick(accId);
       return;
     }
     clearTimeout(v.timer);
     Object.assign(v, { chat: p.chat, peer: p.peer, title, error: null, notice: '', timer: null });
-    v.phase = p.peer && !cache.get(p.peer) ? 'loading' : 'ready';
-    if (p.peer && gate() && panelOn() && !cache.get(p.peer)) {
+    v.phase = p.peer && !entryOf(p.peer) ? 'loading' : 'ready';
+    if (p.peer && gate() && panelOn() && !entryOf(p.peer)) {
       v.timer = setTimeout(() => { v.timer = null; if (v.peer === p.peer) lookup(accId); }, debounceMs);
     }
     push(accId);
@@ -161,8 +167,8 @@ function setupCustomerIpc(ctx, opts = {}) {
   // 保存、新建、stale 回来的客户：替换缓存里同 id 的。号码刚加到这位客户上（「把这个号码加到 …」）时放进这个号码的缓存
   function store(customer, peer) {
     cache.replace(customer);
-    for (const [k, e] of live) {
-      if (e.customers.some((c) => c.id === customer.id)) live.set(k, { ...e, customers: e.customers.map((c) => (c.id === customer.id ? customer : c)) });
+    for (const [k, { at, entry: e }] of live) {
+      if (e.customers.some((c) => c.id === customer.id)) liveSet(k, { ...e, customers: e.customers.map((c) => (c.id === customer.id ? customer : c)) }, at);
     }
     if (!peer || !PEER.test(peer)) return;
     const phones = [customer.phone, ...(Array.isArray(customer.additional_phones) ? customer.additional_phones : [])].map((x) => String(x || '').replace(/\D/g, ''));
@@ -287,7 +293,18 @@ function setupCustomerIpc(ctx, opts = {}) {
   // 界面要卡时：缓存里没有、也没在查，就在后台查一次
   function ensure(accId) {
     const v = view(accId);
-    if (gate() && v.chat === 'peer' && !cache.get(v.peer) && !inflight.has(cache.key(v.peer)) && !v.timer) lookup(accId);
+    if (gate() && v.chat === 'peer' && !entryOf(v.peer) && !inflight.has(cache.key(v.peer)) && !v.timer) lookup(accId);
+  }
+  // 开关后来才打开（ai/status 晚回）、换了成员、缓存清了：没换对话也要去查，不然一直「读取中…」。
+  // 出错（phase error）的不自己重查，等用户点「重试」；工作台没开时等 crm:get
+  let kicking = false;
+  function kick(accId) {
+    if (kicking || !gate() || !panelOn()) return;
+    sync();
+    const v = view(accId);
+    if (v.chat !== 'peer' || v.phase === 'error') return;
+    kicking = true;
+    try { ensure(accId); } finally { kicking = false; }
   }
   function reset() {
     cache.clear();
@@ -295,6 +312,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     inflight.clear();
     taken.clear();
     until = Object.fromEntries(ROUTES.map((r) => [r, 0]));
+    relook();
     push();
   }
 

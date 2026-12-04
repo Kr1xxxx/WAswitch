@@ -14,12 +14,12 @@ const PEER = /^[1-9]\d{7,14}$/; // 来财要 8 到 15 位、不以 0 开头
 // 不按名字猜（why:'name'），不用客户名单里的电话：猜错了会改到别人的客户
 function peerOf(input) {
   if (!input || typeof input !== 'object') return { chat: 'none', peer: '' };
-  const { chat, title, digits, why, lite } = input;
+  const { chat, title, digits, why } = input;
   if (!chat && !title) return { chat: 'none', peer: '' };
   const id = fromChatId(chat);
   if (id.group) return { chat: 'group', peer: '' };
   const looked = String(digits || '');
-  const fromLid = (typeof why === 'string' && why.startsWith('lid:')) || lite === true;
+  const fromLid = typeof why === 'string' && why.startsWith('lid:');
   const peer = [id.digits, fromText(title), fromLid ? looked : ''].find((d) => d && PEER.test(d)) || '';
   return peer ? { chat: 'peer', peer } : { chat: 'unknown', peer: '' };
 }
@@ -47,8 +47,10 @@ function takenText(taken) {
 // kind：ok | offline | bad_input | rejected | failed | auth | config | forbidden | taken | gone | stale | exists | rate | busy
 // 界面（crm-card.js）只给 offline、busy、failed 配「重试」：rejected（400、413、415）再发一次也一样，不给
 // until：429、503 时到什么时候（毫秒时间戳）为止不再发；taken：403 taken 的原因（带 text）
-function classify(status, json, retryAfter = null, now = Date.now()) {
+// route 是 'lookup' 时，出错说「没读到客户资料」（不是保存）
+function classify(status, json, retryAfter = null, now = Date.now(), route = '') {
   const j = isObj(json) ? json : {};
+  const fail = route === 'lookup' ? '没读到客户资料' : '保存没成功';
   const code = typeof j.error === 'string' ? j.error : '';
   const out = (kind, text, extra = {}) => ({ kind, text, until: 0, taken: null, ...extra });
   if (!status) return out('offline', '连不上来财');
@@ -65,12 +67,12 @@ function classify(status, json, retryAfter = null, now = Date.now()) {
     taken.text = takenText(taken);
     return out('taken', taken.text, { taken });
   }
-  if (status === 403) return out('forbidden', '保存没成功');
+  if (status === 403) return out('forbidden', fail);
   if (status === 404) return out('gone', '这位客户已不在你名下');
   if (status === 409 && code === 'exists') return out('exists', '你已有同名客户');
   if (status === 409) return out('stale', '');
   if (status === 400 && code === 'bad_input') return out('bad_input', '格式不对');
-  if (status === 400 || status === 413 || status === 415) return out('rejected', '保存没成功');
+  if (status === 400 || status === 413 || status === 415) return out('rejected', fail);
   if (status === 429) {
     const s = waitS(j, retryAfter) || 60;
     return out('rate', `操作太频繁，${Math.max(1, Math.ceil(s / 60))} 分钟后再试`, { until: now + Math.round(s * 1000) });
@@ -79,7 +81,7 @@ function classify(status, json, retryAfter = null, now = Date.now()) {
     const s = Math.min(waitS(j, retryAfter) || 5, BUSY_WAIT_MAX_S);
     return out('busy', '来财正忙', { until: now + Math.round(s * 1000) });
   }
-  return out('failed', '保存没成功'); // 500、回答不对：可以重试
+  return out('failed', fail); // 500、回答不对：可以重试
 }
 
 // 调来财的三个接口。call(route, body) -> { ok, status, json, retryAfter }（translator.callCloud 的样子），连不上时抛错。
