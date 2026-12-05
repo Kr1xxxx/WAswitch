@@ -1,6 +1,7 @@
 // 右侧工作台的「AI 回复」页（shen 2026-12-04：和翻译分开，自己一页；2026-12-05：改成对话，「就跟咱们对话一样」）。
 // 业务员和 AI 一轮轮说：第一轮写要点（可以不写）点「起草回复」，AI 回一版回复（客户的语言 + 中文意思）；之后说「短一点」「加交期」或问问题，
 // AI 每轮要么回一版新的，要么用中文回答。点哪一版选哪一版，「放进输入框」、待填、手改都对选中的那一版。只放进输入框，永远不按发送，也不会自己起草。
+// 样子照常见的 AI 对话（shen 2026-12-05「更像 claude 的设计」）：AI 的话不套框，每一版下面有「放进输入框」和复制；底部一张输入卡片，发送按钮在里面，AI 在写时变成停止。
 // 每个对话的几轮存在本机（主进程 ai-replies.js）：放进输入框、清空、7 天没动就删。读几条聊天、留几轮在页顶，一直看得到。
 // 这个文件在 shell.js 之前加载，里面用到的 h、icon、kids、s、pn、dk、$panel、panelInsert、showUndo 等都在 shell.js、dock.js 里，运行时才调用。
 
@@ -300,10 +301,42 @@ function arMostlyZh(text) {
   return letters > 0 && (t.match(/\p{Script=Han}/gu) || []).length > letters / 2;
 }
 const arShowZh = (v) => { const zh = String(v.zh || '').trim(); return !!zh && zh !== String(v.reply || '').trim() && !arMostlyZh(v.reply); };
-// 选中的那一版：回复能改（框和气泡里的字一个样子，跟着字变高）、待填、复制
+// 这一页自己的小图标（画法照 shell.js 的 icon()）：发送（向上的箭头）、停止（方块）、放进输入框
+const AR_ICONS = {
+  send: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/>',
+  put: '<path d="M9 10l-5 5 5 5"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/>',
+};
+function arIcon(name, size = 16) {
+  const span = document.createElement('span');
+  span.setAttribute('aria-hidden', 'true');
+  span.style.display = 'flex';
+  span.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${AR_ICONS[name]}</svg>`;
+  return span;
+}
+const arNewest = () => ar.turns.map((t) => t.kind).lastIndexOf('draft');
+// 点了某一版下面的「放进输入框」：不是选中的就先选它，再放（有空位时照样拦住，选中第一个空位）
+function arInsertAt(i) {
+  if (ar.busy) return;
+  if (i !== ar.sel) { arGapEnd(); ar.sel = i; ar.showSel = true; arSave(); arRender(true); }
+  arInsert();
+}
+// AI 每一轮下面的一行小按钮：回复有「放进输入框」（最新的一版是主按钮）、复制、已改；回答只有复制
+function arActs(t, i, text) {
+  const copy = h('button', { class: 'dk-tool', type: 'button', title: '复制', 'aria-label': '复制', onclick: async () => {
+    const x = text();
+    if (x && await window.wa.panelCopy(x)) copyFlash(copy);
+  } }, icon('copy', 16));
+  if (t.kind !== 'draft') return h('div', { class: 'ar-acts' }, copy);
+  const put = h('button', { class: i === arNewest() ? 'btn primary ar-put' : 'ar-put', type: 'button', disabled: ar.busy, title: '放进当前聊天框，不会发送', onclick: () => arInsertAt(i) },
+    arIcon('put', 14), '放进输入框');
+  return h('div', { class: 'ar-acts' }, put, copy, h('span', { class: 'ar-tag', hidden: !t.edited }, '已改'));
+}
+// 选中的那一版：淡底色；回复能改（框和别的版本的字一个样子，跟着字变高）、待填
 function arPicked(v, i) {
-  const edited = h('span', { class: 'ar-tag', hidden: !v.edited }, '已改');
   const box = h('textarea', { class: 'ar-reply', 'data-k': 'reply', maxlength: '4000', readonly: ar.busy, 'aria-label': '回复' }, v.reply);
+  const acts = arActs(v, i, () => box.value);
+  const edited = acts.querySelector('.ar-tag');
   box.addEventListener('input', () => {
     v.reply = box.value;
     const g = ar.gap;
@@ -318,31 +351,28 @@ function arPicked(v, i) {
     if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
     if (e.ctrlKey || e.metaKey) { e.preventDefault(); arInsert(); }
   });
-  const copy = h('button', { class: 'dk-tool', type: 'button', title: '复制', 'aria-label': '复制', onclick: async () => {
-    if (box.value && await window.wa.panelCopy(box.value)) copyFlash(copy);
-  } }, icon('copy', 16));
   return h('div', { class: 'ar-b ar-ai ar-draft on', 'aria-current': 'true' },
-    box,
-    arShowZh(v) ? h('div', { class: 'ar-zh' }, v.zh) : null,
-    h('div', { class: 'ar-foot' }, arGapRow(v), h('span', { class: 'grow' }), edited, copy));
+    h('div', { class: 'ar-body' }, box, arShowZh(v) ? h('div', { class: 'ar-zh' }, v.zh) : null, arGapRow(v)),
+    acts);
 }
+// 我的气泡在右；AI 的不套框，字直接在页上，下面一行小按钮
 function arBubble(t, i) {
   if (t.who === 'me') return h('div', { class: 'ar-b ar-me' }, t.label || t.text || '起草回复');
-  if (t.kind === 'answer') return h('div', { class: 'ar-b ar-ai ar-answer' }, t.text);
+  if (t.kind === 'answer') return h('div', { class: 'ar-b ar-ai ar-answer' }, h('div', { class: 'ar-text' }, t.text), arActs(t, i, () => t.text));
   if (i === ar.sel) return arPicked(t, i);
-  // 别的版本：点了选它
-  return h('button', { class: 'ar-b ar-ai ar-draft', type: 'button', disabled: ar.busy, title: '选这一版',
-    onclick: () => { arGapEnd(); ar.sel = i; ar.showSel = true; arSave(); arRender(true); } },
-  h('span', { class: 'ar-rp' }, t.reply),
-  arShowZh(t) ? h('span', { class: 'ar-zh' }, t.zh) : null,
-  t.edited ? h('span', { class: 'ar-foot' }, h('span', { class: 'grow' }), h('span', { class: 'ar-tag' }, '已改')) : null);
+  // 别的版本：点字选它
+  return h('div', { class: 'ar-b ar-ai ar-draft' },
+    h('button', { class: 'ar-body ar-pick', type: 'button', disabled: ar.busy, title: '选这一版',
+      onclick: () => { arGapEnd(); ar.sel = i; ar.showSel = true; arSave(); arRender(true); } },
+    h('span', { class: 'ar-rp' }, t.reply),
+    arShowZh(t) ? h('span', { class: 'ar-zh' }, t.zh) : null),
+    arActs(t, i, () => t.reply));
 }
 function arTalk(st) {
-  if (!ar.turns.length && !ar.pend) return h('div', { class: 'ar-talk' }, arReads(st));
+  if (!ar.turns.length && !ar.pend) return h('div', { class: 'ar-talk ar-empty' }, arReads(st));
   const pend = ar.pend ? [
     h('div', { class: 'ar-b ar-me' }, ar.pend.label || ar.pend.text || '起草回复'),
-    h('div', { class: 'ar-b ar-ai ar-pend' }, h('span', { class: 'mb-spin', 'aria-hidden': 'true' }), h('span', null, '正在写…'),
-      h('button', { class: 'dk-link', type: 'button', onclick: () => window.wa.trReplyCancel() }, '取消')),
+    h('div', { class: 'ar-b ar-ai ar-pend' }, h('span', { class: 'mb-spin', 'aria-hidden': 'true' }), h('span', null, '正在写…')),
   ] : [];
   return h('div', { class: 'ar-talk', role: 'log', 'aria-label': '和 AI 的对话' }, ar.turns.map(arBubble), pend);
 }
@@ -369,32 +399,28 @@ function arAskKeys(box) {
   });
   box.addEventListener('input', () => { ar.ask = box.value; ar.recall = -1; arSave(); });
 }
+// 底部：上面一排小圆角按钮（还没有一版时只有「起草回复」，有了以后是三个快捷说法），下面一张输入卡片，右下角圆的发送按钮。
+// 框里空着发送按钮是灰的；AI 在写的时候它变成停止（取消）
 function arBar() {
   const off = ar.busy || arOver();
-  if (!ar.turns.length) {
-    const gist = h('textarea', { class: 'ar-ask ar-gist', 'data-k': 'ask', rows: '3', maxlength: '1000', readonly: ar.busy, disabled: arOver(), 'aria-label': '要点' }, ar.ask);
-    arAskKeys(gist);
-    return h('div', { class: 'ar-bar' },
-      h('span', { class: 'dk-label' }, '要点'),
-      gist,
-      h('div', { class: 'ar-act' }, h('button', { class: 'btn primary', type: 'button', disabled: off, onclick: () => arSend(gist.value) }, '起草回复')));
-  }
+  const first = !ar.turns.length;
   const v = arSelDraft();
-  const ask = h('textarea', { class: 'ar-ask', 'data-k': 'ask', rows: '1', maxlength: '1000', disabled: arOver(), readonly: ar.busy, 'aria-label': '发给 AI 的话' }, ar.ask);
+  const ask = h('textarea', { class: first ? 'ar-ask ar-gist' : 'ar-ask', 'data-k': 'ask', rows: '1', maxlength: '1000', disabled: arOver(), readonly: ar.busy, 'aria-label': first ? '要点' : '发给 AI 的话' }, ar.ask);
   arAskKeys(ask);
-  // 有选中的一版时框里空着发不出去（空着发是「起草回复」，只在还没有一版时）：按钮跟着框里有没有字变灰
-  const blank = () => !!v && !ask.value.trim();
-  const send = h('button', { class: 'dk-btn', type: 'button', disabled: off || blank(), onclick: () => arSend(ask.value) }, '发给 AI');
-  const sync = () => { send.disabled = off || blank(); };
+  const blank = () => !ask.value.trim();
+  const send = ar.busy
+    ? h('button', { class: 'ar-send stop', type: 'button', title: '取消', 'aria-label': '取消', onclick: () => window.wa.trReplyCancel() }, arIcon('stop', 16))
+    : h('button', { class: 'ar-send', type: 'button', title: '发给 AI', 'aria-label': '发给 AI', disabled: off || blank(), onclick: () => arSend(ask.value) }, arIcon('send', 16));
+  const sync = () => { if (!ar.busy) send.disabled = off || blank(); };
   ask.addEventListener('input', sync);
   ask.addEventListener('keyup', sync); // ↑ 找回说过的话不发 input
-  const quick = (label, text = label) => h('button', { class: 'dk-btn', type: 'button', disabled: off || !v, onclick: () => arSend(text, label) }, label);
+  const chip = (label, onclick, disabled) => h('button', { class: 'ar-chip', type: 'button', disabled, onclick }, label);
+  const quick = (label, text = label) => chip(label, () => arSend(text, label), off || !v);
+  // 还没有一版：「起草回复」用框里写的当要点，空着也能起草
+  const chips = arHasDraft() ? [quick('换个说法', AR_REDO), quick('短一点'), quick('正式点')] : [chip('起草回复', () => arSend(ask.value), off)];
   return h('div', { class: 'ar-bar' },
-    arHasDraft() ? h('div', { class: 'ar-row' }, quick('换个说法', AR_REDO), quick('短一点'), quick('正式点')) : null,
-    h('div', { class: 'ar-row ar-askrow' }, ask, send),
-    h('div', { class: 'ar-act' }, v
-      ? h('button', { class: 'btn primary', type: 'button', disabled: ar.busy, title: '放进当前聊天框，不会发送', onclick: arInsert }, '放进输入框')
-      : h('button', { class: 'btn primary', type: 'button', disabled: off, onclick: () => arSend(ask.value) }, '起草回复')));
+    h('div', { class: 'ar-chips' }, chips),
+    h('div', { class: 'ar-box' }, ask, send));
 }
 
 // 写字时跳过的重画（见 arRender）：离开框时补上。主进程只在变了的时候推，不补就一直是旧的（比如额度用完了按钮还亮着）

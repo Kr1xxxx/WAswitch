@@ -189,23 +189,31 @@
 
   <section data-shot="ai-reply">
     <h2>AI 回复</h2>
-    <div class="ar" style="width: 350px">
-      <div class="ar-head"><label class="ar-pref"><span class="dk-label">读最近</span><select class="dk-lang ar-sel" aria-label="AI 读最近几条聊天"><option>20 条</option></select></label><label class="ar-pref"><span class="dk-label">留</span><select class="dk-lang ar-sel" aria-label="每个对话留几轮"><option>5 轮</option></select></label><span class="grow"></span><button class="dk-link">清空</button></div>
-      <div class="ar-talk" role="log" aria-label="和 AI 的对话">
+    <div class="ar" style="width: 350px; height: 756px; flex: none">
+      <div class="ar-head"><label class="ar-pref"><span class="dk-label">读最近</span><select class="dk-lang ar-sel" aria-label="AI 读最近几条聊天"><option>20 条</option></select></label><label class="ar-pref"><span class="dk-label">留</span><select class="dk-lang ar-sel" aria-label="每个对话留几轮" data-force="hover"><option>5 轮</option></select></label><span class="grow"></span><button class="dk-link">清空</button></div>
+      <div class="ar-talk" role="log" aria-label="和 AI 的对话" style="overflow: visible">
         <div class="ar-b ar-me">报价 5 美金一盒，起订 100 盒</div>
-        <button class="ar-b ar-ai ar-draft" data-force="hover"><span class="ar-rp">Hi Emma, the 0.07 D curl trays are 5 USD each, and our MOQ is 100 trays. They ship from our warehouse in 【交期】. Shall I send the price list?</span><span class="ar-zh">你好 Emma，0.07 D 卷的盒子每盒 5 美金，起订 100 盒。从我们仓库发货要【交期】。要我把价格表发给你吗？</span><span class="ar-foot"><span class="grow"></span><span class="ar-tag">已改</span></span></button>
+        <div class="ar-b ar-ai ar-draft"><button class="ar-body ar-pick" data-force="hover"><span class="ar-rp">Hi Emma, the 0.07 D curl trays are 5 USD each, and our MOQ is 100 trays. They ship from our warehouse in 【交期】. Shall I send the price list?</span><span class="ar-zh">你好 Emma，0.07 D 卷的盒子每盒 5 美金，起订 100 盒。从我们仓库发货要【交期】。要我把价格表发给你吗？</span></button><div class="ar-acts"><button class="ar-put" data-force="hover"><span aria-hidden="true" style="display: flex"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 10l-5 5 5 5"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/></svg></span>放进输入框</button><button class="dk-tool" aria-label="复制"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="12" height="12" rx="2.5"/><path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/></svg></button><span class="ar-tag">已改</span></div></div>
         <div class="ar-b ar-me">短一点</div>
-        <div class="ar-b ar-ai ar-draft on" aria-current="true"><textarea class="ar-reply" aria-label="回复">Hi Emma, 5 USD per tray, MOQ 100 trays, ships in 【交期】. Want the price list?</textarea><div class="ar-zh">你好 Emma，每盒 5 美金，起订 100 盒，【交期】发货。要价格表吗？</div><div class="ar-foot"><span class="ar-gaps"><span class="dk-label">待填</span><button class="ar-gap">【交期】</button><button class="ar-gap" data-force="hover">【运费】</button></span><span class="grow"></span><button class="dk-tool" aria-label="复制"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></div>
+        <div class="ar-b ar-ai ar-draft on" aria-current="true"><div class="ar-body"><textarea class="ar-reply" aria-label="回复">Hi Emma, 5 USD per tray, MOQ 100 trays, ships in 【交期】. Want the price list?</textarea><div class="ar-zh">你好 Emma，每盒 5 美金，起订 100 盒，【交期】发货。要价格表吗？</div><span class="ar-gaps"><span class="dk-label">待填</span><button class="ar-gap">【交期】</button><button class="ar-gap" data-force="hover">【运费】</button></span></div><div class="ar-acts"><button class="btn primary ar-put"><span aria-hidden="true" style="display: flex"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 10l-5 5 5 5"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/></svg></span>放进输入框</button><button class="dk-tool" aria-label="复制" data-force="hover"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="12" height="12" rx="2.5"/><path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/></svg></button><span class="ar-tag" hidden>已改</span></div></div>
         <div class="ar-b ar-me">运费一般怎么算？</div>
-        <div class="ar-b ar-ai ar-answer">价格表里德国是每箱 25 美金，可以按这个报。</div>
+        <div class="ar-b ar-ai ar-answer"><div class="ar-text">价格表里德国是每箱 25 美金，可以按这个报。</div><div class="ar-acts"><button class="dk-tool" aria-label="复制"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="12" height="12" rx="2.5"/><path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/></svg></button></div></div>
         <div class="ar-b ar-me">正式点</div>
-        <div class="ar-b ar-ai ar-pend"><span class="mb-spin" aria-hidden="true"></span><span>正在写…</span><button class="dk-link">取消</button></div>
+        <div class="ar-b ar-ai ar-pend"><span class="mb-spin" aria-hidden="true"></span><span>正在写…</span></div>
       </div>
       <div class="pn-msg ar-msg warn">本月额度用完了，请找管理员</div>
+    </div>
+  </section>
+
+  <section data-shot="ai-reply-bar">
+    <h2>AI 回复：输入卡片</h2>
+    <div class="ar" style="width: 350px; height: 252px; flex: none">
       <div class="ar-bar">
-        <div class="ar-row"><button class="dk-btn">换个说法</button><button class="dk-btn" data-force="hover">短一点</button><button class="dk-btn" disabled>正式点</button></div>
-        <div class="ar-row ar-askrow"><textarea class="ar-ask" rows="1" aria-label="发给 AI 的话"></textarea><button class="dk-btn">发给 AI</button></div>
-        <div class="ar-act"><button class="btn primary">放进输入框</button></div>
+        <div class="ar-chips"><button class="ar-chip">换个说法</button><button class="ar-chip" data-force="hover">短一点</button><button class="ar-chip" disabled>正式点</button></div>
+        <div class="ar-box"><textarea class="ar-ask" rows="1" aria-label="发给 AI 的话" readonly></textarea><button class="ar-send stop" aria-label="取消"><span aria-hidden="true" style="display: flex"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/></svg></span></button></div>
+        <div class="ar-box"><textarea class="ar-ask" rows="1" aria-label="发给 AI 的话">加一句交期</textarea><button class="ar-send" aria-label="发给 AI"><span aria-hidden="true" style="display: flex"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></button></div>
+        <div class="ar-chips"><button class="ar-chip">起草回复</button></div>
+        <div class="ar-box"><textarea class="ar-ask ar-gist" rows="1" aria-label="要点"></textarea><button class="ar-send" aria-label="发给 AI" disabled><span aria-hidden="true" style="display: flex"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></button></div>
       </div>
     </div>
   </section>
