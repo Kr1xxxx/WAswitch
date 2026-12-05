@@ -14,6 +14,7 @@ const crypto = require('crypto');
 const os = require('os');
 const log = require('./log');
 const { writeJsonAtomic, writeJsonQuiet, hasBrokenBackup } = require('./atomic');
+const exitFlush = require('./exit-flush');
 const fingerprint = require('./fingerprint');
 fingerprint.setupProcess(app); // Shared Worker、Service Worker 的 UA 和语言，要在 app ready 之前
 const proxy = require('./proxy');
@@ -97,6 +98,8 @@ function crashHistory() {
 }
 log.init((e) => {
   try {
+    // 还没写盘的（CRM 队列、译文、草稿……）先存好：下面的提示框可能一直开着，期间关机、结束进程也不丢
+    flushAll();
     // 先让轻量模式后台进程存好密钥再退出（它自己保存、退出；下面的提示框给它留出时间）
     try { liteHost?.shutdown(); } catch { /* 后台进程可能已经不在了 */ }
     if (app.isReady()) {
@@ -2072,12 +2075,16 @@ function rememberUnread(id, count) {
   if (savedUnread(id) === count) return;
   unreadLast[id] = count;
   clearTimeout(unreadLastTimer);
-  unreadLastTimer = setTimeout(() => {
-    unreadLastTimer = null;
-    const ids = new Set(accounts.map((a) => a.id));
-    for (const k of Object.keys(unreadLast)) if (!ids.has(k) || !unreadLast[k]) delete unreadLast[k];
-    try { writeJsonAtomic(unreadLastFile(), unreadLast); } catch (e) { console.warn('未读数保存失败', e.message); }
-  }, 2000);
+  unreadLastTimer = setTimeout(writeUnreadLastNow, 2000);
+}
+// 有没写盘的改动才写（退出前 flushAll 也调，调几次都行）
+function writeUnreadLastNow() {
+  if (!unreadLastTimer) return;
+  clearTimeout(unreadLastTimer);
+  unreadLastTimer = null;
+  const ids = new Set(accounts.map((a) => a.id));
+  for (const k of Object.keys(unreadLast)) if (!ids.has(k) || !unreadLast[k]) delete unreadLast[k];
+  try { writeJsonAtomic(unreadLastFile(), unreadLast); } catch (e) { console.warn('未读数保存失败', e.message); }
 }
 
 // ---------- 拼写检查（每个号单独开关） ----------
@@ -3309,7 +3316,12 @@ app.whenReady().then(async () => {
   // 关闭窗口时缩到托盘，后台继续收消息；从托盘菜单“退出”才真正退出
   let hintShown = false;
   // Windows 关机或注销时不要拦着
-  win.on('session-end', () => { quitting = true; });
+  // Electron 这时不发 before-quit：数据在这里马上写盘，轻量模式后台进程也让它存好退出（和出错退出时一样，不等它）
+  win.on('session-end', () => {
+    quitting = true;
+    flushAll();
+    try { liteHost?.shutdown().catch(() => {}); } catch { /* 后台进程可能已经不在了 */ }
+  });
   win.on('close', (event) => {
     if (quitting) return;
     if (!settings.closeToTray) { quitting = true; app.quit(); return; }
@@ -4072,22 +4084,33 @@ onShell('update:check-only', () => updater?.check()); // 侧栏的检查更新�
 onShell('update:install', () => { if (!updater) return; if (updater.state.manual) updater.openMacInstaller(); else updater.install(); });
 onShell('update:open-download', () => openOfficialDownload()); // 未登录遇 426：只打开白名单校验后的固定官方发布地址
 
+// 还没写盘的数据马上同步写掉（见 exit-flush.js）。正常退出、出错退出、Windows 关机三处都调。
+// 用函数声明：出错处理在文件开头就装好，那时下面这些变量可能还没声明，取的时候抛错，exit-flush 会跳过那一项
+function flushAll() {
+  return exitFlush.flushAll({
+    crmQueue: () => crmQueue,
+    netLog: () => netLog,
+    trStore: () => trIpc.trStore,
+    drafts: () => trIpc.drafts,
+    aiReplies: () => trIpc.aiReplies,
+    notifLog: () => {
+      if (!notifLogTimer) return;
+      clearTimeout(notifLogTimer);
+      notifLogTimer = null;
+      writeJsonAtomic(notifLogFile(), notifLog || []);
+    },
+    popped: writePoppedNow,
+    unreplied: writeUnrepliedNow,
+    unreadLast: writeUnreadLastNow,
+  });
+}
+
 // 退出前让轻量模式后台进程把凭据和聊天缓存写盘（最多等 4 秒）
 let liteFlushed = false;
 app.on('before-quit', (event) => {
   quitting = true;
   selTr.shutdown(); // 选中文字的按钮/译文窗先拆掉，退出时不再处理账号页面的鼠标事件
-  if (crmQueue) crmQueue.saveNow();
-  if (netLog) netLog.flush();
-  if (trIpc.trStore) trIpc.trStore.flush(); // 还没写盘的译文
-  if (trIpc.drafts) trIpc.drafts.flush(); // 回复框的草稿
-  if (trIpc.aiReplies) trIpc.aiReplies.flush(); // AI 回复页的几版
-  // 还没写盘的通知记录马上写
-  if (notifLogTimer) {
-    clearTimeout(notifLogTimer);
-    notifLogTimer = null;
-    try { writeJsonAtomic(notifLogFile(), notifLog || []); } catch {}
-  }
+  flushAll();
   if (liteHost && liteHost.running() && !liteFlushed) {
     event.preventDefault();
     liteHost.shutdown().finally(() => { liteFlushed = true; app.quit(); });

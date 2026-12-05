@@ -39,6 +39,7 @@
     "check:upload-release": "node scripts/check-upload-cloud-release.js",
     "check:ports": "node scripts/check-ports.js && node scripts/check-proxy-pass.js",
     "check:atomic": "node scripts/check-atomic.js && node scripts/check-account-id.js",
+    "check:flush-on-exit": "node scripts/check-flush-on-exit.js",
     "check:editor": "node scripts/check-editor-save.js",
     "check:records": "node scripts/check-records.js && node scripts/check-undo.js",
     "check:import": "node scripts/check-import.js",
