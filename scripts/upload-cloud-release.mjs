@@ -1,4 +1,6 @@
-// 把一个版本的更新文件传到来财（laicrm.com），已装的软件从那里更新（src/updater.js、src/mcp-module.js）。
+// 把一个版本的更新文件传到来财，已装的软件从那里更新（src/updater.js、src/mcp-module.js）。
+// 上传直连 Cloudflare（app.laicrm.com，和 laicrm.com 是同一个后台、同一种 OIDC 认证），不经过入口服务器，
+// 入口服务器去美国的线路断了也不影响发版；laicrm.com 仍然认。
 // release.yml 的 publish 这一步在发 GitHub Release 之后运行：
 //   node scripts/upload-cloud-release.mjs dist v1.0.7
 //   node scripts/upload-cloud-release.mjs dist v1.0.11 --mac-only   （release.yml 的开关 WINDOWS 关着时）
@@ -9,20 +11,20 @@
 // Windows 文件原样留着（Windows 用户停在上一个 Windows 版本）。来财不认 mac_only 时会回 missing_yml，什么都不换。
 // 认证：GitHub Actions 的 OIDC 令牌（audience laicrm-waswitch-release），不用密钥。job 要有 id-token: write。
 // 令牌超过 4 分钟或来财回 401 时重新取。
-// 每个文件分块传（块大小按来财回的 part_size，现在是 6 MiB：Caddy 只收 8 MB 以内的请求），
+// 每个文件分块传（块大小按来财回的 part_size，现在是 6 MiB；直连 Cloudflare 没有入口服务器 8 MB 的请求上限，但仍按来财给的值），
 // 每个请求最多试 3 次（等 2、4 秒），还不行就取消这个文件的上传，退出码非 0，整个 job 失败。
 // 只打印文件名和大小，不打印令牌。
 // 本地自检（scripts/check-upload-cloud-release.js）用 WASWITCH_RELEASE_API 换成本机的假后台，
-// 只认 https://laicrm.com/ 或 http://127.0.0.1:<端口>/，令牌不会发到别处。
+// 只认 https://app.laicrm.com/、https://laicrm.com/ 或 http://127.0.0.1:<端口>/，令牌不会发到别处。
 import fs from 'node:fs';
 import path from 'node:path';
 
-const DEFAULT_BASE = 'https://laicrm.com/api/release/waswitch/';
+const DEFAULT_BASE = 'https://app.laicrm.com/api/release/waswitch/';
 const AUDIENCE = 'laicrm-waswitch-release';
 const TOKEN_MAX_AGE_MS = 4 * 60 * 1000;
 const TRIES = 3;
 const BACKOFF_S = [2, 4, 8];
-const MAX_PART = 8 * 1000 * 1000; // Caddy 的请求体上限；来财给的 part_size 比这个大就不对
+const MAX_PART = 8 * 1000 * 1000; // 单块上限（沿用入口服务器的 8 MB）；来财给的 part_size 比这个大就不对
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const YMLS = ['latest.yml', 'latest-mac.yml'];
@@ -39,8 +41,8 @@ function baseUrl() {
   const raw = process.env.WASWITCH_RELEASE_API || DEFAULT_BASE;
   let u;
   try { u = new URL(raw); } catch { fail('WASWITCH_RELEASE_API 不是有效地址'); }
-  const ok = (u.protocol === 'https:' && u.hostname === 'laicrm.com' && !u.port) || (u.protocol === 'http:' && u.hostname === '127.0.0.1');
-  if (!ok || u.username || u.password || u.search || u.hash) fail('WASWITCH_RELEASE_API 只能是 https://laicrm.com/ 或本机 http://127.0.0.1');
+  const ok = (u.protocol === 'https:' && (u.hostname === 'app.laicrm.com' || u.hostname === 'laicrm.com') && !u.port) || (u.protocol === 'http:' && u.hostname === '127.0.0.1');
+  if (!ok || u.username || u.password || u.search || u.hash) fail('WASWITCH_RELEASE_API 只能是 https://app.laicrm.com/（直连 Cloudflare，不依赖入口服务器的线路）、https://laicrm.com/ 或本机 http://127.0.0.1');
   return u.href.endsWith('/') ? u.href : `${u.href}/`;
 }
 
