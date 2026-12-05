@@ -405,7 +405,7 @@ const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
     const rows = main.querySelectorAll('[role="row"]').length;
     if (!t && !rows) return { ok: false, why: 'nochat' };
     if (!rows) return { ok: true, title, chat, msgs: [] };
-    return { ok: false, why: 'nomatch' };
+    return { ok: false, why: 'nomatch', title }; // 标题照样带回去：换到读不出的对话时，翻译页至少跟着换（见 floatcore.js 的 readFailed）
   }
   // 一条消息带出去的样子；超出字数限制返回 null
   const pack = (e, room) => {
@@ -501,7 +501,10 @@ async function readOpenChat(wc, { max = MAX_MSGS, vis = false } = {}) {
   const withVis = vis === true && n === MAX_MSGS;
   try {
     const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: withVis ? READ_CHAT_VIS_CODE : n === MAX_MSGS ? READ_CHAT_CODE : n === MAX_MSGS_LIMIT ? READ_CHAT_MAX_CODE : readChatCode(n) }]);
-    if (!r || typeof r !== 'object' || !r.ok || !Array.isArray(r.msgs)) return { ok: false, why: (r && r.why) || 'bad' };
+    if (!r || typeof r !== 'object' || !r.ok || !Array.isArray(r.msgs)) {
+      const title = r && typeof r.title === 'string' ? r.title.slice(0, 100) : '';
+      return { ok: false, why: (r && r.why) || 'bad', ...(title ? { title } : {}) };
+    }
     const msgs = cleanMsgs(r.msgs, n);
     return { ok: true, title: typeof r.title === 'string' ? r.title.slice(0, 100) : '', chat: typeof r.chat === 'string' ? r.chat.slice(0, 100) : '', group: r.group === true, oneToOne: r.oneToOne === true, msgs, bottom: typeof r.bottom === 'boolean' ? r.bottom : null,
       ...(withVis ? { vis: cleanMsgs(r.vis, MAX_VIS) } : {}) };

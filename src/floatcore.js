@@ -269,6 +269,17 @@ class FloatCore {
     return st;
   }
 
+  // 这次没读出消息（nomatch 等），但读到了对话标题，而且和现在记的不一样：用户换到了一个读不出来的对话。
+  // 当前对话清空（没有 chatKey、没有消息），标题换成新的，翻译页、AI 回复跟着换，
+  // 不然面板一直停在上一个对话：「放进输入框」次次被拒，AI 回复还看着上一个客户的消息。返回 true = 悬浮窗要刷新
+  readFailed(accId, read) {
+    const title = read && typeof read.title === 'string' ? read.title : '';
+    const st = this.accs.get(accId);
+    if (!title || (st ? st.title : '') === title) return false;
+    Object.assign(this.acc(accId), { chat: '', title, view: [], recent: [], seen: [], newest: 0 });
+    return true;
+  }
+
   forget(accId) {
     this.accs.delete(accId);
     if (this.deps.store) this.deps.store.forgetAccount(accId);

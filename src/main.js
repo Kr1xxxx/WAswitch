@@ -3593,18 +3593,21 @@ const insertBlocked = (accountId) => {
   const view = views.get(accountId);
   return !view || view.webContents.isDestroyed() ? 'changed' : '';
 };
-// 现在打开的对话标题：网页号重新读一次页面，轻量号看正在看的对话（后台进程还没推来这个对话时算读不到）
+// 现在打开的对话标题：网页号重新读一次页面，轻量号看正在看的对话。没打开对话 ''；
+// 读不出来（页面在加载、超过 2 秒没回、轻量号后台进程还没推来这个对话）null
+const READ_SLOW = Symbol('slow');
 async function openChatTitle(accountId) {
   const acc = findAcc(accountId);
   if (!acc) return null;
   if (isLite(acc)) {
     const r = fromLite(liteViews.get(accountId) || null, liteOpen.get(accountId) || null);
-    return r.ok ? r.title : null;
+    return r.ok ? r.title : r.why === 'nochat' ? '' : null;
   }
   const view = views.get(accountId);
-  if (!view || view.webContents.isDestroyed()) return null;
-  const peer = await withTimeout(waPage.readChatPeer(view.webContents), 2000, null);
-  return peer ? peer.title : null;
+  if (!view || view.webContents.isDestroyed() || view.webContents.isLoading()) return null;
+  const peer = await withTimeout(waPage.readChatPeer(view.webContents), 2000, READ_SLOW);
+  if (peer === READ_SLOW) return null;
+  return peer ? peer.title : '';
 }
 const insertText = makeInsert({
   blocked: insertBlocked,

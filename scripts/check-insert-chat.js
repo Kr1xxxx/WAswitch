@@ -19,8 +19,8 @@ function setup({ open, mainKey, blocked = '', titles = null }) {
   const insert = makeInsert({
     blocked: () => blocked,
     chatKeyOf: () => st.mainKey,
-    // titles：按读的次数给标题（模拟读的中途换了对话）；null = 读不到
-    readTitle: async () => { const i = st.reads++; return titles ? titles[Math.min(i, titles.length - 1)] : st.open ? st.open.title : null; },
+    // titles：按读的次数给标题（模拟读的中途换了对话）；open 为 null = 没打开对话（''）；busy = 读不出来（null）
+    readTitle: async () => { const i = st.reads++; if (titles) return titles[Math.min(i, titles.length - 1)]; if (st.busy) return null; return st.open ? st.open.title : ''; },
     wc: () => page,
     copyText: async (t) => { st.clip = t; return true; },
     focusCompose: async () => 'compose',
@@ -51,10 +51,30 @@ function setup({ open, mainKey, blocked = '', titles = null }) {
   r = await t.insert('1', replyForAnna, ANNA);
   check(r === 'chat_changed' && Object.keys(t.st.boxes).length === 0, `写剪贴板期间换了对话：不贴（${r}）`);
 
-  // 5. 读不到页面上打开的对话：不放
+  // 4b. 只在贴之前最后那一次查的时候换了对话：也不贴
+  t = setup({ open: ANNA, mainKey: ANNA.chatKey, titles: ['Anna Schmidt', 'Anna Schmidt', 'Anna Schmidt', 'Jean Dupont'] });
+  r = await t.insert('1', replyForAnna, ANNA);
+  check(r === 'chat_changed' && t.st.reads === 4 && Object.keys(t.st.boxes).length === 0, `贴之前最后一次查时换了对话：不贴（${r}，查了 ${t.st.reads} 次）`);
+
+  // 5. 页面没响应（在加载、读超时）：不放，返回 busy
+  t = setup({ open: ANNA, mainKey: ANNA.chatKey });
+  t.st.busy = true;
+  r = await t.insert('1', replyForAnna, ANNA);
+  check(r === 'busy' && Object.keys(t.st.boxes).length === 0 && t.st.clip === 'ORIGINAL', `页面没响应：不放（${r}）`);
+
+  // 5b. 页面上已经没有打开的对话：不放
   t = setup({ open: null, mainKey: ANNA.chatKey });
   r = await t.insert('1', replyForAnna, ANNA);
-  check(r === 'chat_changed' && Object.keys(t.st.boxes).length === 0, `读不到现在打开的对话：不放（${r}）`);
+  check(r === 'chat_changed' && Object.keys(t.st.boxes).length === 0, `页面上没有打开的对话：不放（${r}）`);
+
+  // 5c. 换到了一个读不出消息的对话 Jean：主进程把当前对话清空（chatKey ''、标题 Jean，见 floatcore.js 的 readFailed），
+  // 面板跟着换到 Jean 以后写的可以放；之前给 Anna 写的仍然不放
+  t = setup({ open: JEAN, mainKey: '' });
+  r = await t.insert('1', 'Bonjour Jean', { chatKey: '', title: 'Jean Dupont' });
+  check(r === 'ok' && t.st.boxes['Jean Dupont'] === 'Bonjour Jean', `读不出消息的对话、面板已跟上：放进去（${r}）`);
+  t = setup({ open: JEAN, mainKey: '' });
+  r = await t.insert('1', replyForAnna, ANNA);
+  check(r === 'chat_changed' && Object.keys(t.st.boxes).length === 0, `读不出消息的对话、给上一个客户写的：不放（${r}）`);
 
   // 6. 没说是给哪个对话写的：不放
   t = setup({ open: ANNA, mainKey: ANNA.chatKey });

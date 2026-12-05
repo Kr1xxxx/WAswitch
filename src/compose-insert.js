@@ -36,15 +36,16 @@ async function pasteToCompose(text, { blocked, wc, copyText, focusCompose }) {
 // 用户刚点了另一个对话时，面板要等主进程读到新对话才跟上（读不出来的对话要等好几秒），这时点「放进输入框」，
 // 给上一个客户写的会贴进新客户的输入框。所以放之前对两样：主进程记的当前对话（chatKey），和现在重新读一次页面上打开的对话标题。
 //   chatKeyOf() -> 主进程记的当前对话 chatKey（'' = 没认出）
-//   readTitle() -> Promise<string | null>  页面上现在打开的对话标题（没打开、读不到 null）
-// 对不上返回 'chat_changed'。面板还没认出对话（chatKey ''）时只看标题。
+//   readTitle() -> Promise<string | null>  页面上现在打开的对话标题（没打开对话 ''；页面在加载、读超时 null）
+// 对不上返回 'chat_changed'；读不出来返回 'busy'（也不放）。面板还没认出对话（chatKey ''）时只看标题。
 async function chatMoved(chat, chatKeyOf, readTitle) {
   if (!chat || typeof chat !== 'object') return 'chat_changed';
   const key = typeof chat.chatKey === 'string' ? chat.chatKey : '';
   const title = typeof chat.title === 'string' ? chat.title : '';
   if (key && key !== chatKeyOf()) return 'chat_changed';
   const now = await readTitle();
-  return (now || '') === title ? '' : 'chat_changed';
+  if (now === null) return 'busy';
+  return now === title ? '' : 'chat_changed';
 }
 
 // 面板的「放进输入框」（main.js 的 panel:insert）。insert(accountId, text, chat) -> pasteToCompose 的结果，或 'lite'（轻量号：对话没变，由界面自己填）

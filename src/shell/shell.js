@@ -1241,7 +1241,9 @@ async function panelInsert(text, chat) {
   if (!acc || acc.id !== pn.accountId) return panelSay('当前账号变了，请再点一次', true);
   const r = await window.wa.panelInsert(pn.accountId, text, chat);
   if (r === 'chat_changed') return panelSay('聊天已切换，没有放进输入框', true);
+  if (r === 'busy') return panelSay('页面没响应，没有放进输入框，请再点一次', true);
   if (acc.mode === 'lite' && r === 'lite') {
+    if (active()?.id !== pn.accountId) return panelSay('当前账号变了，请再点一次', true); // 等主进程回话时换了号
     // 轻量模式的输入框就在软件界面里：直接填进去，不碰剪贴板
     const box = $content.querySelector('.lite-compose textarea');
     if (!box) return panelSay('先在左边打开一个对话', true);

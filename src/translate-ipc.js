@@ -581,6 +581,11 @@ function setupTranslateIpc(ctx) {
         delay = r.why === 'nochat' && !target.lite ? 300 : 3000; // 轻量号靠 liteChanged 唤醒，不用轮询
         if (floatReadable !== r.why) { floatReadable = r.why; pushFloat(); }
       } else {
+        // 读不出消息，但标题换了（换到了读不出来的对话）：翻译页跟着换到这个对话，上一个对话的消息不再挂着
+        if (floatCore.readFailed(target.acc.id, r)) {
+          if (inlineRead && inlineRead.accId === target.acc.id) inlineRead = null;
+          pushFloat();
+        }
         // 读不到，或对话里有消息行但一条都认不出来：连续 3 次就放慢到 30 秒一次，并提示
         floatFails += 1;
         if (floatFails >= 3) {
