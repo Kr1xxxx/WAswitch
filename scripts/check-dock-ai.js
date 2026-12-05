@@ -12,6 +12,8 @@
 // 9) 900×600、工作台 350px：三个页签加自动翻译开关、99+ 角标都放得下；中文不折行、不被截；主按钮在工作台里；输入框钉在底下；新的一轮看得见；
 // 10) 客户写中文：回复大半是汉字时不再列「中文意思」；还认不出的空对话里写的（包括正在写的第一版），认出来时还是这个人才归到它；
 // 11) 真鼠标按住按钮时有推迟的重画：点一次起草一次；Tab 到按钮焦点不丢。
+// 2026-12-05 第 3 轮照常见的 AI 对话改样子：每一版下面有「放进输入框」（最新的一版是唯一的主按钮，点旧的一版的先选它再放，有空位照样拦住，回答没有）；
+// 输入卡片里的发送按钮框里空着是灰的，写的时候变成停止（取消）；还没有一版时「起草回复」是一个小圆角按钮，框里空着也能起草。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-dock-ai.js（SHOT_DIR 设了就存截图）
 const path = require('path');
 const fs = require('fs');
@@ -40,14 +42,17 @@ const helpers = () => {
   window.__wait = (ms) => new Promise((r) => setTimeout(r, ms));
   window.__type = (sel, str) => { const el = document.querySelector(sel); el.focus(); for (const c of str) { el.value += c; el.dispatchEvent(new Event('input', { bubbles: true })); } };
   window.__clear = (sel) => { const el = document.querySelector(sel); el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); };
-  window.__btn = (text) => [...document.querySelectorAll('#panel button')].find((x) => x.textContent.trim() === text);
+  // 按字找按钮；只有图标的（发送、停止、复制）按 aria-label 找
+  window.__btn = (text) => [...document.querySelectorAll('#panel button')].find((x) => x.textContent.trim() === text || (!x.textContent.trim() && x.getAttribute('aria-label') === text));
+  // 每一版下面的「放进输入框」：[{ cls: primary/quiet, sel: 这一版选中了吗 }]
+  window.__puts = () => [...document.querySelectorAll('.ar-talk .ar-draft')].map((d) => { const b = d.querySelector('.ar-put'); return b ? `${b.classList.contains('primary') ? 'primary' : 'quiet'}${d.classList.contains('on') ? '*' : ''}` : null; });
   window.__tabs = () => [...document.querySelectorAll('.tb-tab')].map((x) => x.firstChild.textContent);
   window.__msg = () => { const m = document.querySelector('.ar-msg'); return m ? { text: m.firstChild.textContent, bad: m.classList.contains('bad'), warn: m.classList.contains('warn') } : null; };
   // 对话里的气泡：me:字 / draft:回复开头（* = 选中）/ answer:字 / pend
   window.__bubbles = () => [...document.querySelectorAll('.ar-talk .ar-b')].map((b) => {
     if (b.classList.contains('ar-me')) return `me:${b.textContent}`;
     if (b.classList.contains('ar-pend')) return 'pend';
-    if (b.classList.contains('ar-answer')) return `answer:${b.textContent}`;
+    if (b.classList.contains('ar-answer')) return `answer:${b.querySelector('.ar-text').textContent}`;
     const t = b.querySelector('.ar-reply') ? b.querySelector('.ar-reply').value : b.querySelector('.ar-rp').textContent;
     return `draft:${t.slice(0, 12)}${b.classList.contains('on') ? '*' : ''}`;
   });
@@ -59,8 +64,8 @@ const helpers = () => {
     const panel = document.querySelector('#panel').getBoundingClientRect();
     const prim = [...document.querySelectorAll('#panel .btn.primary')];
     const one = (el) => { const r = el.getBoundingClientRect(); const lh = parseFloat(getComputedStyle(el).lineHeight) || 21; return r.height < lh * 1.9 || el.classList.contains('tb-tab'); };
-    const labels = [...document.querySelectorAll('#panel .tb-tab, #panel button, #panel .dk-label, #panel dt, #panel select')].filter((el) => el.offsetParent && !el.classList.contains('ar-draft'));
-    const clipped = [...document.querySelectorAll('#panel button, #panel select, #panel .dk-label')].filter((el) => el.offsetParent && !el.classList.contains('ar-draft') && el.scrollWidth > el.clientWidth + 1);
+    const labels = [...document.querySelectorAll('#panel .tb-tab, #panel button, #panel .dk-label, #panel dt, #panel select')].filter((el) => el.offsetParent && !el.classList.contains('ar-pick'));
+    const clipped = [...document.querySelectorAll('#panel button, #panel select, #panel .dk-label')].filter((el) => el.offsetParent && !el.classList.contains('ar-pick') && el.scrollWidth > el.clientWidth + 1);
     const tabWrap = [...document.querySelectorAll('.tb-tab')].filter((el) => el.scrollWidth > el.clientWidth + 0.5 || el.getBoundingClientRect().height > 44);
     const bar = document.querySelector('.ar-bar');
     const talk = document.querySelector('.ar-talk');
@@ -71,6 +76,8 @@ const helpers = () => {
       pw: Math.round(panel.width), fits: tabs.scrollWidth <= tabs.clientWidth, need: Math.ceil([...tabs.children].filter((c) => !c.classList.contains('grow')).reduce((a, c) => a + c.getBoundingClientRect().width, 0) + 2 * (tabs.children.length - 1) + 10),
       wrapped: [...labels.filter((el) => !one(el)), ...tabWrap].map((el) => el.textContent.trim()),
       clipped: clipped.map((el) => el.textContent.trim()),
+      // 主按钮是最新那一版的「放进输入框」
+      primNewest: prim.length === 1 && !!talk && prim[0].closest('.ar-draft') === [...talk.querySelectorAll('.ar-draft')].pop(),
       prim: prim.length, primIn: prim.every((x) => { const r = x.getBoundingClientRect(); return r.right <= panel.right + 0.5 && r.bottom <= panel.bottom + 0.5 && r.left >= panel.left; }),
       pinned: bar ? Math.abs(bar.getBoundingClientRect().bottom - panel.bottom) <= 1 : null,
       lastSeen: lastB ? lr.bottom <= tr.bottom + 1 && lr.top >= tr.top - 1 : null,
@@ -94,14 +101,14 @@ const run = async () => {
   window.__tab('ai');
   await window.__wait(200);
   // 2) 还没说过
-  out.idle = { prefs: window.__prefs(), labels: [...document.querySelectorAll('.ar-head .dk-label')].map((x) => x.textContent), kv: [...document.querySelectorAll('.ar-kv dt')].map((x) => x.textContent), dd: document.querySelector('.ar-kv dd').textContent, gist: !!document.querySelector('.ar-gist'), prim: window.__btn('起草回复') && window.__btn('起草回复').className, clear: !!window.__btn('清空'), placeholder: [...document.querySelectorAll('#panel textarea')].some((x) => x.placeholder) };
+  out.idle = { prefs: window.__prefs(), labels: [...document.querySelectorAll('.ar-head .dk-label')].map((x) => x.textContent), kv: [...document.querySelectorAll('.ar-kv dt')].map((x) => x.textContent), dd: document.querySelector('.ar-kv dd').textContent, gist: !!document.querySelector('.ar-gist'), prim: window.__btn('起草回复') && window.__btn('起草回复').className, send: window.__btn('发给 AI').disabled, clear: !!window.__btn('清空'), placeholder: [...document.querySelectorAll('#panel textarea')].some((x) => x.placeholder) };
   out.layIdle = window.__layout();
   // 正在写要点时主进程推来新状态（AI 会看的变了）：框不换、字不丢、焦点还在；写完离开再画
   const g0 = document.querySelector('.ar-gist');
   window.__type('.ar-gist', '报价 5 美金');
   window.__push({ aiCtx: { note: false } });
   await window.__wait(100);
-  out.typing = { same: document.querySelector('.ar-gist') === g0, value: g0.value, focus: document.activeElement === g0, kv: [...document.querySelectorAll('.ar-kv dt')].map((x) => x.textContent) };
+  out.typing = { send: window.__btn('发给 AI').disabled, same: document.querySelector('.ar-gist') === g0, value: g0.value, focus: document.activeElement === g0, kv: [...document.querySelectorAll('.ar-kv dt')].map((x) => x.textContent) };
   g0.blur(); // 不再推：离开框时自己补画
   await window.__wait(100);
   out.typedLater = { redrawn: document.querySelector('.ar-gist') !== g0, value: document.querySelector('.ar-gist').value, kv: [...document.querySelectorAll('.ar-kv dt')].map((x) => x.textContent) };
@@ -111,7 +118,7 @@ const run = async () => {
   window.__btn('起草回复').click();
   await window.__wait(50);
   out.call1 = window.__replyCalls[0];
-  out.drafting = { bubbles: window.__bubbles(), spin: !!document.querySelector('.ar-pend .mb-spin'), ro: document.querySelector('.ar-gist').readOnly, prim: window.__btn('起草回复').disabled };
+  out.drafting = { stop: !!document.querySelector('.ar-box .ar-send.stop'), send: !!window.__btn('发给 AI'), bubbles: window.__bubbles(), spin: !!document.querySelector('.ar-pend .mb-spin'), ro: document.querySelector('.ar-gist').readOnly, prim: window.__btn('起草回复').disabled };
   window.__btn('取消').click();
   await window.__wait(50);
   out.cancelled = { n: window.__replyCancels || 0, gist: document.querySelector('.ar-gist').value, prim: !!window.__btn('起草回复'), msg: window.__msg(), bubbles: window.__bubbles() };
@@ -148,7 +155,7 @@ const run = async () => {
   await window.__wait(50);
   out.call2 = window.__replyCalls[window.__replyCalls.length - 1];
   out.talking = { bubbles: window.__bubbles(), spin: !!document.querySelector('.ar-pend .mb-spin'), ro: document.querySelector('.ar-reply').readOnly,
-    off: ['换个说法', '短一点', '正式点', '发给 AI', '放进输入框'].map((t) => window.__btn(t).disabled), askRo: document.querySelector('.ar-bar .ar-ask').readOnly, ask: document.querySelector('.ar-bar .ar-ask').value };
+    off: ['换个说法', '短一点', '正式点', '放进输入框'].map((t) => window.__btn(t).disabled), stop: !!window.__btn('取消') && !window.__btn('取消').disabled && !window.__btn('发给 AI'), askRo: document.querySelector('.ar-bar .ar-ask').readOnly, ask: document.querySelector('.ar-bar .ar-ask').value };
   out.layTalking = window.__layout();
   window.__replyDone({ reply: 'Hi Emma, so glad you asked! 5 USD per tray, MOQ 100. Shipping takes 5-7 days, freight is 【运费】.', zh: '你好 Emma，很高兴你来问！每盒 5 美金，起订 100。发货 5-7 天，运费是【运费】。' });
   await window.__wait(100);
@@ -157,12 +164,12 @@ const run = async () => {
   out.call3 = window.__replyCalls[window.__replyCalls.length - 1];
   window.__replyDone({ reply: 'Hello Emma! It is 5 USD a tray (100 minimum), ships in 5-7 days, freight 【运费】.', zh: '你好 Emma！每盒 5 美金（最少 100），5-7 天发货，运费【运费】。' });
   await window.__wait(100);
-  out.three = { bubbles: window.__bubbles() };
+  out.three = { bubbles: window.__bubbles(), puts: window.__puts() };
   out.layThree = window.__layout();
   // 点旧的一版（第 2 版）：选中它
-  document.querySelectorAll('button.ar-draft')[1].click();
+  document.querySelectorAll('button.ar-pick')[1].click();
   await window.__wait(50);
-  out.second = { bubbles: window.__bubbles(), reply: document.querySelector('.ar-reply').value, current: document.querySelector('.ar-b.on').getAttribute('aria-current') };
+  out.second = { puts: window.__puts(), bubbles: window.__bubbles(), reply: document.querySelector('.ar-reply').value, current: document.querySelector('.ar-b.on').getAttribute('aria-current') };
   // 问问题：AI 用中文回答，回答没有放进输入框，选中的还是第 2 版
   window.__trReply = async () => ({ answer: '聊天里没提到起订量，按价格表是 100 盒。' });
   window.__type('.ar-bar .ar-ask', '客户问的起订量我们是多少？');
@@ -171,16 +178,22 @@ const run = async () => {
   window.__trReply = null;
   out.call4 = window.__replyCalls[window.__replyCalls.length - 1];
   const ans = document.querySelector('.ar-answer');
-  out.answered = { bubbles: window.__bubbles(), insertIn: !!(ans && ans.querySelector('button')), sel: document.querySelector('.ar-reply').value };
+  out.answered = { bubbles: window.__bubbles(), insertIn: !!(ans && ans.querySelector('.ar-put')), copy: !!(ans && ans.querySelector('.ar-acts .dk-tool')), puts: window.__puts(), sel: document.querySelector('.ar-reply').value };
   out.layAnswer = window.__layout();
   // 起草好以后在底部框写着字，主进程推来新状态：框不换、字不丢
   const a0 = document.querySelector('.ar-bar .ar-ask');
   window.__type('.ar-bar .ar-ask', '加');
-  window.__push({ aiCtx: { note: false }, seq: 99 });
+  // 推来的要是会重画的（回复用的语言变了；有了对话以后 aiCtx 不在重画的签名里）：签名先不记，离开框后才画上
+  const sigHas = (t) => document.querySelector('.ar-host').dataset.sig.includes(t);
+  window.__push({ autoTarget: '德语' });
   await window.__wait(100);
-  out.typing2 = { same: document.querySelector('.ar-bar .ar-ask') === a0, value: a0.value, focus: document.activeElement === a0 };
+  out.typing2 = { same: document.querySelector('.ar-bar .ar-ask') === a0, value: a0.value, focus: document.activeElement === a0, pending: !sigHas('德语') };
   a0.value = ''; a0.dispatchEvent(new Event('input', { bubbles: true }));
   a0.blur();
+  await window.__wait(100);
+  out.typing2.drawn = sigHas('德语');
+  window.__push({ autoTarget: '英语' });
+  await window.__wait(100);
   // ↑ 找回自己说过的话（快捷按钮的不算）
   const ask = document.querySelector('.ar-bar .ar-ask');
   ask.focus();
@@ -258,6 +271,16 @@ const run = async () => {
   document.querySelector('.ar-reply').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
   await window.__wait(450);
   out.inserted = { text: window.__inserted, saved: window.__last(), still: !!document.querySelector('.ar-reply') };
+  // 每一版下面的「放进输入框」：点旧的第 1 版的（还有空位）：选中它，拦住，选中空位，不放
+  window.__inserted = [];
+  document.querySelectorAll('.ar-talk .ar-draft')[0].querySelector('.ar-put').click();
+  await window.__wait(100);
+  const b1 = document.querySelector('.ar-reply');
+  out.putOld = { puts: window.__puts(), inserted: window.__inserted.length, sel: b1.value.slice(b1.selectionStart, b1.selectionEnd), focus: document.activeElement === b1 };
+  // 再点第 2 版的（空位填好了）：选中它，放进去
+  document.querySelectorAll('.ar-talk .ar-draft')[1].querySelector('.ar-put').click();
+  await window.__wait(450);
+  out.putOld2 = { puts: window.__puts(), inserted: window.__inserted.slice() };
   // 清空：马上空，能撤销
   window.__btn('清空').click();
   await window.__wait(400);
@@ -340,6 +363,19 @@ const run = async () => {
   const st = saved('8888888888888888').pop();
   out.pendCarry = { cancels: (window.__replyCancels || 0) - c0, pendKept, bubbles: window.__bubbles(), reply: document.querySelector('.ar-reply') ? document.querySelector('.ar-reply').value : null,
     saved: st ? st.d.turns.map((t) => t.text || t.reply) : null };
+  // 「起草回复」小按钮：框里空着也起草第一版（turns: []、空要点），发送按钮空着是灰的；停止按钮取消
+  window.__push({ title: 'Emma Wilson', chatKey: '6666666666666666', aiDraft: null, items: [] });
+  await window.__wait(150);
+  const chip0 = { gist: document.querySelector('.ar-gist').value, send: window.__btn('发给 AI').disabled };
+  const nCalls = window.__replyCalls.length;
+  window.__btn('起草回复').click();
+  await window.__wait(50);
+  const call = window.__replyCalls[window.__replyCalls.length - 1];
+  out.chipEmpty = { ...chip0, called: window.__replyCalls.length - nCalls, ask: call.ask, turns: call.turns.length, bubbles: window.__bubbles(), stop: !!document.querySelector('.ar-box .ar-send.stop') };
+  const cc = window.__replyCancels || 0;
+  window.__btn('取消').click();
+  await window.__wait(100);
+  out.chipStop = { cancels: (window.__replyCancels || 0) - cc, bubbles: window.__bubbles(), chip: !!window.__btn('起草回复'), stop: !!document.querySelector('.ar-send.stop'), send: window.__btn('发给 AI').disabled };
   return out;
 };
 
@@ -380,7 +416,79 @@ app.whenReady().then(async () => {
   wc.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });
   wc.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' });
   await sleep(150);
-  const tabbed = await wc.executeJavaScript(`(() => { const a = document.activeElement; return a && a.tagName === 'BUTTON' ? a.textContent.trim() : (a && a.tagName); })()`);
+  const tabbed = await wc.executeJavaScript(`(() => { const a = document.activeElement; return a && a.tagName === 'BUTTON' ? a.textContent.trim() || a.getAttribute('aria-label') : (a && a.tagName); })()`);
+  // 键盘：焦点在发送按钮上按回车，开始写以后焦点在停止按钮上（两个按钮换着画，焦点不掉到页面上）
+  await wc.executeJavaScript(`(async () => {
+    window.__push({ title: 'Emma Wilson', chatKey: '6666666666666666', aiDraft: null, items: [] });
+    await window.__wait(150);
+    window.__trReply = null;
+    window.__type('.ar-gist', '报价');
+    document.querySelector('.ar-send').focus();
+  })()`);
+  wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+  wc.sendInputEvent({ type: 'char', keyCode: '\r' });
+  wc.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+  await sleep(200);
+  const keyStop = await wc.executeJavaScript(`(async () => {
+    const a = document.activeElement;
+    const r = { pend: !!document.querySelector('.ar-pend'), focus: a && a.classList.contains('ar-send') ? a.getAttribute('aria-label') : (a && a.tagName) };
+    window.__btn('取消').click();
+    await window.__wait(100);
+    return r;
+  })()`);
+  // 真鼠标点每一版下面的按钮，按下时有推迟的重画（写着字时主进程推来新状态）：
+  // A 在框里写着字点最新一版的「放进输入框」：放进去；B 改着回复点旧一版的：选它并放进去；C 写着字点旧一版的字：选它
+  const V1 = 'Hi Emma, 5 USD per tray, MOQ 100.';
+  const V2 = 'Hello Emma! 5 USD a tray, 100 minimum.';
+  const press = async (p) => {
+    wc.sendInputEvent({ type: 'mouseMove', x: p.x, y: p.y });
+    wc.sendInputEvent({ type: 'mouseDown', x: p.x, y: p.y, button: 'left', clickCount: 1 });
+    await sleep(100);
+    wc.sendInputEvent({ type: 'mouseUp', x: p.x, y: p.y, button: 'left', clickCount: 1 });
+    await sleep(450);
+  };
+  const at = (sel, i) => `(() => { const all = document.querySelectorAll('${sel}'); const el = all[${i} < 0 ? all.length - 1 : ${i}]; el.scrollIntoView({ block: 'center' }); const b = el.getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()`;
+  const mouse = {};
+  // 推来的是回复用的语言（在重画的签名里）：写字时先不画（签名里还没有新的语言），点完以后画上了
+  const sig = (t) => wc.executeJavaScript(`document.querySelector('.ar-host').dataset.sig.includes('${t}')`);
+  const turns = `[{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: ${JSON.stringify(V1)}, zh: '你好', edited: false },
+    { who: 'me', kind: 'ask', text: '正式点', label: '正式点' }, { who: 'ai', kind: 'draft', reply: ${JSON.stringify(V2)}, zh: '你好', edited: false }]`;
+  let p = await wc.executeJavaScript(`(async () => {
+    window.__push({ title: 'Emma Wilson', chatKey: '5555555555555555', items: [], autoTarget: '英语', aiDraft: { turns: ${turns}, sel: 3, ask: '' } });
+    await window.__wait(150);
+    window.__inserted = []; window.__insertResult = 'ok';
+    const a = document.querySelector('.ar-bar .ar-ask');
+    window.__type('.ar-bar .ar-ask', '加');
+    window.__push({ autoTarget: '德语' });
+    await window.__wait(100);
+    return { same: document.querySelector('.ar-bar .ar-ask') === a, ...${at('.ar-put', -1)} };
+  })()`);
+  let pend = !(await sig('德语'));
+  await press(p);
+  mouse.A = { deferred: p.same && pend, drawn: await sig('德语'), inserted: await wc.executeJavaScript('window.__inserted') };
+  p = await wc.executeJavaScript(`(async () => {
+    window.__inserted = [];
+    window.__type('.ar-reply', ' Thanks!');
+    window.__push({ autoTarget: '英语' });
+    await window.__wait(100);
+    return { same: document.activeElement === document.querySelector('.ar-reply'), ...${at('.ar-put', 0)} };
+  })()`);
+  pend = !(await sig('英语'));
+  await press(p);
+  mouse.B = { deferred: p.same && pend, drawn: await sig('英语'), inserted: await wc.executeJavaScript('window.__inserted'), sel: await wc.executeJavaScript(`document.querySelector('.ar-reply').value`) };
+  // C 自己从头摆好：另一个对话，选中最新的第 2 版，点旧的第 1 版的字
+  p = await wc.executeJavaScript(`(async () => {
+    window.__push({ title: 'Emma Wilson', chatKey: '4444444444444444', items: [], autoTarget: '英语', aiDraft: { turns: ${turns}, sel: 3, ask: '' } });
+    await window.__wait(150);
+    const a = document.querySelector('.ar-bar .ar-ask');
+    window.__type('.ar-bar .ar-ask', '再');
+    window.__push({ autoTarget: '德语' });
+    await window.__wait(100);
+    return { same: document.querySelector('.ar-bar .ar-ask') === a, before: document.querySelector('.ar-reply').value, ...${at('.ar-pick', 0)} };
+  })()`);
+  pend = !(await sig('德语'));
+  await press(p);
+  mouse.C = { deferred: p.same && pend, before: p.before, drawn: await sig('德语'), sel: await wc.executeJavaScript(`document.querySelector('.ar-reply').value`), ask: await wc.executeJavaScript(`document.querySelector('.ar-bar .ar-ask').value`) };
   const j = (x) => JSON.stringify(x);
   const d1 = 'draft:Hi Emma, the';
   const d2 = 'draft:Hi Emma, so ';
@@ -390,11 +498,11 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.noCap.tabs, ['客户资料', '翻译'], j(r.noCap));
   assert(!r.noCap.oldBtn && r.noCap.head === '回复', `翻译页没有 AI 回复按钮 ${j(r.noCap)}`);
   assert.deepStrictEqual(r.cap, ['客户资料', '翻译', 'AI 回复']);
-  assert.deepStrictEqual(r.idle, { prefs: [{ value: '20', text: '20 条', shown: true }, { value: '5', text: '5 轮', shown: true }], labels: ['读最近', '留'], kv: ['对话', '备注', '回复用'], dd: '最近 20 条', gist: true, prim: 'btn primary', clear: false, placeholder: false }, j(r.idle));
-  assert.deepStrictEqual(r.typing, { same: true, value: '报价 5 美金', focus: true, kv: ['对话', '备注', '回复用'] }, `写字时不重画 ${j(r.typing)}`);
+  assert.deepStrictEqual(r.idle, { prefs: [{ value: '20', text: '20 条', shown: true }, { value: '5', text: '5 轮', shown: true }], labels: ['读最近', '留'], kv: ['对话', '备注', '回复用'], dd: '最近 20 条', gist: true, prim: 'ar-chip', send: true, clear: false, placeholder: false }, j(r.idle));
+  assert.deepStrictEqual(r.typing, { send: false, same: true, value: '报价 5 美金', focus: true, kv: ['对话', '备注', '回复用'] }, `写字时不重画 ${j(r.typing)}`);
   assert.deepStrictEqual(r.typedLater, { redrawn: true, value: '报价 5 美金', kv: ['对话', '回复用'] }, `写完再画 ${j(r.typedLater)}`);
   assert.deepStrictEqual(r.call1, { accountId: 'a1', chatKey: 'aaaaaaaaaaaaaaaa', target: '英语', turns: [], draft: '', ask: '报价 5 美金，起订 100' }, j(r.call1));
-  assert.deepStrictEqual(r.drafting, { bubbles: [me1, 'pend'], spin: true, ro: true, prim: true }, j(r.drafting));
+  assert.deepStrictEqual(r.drafting, { stop: true, send: false, bubbles: [me1, 'pend'], spin: true, ro: true, prim: true }, `写的时候发送按钮变成停止 ${j(r.drafting)}`);
   assert.deepStrictEqual(r.cancelled, { n: 1, gist: '报价 5 美金，起订 100', prim: true, msg: null, bubbles: [] }, `取消：那句放回框里 ${j(r.cancelled)}`);
   assert.deepStrictEqual(r.drafted.bubbles, [me1, `${d1}*`], j(r.drafted));
   assert.strictEqual(r.drafted.cur, 'true');
@@ -412,21 +520,25 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.blocked, { inserted: 0, sel: '【运费】', msg: null, focus: true }, `有空位：不放，不报红，选中空位 ${j(r.blocked)}`);
   const filled1 = R1.replace('【交期】', '5-7 days');
   assert.deepStrictEqual(r.call2, { accountId: 'a1', chatKey: 'aaaaaaaaaaaaaaaa', target: '英语', turns: [{ who: 'me', kind: 'ask', text: '报价 5 美金，起订 100' }, { who: 'ai', kind: 'draft', reply: filled1, zh: zh1, edited: false }], draft: filled1, ask: '语气热情一点' }, j(r.call2));
-  assert.deepStrictEqual(r.talking, { bubbles: [me1, `${d1}*`, 'me:语气热情一点', 'pend'], spin: true, ro: true, off: [true, true, true, true, true], askRo: true, ask: '' }, j(r.talking));
+  assert.deepStrictEqual(r.talking, { bubbles: [me1, `${d1}*`, 'me:语气热情一点', 'pend'], spin: true, ro: true, off: [true, true, true, true], stop: true, askRo: true, ask: '' }, j(r.talking));
   assert(r.layTalking.lastSeen, `等的时候转圈的气泡看得见 ${j(r.layTalking)}`);
   assert.strictEqual(r.call3.ask, '换一种说法重写，意思和数字不变', '换个说法发的话');
   assert.strictEqual(r.call3.turns.length, 4);
   assert.deepStrictEqual(r.three.bubbles, [me1, d1, 'me:语气热情一点', d2, 'me:换个说法', `${d3}*`], `快捷按钮的气泡显示按钮上的字，新的一版选中 ${j(r.three)}`);
+  assert.deepStrictEqual(r.three.puts, ['quiet', 'quiet', 'primary*'], `每一版下面都有放进输入框，最新的一版是主按钮 ${j(r.three)}`);
   assert(r.layThree.lastSeen, `新的一版看得见 ${j(r.layThree)}`);
   assert.deepStrictEqual(r.second.bubbles, [me1, d1, 'me:语气热情一点', `${d2}*`, 'me:换个说法', d3], j(r.second));
   assert(r.second.reply.startsWith('Hi Emma, so glad') && r.second.current === 'true');
+  assert.deepStrictEqual(r.second.puts, ['quiet', 'quiet*', 'primary'], `选了旧的一版，主按钮还在最新的一版 ${j(r.second)}`);
   assert.strictEqual(r.call4.draft, r.second.reply, '问问题时也带选中的那一版');
   assert.strictEqual(r.call4.ask, '客户问的起订量我们是多少？');
   assert.deepStrictEqual(r.answered.bubbles.slice(-2), ['me:客户问的起订量我们是多少？', 'answer:聊天里没提到起订量，按价格表是 100 盒。'], j(r.answered));
   assert.strictEqual(r.answered.insertIn, false, '回答的气泡上没有放进输入框');
+  assert(r.answered.copy, '回答下面有复制');
+  assert.deepStrictEqual(r.answered.puts, ['quiet', 'quiet*', 'primary'], j(r.answered));
   assert(r.answered.sel.startsWith('Hi Emma, so glad'), '回答问题：选中的还是第 2 版');
   assert(r.layAnswer.lastSeen, `回答看得见 ${j(r.layAnswer)}`);
-  assert.deepStrictEqual(r.typing2, { same: true, value: '加', focus: true }, `起草后写字时不重画 ${j(r.typing2)}`);
+  assert.deepStrictEqual(r.typing2, { same: true, value: '加', focus: true, pending: true, drawn: true }, `起草后写字时不重画，离开框后画上 ${j(r.typing2)}`);
   assert.deepStrictEqual(r.recall, ['客户问的起订量我们是多少？', '语气热情一点'], `↑ 找回自己说过的话 ${j(r.recall)}`);
   assert.deepStrictEqual(r.err, { msg: { text: '服务器暂时连不上，请稍后再试', bad: true, warn: false }, ask: '加一句可以开发票', n: 8, pend: false }, j(r.err));
   assert.deepStrictEqual(r.quota, { msg: { text: '本月额度用完了，请找管理员', bad: false, warn: true }, ask: '' }, `额度用完是黄字，快捷按钮的话不放回框里 ${j(r.quota)}`);
@@ -445,6 +557,10 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.inserted.text, ['Hi Emma, so glad you asked! 5 USD per tray, MOQ 100. Shipping takes 5-7 days, freight is 25 USD.'], `放进去的是选中的旧一版 ${j(r.inserted)}`);
   assert.deepStrictEqual([r.inserted.saved.chat, r.inserted.saved.d], ['aaaaaaaaaaaaaaaa', null], '放进去以后删掉存的');
   assert(r.inserted.still, '这次还留在页上');
+  assert.deepStrictEqual(r.putOld, { puts: ['quiet*', 'quiet', 'primary'], inserted: 0, sel: '【运费】', focus: true }, `点旧一版的放进输入框：选中它，有空位就拦住 ${j(r.putOld)}`);
+  assert.deepStrictEqual(r.putOld2, { puts: ['quiet', 'quiet*', 'primary'], inserted: ['Hi Emma, so glad you asked! 5 USD per tray, MOQ 100. Shipping takes 5-7 days, freight is 25 USD.'] }, `点旧一版的放进输入框：选中它并放进去 ${j(r.putOld2)}`);
+  assert.deepStrictEqual(r.chipEmpty, { gist: '', send: true, called: 1, ask: '', turns: 0, bubbles: ['me:起草回复', 'pend'], stop: true }, `框里空着点起草回复：起草第一版 ${j(r.chipEmpty)}`);
+  assert.deepStrictEqual(r.chipStop, { cancels: 1, bubbles: [], chip: true, stop: false, send: true }, `停止按钮取消 ${j(r.chipStop)}`);
   assert.deepStrictEqual(r.cleared, { idle: true, saved: r.cleared.saved, undo: '已清空', prefs: 2 }, j(r.cleared));
   assert.strictEqual(r.cleared.saved.d, null, '清空删掉存的');
   assert.deepStrictEqual(r.undone, { n: 8, saved: 8 }, `撤销拿回来 ${j(r.undone)}`);
@@ -461,13 +577,21 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.pendCarry, { cancels: 0, pendKept: true, bubbles: ['me:报价 5 美金', 'draft:Hi Emma, 5 U*'], reply: 'Hi Emma, 5 USD.', saved: ['报价 5 美金', 'Hi Emma, 5 USD.'] },
     `正在写第一版时认出了对话：不取消，写好的和要点都归到它 ${j(r.pendCarry)}`);
   assert.deepStrictEqual(clicks, [1, 1], `按住再松开起草回复：各起草一次 ${j(clicks)}`);
-  assert.strictEqual(tabbed, '起草回复', `Tab 到按钮：焦点留在按钮上 ${j(tabbed)}`);
+  assert.strictEqual(tabbed, '发给 AI', `Tab 到发送按钮：焦点留在按钮上 ${j(tabbed)}`);
+  assert.deepStrictEqual(keyStop, { pend: true, focus: '取消' }, `在发送按钮上按回车：焦点跟到停止按钮 ${j(keyStop)}`);
+  assert.deepStrictEqual(mouse.A, { deferred: true, drawn: true, inserted: [V2] }, `真鼠标点最新一版的放进输入框 ${j(mouse.A)}`);
+  assert.deepStrictEqual(mouse.B, { deferred: true, drawn: true, inserted: [V1], sel: V1 }, `真鼠标点旧一版的放进输入框：选它并放进去 ${j(mouse.B)}`);
+  assert.deepStrictEqual(mouse.C, { deferred: true, before: V2, drawn: true, sel: V1, ask: '再' }, `真鼠标点旧一版的字：选它，框里的字还在 ${j(mouse.C)}`);
+  const idle = ['还没说过', '99+ 角标'];
   for (const [name, l] of [['翻译页（自动翻译开关）', r.layTr], ['还没说过', r.layIdle], ['第一版', r.layDrafted], ['等 AI', r.layTalking], ['三版', r.layThree], ['回答问题', r.layAnswer], ['读 40 条', r.lay40], ['99+ 角标', r.layBadge]]) {
     assert.strictEqual(l.pw, 350, `${name} ${j(l)}`);
     assert(l.fits, `${name}：标签栏放不下 ${j(l)}`);
     assert.deepStrictEqual(l.wrapped, [], `${name}：字被挤成几行 ${j(l)}`);
     assert.deepStrictEqual(l.clipped, [], `${name}：字被截掉 ${j(l)}`);
-    assert(l.prim === 1 && l.primIn, `${name}：主按钮 ${j(l)}`);
+    // 还没有一版时没有主按钮（起草回复是小圆角按钮）；有了以后唯一的主按钮是最新那一版的放进输入框
+    const want = idle.includes(name) ? 0 : 1;
+    assert(l.prim === want && l.primIn, `${name}：主按钮 ${j(l)}`);
+    if (want && name !== '翻译页（自动翻译开关）') assert(l.primNewest, `${name}：主按钮不在最新的一版下面 ${j(l)}`);
     assert(l.pinned !== false, `${name}：输入框没钉在底下 ${j(l)}`);
   }
   if (process.env.SHOT_DIR) fs.writeFileSync(path.join(process.env.SHOT_DIR, 'dock-ai.png'), (await w.webContents.capturePage()).toPNG());
