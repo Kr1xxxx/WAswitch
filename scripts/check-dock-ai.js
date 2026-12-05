@@ -113,8 +113,8 @@ const run = async () => {
   const isDark = (el) => { const m = getComputedStyle(el).backgroundColor.match(/[\d.]+/g).map(Number); const a = m.length > 3 ? m[3] : 1; return a > 0.5 && (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) / 255 < 0.3; };
   const prims = [...document.querySelectorAll('#panel .primary')].filter((el) => el.offsetParent);
   out.onePrimary = { prims: prims.map((el) => el.textContent.trim()), primDark: prims.every(isDark), sendDark: isDark(window.__btn('发给 AI')) };
-  // 中文意思里的空位：只有 1–20 个字、不跨行的【…】整块换行；20 个字的空位在 350px 里不会横向滚动
-  const zhIn = `a【${'x'.repeat(30)}】b【交\n期】c【交期】d【${'一二三四五六七八九十'.repeat(2)}】`;
+  // 中文意思里的空位：只有 1–20 个字、不跨行的【…】整块换行（两个有效空位中间夹着无效的【…】【…】也不包）；20 个字的空位在 350px 里不会横向滚动
+  const zhIn = `a【${'x'.repeat(30)}】b【交\n期】c【交期】【${'y'.repeat(30)}】【交\n期】【${'一二三四五六七八九十'.repeat(2)}】`;
   const probe = h('div', { class: 'ar-b ar-ai ar-draft on' }, h('div', { class: 'ar-body' }, h('div', { class: 'ar-zh' }, arZhText(zhIn))));
   document.querySelector('.ar-talk').append(probe);
   const tokBox = probe.querySelector('.ar-zh');
