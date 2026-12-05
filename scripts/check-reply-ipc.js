@@ -161,5 +161,15 @@ const chatLines = () => sent[1].content.split('</chat>')[0].split('\n').filter((
   over = false;
   // 对话变了：不写
   assert.strictEqual((await reply({ ask: 'x', chatKey: 'ffffffffffffffff' })).kind, 'input');
+  // AI 回复页空着时列出的几句（floatState 的 aiCtx.last）：我最后说的（m39 是我发的）就是空的；
+  // 客户接着说了几句：最多 3 句、从旧到新，和提示词的 <last> 同一个规则
+  // floatState 要的翻译设置：给最少的几项
+  Object.assign(ctx.translator, { load: () => ({ dailyCap: 500, accountLang: {}, accountAuto: {} }), chatLang: () => null,
+    publicConfig: () => ({ providers: [{ id: 'cloud', name: 'Cloud', model: 'm' }], primaryId: 'cloud', langs: [] }) });
+  const aiCtx = () => handlers['dock:get']().aiCtx;
+  assert.deepStrictEqual(aiCtx().last, [], '我最后说的：没有');
+  const more = [40, 42, 44, 46].map((i) => ({ id: `false_${CHAT}_M${i}`, out: false, text: `q${i}\nmore` }));
+  fc.ingest('a1', { title: 'Lukas Becker', msgs: [...page.slice(20), ...more] }, { auto: false, dailyCap: 500 });
+  assert.deepStrictEqual(aiCtx().last, ['q42 more', 'q44 more', 'q46 more'], JSON.stringify(aiCtx()));
   console.log('AI 回复主进程（服务器能力、tr:reply）：通过');
 })().catch((e) => { console.error(e); process.exitCode = 1; });
