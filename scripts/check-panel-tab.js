@@ -1,9 +1,9 @@
 // 自检：右侧工作台每次打开、换号都停在“翻译”页，不记上次停在哪一页（shen 2026-10-29「默认打开翻译页面」）。
 // 做法：用一个临时配置启动真的软件（两个网页版账号，代理指向关着的端口，不联网），通过 CDP 读软件界面：
-//   1) 设置文件里留着老版本记下的 panelTab: 'customers'，启动后工作台展开、选中的是“翻译”；
+//   1) 设置文件里留着老版本记下的 panelTab: 'customers' 或 'replies'（话术页 2026-12-04 去掉了），启动后工作台展开、选中的是“翻译”；
 //   2) 点“客户资料”→ 换到第二个号 → 回到“翻译”；
 //   3) 点“客户资料”→“新建”打开表单 → 换号：还在客户资料，表单没被冲掉；
-//   4) 点“话术”→ 退出 → 同一个目录再启动：“翻译”，设置文件里没有 panelTab。
+//   4) 没有“话术”页签，界面发 panelTab('replies') 也不切；点“客户资料”→ 退出 → 同一个目录再启动：“翻译”，设置文件里没有 panelTab。
 // 换客户对话（同一个号里换聊天）的那一半在 scripts/check-dock-draft.js 的 part4。
 // 窗口要够宽（不到 1000 宽工作台默认收起）：Linux 无界面环境用 xvfb-run -a -s "-screen 0 1920x1200x24" node scripts/check-panel-tab.js
 const { spawn } = require('child_process');
@@ -113,14 +113,26 @@ async function launch(profile) {
     shell.close();
     app.child.kill();
 
-    // 4) 不记上次的页：点话术后退出，再启动
+    // 1b) 老设置文件里留着 panelTab: 'replies'（话术页去掉了）
+    app = await launch(mkProfile({ panelTab: 'replies' }));
+    children.push(app.child);
+    check(await waitTab(app.shell, '翻译') === '翻译', '启动时设置文件里留着 panelTab: replies，工作台停在“翻译”');
+    app.shell.close();
+    app.child.kill();
+
+    // 4) 没有话术页；不记上次的页：点客户资料后退出，再启动
     const profile2 = mkProfile(null);
     app = await launch(profile2);
     children.push(app.child);
     shell = app.shell;
     check(await waitTab(shell, '翻译') === '翻译', '新装启动停在“翻译”');
-    await clickTab(shell, '话术');
-    check(await waitTab(shell, '话术') === '话术', '点“话术”后停在话术');
+    const labels = await shell.evaluate(`[...document.querySelectorAll('#panel .wb-tabs .tb-tab')].map((b) => b.textContent.replace(/\\d+\\+?$/, '').trim())`);
+    check(!labels.includes('话术') && labels.slice(0, 2).join('|') === '客户资料|翻译', `页签里没有“话术”（${JSON.stringify(labels)}）`);
+    await shell.evaluate(`window.wa.panelTab('replies')`);
+    await sleep(500);
+    check(await tabOf(shell) === '翻译', '界面发来 panelTab(replies)：不认得，还在“翻译”');
+    await clickTab(shell, '客户资料');
+    check(await waitTab(shell, '客户资料') === '客户资料', '点“客户资料”后停在客户资料');
     await sleep(500);
     shell.close();
     app.child.kill();
@@ -130,7 +142,7 @@ async function launch(profile) {
     check(!('panelTab' in saved), `设置文件里没有 panelTab（${JSON.stringify(saved.panelTab)}）`);
     app = await launch(profile2);
     children.push(app.child);
-    check(await waitTab(app.shell, '翻译') === '翻译', '退出再启动：停在“翻译”，不是上次的话术');
+    check(await waitTab(app.shell, '翻译') === '翻译', '退出再启动：停在“翻译”，不是上次的客户资料');
     app.shell.close();
   } finally {
     for (const c of children) c.kill();

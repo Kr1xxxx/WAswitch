@@ -1,7 +1,7 @@
 // 「AI 回复」主进程这边的自检：
 // 1) 服务器能做什么（cloud-caps.js）：问不到时留着上次的 reply / over、todo 当 false；问到了照回答（over 能清掉）；写回复碰到额度用完记下 over；
-// 2) tr:reply（translate-ipc.js，假的 electron 和 ctx）：起草不带改的话、额度用完先拦住、选 40 条时另读一次页面（读到的是这个对话才用）、
-//    读的时候点了取消就不再调 AI、这个月额度用完才记 over（某家服务余额不足不记）。
+// 2) tr:reply（translate-ipc.js，假的 electron 和 ctx）：第一轮要点放进 <ask>、额度用完先拦住、选 40 条时另读一次页面（读到的是这个对话才用）、
+//    以前几轮进 <talk>、回答问题回 { answer }、读的时候点了取消就不再调 AI、这个月额度用完才记 over（某家服务余额不足不记）。
 // 用法：node scripts/check-reply-ipc.js（不连网络，不需要 Electron）
 const assert = require('assert');
 const Module = require('module');
@@ -78,7 +78,9 @@ const ctx = {
   findAcc: (id) => (id === 'a1' ? { id: 'a1' } : null), isLite: () => false, views: new Map([['a1', view]]), problems: new Set(),
   parkedCustomer: () => false, panelShown: () => false, liteChat: () => ({}),
   activeId: 'a1', aiReplyReady: () => true, aiReplyOver: () => over, aiReplyQuota: () => { quota += 1; },
-  customerStore: { list: () => [] }, replyStore: { list: () => [] },
+  customerStore: { list: () => [] },
+  // 本机还存着话术也不给 AI（2026-12-04 去掉了话术页）
+  replyStore: { list: () => [{ id: 'r1', title: 'MOQ', text: '100 trays', updatedAt: 1 }] },
   translator: { reply: async (messages) => { sent = messages; return '{"reply":"Hi Lukas","zh":"你好 Lukas"}'; }, publicConfig: () => ({}), setFloat() {}, cloud: () => null, raceSet: () => [] },
   modeStore: { list: () => [], get: () => null },
 };
@@ -92,39 +94,47 @@ const reply = (o) => handlers['tr:reply']({ accountId: 'a1', chatKey, target: '�
 const chatLines = () => sent[1].content.split('</chat>')[0].split('\n').filter((l) => /^(我|客户)：/.test(l));
 
 (async () => {
-  // 起草：带要点，不带改的话；默认 20 条，不另读页面
-  let r = await reply({ gist: 'Preis 5 USD' });
+  // 第一轮：要点放在 <ask>，没有 <draft>、<talk>；默认 20 条，不另读页面
+  let r = await reply({ ask: 'Preis 5 USD' });
   assert.deepStrictEqual(r, { reply: 'Hi Lukas', zh: '你好 Lukas' });
-  assert(sent[1].content.includes('<gist>\nPreis 5 USD\n</gist>') && !sent[1].content.includes('<draft>') && !sent[1].content.includes('<ask>'));
+  assert(sent[1].content.includes('<ask>\nPreis 5 USD\n</ask>') && !sent[1].content.includes('<draft>') && !sent[1].content.includes('<talk>'));
+  assert(!/phrases|话术|100 trays/.test(JSON.stringify(sent)), '话术不进提示词');
   assert.strictEqual(chatLines().length, 20);
   assert.strictEqual(reads.length, 0, '20 条：不另读');
   // 接着改：没写改的话不发
   assert.deepStrictEqual(await reply({ draft: 'Hi', ask: '' }), { error: '先写要怎么改', kind: 'input' });
-  r = await reply({ gist: 'ignored', draft: 'Hi Lukas', ask: 'kürzer' });
-  assert(sent[1].content.includes('<draft>\nHi Lukas\n</draft>') && sent[1].content.includes('<ask>\nkürzer\n</ask>') && !sent[1].content.includes('<gist>'), '接着改不发要点');
+  // 接着说：以前几轮进 <talk>（认不出的句子不收），选中的那一版进 <draft>
+  r = await reply({ turns: [{ who: 'me', text: 'Preis 5 USD' }, { who: 'ai', kind: 'draft', reply: 'Hi Lukas', zh: '你好 Lukas' }, { who: 'x', text: 'bogus' }, 'junk'], draft: 'Hi Lukas', ask: 'kürzer' });
+  assert(sent[1].content.includes('<draft>\nHi Lukas\n</draft>') && sent[1].content.includes('<ask>\nkürzer\n</ask>'), '接着说');
+  assert(sent[1].content.includes('<talk>\n业务员：Preis 5 USD\nAI 回复草稿：Hi Lukas\n</talk>') && !sent[1].content.includes('bogus'), '以前几轮进 <talk>');
+  // AI 回答问题
+  const replyFn = ctx.translator.reply;
+  ctx.translator.reply = async (messages) => { sent = messages; return '{"answer":"聊天里没提到起订量。"}'; };
+  assert.deepStrictEqual(await reply({ ask: '客户问的起订量是多少？' }), { answer: '聊天里没提到起订量。' });
+  ctx.translator.reply = replyFn;
 
   // 选 40 条：另读一次页面，40 条都进提示词
   ons['ai:prefs']({ msgs: 40 });
-  r = await reply({ gist: 'x' });
+  r = await reply({ ask: 'x' });
   assert.strictEqual(reads.length, 1, '另读了一次');
   assert.strictEqual(chatLines().length, 40, '40 条');
   assert.strictEqual(chatLines()[0], '客户：m0');
   // 读到的是别的对话（没有上次的最后一条）：用已经读到的 20 条
   readPage = async () => ({ ok: true, msgs: Array.from({ length: 40 }, (_, i) => m(i, '33612345678@c.us')) });
-  await reply({ gist: 'x' });
+  await reply({ ask: 'x' });
   assert.strictEqual(chatLines().length, 20, '别的对话：退回 20 条');
   assert(!sent[1].content.includes('客户：m0\n'));
   // 读不到：也退回
   readPage = async () => ({ ok: false, why: 'loading' });
-  await reply({ gist: 'x' });
+  await reply({ ask: 'x' });
   assert.strictEqual(chatLines().length, 20);
   // 读的时候点了取消：不再调 AI
   let release;
   readPage = () => new Promise((res) => { release = () => res({ ok: true, msgs: page }); });
   sent = null;
-  const pending = reply({ gist: 'x' });
+  const pending = reply({ ask: 'x' });
   await new Promise((res) => setTimeout(res, 20));
-  assert.strictEqual(await handlers['tr:reply']({ accountId: 'a1', chatKey, gist: 'x' }).then((x) => x.kind), 'busy', '同一时间只写一条');
+  assert.strictEqual(await handlers['tr:reply']({ accountId: 'a1', chatKey, ask: 'x' }).then((x) => x.kind), 'busy', '同一时间只写一条');
   handlers['tr:reply:cancel']();
   release();
   assert.deepStrictEqual(await pending, { error: '已取消', kind: 'cancel' });
@@ -134,11 +144,11 @@ const chatLines = () => sent[1].content.split('</chat>')[0].split('\n').filter((
   // 这个月额度用完（budget）：记下 over；某家服务余额不足（no_balance）：不记，只把那句话交回去
   const { cloudError } = require('../src/translate');
   ctx.translator.reply = async () => { throw cloudError(402, { error: 'over_budget' }); };
-  r = await reply({ gist: 'x' });
+  r = await reply({ ask: 'x' });
   assert.strictEqual(r.kind, 'quota');
   assert.strictEqual(quota, 1, '额度用完：记下');
   ctx.translator.reply = async () => { throw cloudError(402, { error: 'no_balance', provider: 'DeepSeek' }); };
-  r = await reply({ gist: 'x' });
+  r = await reply({ ask: 'x' });
   assert.deepStrictEqual([r.kind, r.error], ['quota', 'DeepSeek余额不足，请找管理员']);
   assert.strictEqual(quota, 1, '余额不足：不记 over');
   // 已经记着额度用完：先拦住，不读页面、不调 AI
@@ -146,10 +156,10 @@ const chatLines = () => sent[1].content.split('</chat>')[0].split('\n').filter((
   reads = [];
   sent = null;
   ctx.translator.reply = async (messages) => { sent = messages; return '{"reply":"x"}'; };
-  assert.deepStrictEqual(await reply({ gist: 'x' }), { error: '本月额度用完了，请找管理员', kind: 'quota' });
+  assert.deepStrictEqual(await reply({ ask: 'x' }), { error: '本月额度用完了，请找管理员', kind: 'quota' });
   assert.deepStrictEqual([reads.length, sent], [0, null]);
   over = false;
   // 对话变了：不写
-  assert.strictEqual((await reply({ gist: 'x', chatKey: 'ffffffffffffffff' })).kind, 'input');
+  assert.strictEqual((await reply({ ask: 'x', chatKey: 'ffffffffffffffff' })).kind, 'input');
   console.log('AI 回复主进程（服务器能力、tr:reply）：通过');
 })().catch((e) => { console.error(e); process.exitCode = 1; });

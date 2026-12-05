@@ -230,7 +230,7 @@ window.wa = new Proxy({}, { get: (_t, k) => {
   if (k === 'unrepliedOpen') return async (a, key, force) => { window.__calls.push(['open', a, key, force]); const r = window.__next || { result: 'opened' }; window.__next = null; return r; };
   if (k === 'unrepliedDismiss') return async (a, key) => { window.__calls.push(['dismiss', a, key]); return true; };
   if (k === 'unrepliedRestore') return async (a, key, kind) => { window.__calls.push(['restore', a, key, kind]); return true; };
-  if (k === 'panelData') return async () => ({ replies: [], customers: [] });
+  if (k === 'panelData') return async () => ({ customers: [] });
   if (k === 'notifLog') return async () => [];
   return async () => null;
 } });`);

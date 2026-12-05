@@ -31,7 +31,7 @@ app.whenReady().then(async () => {
 window.wa = new Proxy({}, { get: (_t, k) => {
   if (k === 'onState') return (cb) => { window.__cbs.state = cb; };
   if (k === 'onUndoOffer') return (cb) => { window.__cbs.undo = cb; };
-  if (k === 'panelData') return async () => ({ replies: [], customers: [] });
+  if (k === 'panelData') return async () => ({ customers: [] });
   if (k === 'notifLog') return async () => [];
   return async () => null;
 } });`);

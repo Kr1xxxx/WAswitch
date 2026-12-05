@@ -39,7 +39,7 @@ const DEFAULTS = {
   popupLater: true, // 新消息卡片上有“稍后”按钮（10 分钟后没读再弹一次）
 };
 const POPUP_SECONDS = [4, 6, 10, 0];
-const PANEL_TABS = ['replies', 'customers', 'translate', 'ai'];
+const PANEL_TABS = ['customers', 'translate', 'ai']; // 2026-12-04 去掉了话术页：发来 'replies' 当不认得，不切页
 const RECYCLE_CHOICES = [600, 800, 1024, 1500, 2000];
 const CAP_CHOICES = [0, 1024, 1536, 2048, 3072, 4096, 6144];
 const LOCK_CHOICES = [0, 1, 3, 5, 10, 15, 30];

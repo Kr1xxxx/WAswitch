@@ -120,7 +120,7 @@ function dockCarry(d) {
   dockDraftQueue();
 }
 // 主进程推来新状态：换了对话（或换了号）就先把上一个对话的草稿写下来，再换成这个对话的
-// 工作台每次回到“翻译”：换号、换客户对话（认得出的对话换到另一个认得出的对话）；正在填话术或客户资料的表单时不跳，免得冲掉没保存的内容
+// 工作台每次回到“翻译”：换号、换客户对话（认得出的对话换到另一个认得出的对话）；正在填客户资料的表单时不跳，免得冲掉没保存的内容
 function dockBackToTranslate() {
   if (typeof crmBusy === 'function' && crmBusy()) return; // 来财客户卡的编辑、新建表单开着（shell.js）
   if (s && s.panelTab !== 'translate' && !pn.edit) window.wa.panelTab('translate');
@@ -220,7 +220,7 @@ function dockOnState(st) {
   if (dockStale(st)) return;
   const fresh = dockHasNew(dk.st, st); // 和上一次的状态比（换号时 dockAdopt 会清掉）
   dockAdopt(st);
-  arAdopt(st); // AI 回复页（ai-reply.js）：换了对话就换成那个对话存的几版
+  arAdopt(st); // AI 回复页（ai-reply.js）：换了对话就换成那个对话存的几轮
   if (fresh) dk.pill = true;
   const before = dk.unread;
   dockCountUnread();

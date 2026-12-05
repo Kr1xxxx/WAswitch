@@ -159,10 +159,10 @@ app.whenReady().then(async () => {
     lay = await page('__layout()');
     check(!lay.oneChar.length && !lay.clipped.length, `客户资料页：没有一字一行、没有被裁的字（${JSON.stringify(lay)}）`);
     await shot('crm-customers.png');
-    // 话术页没有滚动区包着
+    // 话术页 2026-12-04 去掉了：还发来 'replies' 时当翻译页，页签里也没有话术
     await page(`__app({ panelTab: 'replies' }); 1`);
     await sleep(100);
-    check(await page('!__q("#panel .cc-scroll") && !!__q("#panel > .pn-list")'), '话术页照旧');
+    check(await page('!!__q("#panel .dk-host") && ![...document.querySelectorAll("#panel .wb-tabs .tb-tab")].some((b) => b.textContent.includes("话术")) && __q("#panel .tb-tab.on").textContent === "翻译"'), '话术页没有了：发来 replies 当翻译页');
     await page(`__app({ panelTab: 'customers' }); 1`);
     await sleep(100);
 

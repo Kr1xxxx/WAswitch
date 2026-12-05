@@ -244,7 +244,7 @@ app.whenReady().then(async () => {
   // 离开翻译页关：再回来不自己开
   await click(await rectOf('.dk-item[data-h="eh14"] .dk-time-btn'));
   assert.strictEqual((await P()).count, 1);
-  await ev(`window.__cbs.state({ accounts: [{ id: 'a1', name: 'Lukas', color: '#3b82f6' }], groups: [], activeId: 'a1', page: 'account', panelOpen: true, panelTab: 'replies', platform: 'linux', collapsed: false })`);
+  await ev(`window.__cbs.state({ accounts: [{ id: 'a1', name: 'Lukas', color: '#3b82f6' }], groups: [], activeId: 'a1', page: 'account', panelOpen: true, panelTab: 'customers', platform: 'linux', collapsed: false })`);
   await wait(100);
   assert.strictEqual(await ev('dk.info'), null, '离开翻译页关');
   await ev(`window.__cbs.state({ accounts: [{ id: 'a1', name: 'Lukas', color: '#3b82f6' }], groups: [], activeId: 'a1', page: 'account', panelOpen: true, panelTab: 'translate', platform: 'linux', collapsed: false })`);
