@@ -687,74 +687,94 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
 .dk-edit { display: flex; flex-direction: column; gap: 6px; width: 100%; margin-top: 2px; }
 .dk-suggest { display: flex; flex-direction: column; gap: 4px; width: 100%; margin-top: 4px; padding: 6px 8px; border-radius: var(--r-m); background: var(--amber-2); border: var(--hair) solid var(--amber-7); }
 
-/* ---------- 右侧工作台的「AI 回复」页（ai-reply.js）：样子照常见的 AI 对话（shen 2026-12-05）。上面一行两个选择，中间是和 AI 的对话（可滚，新的在下面），下面固定是输入卡片 ---------- */
+/* ---------- 右侧工作台的「AI 回复」页（ai-reply.js）：照常见的 AI 对话（ChatGPT、Gemini、Kimi）和回复助手（Intercom、Superhuman）排中英混排（shen 2026-12-05）。
+   上面一行两个选择，中间是和 AI 的对话（可滚，新的在下面），下面固定是输入卡片。
+   回复多是英文：16px Inter、行高 1.625（26px；ChatGPT、Gemini 正文 16/24 到 16/28）；下面的中文意思 14px、行高 1.7、次要字色；
+   AI 用中文回答的问题 16px、行高 1.75（汉字方块要多留行距，元宝 16/1.7）。字重只用 400，不加字距。
+   我的话 14px 放右边的浅底气泡（ChatGPT、Kimi 都这样，最宽 80%）；选中的那一版是一张白卡片（要发给客户的就是它），别的版本收成两行。
+   中英文之间的小间距（text-autospace）在 fonts.css 全软件统一加；行首的开括号压半格（clreq 6.3.2.3） ---------- */
 .ar-host, .ar { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.ar-head { flex: none; display: flex; align-items: center; gap: 12px; height: 38px; padding: 0 12px; border-bottom: var(--hair) solid var(--line); }
+.ar-head { flex: none; display: flex; align-items: center; gap: 16px; height: 40px; padding: 0 12px; border-bottom: var(--hair) solid var(--line); }
 .ar-pref { display: flex; align-items: center; gap: 2px; }
 /* 页顶的两个下拉框：不加边框和白底，悬停才有淡底色 */
 .ar-sel { border-color: transparent; background-color: transparent; color: var(--sand-12); transition: background-color var(--fx) var(--fx-ease); }
 .ar-sel:hover:not(:disabled) { border-color: transparent; background-color: var(--sand-a3); }
-.ar-talk { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 12px; scroll-padding-block: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 16px; }
+/* 一轮（我说 + AI 回）里隔 12px，两轮之间隔 28px */
+.ar-talk { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 12px 24px; scroll-padding-block: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+.ar-talk > .ar-me:not(:first-child) { margin-top: 16px; }
 /* 还没说过：「AI 会看」放在中间 */
 .ar-talk.ar-empty { justify-content: center; }
-.ar-sec { display: flex; flex-direction: column; gap: 4px; align-self: stretch; }
-.ar-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px 16px; margin: 0; }
+.ar-sec { display: flex; flex-direction: column; gap: 8px; align-self: stretch; }
+.ar-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 16px; margin: 0; line-height: 1.6; }
 .ar-kv dt { color: var(--muted); white-space: nowrap; }
 .ar-kv dd { margin: 0; min-width: 0; color: var(--text); }
-/* 我的话在右边的圆角气泡里；AI 的不套框，字直接在页上，占满一行 */
-.ar-b { box-sizing: border-box; font: inherit; font-size: var(--fs-m); line-height: 1.6; color: var(--sand-12); text-align: left; white-space: pre-wrap; word-break: break-word; user-select: text; }
-.ar-me { align-self: flex-end; max-width: 85%; padding: 8px 12px; border-radius: var(--r-l); background: var(--sand-a3); line-height: 1.5; }
+.ar-b { box-sizing: border-box; font: inherit; font-size: var(--fs-m); font-weight: 400; line-height: 1.7; letter-spacing: 0; color: var(--sand-12); text-align: left; white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere; text-wrap: pretty; text-spacing-trim: trim-start; user-select: text; }
+.ar-me { align-self: flex-end; max-width: 80%; padding: 8px 14px; border-radius: var(--r-l); background: var(--sand-a3); line-height: 1.6; }
 .ar-ai { align-self: stretch; display: flex; flex-direction: column; min-width: 0; }
-/* 一版回复的字（回复、中文意思、待填）。左右各伸出 8px，字和别的轮次对齐；选中的那一版加淡底色 */
-.ar-body { display: flex; flex-direction: column; margin: 0 -8px; padding: 6px 8px; border-radius: var(--r-m); }
-button.ar-pick { border: 0; background: transparent; font: inherit; color: inherit; text-align: left; white-space: pre-wrap; word-break: break-word; cursor: pointer; transition: background var(--fx) var(--fx-ease); }
+/* AI 用中文回答的问题：和选中的回复一样大 */
+.ar-text { font-size: var(--fs-l); line-height: 1.75; }
+/* 一版回复的字（回复、中文意思、待填） */
+.ar-body { display: flex; flex-direction: column; margin: 0; padding: 0; }
+/* 别的版本：收成两行回复 + 一行中文意思，点了选它。左右伸出 10px 放悬停底色，字和别的轮次对齐 */
+button.ar-pick { margin: -6px -10px; padding: 6px 10px; border: 0; border-radius: var(--r-m); background: transparent; font: inherit; color: inherit; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; transition: background var(--fx) var(--fx-ease); }
 button.ar-pick:hover:not(:disabled) { background: var(--sand-a2); }
 button.ar-pick:disabled { cursor: default; }
 button.ar-pick:focus-visible { outline-offset: 0; }
-.ar-pick .ar-rp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
-.ar-pick .ar-zh { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; max-height: none; }
-.ar-draft.on .ar-body { background: var(--sand-a3); }
-.ar-reply { width: 100%; border: 0; background: transparent; padding: 0; border-radius: 0; resize: none; font: inherit; font-size: var(--fs-m); line-height: 1.6; color: var(--sand-12); user-select: text; field-sizing: content; min-height: calc(1em * 1.6); max-height: calc(8em * 1.6); overflow-y: auto; }
+.ar-pick .ar-rp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.ar-pick .ar-zh { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; max-height: none; margin-top: 2px; }
+/* 选中的那一版：白卡片、细边，回复 16px，下面中文意思、待填、按钮都在卡片里 */
+.ar-draft.on { padding: 12px 14px 8px; border: var(--hair) solid var(--sand-6); border-radius: var(--r-l); background: var(--white); }
+.ar-reply { display: block; width: 100%; border: 0; background: transparent; padding: 0; border-radius: 0; resize: none; font: inherit; font-size: var(--fs-l); line-height: 1.625; color: var(--sand-12); text-wrap: pretty; user-select: text; field-sizing: content; min-height: calc(1em * 1.625); max-height: calc(8em * 1.625); overflow-y: auto; }
 .ar-reply:focus, .ar-reply:focus-visible { outline: none; }
-/* 回复框自己不画焦点环：选中那一版的字块换成焦点环 */
-.ar-draft.on .ar-body:has(.ar-reply:focus-visible) { outline: 2px solid var(--focus); }
+/* 回复框自己不画焦点环：整张卡片换成焦点环 */
+.ar-draft.on:has(.ar-reply:focus-visible) { outline: 2px solid var(--focus); outline-offset: -1px; }
 /* 中文意思：回复下面，次要字色 */
-.ar-zh { max-height: calc(4em * 1.6); overflow-y: auto; margin-top: 4px; color: var(--sand-11); }
-.ar-gaps { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; margin-top: 6px; }
+.ar-zh { max-height: calc(4em * 1.7); overflow-y: auto; margin-top: 8px; color: var(--sand-11); }
+/* 中文意思里的空位整块换行，不从括号中间断开；比一行还宽时（20 个字的空位）才在块里折行，不会横向滚动。
+   不跟 .ar-b 压括号（trim-start 会让块里的字不折行，括号前的半格也被压掉），和 .ar-gap 一样 space-all */
+.ar-tok { display: inline-block; max-width: 100%; text-spacing-trim: space-all; }
+.ar-gaps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; margin-top: 10px; }
 .ar-gaps[hidden], .ar-tag[hidden] { display: none; }
-.ar-gap { height: 22px; padding: 0 6px; border: var(--hair) solid var(--amber-7); border-radius: var(--r-s); background: var(--amber-3); color: var(--amber-11); font: inherit; font-size: var(--fs-s); white-space: nowrap; cursor: pointer; }
+/* 待填的空位：整页唯一的颜色。括号两边自带的半格空白留着，左右看起来一样宽 */
+.ar-gap { height: 24px; padding: 0 4px; border: var(--hair) solid var(--amber-6); border-radius: var(--r-s); background: var(--amber-3); color: var(--amber-12); font: inherit; font-size: var(--fs-s); text-spacing-trim: space-all; white-space: nowrap; cursor: pointer; transition: background var(--fx) var(--fx-ease); }
 .ar-gap:hover:not(:disabled) { background: var(--amber-4); }
 .ar-gap:disabled { opacity: .5; cursor: default; }
 /* 每一轮 AI 下面的一行小按钮：放进输入框（最新的一版是主按钮，旧的不加底色）、复制、已改 */
-.ar-acts { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
-.ar-put { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); color: var(--sand-11); white-space: nowrap; cursor: pointer; transition: background var(--fx) var(--fx-ease); }
+.ar-acts { display: flex; align-items: center; gap: 4px; margin-top: 8px; }
+.ar-draft.on .ar-acts { margin-top: 12px; }
+.ar-put { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); font-weight: 400; color: var(--sand-11); white-space: nowrap; cursor: pointer; transition: background var(--fx) var(--fx-ease); }
 .ar-put:hover:not(:disabled) { background: var(--sand-a3); color: var(--sand-12); }
 .ar-put:disabled { opacity: .5; cursor: default; }
-.ar-put.btn.primary { padding: 0 10px; color: var(--white); }
+.ar-put.btn.primary { padding: 0 10px; font-weight: 400; color: var(--white); }
 .ar-put.btn.primary:hover:not(:disabled) { background: var(--sand-11); color: var(--white); }
-.ar-acts .dk-tool { width: 26px; height: 26px; margin: 0; border-radius: var(--r-s); color: var(--sand-11); transition: background var(--fx) var(--fx-ease); }
+.ar-acts .dk-tool { width: 28px; height: 28px; margin: 0; border-radius: var(--r-s); color: var(--sand-11); transition: background var(--fx) var(--fx-ease); }
 .ar-acts .dk-tool:hover { opacity: 1; background: var(--sand-a3); color: var(--sand-12); }
 /* 行首不加底色的按钮往左挪，图标和上面的字对齐（悬停的淡底色伸到字外面） */
 .ar-acts > .ar-put:not(.primary):first-child { margin-left: -8px; }
-.ar-acts > .dk-tool:first-child { margin-left: -5px; }
+.ar-acts > .dk-tool:first-child { margin-left: -6px; }
 .ar-tag { flex: none; margin-left: 4px; font-size: var(--fs-s); color: var(--muted); white-space: nowrap; }
 .ar-pend { flex-direction: row; align-items: center; gap: 8px; color: var(--sand-11); }
-.ar-msg { padding: 6px 12px 0; }
+.ar-msg { padding: 8px 12px 0; font-size: var(--fs-m); line-height: 1.6; }
 .ar-msg.warn { color: var(--amber-11); }
-/* 底部：一排小圆角按钮，下面一张输入卡片（白底、细边、大圆角），发送按钮在卡片右下角 */
+/* 底部：一排圆角快捷说法，下面一张输入卡片（白底、细边、大圆角），发送按钮在卡片右下角 */
 .ar-bar { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 8px 12px 12px; }
-.ar-chips { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.ar-chip { flex: none; height: 28px; padding: 0 12px; border: var(--hair) solid var(--field); border-radius: var(--r-full); background: transparent; font: inherit; font-size: var(--fs-s); color: var(--sand-12); white-space: nowrap; cursor: pointer; transition: background var(--fx) var(--fx-ease); }
+.ar-chips { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ar-chip { flex: none; height: 30px; padding: 0 12px; border: var(--hair) solid var(--sand-6); border-radius: var(--r-full); background: transparent; font: inherit; font-size: var(--fs-m); color: var(--sand-12); white-space: nowrap; cursor: pointer; transition: background var(--fx) var(--fx-ease); }
 .ar-chip:hover:not(:disabled) { background: var(--sand-a3); }
 .ar-chip:disabled { opacity: .5; cursor: default; }
-.ar-box { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 12px; border: var(--hair) solid var(--field); border-radius: var(--r-l); background: var(--white); }
+/* 还没有一版时的「起草回复」（ai-reply.js 加 primary）：这一页要做的事，用深色实心；这时发送按钮用浅色（.ar-send.quiet），只有一个深色按钮 */
+.ar-chip.primary { border-color: transparent; background: var(--text); color: var(--white); }
+.ar-chip.primary:hover:not(:disabled) { background: var(--sand-11); }
+.ar-box { display: flex; align-items: flex-end; gap: 8px; padding: 6px 6px 6px 14px; border: var(--hair) solid var(--field); border-radius: var(--r-l); background: var(--white); }
 .ar-box:has(.ar-ask:focus-visible) { outline: 2px solid var(--focus); outline-offset: -1px; }
 .ar-box:has(.ar-ask:disabled) { opacity: .5; }
-.ar-ask { flex: 1; min-width: 0; box-sizing: border-box; border: 0; padding: 4px 0; background: transparent; font: inherit; font-size: var(--fs-m); line-height: 1.5; color: var(--sand-12); resize: none; user-select: text; field-sizing: content; min-height: calc(1.5em + 8px); max-height: calc(9em + 8px); overflow-y: auto; }
+.ar-ask { flex: 1; min-width: 0; box-sizing: border-box; border: 0; padding: 5px 0; background: transparent; font: inherit; font-size: var(--fs-m); line-height: 1.6; color: var(--sand-12); resize: none; user-select: text; field-sizing: content; min-height: calc(1.6em + 10px); max-height: calc(9.6em + 10px); overflow-y: auto; }
 .ar-ask:focus, .ar-ask:focus-visible { outline: none; }
-.ar-send { flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--r-full); background: var(--text); color: var(--white); display: flex; align-items: center; justify-content: center; cursor: pointer; transition: background var(--fx) var(--fx-ease); }
+.ar-send { flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--r-full); background: var(--text); color: var(--white); display: flex; align-items: center; justify-content: center; cursor: pointer; transition: background var(--fx) var(--fx-ease); }
 .ar-send:hover:not(:disabled) { background: var(--sand-11); }
 .ar-send:disabled { background: var(--sand-a3); color: var(--sand-9); cursor: default; }
+.ar-send.quiet:not(:disabled) { background: var(--sand-a3); color: var(--sand-12); }
+.ar-send.quiet:hover:not(:disabled) { background: var(--sand-a4); }
 
 /* ---------- 撤销提示：删除、清空、解散分组以后出现几秒 ---------- */
 .undo { position: fixed; z-index: 60; display: flex; align-items: center; gap: 12px; height: 36px; padding: 4px 4px 4px 14px; border-radius: var(--r-m); border: var(--hair) solid var(--field); background: var(--white); color: var(--text); font-size: var(--fs-m); box-shadow: 0 4px 12px var(--sand-a4); white-space: nowrap; -webkit-app-region: no-drag; animation: fx-fade var(--fx) var(--fx-ease) backwards; }

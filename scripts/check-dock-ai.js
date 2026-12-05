@@ -109,6 +109,17 @@ const run = async () => {
   window.__push({ aiCtx: { note: false } });
   await window.__wait(100);
   out.typing = { send: window.__btn('发给 AI').disabled, same: document.querySelector('.ar-gist') === g0, value: g0.value, focus: document.activeElement === g0, kv: [...document.querySelectorAll('.ar-kv dt')].map((x) => x.textContent) };
+  // 还没有一版、框里写了字：深色主按钮只有「起草回复」一个，发送按钮不是深色
+  const isDark = (el) => { const m = getComputedStyle(el).backgroundColor.match(/[\d.]+/g).map(Number); const a = m.length > 3 ? m[3] : 1; return a > 0.5 && (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) / 255 < 0.3; };
+  const prims = [...document.querySelectorAll('#panel .primary')].filter((el) => el.offsetParent);
+  out.onePrimary = { prims: prims.map((el) => el.textContent.trim()), primDark: prims.every(isDark), sendDark: isDark(window.__btn('发给 AI')) };
+  // 中文意思里的空位：只有 1–20 个字、不跨行的【…】整块换行（两个有效空位中间夹着无效的【…】【…】也不包）；20 个字的空位在 350px 里不会横向滚动
+  const zhIn = `a【${'x'.repeat(30)}】b【交\n期】c【交期】【${'y'.repeat(30)}】【交\n期】【${'一二三四五六七八九十'.repeat(2)}】`;
+  const probe = h('div', { class: 'ar-b ar-ai ar-draft on' }, h('div', { class: 'ar-body' }, h('div', { class: 'ar-zh' }, arZhText(zhIn))));
+  document.querySelector('.ar-talk').append(probe);
+  const tokBox = probe.querySelector('.ar-zh');
+  out.zhTok = { toks: [...probe.querySelectorAll('.ar-tok')].map((x) => x.textContent), text: tokBox.textContent === zhIn, noScroll: tokBox.scrollWidth <= tokBox.clientWidth };
+  probe.remove();
   g0.blur(); // 不再推：离开框时自己补画
   await window.__wait(100);
   out.typedLater = { redrawn: document.querySelector('.ar-gist') !== g0, value: document.querySelector('.ar-gist').value, kv: [...document.querySelectorAll('.ar-kv dt')].map((x) => x.textContent) };
@@ -498,7 +509,9 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.noCap.tabs, ['客户资料', '翻译'], j(r.noCap));
   assert(!r.noCap.oldBtn && r.noCap.head === '回复', `翻译页没有 AI 回复按钮 ${j(r.noCap)}`);
   assert.deepStrictEqual(r.cap, ['客户资料', '翻译', 'AI 回复']);
-  assert.deepStrictEqual(r.idle, { prefs: [{ value: '20', text: '20 条', shown: true }, { value: '5', text: '5 轮', shown: true }], labels: ['读最近', '留'], kv: ['对话', '备注', '回复用'], dd: '最近 20 条', gist: true, prim: 'ar-chip', send: true, clear: false, placeholder: false }, j(r.idle));
+  assert.deepStrictEqual(r.idle, { prefs: [{ value: '20', text: '20 条', shown: true }, { value: '5', text: '5 轮', shown: true }], labels: ['读最近', '留'], kv: ['对话', '备注', '回复用'], dd: '最近 20 条', gist: true, prim: 'ar-chip primary', send: true, clear: false, placeholder: false }, j(r.idle));
+  assert.deepStrictEqual(r.onePrimary, { prims: ['起草回复'], primDark: true, sendDark: false }, `还没有一版、框里有字：只有起草回复一个深色主按钮 ${j(r.onePrimary)}`);
+  assert.deepStrictEqual(r.zhTok, { toks: ['【交期】', `【${'一二三四五六七八九十'.repeat(2)}】`], text: true, noScroll: true }, `中文意思里的空位：30 个字的、跨行的不算 ${j(r.zhTok)}`);
   assert.deepStrictEqual(r.typing, { send: false, same: true, value: '报价 5 美金', focus: true, kv: ['对话', '备注', '回复用'] }, `写字时不重画 ${j(r.typing)}`);
   assert.deepStrictEqual(r.typedLater, { redrawn: true, value: '报价 5 美金', kv: ['对话', '回复用'] }, `写完再画 ${j(r.typedLater)}`);
   assert.deepStrictEqual(r.call1, { accountId: 'a1', chatKey: 'aaaaaaaaaaaaaaaa', target: '英语', turns: [], draft: '', ask: '报价 5 美金，起订 100' }, j(r.call1));
@@ -588,7 +601,7 @@ app.whenReady().then(async () => {
     assert(l.fits, `${name}：标签栏放不下 ${j(l)}`);
     assert.deepStrictEqual(l.wrapped, [], `${name}：字被挤成几行 ${j(l)}`);
     assert.deepStrictEqual(l.clipped, [], `${name}：字被截掉 ${j(l)}`);
-    // 还没有一版时没有主按钮（起草回复是小圆角按钮）；有了以后唯一的主按钮是最新那一版的放进输入框
+    // 还没有一版时没有 .btn 主按钮（主按钮是深色的「起草回复」圆角按钮，见 onePrimary）；有了以后唯一的主按钮是最新那一版的放进输入框
     const want = idle.includes(name) ? 0 : 1;
     assert(l.prim === want && l.primIn, `${name}：主按钮 ${j(l)}`);
     if (want && name !== '翻译页（自动翻译开关）') assert(l.primNewest, `${name}：主按钮不在最新的一版下面 ${j(l)}`);
