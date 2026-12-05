@@ -730,8 +730,8 @@ button.ar-pick:focus-visible { outline-offset: 0; }
 .ar-draft.on:has(.ar-reply:focus-visible) { outline: 2px solid var(--focus); outline-offset: -1px; }
 /* 中文意思：回复下面，次要字色 */
 .ar-zh { max-height: calc(4em * 1.7); overflow-y: auto; margin-top: 8px; color: var(--sand-11); }
-/* 中文意思里的空位不从括号中间断行 */
-.ar-tok { white-space: nowrap; }
+/* 中文意思里的空位整块换行，不从括号中间断开；比一行还宽时（20 个字的空位）才在块里折行，不会横向滚动 */
+.ar-tok { display: inline-block; max-width: 100%; }
 .ar-gaps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; margin-top: 10px; }
 .ar-gaps[hidden], .ar-tag[hidden] { display: none; }
 /* 待填的空位：整页唯一的颜色。括号两边自带的半格空白留着，左右看起来一样宽 */
@@ -761,9 +761,9 @@ button.ar-pick:focus-visible { outline-offset: 0; }
 .ar-chip { flex: none; height: 30px; padding: 0 12px; border: var(--hair) solid var(--sand-6); border-radius: var(--r-full); background: transparent; font: inherit; font-size: var(--fs-m); color: var(--sand-12); white-space: nowrap; cursor: pointer; transition: background var(--fx) var(--fx-ease); }
 .ar-chip:hover:not(:disabled) { background: var(--sand-a3); }
 .ar-chip:disabled { opacity: .5; cursor: default; }
-/* 还没有一版时只有「起草回复」一个：它就是这一页要做的事，用深色实心 */
-.ar-chip:only-child { border-color: transparent; background: var(--text); color: var(--white); }
-.ar-chip:only-child:hover:not(:disabled) { background: var(--sand-11); }
+/* 还没有一版时的「起草回复」（ai-reply.js 加 primary）：这一页要做的事，用深色实心；这时发送按钮用浅色（.ar-send.quiet），只有一个深色按钮 */
+.ar-chip.primary { border-color: transparent; background: var(--text); color: var(--white); }
+.ar-chip.primary:hover:not(:disabled) { background: var(--sand-11); }
 .ar-box { display: flex; align-items: flex-end; gap: 8px; padding: 6px 6px 6px 14px; border: var(--hair) solid var(--field); border-radius: var(--r-l); background: var(--white); }
 .ar-box:has(.ar-ask:focus-visible) { outline: 2px solid var(--focus); outline-offset: -1px; }
 .ar-box:has(.ar-ask:disabled) { opacity: .5; }
@@ -772,6 +772,8 @@ button.ar-pick:focus-visible { outline-offset: 0; }
 .ar-send { flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--r-full); background: var(--text); color: var(--white); display: flex; align-items: center; justify-content: center; cursor: pointer; transition: background var(--fx) var(--fx-ease); }
 .ar-send:hover:not(:disabled) { background: var(--sand-11); }
 .ar-send:disabled { background: var(--sand-a3); color: var(--sand-9); cursor: default; }
+.ar-send.quiet:not(:disabled) { background: var(--sand-a3); color: var(--sand-12); }
+.ar-send.quiet:hover:not(:disabled) { background: var(--sand-a4); }
 
 /* ---------- 撤销提示：删除、清空、解散分组以后出现几秒 ---------- */
 .undo { position: fixed; z-index: 60; display: flex; align-items: center; gap: 12px; height: 36px; padding: 4px 4px 4px 14px; border-radius: var(--r-m); border: var(--hair) solid var(--field); background: var(--white); color: var(--text); font-size: var(--fs-m); box-shadow: 0 4px 12px var(--sand-a4); white-space: nowrap; -webkit-app-region: no-drag; animation: fx-fade var(--fx) var(--fx-ease) backwards; }

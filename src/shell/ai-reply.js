@@ -301,7 +301,8 @@ function arMostlyZh(text) {
   return letters > 0 && (t.match(/\p{Script=Han}/gu) || []).length > letters / 2;
 }
 // 中文意思里的空位（【交期】）整块换行，不在括号中间断开
-const arZhText = (zh) => String(zh || '').split(/(【[^】\n]{1,20}】)/).filter(Boolean).map((x) => (x.startsWith('【') && x.endsWith('】') ? h('span', { class: 'ar-tok' }, x) : x));
+// （split 带一个括号分组：单数位置就是认出来的空位，和 AR_GAP 同一个规则：1–20 个字、不跨行）
+const arZhText = (zh) => String(zh || '').split(/(【[^】\n]{1,20}】)/).map((x, i) => (i % 2 ? h('span', { class: 'ar-tok' }, x) : x)).filter(Boolean);
 const arShowZh = (v) => { const zh = String(v.zh || '').trim(); return !!zh && zh !== String(v.reply || '').trim() && !arMostlyZh(v.reply); };
 // 这一页自己的小图标（画法照 shell.js 的 icon()）：发送（向上的箭头）、停止（方块）、放进输入框
 const AR_ICONS = {
@@ -402,7 +403,7 @@ function arAskKeys(box) {
   box.addEventListener('input', () => { ar.ask = box.value; ar.recall = -1; arSave(); });
 }
 // 底部：上面一排小圆角按钮（还没有一版时只有「起草回复」，有了以后是三个快捷说法），下面一张输入卡片，右下角圆的发送按钮。
-// 框里空着发送按钮是灰的；AI 在写的时候它变成停止（取消）
+// 框里空着发送按钮是灰的；AI 在写的时候它变成停止（取消）。还没有一版时「起草回复」是这一页唯一的深色主按钮，发送按钮用浅色
 function arBar() {
   const off = ar.busy || arOver();
   const first = !ar.turns.length;
@@ -413,14 +414,14 @@ function arBar() {
   // 发送和停止是同一个位置的两个按钮：同一个 data-k，换的时候键盘焦点跟过去（arRender 按 data-k 放回焦点）
   const send = ar.busy
     ? h('button', { class: 'ar-send stop', type: 'button', 'data-k': 'send', title: '取消', 'aria-label': '取消', onclick: () => window.wa.trReplyCancel() }, arIcon('stop', 16))
-    : h('button', { class: 'ar-send', type: 'button', 'data-k': 'send', title: '发给 AI', 'aria-label': '发给 AI', disabled: off || blank(), onclick: () => arSend(ask.value) }, arIcon('send', 16));
+    : h('button', { class: arHasDraft() ? 'ar-send' : 'ar-send quiet', type: 'button', 'data-k': 'send', title: '发给 AI', 'aria-label': '发给 AI', disabled: off || blank(), onclick: () => arSend(ask.value) }, arIcon('send', 16));
   const sync = () => { if (!ar.busy) send.disabled = off || blank(); };
   ask.addEventListener('input', sync);
   ask.addEventListener('keyup', sync); // ↑ 找回说过的话不发 input
-  const chip = (label, onclick, disabled) => h('button', { class: 'ar-chip', type: 'button', disabled, onclick }, label);
+  const chip = (label, onclick, disabled, primary) => h('button', { class: primary ? 'ar-chip primary' : 'ar-chip', type: 'button', disabled, onclick }, label);
   const quick = (label, text = label) => chip(label, () => arSend(text, label), off || !v);
   // 还没有一版：「起草回复」用框里写的当要点，空着也能起草
-  const chips = arHasDraft() ? [quick('换个说法', AR_REDO), quick('短一点'), quick('正式点')] : [chip('起草回复', () => arSend(ask.value), off)];
+  const chips = arHasDraft() ? [quick('换个说法', AR_REDO), quick('短一点'), quick('正式点')] : [chip('起草回复', () => arSend(ask.value), off, true)];
   return h('div', { class: 'ar-bar' },
     h('div', { class: 'ar-chips' }, chips),
     h('div', { class: 'ar-box' }, ask, send));
