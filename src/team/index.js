@@ -383,7 +383,7 @@ class TeamSync {
     // 本机上次的设备被管理员停用了：照样留着 device_id（不换新设备绕过停用），告诉员工找管理员
     if (r.status === 403 && d.revoked === true) return { error: '这台电脑已被管理员停用', disabled: true };
     // 验证码一天输错太多次：整天锁定，文字写死在软件里，不显示后台发来的字
-    if (r.status === 429 && d.error === 'locked') return { error: '今天输错次数太多，请明天再试。', locked: true };
+    if (r.status === 429 && d.error === 'locked') return { error: '今天输错次数太多，请明天再试' };
     if (r.status === 429) return TeamSync.tooMany(d);
     if (r.status === 426) return { error: UPGRADE_TEXT, upgradeRequired: true, status: 426 };
     if (r.status !== 200 || typeof d.token !== 'string' || !d.token || !UUID_RE.test(d.device_id)) {

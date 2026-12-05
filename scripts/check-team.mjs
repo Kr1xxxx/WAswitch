@@ -186,7 +186,7 @@ await test('登录时 429 locked：固定说明天再试，不显示后台的字
   const T = new TeamSync({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'team-l-')), safeStorage: fakeSafe, hooks: A.team.hooks, server: SERVER,
     fetchImpl: async () => new Response(JSON.stringify({ ok: false, error: 'locked', message: 'server text', retry_after_s: 82000 }), { status: 429, headers: { 'content-type': 'application/json' } }) });
   const r = await T.login({ email: 'emma@example.com', code: '123456' });
-  assert.equal(r.error, '今天输错次数太多，请明天再试。');
+  assert.equal(r.error, '今天输错次数太多，请明天再试');
   assert.doesNotMatch(r.error, /秒|server text/);
   assert.equal(r.retryAfterS, undefined);
 });
