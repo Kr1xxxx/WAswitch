@@ -183,11 +183,17 @@ const run = async () => {
   // 起草好以后在底部框写着字，主进程推来新状态：框不换、字不丢
   const a0 = document.querySelector('.ar-bar .ar-ask');
   window.__type('.ar-bar .ar-ask', '加');
-  window.__push({ aiCtx: { note: false }, seq: 99 });
+  // 推来的要是会重画的（回复用的语言变了；有了对话以后 aiCtx 不在重画的签名里）：签名先不记，离开框后才画上
+  const sigHas = (t) => document.querySelector('.ar-host').dataset.sig.includes(t);
+  window.__push({ autoTarget: '德语' });
   await window.__wait(100);
-  out.typing2 = { same: document.querySelector('.ar-bar .ar-ask') === a0, value: a0.value, focus: document.activeElement === a0 };
+  out.typing2 = { same: document.querySelector('.ar-bar .ar-ask') === a0, value: a0.value, focus: document.activeElement === a0, pending: !sigHas('德语') };
   a0.value = ''; a0.dispatchEvent(new Event('input', { bubbles: true }));
   a0.blur();
+  await window.__wait(100);
+  out.typing2.drawn = sigHas('德语');
+  window.__push({ autoTarget: '英语' });
+  await window.__wait(100);
   // ↑ 找回自己说过的话（快捷按钮的不算）
   const ask = document.querySelector('.ar-bar .ar-ask');
   ask.focus();
@@ -443,36 +449,46 @@ app.whenReady().then(async () => {
   };
   const at = (sel, i) => `(() => { const all = document.querySelectorAll('${sel}'); const el = all[${i} < 0 ? all.length - 1 : ${i}]; el.scrollIntoView({ block: 'center' }); const b = el.getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()`;
   const mouse = {};
+  // 推来的是回复用的语言（在重画的签名里）：写字时先不画（签名里还没有新的语言），点完以后画上了
+  const sig = (t) => wc.executeJavaScript(`document.querySelector('.ar-host').dataset.sig.includes('${t}')`);
+  const turns = `[{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: ${JSON.stringify(V1)}, zh: '你好', edited: false },
+    { who: 'me', kind: 'ask', text: '正式点', label: '正式点' }, { who: 'ai', kind: 'draft', reply: ${JSON.stringify(V2)}, zh: '你好', edited: false }]`;
   let p = await wc.executeJavaScript(`(async () => {
-    window.__push({ title: 'Emma Wilson', chatKey: '5555555555555555', items: [], aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: ${JSON.stringify(V1)}, zh: '你好', edited: false },
-      { who: 'me', kind: 'ask', text: '正式点', label: '正式点' }, { who: 'ai', kind: 'draft', reply: ${JSON.stringify(V2)}, zh: '你好', edited: false }], sel: 3, ask: '' } });
+    window.__push({ title: 'Emma Wilson', chatKey: '5555555555555555', items: [], autoTarget: '英语', aiDraft: { turns: ${turns}, sel: 3, ask: '' } });
     await window.__wait(150);
     window.__inserted = []; window.__insertResult = 'ok';
     const a = document.querySelector('.ar-bar .ar-ask');
     window.__type('.ar-bar .ar-ask', '加');
-    window.__push({ aiCtx: { note: true } });
+    window.__push({ autoTarget: '德语' });
     await window.__wait(100);
     return { same: document.querySelector('.ar-bar .ar-ask') === a, ...${at('.ar-put', -1)} };
   })()`);
+  let pend = !(await sig('德语'));
   await press(p);
-  mouse.A = { deferred: p.same, inserted: await wc.executeJavaScript('window.__inserted') };
+  mouse.A = { deferred: p.same && pend, drawn: await sig('德语'), inserted: await wc.executeJavaScript('window.__inserted') };
   p = await wc.executeJavaScript(`(async () => {
     window.__inserted = [];
     window.__type('.ar-reply', ' Thanks!');
-    window.__push({ aiCtx: { note: false } });
+    window.__push({ autoTarget: '英语' });
     await window.__wait(100);
     return { same: document.activeElement === document.querySelector('.ar-reply'), ...${at('.ar-put', 0)} };
   })()`);
+  pend = !(await sig('英语'));
   await press(p);
-  mouse.B = { deferred: p.same, inserted: await wc.executeJavaScript('window.__inserted'), sel: await wc.executeJavaScript(`document.querySelector('.ar-reply').value`) };
+  mouse.B = { deferred: p.same && pend, drawn: await sig('英语'), inserted: await wc.executeJavaScript('window.__inserted'), sel: await wc.executeJavaScript(`document.querySelector('.ar-reply').value`) };
+  // C 自己从头摆好：另一个对话，选中最新的第 2 版，点旧的第 1 版的字
   p = await wc.executeJavaScript(`(async () => {
+    window.__push({ title: 'Emma Wilson', chatKey: '4444444444444444', items: [], autoTarget: '英语', aiDraft: { turns: ${turns}, sel: 3, ask: '' } });
+    await window.__wait(150);
+    const a = document.querySelector('.ar-bar .ar-ask');
     window.__type('.ar-bar .ar-ask', '再');
-    window.__push({ aiCtx: { note: true } });
+    window.__push({ autoTarget: '德语' });
     await window.__wait(100);
-    return ${at('.ar-pick', 0)};
+    return { same: document.querySelector('.ar-bar .ar-ask') === a, before: document.querySelector('.ar-reply').value, ...${at('.ar-pick', 0)} };
   })()`);
+  pend = !(await sig('德语'));
   await press(p);
-  mouse.C = { sel: await wc.executeJavaScript(`document.querySelector('.ar-reply').value`), ask: await wc.executeJavaScript(`document.querySelector('.ar-bar .ar-ask').value`) };
+  mouse.C = { deferred: p.same && pend, before: p.before, drawn: await sig('德语'), sel: await wc.executeJavaScript(`document.querySelector('.ar-reply').value`), ask: await wc.executeJavaScript(`document.querySelector('.ar-bar .ar-ask').value`) };
   const j = (x) => JSON.stringify(x);
   const d1 = 'draft:Hi Emma, the';
   const d2 = 'draft:Hi Emma, so ';
@@ -522,7 +538,7 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.answered.puts, ['quiet', 'quiet*', 'primary'], j(r.answered));
   assert(r.answered.sel.startsWith('Hi Emma, so glad'), '回答问题：选中的还是第 2 版');
   assert(r.layAnswer.lastSeen, `回答看得见 ${j(r.layAnswer)}`);
-  assert.deepStrictEqual(r.typing2, { same: true, value: '加', focus: true }, `起草后写字时不重画 ${j(r.typing2)}`);
+  assert.deepStrictEqual(r.typing2, { same: true, value: '加', focus: true, pending: true, drawn: true }, `起草后写字时不重画，离开框后画上 ${j(r.typing2)}`);
   assert.deepStrictEqual(r.recall, ['客户问的起订量我们是多少？', '语气热情一点'], `↑ 找回自己说过的话 ${j(r.recall)}`);
   assert.deepStrictEqual(r.err, { msg: { text: '服务器暂时连不上，请稍后再试', bad: true, warn: false }, ask: '加一句可以开发票', n: 8, pend: false }, j(r.err));
   assert.deepStrictEqual(r.quota, { msg: { text: '本月额度用完了，请找管理员', bad: false, warn: true }, ask: '' }, `额度用完是黄字，快捷按钮的话不放回框里 ${j(r.quota)}`);
@@ -563,9 +579,9 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(clicks, [1, 1], `按住再松开起草回复：各起草一次 ${j(clicks)}`);
   assert.strictEqual(tabbed, '发给 AI', `Tab 到发送按钮：焦点留在按钮上 ${j(tabbed)}`);
   assert.deepStrictEqual(keyStop, { pend: true, focus: '取消' }, `在发送按钮上按回车：焦点跟到停止按钮 ${j(keyStop)}`);
-  assert.deepStrictEqual(mouse.A, { deferred: true, inserted: [V2] }, `真鼠标点最新一版的放进输入框 ${j(mouse.A)}`);
-  assert.deepStrictEqual(mouse.B, { deferred: true, inserted: [V1], sel: V1 }, `真鼠标点旧一版的放进输入框：选它并放进去 ${j(mouse.B)}`);
-  assert.deepStrictEqual(mouse.C, { sel: `${V2} Thanks!`, ask: '加再' }, `真鼠标点旧一版的字：选它，框里的字还在 ${j(mouse.C)}`);
+  assert.deepStrictEqual(mouse.A, { deferred: true, drawn: true, inserted: [V2] }, `真鼠标点最新一版的放进输入框 ${j(mouse.A)}`);
+  assert.deepStrictEqual(mouse.B, { deferred: true, drawn: true, inserted: [V1], sel: V1 }, `真鼠标点旧一版的放进输入框：选它并放进去 ${j(mouse.B)}`);
+  assert.deepStrictEqual(mouse.C, { deferred: true, before: V2, drawn: true, sel: V1, ask: '再' }, `真鼠标点旧一版的字：选它，框里的字还在 ${j(mouse.C)}`);
   const idle = ['还没说过', '99+ 角标'];
   for (const [name, l] of [['翻译页（自动翻译开关）', r.layTr], ['还没说过', r.layIdle], ['第一版', r.layDrafted], ['等 AI', r.layTalking], ['三版', r.layThree], ['回答问题', r.layAnswer], ['读 40 条', r.lay40], ['99+ 角标', r.layBadge]]) {
     assert.strictEqual(l.pw, 350, `${name} ${j(l)}`);
