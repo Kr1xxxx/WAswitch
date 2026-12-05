@@ -46,6 +46,9 @@ function baseUrl() {
   return u.href.endsWith('/') ? u.href : `${u.href}/`;
 }
 
+// fetch 出错时只说 fetch failed，真正的原因（比如被重定向到登录页）在 cause 里
+const errText = (e) => (e.cause?.message ? `${e.message}（${e.cause.message}）` : e.message);
+
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 // ---------- OIDC 令牌 ----------
@@ -66,7 +69,7 @@ async function oidcToken(force = false) {
       oidc = { value: data.value, at: Date.now() };
       return oidc.value;
     } catch (e) {
-      lastErr = e;
+      lastErr = e instanceof Error && e.cause?.message ? new Error(errText(e)) : e;
       if (i < TRIES - 1) await sleep(BACKOFF_S[i] * backoffUnitMs);
     }
   }
@@ -106,7 +109,7 @@ async function api(base, method, route, { json, body, query } = {}) {
         continue;
       }
     } catch (e) {
-      lastErr = e instanceof ApiError ? e : new ApiError(`${method} ${route} 失败：${e.message}`);
+      lastErr = e instanceof ApiError ? e : new ApiError(`${method} ${route} 失败：${errText(e)}`);
     }
     if (!retry) break;
     if (i < TRIES - 1) await sleep(BACKOFF_S[i] * backoffUnitMs);
