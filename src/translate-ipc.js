@@ -18,7 +18,7 @@ const REPLY_TURNS = 40; // tr:reply 收的以前几轮，最多几句（留 10 �
 const { shortName } = require('./undo');
 const ReplyLang = require('./shell/reply-lang');
 const { friendly } = require('./errtext');
-const { buildReplyMessages, parseReply, replyChat } = require('./reply-ai');
+const { buildReplyMessages, parseReply, replyChat, lastTexts } = require('./reply-ai');
 
 function setupTranslateIpc(ctx) {
   const {
@@ -150,11 +150,11 @@ function setupTranslateIpc(ctx) {
   });
   // AI 回复页上的两个选择（读最近几条聊天、每个对话留几轮）：所有对话共用，存在本机
   onShell('ai:prefs', (p) => { aiStore().setPrefs(p); pushFloat(); });
-  // AI 回复页空着时列出 AI 会看什么：最近几条聊天、有没有备注（本机的话术不给 AI 看）
-  function aiCtxOf(acc, v) {
-    if (!acc || !floatCore) return { note: false };
-    const c = replyCustomer(acc.id, v.title);
-    return { note: !!(c && String(c.note || '').trim()) };
+  // AI 回复页空着时列出的：last 是客户在我最后一条之后说的（最多 3 句，从旧到新），
+  // 和提示词里的 <last> 同一个规则（reply-ai.js 的 lastTexts）：页上列出的就是 AI 要回的那几句。我最后说的就是空的
+  function aiCtxOf(acc) {
+    if (!acc || !floatCore) return { last: [] };
+    return { last: lastTexts(floatCore.recentOf(acc.id)).slice(-3) };
   }
   // 左侧栏「翻译」页：不跟任何对话绑定，忠实翻译，不带上下文、不用发出译文的缓存。
   // 没指定原文语言时顺便返回本机认出来的语言（只用来显示）
@@ -690,7 +690,7 @@ function setupTranslateIpc(ctx) {
       aiReply: !!acc && ctx.aiReplyReady(), // 服务器能写「AI 回复」：工作台显示「AI 回复」页
       aiOver: !!acc && ctx.aiReplyOver(), // 这个月额度用完了：AI 回复页不能再写，已有的照样能放
       aiDraft: acc && v.chatKey ? aiStore().get(acc.id, v.chatKey) : null, // 这个对话和 AI 的几轮对话（见 ai-replies.js）
-      aiCtx: acc && ctx.aiReplyReady() ? aiCtxOf(acc, v) : null, // AI 会看什么（AI 回复页空着时列出来）
+      aiCtx: acc && ctx.aiReplyReady() ? aiCtxOf(acc) : null, // AI 回复页空着时列出客户刚说的几句
       aiPrefs: aiStore().prefs(), // AI 回复页的两个选择：{ msgs: 读最近几条, keep: 留几轮 }
     };
   }
