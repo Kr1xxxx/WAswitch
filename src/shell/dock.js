@@ -304,7 +304,7 @@ async function dockInsert() {
   if (gap) return dockSay(`还有空位没填：${gap[0]}`, true);
   if (dk.st && dk.forTitle !== null && dk.st.title !== dk.forTitle) return dockSay('译文是给另一个对话翻的，没有放。看一下再点', true);
   const key = dk.draftKey;
-  await panelInsert(dk.out);
+  await panelInsert(dk.out, dk.st ? { chatKey: dk.st.chatKey || '', title: dk.st.title || '' } : null);
   dk.msg = pn.msg; dk.bad = pn.bad; pn.msg = '';
   if (!dk.bad && dk.msg && key === dk.draftKey) { dk.draftUsed = JSON.stringify(dockDraftOf()); dockDraftFlush(); } // 放进去了：草稿用掉了
   dockRender(true);

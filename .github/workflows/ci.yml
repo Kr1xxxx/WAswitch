@@ -122,6 +122,8 @@ jobs:
         run: xvfb-run -a npx electron --no-sandbox scripts/check-focus-guard.js
       - name: 复制按钮确认写进剪贴板才打对勾（写不进去重试）
         run: node scripts/check-copy-text.js
+      - name: 「放进输入框」只放进面板上那个对话（刚换了对话不放）
+        run: node scripts/check-insert-chat.js
       - name: 工作台选着译文时列表重画不弄没选区
         run: xvfb-run -a npx electron --no-sandbox scripts/check-dock-select.js
       - name: 翻译页 ⇄（没翻过先认原文语言）
@@ -210,6 +212,8 @@ jobs:
         run: npm run check:ports
       - name: 安全写文件和新账号 id 自检
         run: npm run check:atomic
+      - name: 出错退出、Windows 关机时还没写盘的数据先存好
+        run: npm run check:flush-on-exit
       - name: 编辑页保存自检
         run: npm run check:editor
       - name: 审计修复回归（竞态、存储、权限和真实编辑界面）

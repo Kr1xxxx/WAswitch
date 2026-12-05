@@ -330,11 +330,11 @@ const run = async () => {
   const box3 = document.querySelector('.ar-reply');
   box3.setRangeText('25 USD', box3.selectionStart, box3.selectionEnd, 'end');
   box3.dispatchEvent(new Event('input', { bubbles: true }));
-  window.__inserted = [];
+  window.__inserted = []; window.__insertChats = [];
   window.__insertResult = 'ok';
   document.querySelector('.ar-reply').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
   await window.__wait(450);
-  out.inserted = { text: window.__inserted, saved: window.__last(), still: !!document.querySelector('.ar-reply') };
+  out.inserted = { text: window.__inserted, chats: window.__insertChats.slice(), saved: window.__last(), still: !!document.querySelector('.ar-reply') };
   // 旧的一版：先点它的字选它，再点它下面的主按钮。第 1 版还有空位：按钮是「填运费」，选中空位，不放
   window.__inserted = [];
   document.querySelectorAll('.ar-talk .ar-draft')[0].querySelector('.ar-pick').click();
@@ -731,6 +731,7 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.inserted.text, ['Hi Emma, so glad you asked! 5 USD per tray, MOQ 100. Shipping takes 5-7 days, freight is 25 USD.'], `放进去的是选中的旧一版 ${j(r.inserted)}`);
   assert.deepStrictEqual([r.inserted.saved.chat, r.inserted.saved.d], ['aaaaaaaaaaaaaaaa', null], '放进去以后删掉存的');
   assert(r.inserted.still, '这次还留在页上');
+  assert.deepStrictEqual(r.inserted.chats, [{ chatKey: 'aaaaaaaaaaaaaaaa', title: 'Emma Wilson' }], `放进输入框带上是给哪个对话写的 ${j(r.inserted.chats)}`);
   assert.deepStrictEqual(r.putOld, { puts: ['fill*', null, null], put: '填运费', inserted: 0, sel: '【运费】', focus: true }, `选旧一版再点它的主按钮：有空位就选中空位，不放 ${j(r.putOld)}`);
   assert.deepStrictEqual(r.putOld2, { puts: [null, 'primary*', null], inserted: ['Hi Emma, so glad you asked! 5 USD per tray, MOQ 100. Shipping takes 5-7 days, freight is 25 USD.'] }, `选旧一版再点放进输入框：放的是它 ${j(r.putOld2)}`);
   assert.deepStrictEqual(r.chipEmpty, { gist: '', send: true, called: 1, ask: '', turns: 0, bubbles: ['me:起草回复', 'pend'], stop: true }, `框里空着点起草回复：起草第一版 ${j(r.chipEmpty)}`);

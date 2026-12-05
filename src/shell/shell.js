@@ -1235,10 +1235,15 @@ function crmPlace(scroll) {
 // 导入结果：新加几条，已经有的、内容不全的各跳过几条
 const importSay = (r, unit) => `导入了 ${r.added} ${unit}${r.dup ? `，${r.dup} ${unit}已经有了` : ''}${r.bad ? `，${r.bad} ${unit}内容不全跳过` : ''}`;
 function panelSay(msg, bad = false) { pn.msg = msg; pn.bad = bad; renderPanel(true); }
-async function panelInsert(text) {
+// chat：这段是给哪个对话写的 { chatKey, title }（面板上显示的那个对话）。主进程对一遍页面上现在打开的，换了对话就不放
+async function panelInsert(text, chat) {
   const acc = active();
   if (!acc || acc.id !== pn.accountId) return panelSay('当前账号变了，请再点一次', true);
-  if (acc.mode === 'lite') {
+  const r = await window.wa.panelInsert(pn.accountId, text, chat);
+  if (r === 'chat_changed') return panelSay('聊天已切换，没有放进输入框', true);
+  if (r === 'busy') return panelSay('页面没响应，没有放进输入框，请再点一次', true);
+  if (acc.mode === 'lite' && r === 'lite') {
+    if (active()?.id !== pn.accountId) return panelSay('当前账号变了，请再点一次', true); // 等主进程回话时换了号
     // 轻量模式的输入框就在软件界面里：直接填进去，不碰剪贴板
     const box = $content.querySelector('.lite-compose textarea');
     if (!box) return panelSay('先在左边打开一个对话', true);
@@ -1248,12 +1253,11 @@ async function panelInsert(text) {
     box.focus();
     return panelSay('已填进输入框，检查后自己按发送');
   }
-  const r = await window.wa.panelInsert(pn.accountId, text);
   if (r === 'ok') panelSay('已贴进聊天框（剪贴板也换成了这段），检查后自己按发送');
   else if (r === 'no_chat') panelSay('先在左边打开一个对话', true);
   else if (r === 'focus') panelSay('没能把光标放进聊天输入框，没有贴', true);
   else if (r === 'clip') panelSay('没贴上，请再点一次', true);
-  else panelSay(r === 'changed' ? '当前账号变了、已锁定或页面没打开，没有贴' : '没有贴进去', true);
+  else panelSay(r === 'changed' || r === 'lite' ? '当前账号变了、已锁定或页面没打开，没有贴' : '没有贴进去', true);
 }
 const fmtDue = (t) => new Date(t).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const toLocalInput = (t) => { if (!t) return ''; const d = new Date(t); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };

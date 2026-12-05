@@ -14,6 +14,7 @@ const crypto = require('crypto');
 const os = require('os');
 const log = require('./log');
 const { writeJsonAtomic, writeJsonQuiet, hasBrokenBackup } = require('./atomic');
+const exitFlush = require('./exit-flush');
 const fingerprint = require('./fingerprint');
 fingerprint.setupProcess(app); // Shared Worker、Service Worker 的 UA 和语言，要在 app ready 之前
 const proxy = require('./proxy');
@@ -40,7 +41,8 @@ const { CAPS_MS, NO_CAPS, capsAfterPoll, capsOnQuota, capsSig, capsCustomers } =
 const memory = require('./memory');
 const waPage = require('./wa-page');
 const { createDraftPlacer } = require('./draft-place');
-const { pasteToCompose } = require('./compose-insert');
+const { makeInsert } = require('./compose-insert');
+const { fromLite } = require('./floatcore');
 const { createChatOpener } = require('./chat-open');
 const { parsePhone, ccOf } = require('./phone-parse');
 const { createOpenHistory, shownOpens } = require('./open-history');
@@ -97,6 +99,8 @@ function crashHistory() {
 }
 log.init((e) => {
   try {
+    // 还没写盘的（CRM 队列、译文、草稿……）先存好：下面的提示框可能一直开着，期间关机、结束进程也不丢
+    flushAll();
     // 先让轻量模式后台进程存好密钥再退出（它自己保存、退出；下面的提示框给它留出时间）
     try { liteHost?.shutdown(); } catch { /* 后台进程可能已经不在了 */ }
     if (app.isReady()) {
@@ -2072,12 +2076,16 @@ function rememberUnread(id, count) {
   if (savedUnread(id) === count) return;
   unreadLast[id] = count;
   clearTimeout(unreadLastTimer);
-  unreadLastTimer = setTimeout(() => {
-    unreadLastTimer = null;
-    const ids = new Set(accounts.map((a) => a.id));
-    for (const k of Object.keys(unreadLast)) if (!ids.has(k) || !unreadLast[k]) delete unreadLast[k];
-    try { writeJsonAtomic(unreadLastFile(), unreadLast); } catch (e) { console.warn('未读数保存失败', e.message); }
-  }, 2000);
+  unreadLastTimer = setTimeout(writeUnreadLastNow, 2000);
+}
+// 有没写盘的改动才写（退出前 flushAll 也调，调几次都行）
+function writeUnreadLastNow() {
+  if (!unreadLastTimer) return;
+  clearTimeout(unreadLastTimer);
+  unreadLastTimer = null;
+  const ids = new Set(accounts.map((a) => a.id));
+  for (const k of Object.keys(unreadLast)) if (!ids.has(k) || !unreadLast[k]) delete unreadLast[k];
+  try { writeJsonAtomic(unreadLastFile(), unreadLast); } catch (e) { console.warn('未读数保存失败', e.message); }
 }
 
 // ---------- 拼写检查（每个号单独开关） ----------
@@ -3309,7 +3317,12 @@ app.whenReady().then(async () => {
   // 关闭窗口时缩到托盘，后台继续收消息；从托盘菜单“退出”才真正退出
   let hintShown = false;
   // Windows 关机或注销时不要拦着
-  win.on('session-end', () => { quitting = true; });
+  // Electron 这时不发 before-quit：数据在这里马上写盘，轻量模式后台进程也让它存好退出（和出错退出时一样，不等它）
+  win.on('session-end', () => {
+    quitting = true;
+    flushAll();
+    try { liteHost?.shutdown().catch(() => {}); } catch { /* 后台进程可能已经不在了 */ }
+  });
   win.on('close', (event) => {
     if (quitting) return;
     if (!settings.closeToTray) { quitting = true; app.quit(); return; }
@@ -3583,7 +3596,8 @@ handleShell('cust:delete', (id) => {
 // 返回有没有真的写进剪贴板：界面只在成功时打对勾
 handleShell('panel:copy', (text) => copyText(text));
 // 插入到聊天框（翻译页、AI 回复页的「放进输入框」）：做法见 compose-insert.js。
-// 面板画出来时记下的账号必须还是当前账号，并且没锁、页面正常，否则拒绝，免得贴到别的号里
+// 面板画出来时记下的账号必须还是当前账号，并且没锁、页面正常，否则拒绝，免得贴到别的号里；
+// 对话也要还是面板上那个（主进程记的 chatKey 和重新读到的标题都对得上），免得贴到别的客户的输入框里
 const insertBlocked = (accountId) => {
   const acc = findAcc(accountId);
   if (!acc || accountId !== activeId || page !== 'account' || locked || problems.has(accountId)) return 'changed';
@@ -3591,16 +3605,31 @@ const insertBlocked = (accountId) => {
   const view = views.get(accountId);
   return !view || view.webContents.isDestroyed() ? 'changed' : '';
 };
-async function insertText(accountId, text) {
-  if (typeof accountId !== 'string' || typeof text !== 'string' || !text) return 'bad';
-  return pasteToCompose(text, {
-    blocked: () => insertBlocked(accountId),
-    wc: () => views.get(accountId).webContents,
-    copyText,
-    focusCompose: waPage.focusCompose,
-  });
+// 现在打开的对话标题：网页号重新读一次页面，轻量号看正在看的对话。没打开对话 ''；
+// 读不出来（页面在加载、超过 2 秒没回、轻量号后台进程还没推来这个对话）null
+const READ_SLOW = Symbol('slow');
+async function openChatTitle(accountId) {
+  const acc = findAcc(accountId);
+  if (!acc) return null;
+  if (isLite(acc)) {
+    const r = fromLite(liteViews.get(accountId) || null, liteOpen.get(accountId) || null);
+    return r.ok ? r.title : r.why === 'nochat' ? '' : null;
+  }
+  const view = views.get(accountId);
+  if (!view || view.webContents.isDestroyed() || view.webContents.isLoading()) return null;
+  const peer = await withTimeout(waPage.readChatPeer(view.webContents), 2000, READ_SLOW);
+  if (peer === READ_SLOW) return null;
+  return peer ? peer.title : '';
 }
-handleShell('panel:insert', ({ accountId, text } = {}) => insertText(accountId, text));
+const insertText = makeInsert({
+  blocked: insertBlocked,
+  chatKeyOf: (id) => (trIpc.floatCore ? trIpc.floatCore.viewOf(id).chatKey || '' : ''),
+  readTitle: openChatTitle,
+  wc: (id) => views.get(id).webContents,
+  copyText,
+  focusCompose: waPage.focusCompose,
+});
+handleShell('panel:insert', ({ accountId, text, chat } = {}) => insertText(accountId, text, chat));
 // 侧栏工具「开聊」：用户选一个网页号、粘贴号码（可填名字），切到这个号并打开和这个号码的对话（做法见 chat-open.js），
 // 号码和名字记进客户资料（同一个号下号码相同的只留一条；填了名字就改成这个名字）。不碰 WhatsApp 的通讯录
 // 客户资料里的号码按它所在的号的国家码整理成国际号码（客户编辑里可能填的是本国写法）
@@ -4072,22 +4101,33 @@ onShell('update:check-only', () => updater?.check()); // 侧栏的检查更新�
 onShell('update:install', () => { if (!updater) return; if (updater.state.manual) updater.openMacInstaller(); else updater.install(); });
 onShell('update:open-download', () => openOfficialDownload()); // 未登录遇 426：只打开白名单校验后的固定官方发布地址
 
+// 还没写盘的数据马上同步写掉（见 exit-flush.js）。正常退出、出错退出、Windows 关机三处都调。
+// 用函数声明：出错处理在文件开头就装好，那时下面这些变量可能还没声明，取的时候抛错，exit-flush 会跳过那一项
+function flushAll() {
+  return exitFlush.flushAll({
+    crmQueue: () => crmQueue,
+    netLog: () => netLog,
+    trStore: () => trIpc.trStore,
+    drafts: () => trIpc.drafts,
+    aiReplies: () => trIpc.aiReplies,
+    notifLog: () => {
+      if (!notifLogTimer) return;
+      clearTimeout(notifLogTimer);
+      notifLogTimer = null;
+      writeJsonAtomic(notifLogFile(), notifLog || []);
+    },
+    popped: writePoppedNow,
+    unreplied: writeUnrepliedNow,
+    unreadLast: writeUnreadLastNow,
+  });
+}
+
 // 退出前让轻量模式后台进程把凭据和聊天缓存写盘（最多等 4 秒）
 let liteFlushed = false;
 app.on('before-quit', (event) => {
   quitting = true;
   selTr.shutdown(); // 选中文字的按钮/译文窗先拆掉，退出时不再处理账号页面的鼠标事件
-  if (crmQueue) crmQueue.saveNow();
-  if (netLog) netLog.flush();
-  if (trIpc.trStore) trIpc.trStore.flush(); // 还没写盘的译文
-  if (trIpc.drafts) trIpc.drafts.flush(); // 回复框的草稿
-  if (trIpc.aiReplies) trIpc.aiReplies.flush(); // AI 回复页的几版
-  // 还没写盘的通知记录马上写
-  if (notifLogTimer) {
-    clearTimeout(notifLogTimer);
-    notifLogTimer = null;
-    try { writeJsonAtomic(notifLogFile(), notifLog || []); } catch {}
-  }
+  flushAll();
   if (liteHost && liteHost.running() && !liteFlushed) {
     event.preventDefault();
     liteHost.shutdown().finally(() => { liteFlushed = true; app.quit(); });
