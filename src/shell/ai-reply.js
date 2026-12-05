@@ -212,7 +212,7 @@ function arGapEnd() {
   if (i < 0) return;
   v.zh = v.zh.slice(0, i) + fill + v.zh.slice(i + g.label.length);
   const zh = $panel.querySelector('.ar-b.on .ar-zh');
-  if (zh) zh.textContent = v.zh;
+  if (zh) zh.replaceChildren(...arZhText(v.zh));
   arSave();
 }
 function arGapRow(v) {
@@ -300,6 +300,8 @@ function arMostlyZh(text) {
   const letters = (t.match(/\p{L}/gu) || []).length;
   return letters > 0 && (t.match(/\p{Script=Han}/gu) || []).length > letters / 2;
 }
+// 中文意思里的空位（【交期】）整块换行，不在括号中间断开
+const arZhText = (zh) => String(zh || '').split(/(【[^】\n]{1,20}】)/).filter(Boolean).map((x) => (x.startsWith('【') && x.endsWith('】') ? h('span', { class: 'ar-tok' }, x) : x));
 const arShowZh = (v) => { const zh = String(v.zh || '').trim(); return !!zh && zh !== String(v.reply || '').trim() && !arMostlyZh(v.reply); };
 // 这一页自己的小图标（画法照 shell.js 的 icon()）：发送（向上的箭头）、停止（方块）、放进输入框
 const AR_ICONS = {
@@ -352,7 +354,7 @@ function arPicked(v, i) {
     if (e.ctrlKey || e.metaKey) { e.preventDefault(); arInsert(); }
   });
   return h('div', { class: 'ar-b ar-ai ar-draft on', 'aria-current': 'true' },
-    h('div', { class: 'ar-body' }, box, arShowZh(v) ? h('div', { class: 'ar-zh' }, v.zh) : null, arGapRow(v)),
+    h('div', { class: 'ar-body' }, box, arShowZh(v) ? h('div', { class: 'ar-zh' }, arZhText(v.zh)) : null, arGapRow(v)),
     acts);
 }
 // 我的气泡在右；AI 的不套框，字直接在页上，下面一行小按钮
@@ -365,7 +367,7 @@ function arBubble(t, i) {
     h('button', { class: 'ar-body ar-pick', type: 'button', disabled: ar.busy, title: '选这一版',
       onclick: () => { arGapEnd(); ar.sel = i; ar.showSel = true; arSave(); arRender(true); } },
     h('span', { class: 'ar-rp' }, t.reply),
-    arShowZh(t) ? h('span', { class: 'ar-zh' }, t.zh) : null),
+    arShowZh(t) ? h('span', { class: 'ar-zh' }, arZhText(t.zh)) : null),
     arActs(t, i, () => t.reply));
 }
 function arTalk(st) {
