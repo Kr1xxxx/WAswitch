@@ -210,6 +210,8 @@ jobs:
         run: npm run check:ports
       - name: 安全写文件和新账号 id 自检
         run: npm run check:atomic
+      - name: 出错退出、Windows 关机时还没写盘的数据先存好
+        run: npm run check:flush-on-exit
       - name: 编辑页保存自检
         run: npm run check:editor
       - name: 审计修复回归（竞态、存储、权限和真实编辑界面）
