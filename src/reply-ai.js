@@ -49,14 +49,16 @@ function chatLines(msgs, limit = MSGS) {
   return out;
 }
 
-// 客户在我最后一条之后发的（从旧到新，最多 5 条，每条最多 500 字）；最后一条是我发的就是空的
-function lastLines(msgs) {
+// 客户在我最后一条之后发的原文（从旧到新，最多 5 条，每条压成一行、最多 500 字）；最后一条是我发的就是空的。
+// 提示词的 <last>（lastLines）和 AI 回复页空着时列出的几句（translate-ipc.js 的 aiCtx.last）都用它，两边说的是同几句
+function lastTexts(msgs) {
   // 我发的没配字的图片、文件（floatcore 不收没有字的消息）这里看不到：它们之后客户的话还会算在 <last> 里
   const list = (Array.isArray(msgs) ? msgs : []).filter((m) => m && typeof m.text === 'string' && oneLine(m.text));
   const out = [];
-  for (let i = list.length - 1; i >= 0 && !list[i].out && out.length < LAST_MAX; i--) out.unshift(`客户：${esc(oneLine(list[i].text).slice(0, ITEM_CHARS))}`);
+  for (let i = list.length - 1; i >= 0 && !list[i].out && out.length < LAST_MAX; i--) out.unshift(oneLine(list[i].text).slice(0, ITEM_CHARS));
   return out;
 }
+const lastLines = (msgs) => lastTexts(msgs).map((t) => `客户：${esc(t)}`);
 
 // 以前几轮（[{ who: 'me'|'ai', kind, text, reply }]，从旧到新）-> 每句一行，按轮（我说的 + AI 回的）分组，裁的时候整轮去掉
 function talkRounds(turns) {
@@ -168,4 +170,4 @@ function parseReply(text) {
   return null;
 }
 
-module.exports = { buildReplyMessages, parseReply, replyChat, chatLines, lastLines, talkRounds, bodyBytes, chars, BODY_MAX, CONTENT_MAX, MSGS, MSGS_MAX, CHAT_CHARS, DRAFT_CHARS, ASK_CHARS, LAST_MAX, TALK_TURNS };
+module.exports = { buildReplyMessages, parseReply, replyChat, chatLines, lastLines, lastTexts, talkRounds, bodyBytes, chars, BODY_MAX, CONTENT_MAX, MSGS, MSGS_MAX, CHAT_CHARS, DRAFT_CHARS, ASK_CHARS, LAST_MAX, TALK_TURNS };

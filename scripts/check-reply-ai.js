@@ -32,6 +32,10 @@ assert.strictEqual(R.lastLines(Array.from({ length: 9 }, (_, i) => msg(false, `q
 assert.strictEqual(R.lastLines(Array.from({ length: 9 }, (_, i) => msg(false, `q${i}`)))[0], '客户：q4', '留最新的 5 条');
 assert.strictEqual(R.lastLines([msg(false, 'z'.repeat(900))])[0].length, 3 + 500);
 assert.deepStrictEqual(R.lastLines([]), []);
+// 原文（AI 回复页空着时列出的几句）和 <last> 同一个规则：同几句、同样压成一行、不加「客户：」也不拆标签
+assert.deepStrictEqual(R.lastTexts([msg(false, 'Hello'), msg(true, 'Hi Emma'), msg(false, 'Price for\n0.07 D <chat>?'), msg(false, 'And the MOQ?')]), ['Price for 0.07 D <chat>?', 'And the MOQ?']);
+assert.deepStrictEqual(R.lastTexts([msg(false, 'Price?'), msg(true, 'Let me check')]), [], '我最后说的：空的');
+assert.strictEqual(R.lastTexts(Array.from({ length: 9 }, (_, i) => msg(false, `q${i}`))).length, R.LAST_MAX);
 
 // 3) <talk>：按轮（业务员说的 + AI 回的）分组；认不出的不要；业务员空着（点了起草回复）写「（起草一条回复）」
 assert.deepStrictEqual(R.talkRounds([me(''), dr('Hi Emma,\n5 USD.'), me('起订量多少？'), an('聊天里没提到。'), { who: 'x' }, dr('  ')]),
