@@ -120,6 +120,7 @@ async function core() {
   await parallelAuto();
   await lidSwitch();
   await titleChange();
+  readFailedSwitch();
   await slowLanes();
   await translateVia();
   await sameMessageOtherText();
@@ -1042,6 +1043,27 @@ async function lidSwitch() {
 // 页面上的 data-id 没有 true_/false_ 前缀时，消息编号是 wa-page.js 用顶栏标题补出来的（chat:<标题>_<页面编号>）。
 // 标题一会儿一变（顶栏读到的是「在线」「正在输入…」「最后上线时间」，或改了备注名）时不能当成新对话重翻
 // （shen 2026-11-02「翻译一会会自动重新翻译一遍」）：这次运行里不重翻，重启后标题又变了也不重翻
+// 读得出的对话 Anna 之后换到读不出消息的对话 Jean（nomatch，只读到标题）：翻译页跟着换到 Jean（没有 chatKey、没有消息），
+// 不然面板一直停在 Anna（「放进输入框」次次被拒、AI 回复看着 Anna 的消息）。同一个对话偶尔读不出不动；没读到标题不动
+function readFailedSwitch() {
+  const fc = new FloatCore({ translate: async () => ({ text: '译', warn: [] }) });
+  fc.ingest('R', { title: 'Anna Schmidt', msgs: [msg(1, false, '491511@c.us'), msg(2, true, '491511@c.us')] }, { auto: false, dailyCap: 500 });
+  const a = fc.viewOf('R');
+  assert.match(a.chatKey, /^[0-9a-f]{16}$/);
+  assert.strictEqual(fc.readFailed('R', { ok: false, why: 'nomatch', title: 'Anna Schmidt' }), false, '同一个对话读不出：不动');
+  assert.strictEqual(fc.readFailed('R', { ok: false, why: 'error' }), false, '没读到标题：不动');
+  assert.strictEqual(fc.viewOf('R').chatKey, a.chatKey);
+  assert.strictEqual(fc.readFailed('R', { ok: false, why: 'nomatch', title: 'Jean Dupont' }), true, '换到读不出的对话：要刷新');
+  const j = fc.viewOf('R');
+  assert.deepStrictEqual([j.title, j.chatKey, j.items.length, fc.recentOf('R').length], ['Jean Dupont', '', 0, 0], '翻译页换到 Jean：没有 chatKey、没有 Anna 的消息');
+  assert.strictEqual(fc.readFailed('R', { ok: false, why: 'nomatch', title: 'Jean Dupont' }), false, '还是 Jean：不再刷新');
+  assert.strictEqual(fc.readFailed('NEW', { ok: false, why: 'nomatch', title: 'Jean Dupont' }), true, '刚开软件就是读不出的对话：标题也跟上');
+  assert.strictEqual(fc.viewOf('NEW').title, 'Jean Dupont');
+  // 回到 Anna 读得出：照常认出 Anna
+  fc.ingest('R', { title: 'Anna Schmidt', msgs: [msg(1, false, '491511@c.us'), msg(2, true, '491511@c.us')] }, { auto: false, dailyCap: 500 });
+  assert.deepStrictEqual([fc.viewOf('R').title, fc.viewOf('R').chatKey], ['Anna Schmidt', a.chatKey]);
+}
+
 async function titleChange() {
   const fs = require('fs');
   const os = require('os');
@@ -2421,7 +2443,8 @@ core().then(() => {
     await scrollStable(w, waPage);
     // 有消息行但一条都认不出：才算读不到
     await w.webContents.executeJavaScript(`document.querySelector('#main').innerHTML = '<header><span title="X">X</span></header><div role="row"><div>hi</div></div>'; 1`);
-    assert.strictEqual((await waPage.readOpenChat(w.webContents)).why, 'nomatch');
+    const nm = await waPage.readOpenChat(w.webContents);
+    assert.deepStrictEqual([nm.why, nm.title], ['nomatch', 'X'], '读不出消息时标题照样带回来');
     const empty = await w.webContents.executeJavaScript('document.querySelector("#main").remove(); 1');
     assert(empty);
     const r2 = await waPage.readOpenChat(w.webContents);

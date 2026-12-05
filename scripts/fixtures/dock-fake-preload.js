@@ -17,7 +17,8 @@ window.wa = new Proxy({}, { get: (_t, k) => {
   if (k === 'panelData') return async () => ({ customers: [] });
   if (k === 'panelTab') return (tab) => { (window.__panelTabs = window.__panelTabs || []).push(tab); };
   if (k === 'panelCopy') return async (t) => { (window.__copies = window.__copies || []).push(t); return window.__copyOk !== false; };
-  if (k === 'panelInsert') return async (id, t) => { (window.__inserted = window.__inserted || []).push(t); return window.__insertResult || null; };
+  // __insertChats：每次带的对话 { chatKey, title }（面板上是给哪个对话写的）
+  if (k === 'panelInsert') return async (id, t, chat) => { (window.__inserted = window.__inserted || []).push(t); (window.__insertChats = window.__insertChats || []).push(chat ? JSON.parse(JSON.stringify(chat)) : null); return window.__insertResult || null; };
   // 来财客户卡：window.__crm 是 crmGet 回的状态，推送用 window.__cbs.crm；保存、新建的回答取 window.__crmReplies 里最前的一条
   if (k === 'onCrm') return (cb) => { window.__cbs.crm = cb; };
   if (k === 'crmGet') return async () => { window.__crmGets = (window.__crmGets || 0) + 1; return window.__crm || null; };
