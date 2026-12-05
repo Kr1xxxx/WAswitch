@@ -2075,12 +2075,16 @@ function rememberUnread(id, count) {
   if (savedUnread(id) === count) return;
   unreadLast[id] = count;
   clearTimeout(unreadLastTimer);
-  unreadLastTimer = setTimeout(() => {
-    unreadLastTimer = null;
-    const ids = new Set(accounts.map((a) => a.id));
-    for (const k of Object.keys(unreadLast)) if (!ids.has(k) || !unreadLast[k]) delete unreadLast[k];
-    try { writeJsonAtomic(unreadLastFile(), unreadLast); } catch (e) { console.warn('未读数保存失败', e.message); }
-  }, 2000);
+  unreadLastTimer = setTimeout(writeUnreadLastNow, 2000);
+}
+// 有没写盘的改动才写（退出前 flushAll 也调，调几次都行）
+function writeUnreadLastNow() {
+  if (!unreadLastTimer) return;
+  clearTimeout(unreadLastTimer);
+  unreadLastTimer = null;
+  const ids = new Set(accounts.map((a) => a.id));
+  for (const k of Object.keys(unreadLast)) if (!ids.has(k) || !unreadLast[k]) delete unreadLast[k];
+  try { writeJsonAtomic(unreadLastFile(), unreadLast); } catch (e) { console.warn('未读数保存失败', e.message); }
 }
 
 // ---------- 拼写检查（每个号单独开关） ----------
@@ -4095,6 +4099,9 @@ function flushAll() {
       notifLogTimer = null;
       writeJsonAtomic(notifLogFile(), notifLog || []);
     },
+    popped: writePoppedNow,
+    unreplied: writeUnrepliedNow,
+    unreadLast: writeUnreadLastNow,
   });
 }
 

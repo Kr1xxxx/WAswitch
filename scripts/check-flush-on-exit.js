@@ -4,7 +4,7 @@
 // 做法：像软件一样在子进程里建好队列、收一条消息，调 main.js 退出前用的 flushAll，然后马上结束进程
 // （process.exit(1) 和 SIGKILL 各一次），再在同一个目录里重新读。
 //   1. 不调 flushAll 直接结束：消息丢了（证明这个检查查得出原来的问题）
-//   2. 出错退出：调完 process.exit(1)，消息、草稿、通知记录都在
+//   2. 出错退出：调完 process.exit(1)，消息、草稿、通知记录、弹窗记录、待回复、未读数都在
 //   3. 关机：调完被系统结束（SIGKILL），消息在
 //   4. 启动早期就出错：有的对象还没建好（取的时候抛错、或者是空的）、有一项写盘抛错，其他项照样写；调两次也没事
 // 运行：node scripts/check-flush-on-exit.js
@@ -43,10 +43,15 @@ function child(dir, how) {
     const drafts = new DraftStore(dir + '/reply-drafts.json');
     drafts.set('1', ${JSON.stringify(CHAT)}, { text: 'Danke, bis morgen.' });
     const notifLog = () => fs.writeFileSync(dir + '/notif-log.json', '[]');
+    // main.js 里弹窗记录、待回复、未读数各自的「马上写」：这里各写一个文件，看有没有被调到
+    const mark = (name) => () => fs.writeFileSync(dir + '/' + name + '.json', '{}');
+    const popped = mark('notify-popped');
+    const unreplied = mark('unreplied');
+    const unreadLast = mark('unread-last');
     const seen = [];
     let failed = [];
     if (how === 'early') {
-      // 启动早期：netLog 的变量还没声明（取的时候抛 ReferenceError），译文库还没建；AI 回复写盘抛错
+      // 启动早期：netLog、弹窗记录的变量还没声明（取的时候抛 ReferenceError），译文库还没建；AI 回复写盘抛错
       const get = {
         crmQueue: () => q,
         netLog: () => { throw new ReferenceError("Cannot access 'netLog' before initialization"); },
@@ -54,11 +59,14 @@ function child(dir, how) {
         drafts: () => drafts,
         aiReplies: () => ({ flush() { throw new Error('disk full'); } }),
         notifLog: () => { seen.push('notif'); notifLog(); },
+        popped: () => { throw new ReferenceError("Cannot access 'poppedTimer' before initialization"); },
+        unreplied: () => { seen.push('unreplied'); unreplied(); },
+        unreadLast: () => { seen.push('unreadLast'); unreadLast(); },
       };
       const quiet = () => {};
       failed.push(flushAll(get, quiet), flushAll(get, quiet));
     } else if (how !== 'none') {
-      flushAll({ crmQueue: () => q, netLog: () => null, trStore: () => null, drafts: () => drafts, aiReplies: () => null, notifLog });
+      flushAll({ crmQueue: () => q, netLog: () => null, trStore: () => null, drafts: () => drafts, aiReplies: () => null, notifLog, popped, unreplied, unreadLast });
     }
     console.log(JSON.stringify({ queued: true, failed, seen }));
     if (how === 'kill') process.kill(process.pid, 'SIGKILL'); // 关机时进程被系统结束
@@ -77,6 +85,7 @@ function reopen(dir) {
     queued: q.stats('1').queued,
     draft: new DraftStore(path.join(dir, 'reply-drafts.json')).get('1', CHAT),
     notif: fs.existsSync(path.join(dir, 'notif-log.json')),
+    others: ['notify-popped', 'unreplied', 'unread-last'].filter((n) => fs.existsSync(path.join(dir, `${n}.json`))),
   };
 }
 
@@ -105,7 +114,8 @@ function run(how) {
   assert.strictEqual(after.queued, 1, '出错退出后消息应该还在队列里');
   assert.strictEqual(after.draft && after.draft.text, 'Danke, bis morgen.', '草稿应该在');
   assert.ok(after.notif, '通知记录应该写了');
-  console.log('2 ok：出错退出，消息、草稿、通知记录都在');
+  assert.deepStrictEqual(after.others, ['notify-popped', 'unreplied', 'unread-last'], '弹窗记录、待回复、未读数都应该写了');
+  console.log('2 ok：出错退出，消息、草稿、通知记录、弹窗记录、待回复、未读数都在');
 }
 
 // 3. Windows 关机：调完被系统结束
@@ -119,11 +129,12 @@ function run(how) {
 // 4. 启动早期出错：坏掉的项跳过，其他照写；调两次没事
 {
   const { c, after } = run('early');
-  assert.deepStrictEqual(c.failed, [2, 2], '每次应该只有两项失败（netLog 没声明、AI 回复写盘出错）');
-  assert.deepStrictEqual(c.seen, ['notif', 'notif'], '失败项后面的通知记录两次都写了');
+  assert.deepStrictEqual(c.failed, [3, 3], '每次应该只有三项失败（netLog、弹窗记录没声明，AI 回复写盘出错）');
+  assert.deepStrictEqual(c.seen, ['notif', 'unreplied', 'unreadLast', 'notif', 'unreplied', 'unreadLast'], '失败项后面的几项两次都写了');
   assert.strictEqual(after.queued, 1, '消息应该在');
   assert.strictEqual(after.draft && after.draft.text, 'Danke, bis morgen.', '草稿应该在');
   assert.ok(after.notif);
+  assert.deepStrictEqual(after.others, ['unreplied', 'unread-last'], '没声明的弹窗记录跳过，后面两项写了');
   console.log('4 ok：有的项没建好或写盘出错，其他照写；调两次没事');
 }
 
