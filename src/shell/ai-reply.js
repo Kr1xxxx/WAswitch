@@ -235,7 +235,8 @@ async function arInsert() {
   }
   arGapEnd();
   const key = ar.key;
-  await panelInsert(v.reply);
+  // 这几版是给 ar.key 那个对话写的；标题用面板上显示的
+  await panelInsert(v.reply, { chatKey: key.split('|')[1] || '', title: dk.st ? dk.st.title || '' : '' });
   ar.msg = pn.msg; ar.bad = pn.bad; ar.detail = ''; pn.msg = '';
   if (!ar.bad && ar.msg && key === ar.key) { ar.used = JSON.stringify(arData()); arFlush(); } // 用掉了：删掉存的，这次还留在页上
   arRender(true);

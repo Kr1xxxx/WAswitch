@@ -46,7 +46,7 @@ const run = (clip, text) => makeCopyText(clip, async (ms) => { waits.push(ms); }
   const ins = read('compose-insert.js');
   check(/await copyText\(text\)\)\) return 'clip'/.test(ins), "「插入」用 copyText 确认写进去，没写上返回 'clip'");
   check(ins.indexOf('copyText(text)') > -1 && ins.indexOf('copyText(text)') < ins.indexOf('.paste()') && !/clipboard\.writeText/.test(ins), '「插入」先确认再 paste，不直接写剪贴板');
-  check(/copyText,\n/.test(read('main.js').slice(read('main.js').indexOf('async function insertText'))), 'main.js 的 insertText 把 copyText 交给 compose-insert.js');
+  check(/copyText,\n/.test(read('main.js').slice(read('main.js').indexOf('const insertText = makeInsert('))), 'main.js 的 insertText 把 copyText 交给 compose-insert.js');
 
   console.log(failures ? `\n${failures} 项失败` : '\n全部通过');
   process.exit(failures ? 1 : 0);

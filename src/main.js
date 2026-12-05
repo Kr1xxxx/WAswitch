@@ -40,7 +40,8 @@ const { CAPS_MS, NO_CAPS, capsAfterPoll, capsOnQuota, capsSig, capsCustomers } =
 const memory = require('./memory');
 const waPage = require('./wa-page');
 const { createDraftPlacer } = require('./draft-place');
-const { pasteToCompose } = require('./compose-insert');
+const { makeInsert } = require('./compose-insert');
+const { fromLite } = require('./floatcore');
 const { createChatOpener } = require('./chat-open');
 const { parsePhone, ccOf } = require('./phone-parse');
 const { createOpenHistory, shownOpens } = require('./open-history');
@@ -3583,7 +3584,8 @@ handleShell('cust:delete', (id) => {
 // 返回有没有真的写进剪贴板：界面只在成功时打对勾
 handleShell('panel:copy', (text) => copyText(text));
 // 插入到聊天框（翻译页、AI 回复页的「放进输入框」）：做法见 compose-insert.js。
-// 面板画出来时记下的账号必须还是当前账号，并且没锁、页面正常，否则拒绝，免得贴到别的号里
+// 面板画出来时记下的账号必须还是当前账号，并且没锁、页面正常，否则拒绝，免得贴到别的号里；
+// 对话也要还是面板上那个（主进程记的 chatKey 和重新读到的标题都对得上），免得贴到别的客户的输入框里
 const insertBlocked = (accountId) => {
   const acc = findAcc(accountId);
   if (!acc || accountId !== activeId || page !== 'account' || locked || problems.has(accountId)) return 'changed';
@@ -3591,16 +3593,28 @@ const insertBlocked = (accountId) => {
   const view = views.get(accountId);
   return !view || view.webContents.isDestroyed() ? 'changed' : '';
 };
-async function insertText(accountId, text) {
-  if (typeof accountId !== 'string' || typeof text !== 'string' || !text) return 'bad';
-  return pasteToCompose(text, {
-    blocked: () => insertBlocked(accountId),
-    wc: () => views.get(accountId).webContents,
-    copyText,
-    focusCompose: waPage.focusCompose,
-  });
+// 现在打开的对话标题：网页号重新读一次页面，轻量号看正在看的对话（后台进程还没推来这个对话时算读不到）
+async function openChatTitle(accountId) {
+  const acc = findAcc(accountId);
+  if (!acc) return null;
+  if (isLite(acc)) {
+    const r = fromLite(liteViews.get(accountId) || null, liteOpen.get(accountId) || null);
+    return r.ok ? r.title : null;
+  }
+  const view = views.get(accountId);
+  if (!view || view.webContents.isDestroyed()) return null;
+  const peer = await withTimeout(waPage.readChatPeer(view.webContents), 2000, null);
+  return peer ? peer.title : null;
 }
-handleShell('panel:insert', ({ accountId, text } = {}) => insertText(accountId, text));
+const insertText = makeInsert({
+  blocked: insertBlocked,
+  chatKeyOf: (id) => (trIpc.floatCore ? trIpc.floatCore.viewOf(id).chatKey || '' : ''),
+  readTitle: openChatTitle,
+  wc: (id) => views.get(id).webContents,
+  copyText,
+  focusCompose: waPage.focusCompose,
+});
+handleShell('panel:insert', ({ accountId, text, chat } = {}) => insertText(accountId, text, chat));
 // 侧栏工具「开聊」：用户选一个网页号、粘贴号码（可填名字），切到这个号并打开和这个号码的对话（做法见 chat-open.js），
 // 号码和名字记进客户资料（同一个号下号码相同的只留一条；填了名字就改成这个名字）。不碰 WhatsApp 的通讯录
 // 客户资料里的号码按它所在的号的国家码整理成国际号码（客户编辑里可能填的是本国写法）
