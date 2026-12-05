@@ -167,6 +167,13 @@ const part3 = async () => {
   await window.__wait(450);
   const clipMsg = document.querySelector('.dk-msg');
   out.clip = { text: clipMsg ? clipMsg.textContent : '', bad: !!(clipMsg && clipMsg.classList.contains('bad')), draft: window.__last(D) };
+  // 页面上已经换了对话、面板还没跟上（主进程返回 'chat_changed'）：红字说聊天已切换，草稿还在
+  window.__insertChats = [];
+  window.__insertResult = 'chat_changed';
+  document.querySelector('.dk-insert').click();
+  await window.__wait(450);
+  const chMsg = document.querySelector('.dk-msg');
+  out.chatChanged = { text: chMsg ? chMsg.textContent : '', bad: !!(chMsg && chMsg.classList.contains('bad')), draft: window.__last(D), chats: window.__insertChats };
   window.__insertResult = 'ok';
   // 4) 换目标语言（dock:lang 返回的状态也走 dockAdopt）：回复框不变
   window.__dock = window.__base({ title: 'Sophie Martin', chatKey: D, draft: null, target: '德语', targetSrc: 'manual' });
@@ -354,6 +361,9 @@ app.whenReady().then(async () => {
   assert(r3.editedAfter.d && r3.editedAfter.d.text === '补一句，明天发货!', '放进去以后再改就又存');
   assert(r3.clip.bad && r3.clip.text.includes('没贴上') && r3.clip.text.includes('再点一次'), `剪贴板没写上：红字提示再点一次 ${JSON.stringify(r3.clip)}`);
   assert(r3.clip.draft.d && r3.clip.draft.d.text === '补一句，明天发货!', '没贴上时草稿还在');
+  assert(r3.chatChanged.bad && r3.chatChanged.text === '聊天已切换，没有放进输入框', `换了对话：红字说聊天已切换 ${JSON.stringify(r3.chatChanged)}`);
+  assert(r3.chatChanged.draft.d && r3.chatChanged.draft.d.text === '补一句，明天发货!', '换了对话没放时草稿还在');
+  assert.deepStrictEqual(r3.chatChanged.chats, [{ chatKey: 'dddddddddddddddd', title: 'Sophie Martin' }], `放进输入框带上面板上的对话 ${JSON.stringify(r3.chatChanged.chats)}`);
   assert(r3.langKept, '换目标语言不换回复框');
 
   await w.loadFile(path.join(__dirname, '..', 'src', 'shell', 'index.html'));

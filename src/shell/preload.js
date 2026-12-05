@@ -54,7 +54,8 @@ contextBridge.exposeInMainWorld('wa', {
   custSave: (data) => ipcRenderer.invoke('cust:save', data),
   custDelete: (id) => ipcRenderer.invoke('cust:delete', id),
   panelCopy: (text) => ipcRenderer.invoke('panel:copy', text),
-  panelInsert: (accountId, text) => ipcRenderer.invoke('panel:insert', { accountId, text }),
+  // chat：面板上是给哪个对话写的 { chatKey, title }，对话变了主进程就不放
+  panelInsert: (accountId, text, chat) => ipcRenderer.invoke('panel:insert', { accountId, text, chat }),
   chatOpenNumber: (data) => ipcRenderer.invoke('chat:openNumber', data),
   chatNumberInfo: (data) => ipcRenderer.invoke('chat:numberInfo', data),
   panelExport: (kind, format) => ipcRenderer.invoke('panel:export', { kind, format }),
