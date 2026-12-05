@@ -194,10 +194,10 @@
         <div class="ar-b ar-me">报价 5 美金一盒，起订 100 盒</div>
         <div class="ar-b ar-ai ar-draft"><button class="ar-pick" data-force="hover">Hi Emma, the 0.07 D curl trays are 5 USD each, and our MOQ is 100 trays. They ship in 7 days.</button></div>
         <div class="ar-b ar-me">短一点</div>
-        <div class="ar-b ar-ai ar-draft on" aria-current="true"><div class="ar-edit"><div class="ar-mirror" aria-hidden="true">Hi Emma, 5 USD per tray, MOQ 100 trays, ships in <mark>【交期】</mark>. Freight is <mark>【运费】</mark>.</div><textarea class="ar-reply" aria-label="回复">Hi Emma, 5 USD per tray, MOQ 100 trays, ships in 【交期】. Freight is 【运费】.</textarea></div><div class="ar-zh">你好 Emma，每盒 5 美金，起订 100 盒，<span class="ar-tok">【交期】</span>发货。运费<span class="ar-tok">【运费】</span>。</div><div class="ar-acts"><button class="ar-put fill" data-force="hover">填交期</button><button class="dk-link">换个说法</button><button class="dk-link" data-force="hover">短一点</button><button class="dk-link">正式点</button><span class="grow"></span><button class="dk-tool" aria-label="复制"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="12" height="12" rx="2.5"/><path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/></svg></button></div></div>
+        <div class="ar-b ar-ai ar-draft on" aria-current="true"><div class="ar-edit"><div class="ar-mirror" aria-hidden="true">Hi Emma, 5 USD per tray, MOQ 100 trays, ships in 【交期】. Freight is 【运费】.</div><div class="ar-marks" aria-hidden="true"></div><textarea class="ar-reply" aria-label="回复">Hi Emma, 5 USD per tray, MOQ 100 trays, ships in 【交期】. Freight is 【运费】.</textarea></div><div class="ar-zh">你好 Emma，每盒 5 美金，起订 100 盒，<span class="ar-tok">【交期】</span>发货。运费<span class="ar-tok">【运费】</span>。</div><div class="ar-acts"><button class="ar-put fill" data-force="hover">填交期</button><button class="dk-link">换个说法</button><button class="dk-link" data-force="hover">短一点</button><button class="dk-link">正式点</button><span class="grow"></span><button class="dk-tool" aria-label="复制"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="12" height="12" rx="2.5"/><path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/></svg></button></div></div>
         <div class="ar-b ar-me">运费一般怎么算？</div>
         <div class="ar-b ar-ai ar-answer">价格表里德国是每箱 25 美金，可以按这个报。</div>
-        <div class="ar-err bad"><span>服务器暂时连不上，请稍后再试</span><details class="err-raw"><summary>详细信息</summary><code>HTTP 502</code></details></div>
+        <div class="ar-note bad"><span>服务器暂时连不上，请稍后再试</span><details class="err-raw"><summary>详细信息</summary><code>HTTP 502</code></details></div>
       </div>
       <div class="ar-box"><textarea class="ar-ask" rows="1" aria-label="发给 AI 的话">加一句可以开发票</textarea><div class="ar-foot"><select class="dk-lang ar-sel" aria-label="AI 读最近几条聊天"><option>读最近 20 条</option></select><select class="dk-lang ar-sel" aria-label="每个对话留几轮" data-force="hover"><option>留 5 轮</option></select><span class="grow"></span><button class="dk-link">清空</button><button class="ar-send" aria-label="发给 AI"><span aria-hidden="true" style="display: flex"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></button></div></div>
     </div>
@@ -389,6 +389,7 @@
     <h2>客户卡的状态</h2>
     <div style="width: 350px; display: flex; flex-direction: column; gap: 12px"><div data-crm="offline"></div><div data-crm="rate"></div><div data-crm="taken"></div><div data-crm="unknown"></div></div>
   </section>
+  <script src="ar-sections.js"></script>
   <script src="../../src/shell/crm-card.js"></script>
   <script src="../fixtures/crm-states.js"></script>
   <script src="crm-sections.js"></script>
