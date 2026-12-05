@@ -408,9 +408,10 @@ function arBar() {
   const ask = h('textarea', { class: first ? 'ar-ask ar-gist' : 'ar-ask', 'data-k': 'ask', rows: '1', maxlength: '1000', disabled: arOver(), readonly: ar.busy, 'aria-label': first ? '要点' : '发给 AI 的话' }, ar.ask);
   arAskKeys(ask);
   const blank = () => !ask.value.trim();
+  // 发送和停止是同一个位置的两个按钮：同一个 data-k，换的时候键盘焦点跟过去（arRender 按 data-k 放回焦点）
   const send = ar.busy
-    ? h('button', { class: 'ar-send stop', type: 'button', title: '取消', 'aria-label': '取消', onclick: () => window.wa.trReplyCancel() }, arIcon('stop', 16))
-    : h('button', { class: 'ar-send', type: 'button', title: '发给 AI', 'aria-label': '发给 AI', disabled: off || blank(), onclick: () => arSend(ask.value) }, arIcon('send', 16));
+    ? h('button', { class: 'ar-send stop', type: 'button', 'data-k': 'send', title: '取消', 'aria-label': '取消', onclick: () => window.wa.trReplyCancel() }, arIcon('stop', 16))
+    : h('button', { class: 'ar-send', type: 'button', 'data-k': 'send', title: '发给 AI', 'aria-label': '发给 AI', disabled: off || blank(), onclick: () => arSend(ask.value) }, arIcon('send', 16));
   const sync = () => { if (!ar.busy) send.disabled = off || blank(); };
   ask.addEventListener('input', sync);
   ask.addEventListener('keyup', sync); // ↑ 找回说过的话不发 input

@@ -411,6 +411,68 @@ app.whenReady().then(async () => {
   wc.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' });
   await sleep(150);
   const tabbed = await wc.executeJavaScript(`(() => { const a = document.activeElement; return a && a.tagName === 'BUTTON' ? a.textContent.trim() || a.getAttribute('aria-label') : (a && a.tagName); })()`);
+  // 键盘：焦点在发送按钮上按回车，开始写以后焦点在停止按钮上（两个按钮换着画，焦点不掉到页面上）
+  await wc.executeJavaScript(`(async () => {
+    window.__push({ title: 'Emma Wilson', chatKey: '6666666666666666', aiDraft: null, items: [] });
+    await window.__wait(150);
+    window.__trReply = null;
+    window.__type('.ar-gist', '报价');
+    document.querySelector('.ar-send').focus();
+  })()`);
+  wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+  wc.sendInputEvent({ type: 'char', keyCode: '\r' });
+  wc.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+  await sleep(200);
+  const keyStop = await wc.executeJavaScript(`(async () => {
+    const a = document.activeElement;
+    const r = { pend: !!document.querySelector('.ar-pend'), focus: a && a.classList.contains('ar-send') ? a.getAttribute('aria-label') : (a && a.tagName) };
+    window.__btn('取消').click();
+    await window.__wait(100);
+    return r;
+  })()`);
+  // 真鼠标点每一版下面的按钮，按下时有推迟的重画（写着字时主进程推来新状态）：
+  // A 在框里写着字点最新一版的「放进输入框」：放进去；B 改着回复点旧一版的：选它并放进去；C 写着字点旧一版的字：选它
+  const V1 = 'Hi Emma, 5 USD per tray, MOQ 100.';
+  const V2 = 'Hello Emma! 5 USD a tray, 100 minimum.';
+  const press = async (p) => {
+    wc.sendInputEvent({ type: 'mouseMove', x: p.x, y: p.y });
+    wc.sendInputEvent({ type: 'mouseDown', x: p.x, y: p.y, button: 'left', clickCount: 1 });
+    await sleep(100);
+    wc.sendInputEvent({ type: 'mouseUp', x: p.x, y: p.y, button: 'left', clickCount: 1 });
+    await sleep(450);
+  };
+  const at = (sel, i) => `(() => { const all = document.querySelectorAll('${sel}'); const el = all[${i} < 0 ? all.length - 1 : ${i}]; el.scrollIntoView({ block: 'center' }); const b = el.getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()`;
+  const mouse = {};
+  let p = await wc.executeJavaScript(`(async () => {
+    window.__push({ title: 'Emma Wilson', chatKey: '5555555555555555', items: [], aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: ${JSON.stringify(V1)}, zh: '你好', edited: false },
+      { who: 'me', kind: 'ask', text: '正式点', label: '正式点' }, { who: 'ai', kind: 'draft', reply: ${JSON.stringify(V2)}, zh: '你好', edited: false }], sel: 3, ask: '' } });
+    await window.__wait(150);
+    window.__inserted = []; window.__insertResult = 'ok';
+    const a = document.querySelector('.ar-bar .ar-ask');
+    window.__type('.ar-bar .ar-ask', '加');
+    window.__push({ aiCtx: { note: true } });
+    await window.__wait(100);
+    return { same: document.querySelector('.ar-bar .ar-ask') === a, ...${at('.ar-put', -1)} };
+  })()`);
+  await press(p);
+  mouse.A = { deferred: p.same, inserted: await wc.executeJavaScript('window.__inserted') };
+  p = await wc.executeJavaScript(`(async () => {
+    window.__inserted = [];
+    window.__type('.ar-reply', ' Thanks!');
+    window.__push({ aiCtx: { note: false } });
+    await window.__wait(100);
+    return { same: document.activeElement === document.querySelector('.ar-reply'), ...${at('.ar-put', 0)} };
+  })()`);
+  await press(p);
+  mouse.B = { deferred: p.same, inserted: await wc.executeJavaScript('window.__inserted'), sel: await wc.executeJavaScript(`document.querySelector('.ar-reply').value`) };
+  p = await wc.executeJavaScript(`(async () => {
+    window.__type('.ar-bar .ar-ask', '再');
+    window.__push({ aiCtx: { note: true } });
+    await window.__wait(100);
+    return ${at('.ar-pick', 0)};
+  })()`);
+  await press(p);
+  mouse.C = { sel: await wc.executeJavaScript(`document.querySelector('.ar-reply').value`), ask: await wc.executeJavaScript(`document.querySelector('.ar-bar .ar-ask').value`) };
   const j = (x) => JSON.stringify(x);
   const d1 = 'draft:Hi Emma, the';
   const d2 = 'draft:Hi Emma, so ';
@@ -500,6 +562,10 @@ app.whenReady().then(async () => {
     `正在写第一版时认出了对话：不取消，写好的和要点都归到它 ${j(r.pendCarry)}`);
   assert.deepStrictEqual(clicks, [1, 1], `按住再松开起草回复：各起草一次 ${j(clicks)}`);
   assert.strictEqual(tabbed, '发给 AI', `Tab 到发送按钮：焦点留在按钮上 ${j(tabbed)}`);
+  assert.deepStrictEqual(keyStop, { pend: true, focus: '取消' }, `在发送按钮上按回车：焦点跟到停止按钮 ${j(keyStop)}`);
+  assert.deepStrictEqual(mouse.A, { deferred: true, inserted: [V2] }, `真鼠标点最新一版的放进输入框 ${j(mouse.A)}`);
+  assert.deepStrictEqual(mouse.B, { deferred: true, inserted: [V1], sel: V1 }, `真鼠标点旧一版的放进输入框：选它并放进去 ${j(mouse.B)}`);
+  assert.deepStrictEqual(mouse.C, { sel: `${V2} Thanks!`, ask: '加再' }, `真鼠标点旧一版的字：选它，框里的字还在 ${j(mouse.C)}`);
   const idle = ['还没说过', '99+ 角标'];
   for (const [name, l] of [['翻译页（自动翻译开关）', r.layTr], ['还没说过', r.layIdle], ['第一版', r.layDrafted], ['等 AI', r.layTalking], ['三版', r.layThree], ['回答问题', r.layAnswer], ['读 40 条', r.lay40], ['99+ 角标', r.layBadge]]) {
     assert.strictEqual(l.pw, 350, `${name} ${j(l)}`);
