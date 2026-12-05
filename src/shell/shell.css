@@ -687,7 +687,7 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
 .dk-edit { display: flex; flex-direction: column; gap: 6px; width: 100%; margin-top: 2px; }
 .dk-suggest { display: flex; flex-direction: column; gap: 4px; width: 100%; margin-top: 4px; padding: 6px 8px; border-radius: var(--r-m); background: var(--amber-2); border: var(--hair) solid var(--amber-7); }
 
-/* ---------- 右侧工作台的「AI 回复」页（ai-reply.js）：方向 A「一条对话」（shen 2026-12-05 选的，见 handoff 的 AI回复重设计/方案.md）。
+/* ---------- 右侧工作台的「AI 回复」页（ai-reply.js）：「一条对话」（shen 2026-12-05 选的）。
    对话贴着底部往上长（和 WhatsApp 一样），下面固定是输入卡片（全页唯一带边框的东西，两个选择也收在它最下面一行）。
    整页三种样子：我的话是右边的灰气泡；AI 的话直接写在纸上；选中的那一版是一条通栏白纸，所有字左边对齐在同一条线上。
    一个深色按钮（还没有一版时「起草回复」，有了以后「放进输入框」），一处颜色（没填的空位，黄）。
@@ -715,16 +715,18 @@ button.ar-pick:focus-visible { outline-offset: 0; }
 .ar-draft.on { margin-inline: -16px; padding: 14px 16px 12px; border-block: var(--hair) solid var(--sand-6); border-radius: 0; background: var(--white); }
 /* 回复框自己不画焦点环：整条白纸换成焦点环 */
 .ar-draft.on:has(.ar-reply:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
-/* 回复：透明的回复框叠在 .ar-mirror 上（同一个格子）。两层的字号、行高、内边距、折行设置必须一样，黄底才落在空位的字下面；
+/* 回复：透明底的回复框叠在 .ar-mirror 上（同一个格子）。两层的字号、行高、内边距、折行设置必须一样（ai-reply.js 在 .ar-mirror 的字上量空位的位置），
+   黄底（.ar-marks 里的 .ar-mark）才落在空位的字下面。text-wrap 用 wrap：pretty 在两层上折得不一样（check-dock-ai 逐像素比过）。
    空位里的括号不压（text-spacing-trim 在回复框里没法只对一段设，两层整段都用 space-all） */
-.ar-edit { display: grid; }
+.ar-edit { display: grid; position: relative; }
 .ar-edit > * { grid-area: 1 / 1; min-width: 0; }
-.ar-reply, .ar-mirror { box-sizing: border-box; margin: 0; padding: 0; border: 0; font: inherit; font-size: var(--fs-l); font-weight: 400; line-height: 1.625; letter-spacing: 0; white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere; text-wrap: pretty; text-spacing-trim: space-all; tab-size: 8; }
-.ar-reply { display: block; width: 100%; min-height: calc(1em * 1.625); border-radius: 0; background: transparent; color: var(--sand-12); resize: none; overflow: hidden; field-sizing: content; user-select: text; }
+.ar-reply, .ar-mirror { box-sizing: border-box; margin: 0; padding: 0; border: 0; font: inherit; font-size: var(--fs-l); font-weight: 400; line-height: 1.625; letter-spacing: 0; white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere; text-wrap: wrap; text-spacing-trim: space-all; tab-size: 8; }
+.ar-marks { position: absolute; inset: 0; pointer-events: none; }
+.ar-reply { position: relative; display: block; width: 100%; min-height: calc(1em * 1.625); border-radius: 0; background: transparent; color: var(--sand-12); resize: none; overflow: hidden; field-sizing: content; user-select: text; }
 .ar-reply:focus, .ar-reply:focus-visible { outline: none; }
 .ar-mirror { color: transparent; pointer-events: none; user-select: none; }
-/* 没填的空位：整页唯一的颜色。只加上下内边距，字的位置不动 */
-.ar-mirror mark { padding-block: 2px; border-radius: var(--r-s); background: var(--amber-3); box-shadow: 0 0 0 var(--hair) var(--amber-7); color: transparent; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+/* 没填的空位：整页唯一的颜色。量出来的字框上下各多 2px；折到两行时每行一块，断开的地方不封口 */
+.ar-mark { position: absolute; box-sizing: content-box; margin-top: -2px; padding-block: 2px; border-radius: var(--r-s); background: var(--amber-3); box-shadow: 0 0 0 var(--hair) var(--amber-7); }
 /* 中文意思：回复下面，次要字色 */
 .ar-zh { margin-top: 8px; font-size: var(--fs-m); line-height: 1.7; color: var(--sand-11); }
 /* 中文意思里的空位整块换行，不从括号中间断开，只变黄字；比一行还宽时（20 个字的空位）才在块里折行，不会横向滚动。
@@ -745,11 +747,11 @@ button.ar-pick:focus-visible { outline-offset: 0; }
 .ar-answer { line-height: 1.7; }
 .ar-pend { flex-direction: row; align-items: center; gap: 8px; color: var(--sand-11); }
 /* 对话最后一行：出错是红字（AI 本来要回的位置），右边是详细信息；余额不足是黄字；放进输入框以后的话是次要字色 */
-.ar-err { align-self: stretch; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 8px; font-size: var(--fs-m); line-height: 1.6; color: var(--sand-11); text-wrap: pretty; }
-.ar-err.bad { color: var(--red-11); }
-.ar-err.warn { color: var(--amber-11); }
-.ar-err .err-raw { flex: none; margin-top: 0; }
-.ar-err .err-raw[open] { flex: 1 1 100%; }
+.ar-note { align-self: stretch; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 8px; font-size: var(--fs-m); line-height: 1.6; color: var(--sand-11); text-wrap: pretty; }
+.ar-note.bad { color: var(--red-11); }
+.ar-note.warn { color: var(--amber-11); }
+.ar-note .err-raw { flex: none; margin-top: 0; }
+.ar-note .err-raw[open] { flex: 1 1 100%; }
 /* 底部输入卡片：字在上，下面一行是两个选择、清空和发送 */
 .ar-box { flex: none; margin: 0 12px 12px; padding: 10px 8px 8px 14px; border: var(--hair) solid var(--field); border-radius: var(--r-l); background: var(--white); }
 .ar-box:has(.ar-ask:focus-visible) { outline: 2px solid var(--focus); outline-offset: -1px; }

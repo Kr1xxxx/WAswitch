@@ -1,7 +1,7 @@
 // 右侧工作台的「AI 回复」页（shen 2026-12-04：和翻译分开，自己一页；2026-12-05：改成对话，「就跟咱们对话一样」）。
 // 业务员和 AI 一轮轮说：第一轮写要点（可以不写）点「起草回复」，AI 回一版回复（客户的语言 + 中文意思）；之后说「短一点」「加交期」或问问题，
 // AI 每轮要么回一版新的，要么用中文回答。点哪一版选哪一版，「放进输入框」、填空位、手改都对选中的那一版。只放进输入框，永远不按发送，也不会自己起草。
-// 样子是方向 A「一条对话」（shen 2026-12-05 选的，见 handoff 的 AI回复重设计/方案.md）：对话贴着底部往上长；我的话在右边灰气泡，AI 的话直接写在纸上；
+// 样子是「一条对话」（shen 2026-12-05 选的）：对话贴着底部往上长；我的话在右边灰气泡，AI 的话直接写在纸上；
 // 选中的那一版是一条通栏白纸，下面一行是主按钮（有空位时「填交期」，填完「放进输入框」）、三个小字快捷说法和复制；别的版本只留英文、变淡，点了选它。
 // 还没说过时对话区是客户刚说的几句（AI 要回的就是这几句）。底部一张输入卡片，下面一行是两个选择（读最近几条、留几轮）、清空和发送：
 // 还没有一版时发送的位置是写着字的「起草回复」（这时唯一的深色按钮），有了以后是浅色的圆箭头，AI 在写时变成停止。
@@ -190,7 +190,8 @@ async function arSend(text, label = '') {
 
 // ---- 待填的空位 ----
 // 选中回复框里的第 i 个空位（点「填交期」、光标落进空位里）：接着打字就是填它。填完（离开回复框或换一个空位）把填的字换进中文意思的同一个空位
-function arGapPick(i) {
+// （光标自己落进空位时 scroll 是 false：点一下不能让对话在鼠标下面滚动）
+function arGapPick(i, scroll = true) {
   arGapEnd();
   const v = arSelDraft();
   const box = $panel.querySelector('.ar-reply');
@@ -199,7 +200,7 @@ function arGapPick(i) {
   ar.gap = { i: ar.sel, label: g.text, before: v.reply.slice(0, g.start), after: v.reply.slice(g.end) };
   box.focus({ preventScroll: true });
   box.setSelectionRange(g.start, g.end);
-  box.closest('.ar-b').scrollIntoView({ block: 'nearest' });
+  if (scroll) box.closest('.ar-b').scrollIntoView({ block: 'nearest' });
 }
 // 填完一个空位：前后的字都没动，中间填的就是这个空位的
 function arGapEnd() {
@@ -225,19 +226,29 @@ function arCaretGap(box) {
   if (box.selectionStart !== box.selectionEnd) return;
   const at = box.selectionStart;
   const i = arGaps(box.value).findIndex((g) => at > g.start && at < g.end);
-  if (i >= 0) arGapPick(i);
+  if (i >= 0) arGapPick(i, false);
 }
-// 回复框下面垫着的一层：字和回复框一模一样（透明），只把空位画成黄底。字号、行高、折行的设置两边相同，黄底正好落在空位的字下面
-function arMirror(el, text) {
-  const parts = [];
-  let at = 0;
-  for (const g of arGaps(text)) {
-    if (g.start > at) parts.push(text.slice(at, g.start));
-    parts.push(h('mark', null, g.text));
-    at = g.end;
+// 回复框下面垫着的一层（.ar-mirror）：同样的字，透明，一整段不拆开（拆成几个元素折行会和回复框不一样），字号、行高、折行的设置和回复框相同。
+// 在这层字上量出每个空位占的位置（折到两行就是两块），在那里画黄底（.ar-mark），回复框的字正好压在黄底上
+function arMirror(edit, text) {
+  const mirror = edit.querySelector('.ar-mirror');
+  const layer = edit.querySelector('.ar-marks');
+  mirror.textContent = text;
+  const node = mirror.firstChild;
+  const marks = [];
+  if (node && edit.isConnected) {
+    const at = edit.getBoundingClientRect();
+    arGaps(text).forEach((g, i) => {
+      const r = document.createRange();
+      r.setStart(node, g.start);
+      r.setEnd(node, g.end);
+      for (const q of r.getClientRects()) {
+        if (q.width < 0.5) continue;
+        marks.push(h('span', { class: 'ar-mark', 'data-gap': g.text, 'data-i': String(i), style: { left: `${q.left - at.left}px`, top: `${q.top - at.top}px`, width: `${q.width}px`, height: `${q.height}px` } }));
+      }
+    });
   }
-  if (at < text.length) parts.push(text.slice(at));
-  el.replaceChildren(...parts);
+  layer.replaceChildren(...marks);
 }
 // 主按钮说它要做什么：还有空位是「填交期」（空位名字最多 4 个字，长的写「填空位」），填完是「放进输入框」
 function arPutLabel(v) {
@@ -254,14 +265,14 @@ async function arInsert() {
   if (arGaps(v.reply).length) {
     // 还有空位没填：选中第一个，黄底淡入一次；不放、不报错
     arGapPick(0);
-    const mark = $panel.querySelector('.ar-b.on .ar-mirror mark');
+    const mark = $panel.querySelector('.ar-b.on .ar-mark');
     if (mark) fxPlay(mark, 'fx-fade');
     return;
   }
   arGapEnd();
   const key = ar.key;
   await panelInsert(v.reply);
-  ar.msg = pn.msg; ar.bad = pn.bad; ar.detail = ''; pn.msg = '';
+  ar.msg = pn.msg; ar.bad = pn.bad; ar.warn = false; ar.detail = ''; pn.msg = ''; // 之前的黄字（余额不足）不能把这句染黄
   if (!ar.bad && ar.msg && key === ar.key) { ar.used = JSON.stringify(arData()); arFlush(); } // 用掉了：删掉存的，这次还留在页上
   arRender(true);
 }
@@ -330,9 +341,10 @@ function arIcon(name, size = 16) {
 }
 // 选中的那一版：一条通栏白纸。回复能直接改（空位在字里标黄），下面中文意思，再下面一行：主按钮、三个快捷说法、复制
 function arPicked(v, i) {
-  const mirror = h('div', { class: 'ar-mirror', 'aria-hidden': 'true' });
   const box = h('textarea', { class: 'ar-reply', 'data-k': 'reply', maxlength: '4000', readonly: ar.busy, 'aria-label': '回复' }, v.reply);
-  arMirror(mirror, v.reply);
+  const edit = h('div', { class: 'ar-edit' }, h('div', { class: 'ar-mirror', 'aria-hidden': 'true' }), h('div', { class: 'ar-marks', 'aria-hidden': 'true' }), box);
+  // 放到页上、宽度变了（窗口、滚动条）都重新量一次黄底的位置
+  new ResizeObserver(() => arMirror(edit, v.reply)).observe(edit);
   const put = h('button', { type: 'button', disabled: ar.busy, onclick: arInsert });
   const syncPut = () => {
     const gap = arGaps(v.reply).length > 0;
@@ -343,7 +355,7 @@ function arPicked(v, i) {
   syncPut();
   box.addEventListener('input', () => {
     v.reply = box.value;
-    arMirror(mirror, v.reply);
+    arMirror(edit, v.reply);
     const g = ar.gap;
     const inGap = g && g.i === i && v.reply.startsWith(g.before) && v.reply.endsWith(g.after) && v.reply.length >= g.before.length + g.after.length;
     if (!inGap) v.edited = true; // 填空位不算手改（「已改」不再显示，数据里照记）
@@ -352,7 +364,7 @@ function arPicked(v, i) {
   });
   box.addEventListener('blur', arGapEnd);
   box.addEventListener('mouseup', () => arCaretGap(box));
-  box.addEventListener('keyup', (e) => { if (AR_NAV.has(e.key) && !e.shiftKey) arCaretGap(box); });
+  box.addEventListener('keyup', (e) => { if (!e.isComposing && AR_NAV.has(e.key) && !e.shiftKey) arCaretGap(box); }); // 输入法选字时的方向键不算
   box.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
     if (e.ctrlKey || e.metaKey) { e.preventDefault(); arInsert(); }
@@ -363,7 +375,7 @@ function arPicked(v, i) {
     if (box.value && await window.wa.panelCopy(box.value)) copyFlash(copy);
   } }, icon('copy', 16));
   return h('div', { class: 'ar-b ar-ai ar-draft on', 'aria-current': 'true' },
-    h('div', { class: 'ar-edit' }, mirror, box),
+    edit,
     arShowZh(v) ? h('div', { class: 'ar-zh' }, arZhText(v.zh)) : null,
     h('div', { class: 'ar-acts' }, put, quick('换个说法', AR_REDO), quick('短一点'), quick('正式点'), h('span', { class: 'grow' }), copy));
 }
@@ -376,10 +388,10 @@ function arBubble(t, i) {
     h('button', { class: 'ar-pick', type: 'button', disabled: ar.busy, title: '选这一版',
       onclick: () => { arGapEnd(); ar.sel = i; ar.showSel = true; arSave(); arRender(true); } }, t.reply));
 }
-// 对话最后一行：出错（红字，带详细信息）、余额不足（黄字）、放进输入框以后的那句话。额度用完写在输入卡片里，这里不再写
+// 对话最后一行（.ar-note）：出错（红字 .bad，带详细信息）、余额不足（黄字 .warn）、放进输入框以后的那句话（次要字色）。额度用完写在输入卡片里，这里不再写
 function arNote() {
   if (!ar.msg || arOver()) return null;
-  return h('div', { class: `ar-err${ar.bad ? ' bad' : ar.warn ? ' warn' : ''}` }, h('span', null, ar.msg), ar.bad ? rawDetail(ar.detail) : null);
+  return h('div', { class: `ar-note${ar.bad ? ' bad' : ar.warn ? ' warn' : ''}` }, h('span', null, ar.msg), ar.bad ? rawDetail(ar.detail) : null);
 }
 // 对话贴着底部往上长（和 WhatsApp 一样）。还没说过：客户刚说的几句（AI 要回的就是这几句，最多 3 句）；我最后说的就什么都不列
 function arTalk(st) {
@@ -467,7 +479,7 @@ function arRender(force = false) {
   const hint = arHint(st);
   // 主进程每 2 秒推一次状态：只有换了对话、提示变了、额度、选择、（还没说过时）客户刚说的几句变了才重画
   const base = JSON.stringify([st.accountId, st.chatKey, hint]);
-  const sig = JSON.stringify([base, !!st.aiOver, ar.turns.length ? null : st.aiCtx, ar.prefs, arTarget(st)]);
+  const sig = JSON.stringify([base, !!st.aiOver, ar.turns.length || !st.aiCtx ? null : st.aiCtx.last, ar.prefs, arTarget(st)]);
   if (!force && sig === host.dataset.sig && host.firstChild) return;
   // 正在框里写（包括输入法还在选字）：对话没换、提示没变就先不画，sig 不记，写完下次再画
   const ae = document.activeElement;

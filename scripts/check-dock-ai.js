@@ -36,7 +36,7 @@ const helpers = () => {
     items: [], paused: '', auto: true, dailyCap: 500, hasProvider: true, primaryId: 'cloud', fallbackId: '',
     providers: [{ id: 'cloud', name: 'Cloud', model: 'DeepSeek' }], modes: { out: [{ id: 'o', name: '标准' }], in: [{ id: 'i', name: '收到' }] }, inModeId: 'i',
     langs: ['英语', '德语'], target: '英语', targetSrc: 'default', autoTarget: '英语', canRemember: true, aiReply: true, aiOver: false,
-    aiDraft: null, aiCtx: { note: true, last: window.__QUOTES }, aiPrefs: { msgs: 20, keep: 5 }, ...over });
+    aiDraft: null, aiCtx: { last: window.__QUOTES }, aiPrefs: { msgs: 20, keep: 5 }, ...over });
   window.__n = 0;
   window.__over = {};
   window.__push = (over) => { window.__n += 1; Object.assign(window.__over, over); const d = window.__base({ seq: window.__n, ...window.__over }); window.__dock = d; window.__cbs.dock(JSON.parse(JSON.stringify(d))); };
@@ -54,15 +54,16 @@ const helpers = () => {
   window.__puts = () => [...document.querySelectorAll('.ar-talk .ar-draft')].map((d) => { const b = d.querySelector('.ar-put'); return b ? `${b.classList.contains('fill') ? 'fill' : b.classList.contains('primary') ? 'primary' : '?'}${d.classList.contains('on') ? '*' : ''}` : null; });
   window.__put = () => { const b = document.querySelector('.ar-b.on .ar-put'); return b ? b.textContent : null; };
   // 回复里标黄的空位（回复框下面那层的 mark）；那层的字和回复框一样
-  window.__marks = () => [...document.querySelectorAll('.ar-b.on .ar-mirror mark')].map((x) => x.textContent);
+  // 黄底一个空位一块（折到两行的是两块，按 data-i 算一个）
+  window.__marks = () => { const seen = new Set(); return [...document.querySelectorAll('.ar-b.on .ar-mark')].filter((x) => !seen.has(x.dataset.i) && seen.add(x.dataset.i)).map((x) => x.dataset.gap); };
   window.__mirrorSame = () => { const m = document.querySelector('.ar-b.on .ar-mirror'); const b = document.querySelector('.ar-reply'); return !!m && m.textContent === b.value; };
   window.__quotes = () => [...document.querySelectorAll('.ar-talk .ar-q')].map((x) => x.textContent);
   // 看起来是深色的按钮（底色够深、不透明）
   window.__isDark = (el) => { const m = getComputedStyle(el).backgroundColor.match(/[\d.]+/g).map(Number); const a = m.length > 3 ? m[3] : 1; return a > 0.5 && (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) / 255 < 0.3; };
   window.__darks = () => [...document.querySelectorAll('#panel button')].filter((el) => el.offsetParent && window.__isDark(el)).map((el) => el.textContent.trim() || el.getAttribute('aria-label'));
   window.__tabs = () => [...document.querySelectorAll('.tb-tab')].map((x) => x.firstChild.textContent);
-  // 出错、余额不足写在对话最后（.ar-err）；额度用完写在输入卡片里（.ar-over，黄字）
-  window.__msg = () => { const m = document.querySelector('.ar-err, .ar-over'); return m ? { text: m.firstChild.textContent, bad: m.classList.contains('bad'), warn: m.classList.contains('warn') || m.classList.contains('ar-over') } : null; };
+  // 出错、余额不足、放进去以后的那句话写在对话最后（.ar-note）；额度用完写在输入卡片里（.ar-over，黄字）
+  window.__msg = () => { const m = document.querySelector('.ar-note, .ar-over'); return m ? { text: m.firstChild.textContent, bad: m.classList.contains('bad'), warn: m.classList.contains('warn') || m.classList.contains('ar-over') } : null; };
   // 对话里的气泡：me:字 / draft:回复开头（* = 选中）/ answer:字 / pend
   window.__bubbles = () => [...document.querySelectorAll('.ar-talk .ar-b')].map((b) => {
     if (b.classList.contains('ar-me')) return `me:${b.textContent}`;
@@ -133,7 +134,7 @@ const run = async () => {
   // 正在写要点时主进程推来新状态（客户又说了一句）：框不换、字不丢、焦点还在；写完离开再画
   const g0 = document.querySelector('.ar-gist');
   window.__type('.ar-gist', '报价 5 美金');
-  window.__push({ aiCtx: { note: true, last: [...window.__QUOTES, 'Thanks!'] } });
+  window.__push({ aiCtx: { last: [...window.__QUOTES, 'Thanks!'] } });
   await window.__wait(100);
   out.typing = { go: go() && !go().disabled, same: document.querySelector('.ar-gist') === g0, value: g0.value, focus: document.activeElement === g0, quotes: window.__quotes().length };
   // 还没有一版、框里写了字：深色的只有「起草回复」一个
@@ -149,10 +150,10 @@ const run = async () => {
   await window.__wait(100);
   out.typedLater = { redrawn: document.querySelector('.ar-gist') !== g0, value: document.querySelector('.ar-gist').value, quotes: window.__quotes() };
   // 我最后说的（aiCtx.last 是空的）：对话区什么都不列，只有输入卡片
-  window.__push({ aiCtx: { note: true, last: [] } });
+  window.__push({ aiCtx: { last: [] } });
   await window.__wait(100);
   out.spokeLast = { quotes: window.__quotes().length, talk: document.querySelector('.ar-talk').children.length, box: !!document.querySelector('.ar-box .ar-gist') };
-  window.__push({ aiCtx: { note: true, last: window.__QUOTES } });
+  window.__push({ aiCtx: { last: window.__QUOTES } });
   await window.__wait(100);
   window.__type('.ar-gist', '，起订 100');
   window.__btn('起草回复').click();
@@ -173,7 +174,12 @@ const run = async () => {
   const box = document.querySelector('.ar-reply');
   const caret = (at, ev) => { box.focus(); box.setSelectionRange(at, at); box.dispatchEvent(ev); return box.value.slice(box.selectionStart, box.selectionEnd); };
   const fr = R1.indexOf('【运费】');
-  out.caret = [caret(fr + 2, new MouseEvent('mouseup', { bubbles: true })), caret(fr - 3, new MouseEvent('mouseup', { bubbles: true })), caret(fr + 1, new KeyboardEvent('keyup', { key: 'ArrowRight', bubbles: true })), caret(fr, new KeyboardEvent('keyup', { key: 'ArrowLeft', bubbles: true }))];
+  out.caret = [caret(fr + 2, new MouseEvent('mouseup', { bubbles: true })), caret(fr - 3, new MouseEvent('mouseup', { bubbles: true })), caret(fr + 1, new KeyboardEvent('keyup', { key: 'ArrowRight', bubbles: true })), caret(fr, new KeyboardEvent('keyup', { key: 'ArrowLeft', bubbles: true })), caret(fr + 4, new KeyboardEvent('keyup', { key: 'ArrowRight', bubbles: true })),
+    caret(fr + 2, new KeyboardEvent('keyup', { key: 'ArrowRight', shiftKey: true, bubbles: true })), caret(fr + 2, new KeyboardEvent('keyup', { key: 'ArrowRight', isComposing: true, bubbles: true }))];
+  // 按着 Shift 往空位里扩选：不抢成整个空位
+  box.setSelectionRange(fr - 2, fr + 2);
+  box.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
+  out.caretShift = box.value.slice(box.selectionStart, box.selectionEnd);
   box.blur();
   await window.__wait(50);
   // 点「填交期」：选中第一个空位；填上后离开，中文意思跟着换，不算手动修改；按钮变成「填运费」
@@ -263,7 +269,7 @@ const run = async () => {
   window.__type('.ar-box .ar-ask', '加一句可以开发票');
   window.__btn('发给 AI').click();
   await window.__wait(100);
-  out.err = { msg: window.__msg(), ask: document.querySelector('.ar-box .ar-ask').value, n: window.__bubbles().length, pend: !!document.querySelector('.ar-pend'), last: document.querySelector('.ar-talk').lastElementChild.className, detail: !!document.querySelector('.ar-err .err-raw') };
+  out.err = { msg: window.__msg(), ask: document.querySelector('.ar-box .ar-ask').value, n: window.__bubbles().length, pend: !!document.querySelector('.ar-pend'), last: document.querySelector('.ar-talk').lastElementChild.className, detail: !!document.querySelector('.ar-note .err-raw') };
   out.layErr = window.__layout();
   // 服务器说额度用完：黄字，不是红字
   window.__clear('.ar-box .ar-ask');
@@ -294,7 +300,7 @@ const run = async () => {
   window.__trReply = async () => ({ error: 'DeepSeek余额不足，请找管理员', kind: 'quota' });
   window.__btn('短一点').click();
   await window.__wait(100);
-  window.__push({ aiCtx: { note: false, last: [] } });
+  window.__push({ aiCtx: { last: [] } });
   await window.__wait(100);
   out.noBalance = { msg: window.__msg(), off: window.__btn('换个说法').disabled };
   window.__trReply = null;
@@ -439,6 +445,18 @@ const run = async () => {
   window.__btn('取消').click();
   await window.__wait(100);
   out.chipStop = { cancels: (window.__replyCancels || 0) - cc, bubbles: window.__bubbles(), chip: !!window.__btn('起草回复'), stop: !!document.querySelector('.ar-send.stop'), send: !!window.__btn('发给 AI') };
+  // 余额不足的黄字之后放进输入框成功：那句话不是黄字（也不是红字）
+  window.__push({ title: 'Emma Wilson', chatKey: '2222222222222222', items: [], aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: 'Hi Emma, 5 USD per tray.', zh: '你好', edited: false }], sel: 1, ask: '' } });
+  await window.__wait(150);
+  window.__trReply = async () => ({ error: 'DeepSeek余额不足，请找管理员', kind: 'quota' });
+  window.__btn('短一点').click();
+  await window.__wait(100);
+  window.__trReply = null;
+  const warned = window.__msg();
+  window.__insertResult = 'ok';
+  window.__btn('放进输入框').click();
+  await window.__wait(150);
+  out.warnThenOk = { warned, ok: window.__msg(), cls: document.querySelector('.ar-note').className };
   return out;
 };
 
@@ -459,7 +477,7 @@ app.whenReady().then(async () => {
     window.__trReply = async () => ({ error: '已取消', kind: 'cancel' });
     const g = document.querySelector('.ar-gist'); g.value = ''; g.dispatchEvent(new Event('input', { bubbles: true }));
     window.__type('.ar-gist', '报价');
-    window.__push({ aiCtx: { note: false } });
+    window.__push({ aiCtx: { last: ['Thanks!'] } });
     await window.__wait(100);
     const b = window.__btn('起草回复').getBoundingClientRect();
     return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) };
@@ -556,6 +574,80 @@ app.whenReady().then(async () => {
   pend = !(await sig('德语'));
   await press(p);
   mouse.C = { deferred: p.same && pend, before: p.before, drawn: await sig('德语'), sel: await wc.executeJavaScript(`document.querySelector('.ar-reply').value`), ask: await wc.executeJavaScript(`document.querySelector('.ar-box .ar-ask').value`) };
+  // 真键盘：选中的空位按 → / ← 能出去（第一下收到空位的边上，再按就出去了）；按着 Shift 往空位里扩选不抢成整个空位
+  const KR = 'Ship in 【交期】 ok';
+  const g0 = KR.indexOf('【交期】');
+  const key = async (keyCode, modifiers = []) => {
+    wc.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+    wc.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+    await sleep(80);
+    return wc.executeJavaScript(`(() => { const b = document.querySelector('.ar-reply'); return [b.selectionStart, b.selectionEnd]; })()`);
+  };
+  const pickGap = () => wc.executeJavaScript(`(async () => {
+    window.__push({ title: 'Emma Wilson', chatKey: '1111111111111111', items: [], aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: ${JSON.stringify(KR)}, zh: '', edited: false }], sel: 1, ask: '' } });
+    await window.__wait(150);
+    document.querySelector('.ar-b.on .ar-put').click();
+    await window.__wait(50);
+    const b = document.querySelector('.ar-reply');
+    return [b.selectionStart, b.selectionEnd];
+  })()`);
+  w.focus();
+  wc.focus();
+  const keys = { picked: await pickGap() };
+  keys.right = [await key('Right'), await key('Right')];
+  await pickGap();
+  keys.left = [await key('Left'), await key('Left')];
+  await wc.executeJavaScript(`(() => { const b = document.querySelector('.ar-reply'); b.focus(); b.setSelectionRange(${g0 - 1}, ${g0 - 1}); return 1; })()`);
+  keys.shift = [await key('Right', ['shift']), await key('Right', ['shift'])];
+  // 12) 黄底那层和回复框的字一个像素都不能错开：选中的一版（350px 工作台里）先只画回复框的字，再只画下面那层的字（黄底、细边去掉），
+  //     两张图逐像素比（容许抗锯齿的零星差别）。长回复、空位挨着行尾、括号和引号里的空位、空行、中文、超长的词都要对得上
+  const GEO = [
+    'Hi Emma, the 0.07 D curl trays are 5 USD each and our MOQ is 100 trays. They ship from our warehouse in 【交期】, freight to Manchester is 【运费】 per box. Shall I send the price list?',
+    'Line one\n【交期】 at line start\n\nAfter blank, (【运费】) and "【价格】".',
+    'Hi Emma, the 0.07 D curl trays are 5 USD each and our MOQ is 100 trays. They ship from our warehouse in 【交期】, freight to Manchester is 【运费】 per box. Shall I send the price list? We can also add 【赠品】 for orders above 【数量】 trays, and the samples ship in 【样品交期】.',
+    'Line one\n【交期】 at line start\n\nAfter blank, (【运费】) and "【价格】". Then a longer line that wraps right before 【付款方式】 so the gap sits at the end.',
+    '你好 Emma，每盒 5 美金，起订 100 盒。发货要【交期】，运费是【运费】。【付款方式】也请确认。我们的 MOQ 是 100 trays，【样品交期】内寄出样品。',
+    'Supercalifragilisticexpialidociousandmorewordswithoutspacesthatwrapanywhere【交期】x and Hallo Lukas, die Lieferung dauert 【Lieferzeit in Tagen bitte】 und kostet 【运费】 — danke!',
+  ];
+  // 折行和宽度有关：回复框宽度从 270 到 318 一个个试（工作台里有、没有滚动条，Windows 上字体不同时宽度也会差几 px）
+  const WIDTHS = Array.from({ length: 17 }, (_, i) => 270 + i * 3);
+  const geo = [];
+  for (const [k, reply] of GEO.entries()) {
+    const ink = await wc.executeJavaScript(`(async () => {
+      window.__push({ title: 'Emma Wilson', chatKey: '${'321098'[k]}'.repeat(16), items: [], autoTarget: '英语', aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: ${JSON.stringify(reply)}, zh: '', edited: false }], sel: 1, ask: '' } });
+      await window.__wait(150);
+      if (document.activeElement) document.activeElement.blur();
+      if (!document.getElementById('geo-style')) { const st = document.createElement('style'); st.id = 'geo-style'; document.head.append(st); }
+      document.getElementById('geo-style').textContent = ''; // 上一条留下的样子去掉再取字色
+      return getComputedStyle(document.querySelector('.ar-reply')).color;
+    })()`);
+    // 只画回复框的字（a），只画下面那层的字（b：回复框的字透明，黄底和细边去掉，字用回复框的颜色）
+    const ONLY_BOX = '.ar-mirror, .ar-marks { visibility: hidden; }';
+    const ONLY_MIRROR = `.ar-reply { color: transparent !important; } .ar-mirror, .ar-mirror mark { color: ${ink} !important; } .ar-mirror mark { background: transparent !important; box-shadow: none !important; } .ar-marks { visibility: hidden; }`;
+    const worst = { text: reply.slice(0, 16), lines: 0, diff: -1, width: 0, size: true };
+    for (const width of WIDTHS) {
+      const look = async (css) => wc.executeJavaScript(`(async () => {
+        document.getElementById('geo-style').textContent = ${JSON.stringify(css)} + ' .ar-b.on .ar-edit { width: ${width}px; }';
+        const e = document.querySelector('.ar-b.on .ar-edit');
+        e.scrollIntoView({ block: 'start' });
+        // 等画完两帧再截（只等几十毫秒有时截到的是上一帧）
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        await window.__wait(80);
+        const r = e.getBoundingClientRect();
+        return { x: Math.floor(r.left), y: Math.floor(r.top), width: Math.ceil(r.width), height: Math.ceil(r.height), lines: Math.round(r.height / parseFloat(getComputedStyle(document.querySelector('.ar-reply')).lineHeight)) };
+      })()`);
+      const shot = async (rect) => (await wc.capturePage({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })).toBitmap();
+      const ra = await look(ONLY_BOX);
+      const a = await shot(ra);
+      const rb = await look(ONLY_MIRROR);
+      const b = await shot(ra);
+      let diff = 0;
+      for (let i = 0; i < Math.min(a.length, b.length); i += 4) if (Math.abs(a[i] - b[i]) > 48 || Math.abs(a[i + 1] - b[i + 1]) > 48 || Math.abs(a[i + 2] - b[i + 2]) > 48) diff += 1;
+      if (diff > worst.diff) Object.assign(worst, { diff, width, lines: ra.lines, size: a.length === b.length && rb.height === ra.height });
+    }
+    geo.push(worst);
+  }
+  await wc.executeJavaScript(`document.getElementById('geo-style').remove(); 1`);
   const j = (x) => JSON.stringify(x);
   const d1 = 'draft:Hi Emma, the';
   const d2 = 'draft:Hi Emma, so ';
@@ -588,7 +680,8 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.drafted.tag, 0, '没有「已改」、没有待填那一行');
   assert.deepStrictEqual(r.drafted.darks, [], `有空位没填：没有深色按钮（发送是浅色的） ${j(r.drafted)}`);
   assert(r.drafted.saved && r.drafted.saved.d.turns.length === 2 && r.drafted.saved.d.sel === 1 && r.drafted.saved.d.turns[0].text === '报价 5 美金，起订 100', `起草后存下 ${j(r.drafted.saved)}`);
-  assert.deepStrictEqual(r.caret, ['【运费】', '', '【运费】', ''], `光标落进空位中间：整个选中；落在外面、边上不动 ${j(r.caret)}`);
+  assert.deepStrictEqual(r.caret, ['【运费】', '', '【运费】', '', '', '', ''], `光标落进空位中间：整个选中；落在外面、边上、按着 Shift、输入法选字时不动 ${j(r.caret)}`);
+  assert.strictEqual(r.caretShift, R1.slice(R1.indexOf('【运费】') - 2, R1.indexOf('【运费】') + 2), `按着 Shift 扩选进空位：不抢成整个空位 ${j(r.caretShift)}`);
   assert.deepStrictEqual(r.picked, { sel: '【交期】', same: true }, '点「填交期」选中它');
   assert.deepStrictEqual(r.mirror, { same: true, n: 8 }, '一个字一个字填：黄底那层的字一直和回复框一样');
   assert.strictEqual(r.filled.zh, zh1, j(r.filled));
@@ -621,8 +714,8 @@ app.whenReady().then(async () => {
   assert(r.layAnswer.lastSeen, `回答看得见 ${j(r.layAnswer)}`);
   assert.deepStrictEqual(r.typing2, { same: true, value: '加', focus: true, pending: true, drawn: true }, `起草后写字时不重画，离开框后画上 ${j(r.typing2)}`);
   assert.deepStrictEqual(r.recall, ['客户问的起订量我们是多少？', '语气热情一点'], `↑ 找回自己说过的话 ${j(r.recall)}`);
-  assert.deepStrictEqual(r.err, { msg: { text: '服务器暂时连不上，请稍后再试', bad: true, warn: false }, ask: '加一句可以开发票', n: 8, pend: false, last: 'ar-err bad', detail: true }, `出错：红字写在对话最后 ${j(r.err)}`);
-  assert.deepStrictEqual(r.quota, { msg: { text: '本月额度用完了，请找管理员', bad: false, warn: true }, ask: '', last: 'ar-err warn' }, `额度用完是黄字，快捷按钮的话不放回框里 ${j(r.quota)}`);
+  assert.deepStrictEqual(r.err, { msg: { text: '服务器暂时连不上，请稍后再试', bad: true, warn: false }, ask: '加一句可以开发票', n: 8, pend: false, last: 'ar-note bad', detail: true }, `出错：红字写在对话最后 ${j(r.err)}`);
+  assert.deepStrictEqual(r.quota, { msg: { text: '本月额度用完了，请找管理员', bad: false, warn: true }, ask: '', last: 'ar-note warn' }, `额度用完是黄字，快捷按钮的话不放回框里 ${j(r.quota)}`);
   assert.deepStrictEqual(r.over, { msg: { text: '本月额度用完了，请找管理员', bad: false, warn: true }, inBox: true, off: [true, true], ask: true, sels: true, insert: false }, `额度用完：写在输入卡片里，选择也不能改，已有的照样能放 ${j(r.over)}`);
   assert.deepStrictEqual(r.overTyping, { msg: { text: '本月额度用完了，请找管理员', bad: false, warn: true }, same: true }, `写字时先不画（黄字是上一次的） ${j(r.overTyping)}`);
   assert.deepStrictEqual(r.blankSend, [true, true, false], `有选中的一版时框里空着发不出去 ${j(r.blankSend)}`);
@@ -641,6 +734,8 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.putOld, { puts: ['fill*', null, null], put: '填运费', inserted: 0, sel: '【运费】', focus: true }, `选旧一版再点它的主按钮：有空位就选中空位，不放 ${j(r.putOld)}`);
   assert.deepStrictEqual(r.putOld2, { puts: [null, 'primary*', null], inserted: ['Hi Emma, so glad you asked! 5 USD per tray, MOQ 100. Shipping takes 5-7 days, freight is 25 USD.'] }, `选旧一版再点放进输入框：放的是它 ${j(r.putOld2)}`);
   assert.deepStrictEqual(r.chipEmpty, { gist: '', send: true, called: 1, ask: '', turns: 0, bubbles: ['me:起草回复', 'pend'], stop: true }, `框里空着点起草回复：起草第一版 ${j(r.chipEmpty)}`);
+  assert.deepStrictEqual(r.warnThenOk, { warned: { text: 'DeepSeek余额不足，请找管理员', bad: false, warn: true }, ok: { text: '已贴进聊天框（剪贴板也换成了这段），检查后自己按发送', bad: false, warn: false }, cls: 'ar-note' },
+    `黄字之后放进去成功：那句话不是黄字 ${j(r.warnThenOk)}`);
   assert.deepStrictEqual(r.chipStop, { cancels: 1, bubbles: [], chip: true, stop: false, send: false }, `停止按钮取消 ${j(r.chipStop)}`);
   assert.deepStrictEqual(r.cleared, { idle: true, saved: r.cleared.saved, undo: '已清空', prefs: 2 }, j(r.cleared));
   assert.strictEqual(r.cleared.saved.d, null, '清空删掉存的');
@@ -663,6 +758,12 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(mouse.A, { deferred: true, drawn: true, inserted: [V2] }, `真鼠标点最新一版的放进输入框 ${j(mouse.A)}`);
   assert.deepStrictEqual(mouse.B, { deferred: true, drawn: true, inserted: [V1], sel: V1 }, `真鼠标点旧一版的字选它，再点放进输入框 ${j(mouse.B)}`);
   assert.deepStrictEqual(mouse.C, { deferred: true, before: V2, drawn: true, sel: V1, ask: '再' }, `真鼠标点旧一版的字：选它，框里的字还在 ${j(mouse.C)}`);
+  // KR = 'Ship in 【交期】 ok'：空位是 8–12
+  assert.deepStrictEqual(keys, { picked: [8, 12], right: [[12, 12], [13, 13]], left: [[8, 8], [7, 7]], shift: [[7, 8], [7, 9]] }, `方向键能离开选中的空位，Shift 扩选不被抢 ${j(keys)}`);
+  // 黄底那层的字和回复框的字逐像素对得上（第 1 条至少 5 行）
+  process.stderr.write(`GEO ${j(geo)}\n`);
+  assert(geo[0].lines >= 5, `长回复至少 5 行 ${j(geo)}`);
+  for (const g of geo) assert(g.size && g.diff <= 12, `黄底那层和回复框的字错开了 ${j(g)}`);
   // 900×600、工作台 350px
   const idle = ['还没说过', '99+ 角标'];
   const ai = [['还没说过', r.layIdle], ['第一版', r.layDrafted], ['等 AI', r.layTalking], ['三版', r.layThree], ['回答问题', r.layAnswer], ['出错', r.layErr], ['额度用完', r.layOver], ['读 40 条', r.lay40], ['99+ 角标', r.layBadge]];
