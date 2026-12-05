@@ -1,8 +1,12 @@
 // 右侧工作台的「AI 回复」页（shen 2026-12-04：和翻译分开，自己一页；2026-12-05：改成对话，「就跟咱们对话一样」）。
 // 业务员和 AI 一轮轮说：第一轮写要点（可以不写）点「起草回复」，AI 回一版回复（客户的语言 + 中文意思）；之后说「短一点」「加交期」或问问题，
-// AI 每轮要么回一版新的，要么用中文回答。点哪一版选哪一版，「放进输入框」、待填、手改都对选中的那一版。只放进输入框，永远不按发送，也不会自己起草。
-// 样子照常见的 AI 对话（shen 2026-12-05「更像 claude 的设计」）：AI 的话不套框，每一版下面有「放进输入框」和复制；底部一张输入卡片，发送按钮在里面，AI 在写时变成停止。
-// 每个对话的几轮存在本机（主进程 ai-replies.js）：放进输入框、清空、7 天没动就删。读几条聊天、留几轮在页顶，一直看得到。
+// AI 每轮要么回一版新的，要么用中文回答。点哪一版选哪一版，「放进输入框」、填空位、手改都对选中的那一版。只放进输入框，永远不按发送，也不会自己起草。
+// 样子是方向 A「一条对话」（shen 2026-12-05 选的，见 handoff 的 AI回复重设计/方案.md）：对话贴着底部往上长；我的话在右边灰气泡，AI 的话直接写在纸上；
+// 选中的那一版是一条通栏白纸，下面一行是主按钮（有空位时「填交期」，填完「放进输入框」）、三个小字快捷说法和复制；别的版本只留英文、变淡，点了选它。
+// 还没说过时对话区是客户刚说的几句（AI 要回的就是这几句）。底部一张输入卡片，下面一行是两个选择（读最近几条、留几轮）、清空和发送：
+// 还没有一版时发送的位置是写着字的「起草回复」（这时唯一的深色按钮），有了以后是浅色的圆箭头，AI 在写时变成停止。
+// 一页只有一个深色按钮、一处颜色（没填的空位）。出错的话写在对话最后；额度用完写在输入卡片里。
+// 每个对话的几轮存在本机（主进程 ai-replies.js）：放进输入框、清空、7 天没动就删。
 // 这个文件在 shell.js 之前加载，里面用到的 h、icon、kids、s、pn、dk、$panel、panelInsert、showUndo 等都在 shell.js、dock.js 里，运行时才调用。
 
 const AR_REDO = '换一种说法重写，意思和数字不变'; // 「换个说法」发给 AI 的话
@@ -185,7 +189,7 @@ async function arSend(text, label = '') {
 }
 
 // ---- 待填的空位 ----
-// 点「待填」里的一个：回复框里选中那个空位。填完（离开回复框或点下一个）把填的字换进中文意思的同一个空位
+// 选中回复框里的第 i 个空位（点「填交期」、光标落进空位里）：接着打字就是填它。填完（离开回复框或换一个空位）把填的字换进中文意思的同一个空位
 function arGapPick(i) {
   arGapEnd();
   const v = arSelDraft();
@@ -215,11 +219,32 @@ function arGapEnd() {
   if (zh) zh.replaceChildren(...arZhText(v.zh));
   arSave();
 }
-function arGapRow(v) {
-  const gaps = arGaps(v.reply);
-  if (!gaps.length) return h('span', { class: 'ar-gaps', hidden: true });
-  return h('span', { class: 'ar-gaps' }, h('span', { class: 'dk-label' }, '待填'),
-    gaps.map((g, i) => h('button', { class: 'ar-gap', type: 'button', disabled: ar.busy, onclick: () => arGapPick(i) }, g.text)));
+// 光标（点一下、方向键）落进一个空位的中间：整个空位选中，和点「填…」一样
+const AR_NAV = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
+function arCaretGap(box) {
+  if (box.selectionStart !== box.selectionEnd) return;
+  const at = box.selectionStart;
+  const i = arGaps(box.value).findIndex((g) => at > g.start && at < g.end);
+  if (i >= 0) arGapPick(i);
+}
+// 回复框下面垫着的一层：字和回复框一模一样（透明），只把空位画成黄底。字号、行高、折行的设置两边相同，黄底正好落在空位的字下面
+function arMirror(el, text) {
+  const parts = [];
+  let at = 0;
+  for (const g of arGaps(text)) {
+    if (g.start > at) parts.push(text.slice(at, g.start));
+    parts.push(h('mark', null, g.text));
+    at = g.end;
+  }
+  if (at < text.length) parts.push(text.slice(at));
+  el.replaceChildren(...parts);
+}
+// 主按钮说它要做什么：还有空位是「填交期」（空位名字最多 4 个字，长的写「填空位」），填完是「放进输入框」
+function arPutLabel(v) {
+  const g = arGaps(v.reply)[0];
+  if (!g) return '放进输入框';
+  const name = g.text.slice(1, -1);
+  return [...name].length <= 4 ? `填${name}` : '填空位';
 }
 
 // ---- 放进输入框、清空 ----
@@ -227,10 +252,10 @@ async function arInsert() {
   const v = arSelDraft();
   if (!v || ar.busy) return;
   if (arGaps(v.reply).length) {
-    // 还有空位没填：选中第一个，待填那一行淡入一次；不放、不报错
+    // 还有空位没填：选中第一个，黄底淡入一次；不放、不报错
     arGapPick(0);
-    const row = $panel.querySelector('.ar-b.on .ar-gaps');
-    if (row) fxPlay(row, 'fx-fade');
+    const mark = $panel.querySelector('.ar-b.on .ar-mirror mark');
+    if (mark) fxPlay(mark, 'fx-fade');
     return;
   }
   arGapEnd();
@@ -255,25 +280,19 @@ function arClear() {
   });
 }
 
-// ---- 两个选择：读最近几条聊天、留几轮（所有对话共用，页顶一直看得到）----
+// ---- 两个选择：读最近几条聊天、留几轮（所有对话共用，在输入卡片最下面一行）----
 function arSetPrefs(p) {
   ar.prefs = { ...ar.prefs, ...p };
   if (window.wa.aiPrefs) window.wa.aiPrefs(p);
   if (p.keep) { arTrim(); arSave(); }
   arRender(true);
 }
-function arSel(label, key, choices, unit) {
-  const sel = h('select', { class: 'dk-lang ar-sel', 'aria-label': label, onchange: (e) => arSetPrefs({ [key]: Number(e.target.value) }) },
-    choices.map((n) => h('option', { value: String(n) }, `${n} ${unit}`)));
+// 选项的字自己带着说明（「读最近 20 条」「留 5 轮」），不另加标签
+function arSel(label, key, choices, text) {
+  const sel = h('select', { class: 'dk-lang ar-sel', 'aria-label': label, disabled: arOver(), onchange: (e) => arSetPrefs({ [key]: Number(e.target.value) }) },
+    choices.map((n) => h('option', { value: String(n) }, text(n))));
   sel.value = String(ar.prefs[key] || (key === 'msgs' ? 20 : 5));
   return sel;
-}
-function arHead() {
-  return h('div', { class: 'ar-head' },
-    h('label', { class: 'ar-pref' }, h('span', { class: 'dk-label' }, '读最近'), arSel('AI 读最近几条聊天', 'msgs', [10, 20, 40], '条')),
-    h('label', { class: 'ar-pref' }, h('span', { class: 'dk-label' }, '留'), arSel('每个对话留几轮', 'keep', [3, 5, 10], '轮')),
-    h('span', { class: 'grow' }),
-    ar.turns.length ? h('button', { class: 'dk-link', type: 'button', disabled: ar.busy, onclick: arClear }, '清空') : null);
 }
 
 // ---- 界面 ----
@@ -287,28 +306,20 @@ function arHint(st) {
   if (st.readable === 'unreadable') return ['打开的聊天里认不出消息（可能是 WhatsApp 改版了）。', true];
   return null;
 }
-// 还没说过：AI 会看什么
-function arReads(st) {
-  const c = st.aiCtx || {};
-  const rows = [['对话', `最近 ${ar.prefs.msgs || 20} 条`], c.note ? ['备注', '有'] : null, ['回复用', arTarget(st)]].filter(Boolean);
-  return h('div', { class: 'ar-sec' }, h('span', { class: 'dk-label' }, 'AI 会看'),
-    h('dl', { class: 'ar-kv' }, rows.flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)])));
-}
 // 回复本身大半是汉字（客户写中文，不算 【…】 待填）：中文意思不用再列一遍
 function arMostlyZh(text) {
   const t = String(text || '').replace(/【[^】]*】/g, '');
   const letters = (t.match(/\p{L}/gu) || []).length;
   return letters > 0 && (t.match(/\p{Script=Han}/gu) || []).length > letters / 2;
 }
-// 中文意思里的空位（【交期】）整块换行，不在括号中间断开
+// 中文意思里的空位（【交期】）整块换行，不在括号中间断开，字是黄色的
 // （split 带一个括号分组：单数位置就是认出来的空位，和 AR_GAP 同一个规则：1–20 个字、不跨行）
 const arZhText = (zh) => String(zh || '').split(/(【[^】\n]{1,20}】)/).map((x, i) => (i % 2 ? h('span', { class: 'ar-tok' }, x) : x)).filter(Boolean);
 const arShowZh = (v) => { const zh = String(v.zh || '').trim(); return !!zh && zh !== String(v.reply || '').trim() && !arMostlyZh(v.reply); };
-// 这一页自己的小图标（画法照 shell.js 的 icon()）：发送（向上的箭头）、停止（方块）、放进输入框
+// 这一页自己的小图标（画法照 shell.js 的 icon()）：发送（向上的箭头）、停止（方块）
 const AR_ICONS = {
   send: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/>',
-  put: '<path d="M9 10l-5 5 5 5"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/>',
 };
 function arIcon(name, size = 16) {
   const span = document.createElement('span');
@@ -317,67 +328,70 @@ function arIcon(name, size = 16) {
   span.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${AR_ICONS[name]}</svg>`;
   return span;
 }
-const arNewest = () => ar.turns.map((t) => t.kind).lastIndexOf('draft');
-// 点了某一版下面的「放进输入框」：不是选中的就先选它，再放（有空位时照样拦住，选中第一个空位）
-function arInsertAt(i) {
-  if (ar.busy) return;
-  if (i !== ar.sel) { arGapEnd(); ar.sel = i; ar.showSel = true; arSave(); arRender(true); }
-  arInsert();
-}
-// AI 每一轮下面的一行小按钮：回复有「放进输入框」（最新的一版是主按钮）、复制、已改；回答只有复制
-function arActs(t, i, text) {
-  const copy = h('button', { class: 'dk-tool', type: 'button', title: '复制', 'aria-label': '复制', onclick: async () => {
-    const x = text();
-    if (x && await window.wa.panelCopy(x)) copyFlash(copy);
-  } }, icon('copy', 16));
-  if (t.kind !== 'draft') return h('div', { class: 'ar-acts' }, copy);
-  const put = h('button', { class: i === arNewest() ? 'btn primary ar-put' : 'ar-put', type: 'button', disabled: ar.busy, title: '放进当前聊天框，不会发送', onclick: () => arInsertAt(i) },
-    arIcon('put', 14), '放进输入框');
-  return h('div', { class: 'ar-acts' }, put, copy, h('span', { class: 'ar-tag', hidden: !t.edited }, '已改'));
-}
-// 选中的那一版：淡底色；回复能改（框和别的版本的字一个样子，跟着字变高）、待填
+// 选中的那一版：一条通栏白纸。回复能直接改（空位在字里标黄），下面中文意思，再下面一行：主按钮、三个快捷说法、复制
 function arPicked(v, i) {
+  const mirror = h('div', { class: 'ar-mirror', 'aria-hidden': 'true' });
   const box = h('textarea', { class: 'ar-reply', 'data-k': 'reply', maxlength: '4000', readonly: ar.busy, 'aria-label': '回复' }, v.reply);
-  const acts = arActs(v, i, () => box.value);
-  const edited = acts.querySelector('.ar-tag');
+  arMirror(mirror, v.reply);
+  const put = h('button', { type: 'button', disabled: ar.busy, onclick: arInsert });
+  const syncPut = () => {
+    const gap = arGaps(v.reply).length > 0;
+    put.className = gap ? 'ar-put fill' : 'btn primary ar-put';
+    put.title = gap ? '' : '放进当前聊天框，不会发送';
+    put.textContent = arPutLabel(v);
+  };
+  syncPut();
   box.addEventListener('input', () => {
     v.reply = box.value;
+    arMirror(mirror, v.reply);
     const g = ar.gap;
     const inGap = g && g.i === i && v.reply.startsWith(g.before) && v.reply.endsWith(g.after) && v.reply.length >= g.before.length + g.after.length;
-    if (!inGap && !v.edited) { v.edited = true; edited.hidden = false; }
-    const row = $panel.querySelector('.ar-b.on .ar-gaps');
-    if (row) row.replaceWith(arGapRow(v));
+    if (!inGap) v.edited = true; // 填空位不算手改（「已改」不再显示，数据里照记）
+    syncPut();
     arSave();
   });
   box.addEventListener('blur', arGapEnd);
+  box.addEventListener('mouseup', () => arCaretGap(box));
+  box.addEventListener('keyup', (e) => { if (AR_NAV.has(e.key) && !e.shiftKey) arCaretGap(box); });
   box.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
     if (e.ctrlKey || e.metaKey) { e.preventDefault(); arInsert(); }
   });
+  const off = ar.busy || arOver();
+  const quick = (label, text = label) => h('button', { class: 'dk-link', type: 'button', disabled: off, onclick: () => arSend(text, label) }, label);
+  const copy = h('button', { class: 'dk-tool', type: 'button', title: '复制', 'aria-label': '复制', onclick: async () => {
+    if (box.value && await window.wa.panelCopy(box.value)) copyFlash(copy);
+  } }, icon('copy', 16));
   return h('div', { class: 'ar-b ar-ai ar-draft on', 'aria-current': 'true' },
-    h('div', { class: 'ar-body' }, box, arShowZh(v) ? h('div', { class: 'ar-zh' }, arZhText(v.zh)) : null, arGapRow(v)),
-    acts);
+    h('div', { class: 'ar-edit' }, mirror, box),
+    arShowZh(v) ? h('div', { class: 'ar-zh' }, arZhText(v.zh)) : null,
+    h('div', { class: 'ar-acts' }, put, quick('换个说法', AR_REDO), quick('短一点'), quick('正式点'), h('span', { class: 'grow' }), copy));
 }
-// 我的气泡在右；AI 的不套框，字直接在页上，下面一行小按钮
+// 我的话在右边灰气泡；AI 的话直接写在纸上。别的版本只留回复（不列中文意思），变淡，点了选它
 function arBubble(t, i) {
   if (t.who === 'me') return h('div', { class: 'ar-b ar-me' }, t.label || t.text || '起草回复');
-  if (t.kind === 'answer') return h('div', { class: 'ar-b ar-ai ar-answer' }, h('div', { class: 'ar-text' }, t.text), arActs(t, i, () => t.text));
+  if (t.kind === 'answer') return h('div', { class: 'ar-b ar-ai ar-answer' }, t.text);
   if (i === ar.sel) return arPicked(t, i);
-  // 别的版本：点字选它
   return h('div', { class: 'ar-b ar-ai ar-draft' },
-    h('button', { class: 'ar-body ar-pick', type: 'button', disabled: ar.busy, title: '选这一版',
-      onclick: () => { arGapEnd(); ar.sel = i; ar.showSel = true; arSave(); arRender(true); } },
-    h('span', { class: 'ar-rp' }, t.reply),
-    arShowZh(t) ? h('span', { class: 'ar-zh' }, arZhText(t.zh)) : null),
-    arActs(t, i, () => t.reply));
+    h('button', { class: 'ar-pick', type: 'button', disabled: ar.busy, title: '选这一版',
+      onclick: () => { arGapEnd(); ar.sel = i; ar.showSel = true; arSave(); arRender(true); } }, t.reply));
 }
+// 对话最后一行：出错（红字，带详细信息）、余额不足（黄字）、放进输入框以后的那句话。额度用完写在输入卡片里，这里不再写
+function arNote() {
+  if (!ar.msg || arOver()) return null;
+  return h('div', { class: `ar-err${ar.bad ? ' bad' : ar.warn ? ' warn' : ''}` }, h('span', null, ar.msg), ar.bad ? rawDetail(ar.detail) : null);
+}
+// 对话贴着底部往上长（和 WhatsApp 一样）。还没说过：客户刚说的几句（AI 要回的就是这几句，最多 3 句）；我最后说的就什么都不列
 function arTalk(st) {
-  if (!ar.turns.length && !ar.pend) return h('div', { class: 'ar-talk ar-empty' }, arReads(st));
+  if (!ar.turns.length && !ar.pend) {
+    const last = st.aiCtx && Array.isArray(st.aiCtx.last) ? st.aiCtx.last.slice(-3) : [];
+    return h('div', { class: 'ar-talk', role: 'log', 'aria-label': '客户刚说的' }, ...kids(last.map((t) => h('div', { class: 'ar-q' }, t)), arNote()));
+  }
   const pend = ar.pend ? [
     h('div', { class: 'ar-b ar-me' }, ar.pend.label || ar.pend.text || '起草回复'),
-    h('div', { class: 'ar-b ar-ai ar-pend' }, h('span', { class: 'mb-spin', 'aria-hidden': 'true' }), h('span', null, '正在写…')),
+    h('div', { class: 'ar-b ar-ai ar-pend' }, h('span', { class: 'mb-spin', 'aria-hidden': 'true' }), h('span', null, '正在写')),
   ] : [];
-  return h('div', { class: 'ar-talk', role: 'log', 'aria-label': '和 AI 的对话' }, ar.turns.map(arBubble), pend);
+  return h('div', { class: 'ar-talk', role: 'log', 'aria-label': '和 AI 的对话' }, ...kids(ar.turns.map(arBubble), pend, arNote()));
 }
 function arAskKeys(box) {
   const mine = () => ar.turns.filter((t) => t.who === 'me' && !t.label && t.text).map((t) => t.text);
@@ -402,29 +416,34 @@ function arAskKeys(box) {
   });
   box.addEventListener('input', () => { ar.ask = box.value; ar.recall = -1; arSave(); });
 }
-// 底部：上面一排小圆角按钮（还没有一版时只有「起草回复」，有了以后是三个快捷说法），下面一张输入卡片，右下角圆的发送按钮。
-// 框里空着发送按钮是灰的；AI 在写的时候它变成停止（取消）。还没有一版时「起草回复」是这一页唯一的深色主按钮，发送按钮用浅色
-function arBar() {
-  const off = ar.busy || arOver();
+// 底部的输入卡片：上面是字，下面一行是两个选择、清空和发送。
+// 还没有一版：发送的位置是写着字的「起草回复」（框里空着也能起草，这时这一页唯一的深色按钮）；有了以后是浅色圆箭头，框里空着是灰的；
+// AI 在写的时候它变成停止（取消）。额度用完：框换成一句黄字，两个选择也不能改
+function arBox() {
+  const over = arOver();
+  const off = ar.busy || over;
   const first = !ar.turns.length;
-  const v = arSelDraft();
-  const ask = h('textarea', { class: first ? 'ar-ask ar-gist' : 'ar-ask', 'data-k': 'ask', rows: '1', maxlength: '1000', disabled: arOver(), readonly: ar.busy, 'aria-label': first ? '要点' : '发给 AI 的话' }, ar.ask);
+  const ask = h('textarea', { class: first ? 'ar-ask ar-gist' : 'ar-ask', 'data-k': 'ask', rows: '1', maxlength: '1000', readonly: ar.busy, 'aria-label': first ? '要点' : '发给 AI 的话' }, ar.ask);
   arAskKeys(ask);
   const blank = () => !ask.value.trim();
   // 发送和停止是同一个位置的两个按钮：同一个 data-k，换的时候键盘焦点跟过去（arRender 按 data-k 放回焦点）
-  const send = ar.busy
-    ? h('button', { class: 'ar-send stop', type: 'button', 'data-k': 'send', title: '取消', 'aria-label': '取消', onclick: () => window.wa.trReplyCancel() }, arIcon('stop', 16))
-    : h('button', { class: arHasDraft() ? 'ar-send' : 'ar-send quiet', type: 'button', 'data-k': 'send', title: '发给 AI', 'aria-label': '发给 AI', disabled: off || blank(), onclick: () => arSend(ask.value) }, arIcon('send', 16));
-  const sync = () => { if (!ar.busy) send.disabled = off || blank(); };
-  ask.addEventListener('input', sync);
-  ask.addEventListener('keyup', sync); // ↑ 找回说过的话不发 input
-  const chip = (label, onclick, disabled, primary) => h('button', { class: primary ? 'ar-chip primary' : 'ar-chip', type: 'button', disabled, onclick }, label);
-  const quick = (label, text = label) => chip(label, () => arSend(text, label), off || !v);
-  // 还没有一版：「起草回复」用框里写的当要点，空着也能起草
-  const chips = arHasDraft() ? [quick('换个说法', AR_REDO), quick('短一点'), quick('正式点')] : [chip('起草回复', () => arSend(ask.value), off, true)];
-  return h('div', { class: 'ar-bar' },
-    h('div', { class: 'ar-chips' }, chips),
-    h('div', { class: 'ar-box' }, ask, send));
+  let send;
+  if (ar.busy) send = h('button', { class: 'ar-send stop', type: 'button', 'data-k': 'send', title: '取消', 'aria-label': '取消', onclick: () => window.wa.trReplyCancel() }, arIcon('stop', 16));
+  else if (!arHasDraft()) send = h('button', { class: 'ar-send go', type: 'button', 'data-k': 'send', disabled: over, onclick: () => arSend(ask.value) }, '起草回复');
+  else {
+    send = h('button', { class: 'ar-send', type: 'button', 'data-k': 'send', title: '发给 AI', 'aria-label': '发给 AI', disabled: off || blank(), onclick: () => arSend(ask.value) }, arIcon('send', 16));
+    const sync = () => { send.disabled = off || blank(); };
+    ask.addEventListener('input', sync);
+    ask.addEventListener('keyup', sync); // ↑ 找回说过的话不发 input
+  }
+  return h('div', { class: 'ar-box' },
+    over ? h('div', { class: 'ar-over' }, '本月额度用完了，请找管理员') : ask,
+    h('div', { class: 'ar-foot' },
+      arSel('AI 读最近几条聊天', 'msgs', [10, 20, 40], (n) => `读最近 ${n} 条`),
+      arSel('每个对话留几轮', 'keep', [3, 5, 10], (n) => `留 ${n} 轮`),
+      h('span', { class: 'grow' }),
+      ar.turns.length ? h('button', { class: 'dk-link', type: 'button', disabled: ar.busy, onclick: arClear }, '清空') : null,
+      send));
 }
 
 // 写字时跳过的重画（见 arRender）：离开框时补上。主进程只在变了的时候推，不补就一直是旧的（比如额度用完了按钮还亮着）
@@ -446,7 +465,7 @@ function arRender(force = false) {
   }
   const st = dk.st;
   const hint = arHint(st);
-  // 主进程每 2 秒推一次状态：只有换了对话、提示变了、额度、选择、（还没说过时）AI 会看的内容变了才重画
+  // 主进程每 2 秒推一次状态：只有换了对话、提示变了、额度、选择、（还没说过时）客户刚说的几句变了才重画
   const base = JSON.stringify([st.accountId, st.chatKey, hint]);
   const sig = JSON.stringify([base, !!st.aiOver, ar.turns.length ? null : st.aiCtx, ar.prefs, arTarget(st)]);
   if (!force && sig === host.dataset.sig && host.firstChild) return;
@@ -464,10 +483,7 @@ function arRender(force = false) {
   const atEnd = !oldTalk || oldTalk.scrollTop + oldTalk.clientHeight >= oldTalk.scrollHeight - 2; // 本来就在最下面（或刚打开这一页）：重画后还在最下面
   if (hint) { host.replaceChildren(h('p', { class: `hint dk-hint${hint[1] ? ' bad' : ''}` }, hint[0])); return; }
   const talk = arTalk(st);
-  const over = arOver();
-  const msg = over ? h('div', { class: 'pn-msg ar-msg warn' }, '本月额度用完了，请找管理员')
-    : ar.msg ? fx('ar-msg', ar.msg, h('div', { class: `pn-msg ar-msg${ar.bad ? ' bad' : ar.warn ? ' warn' : ''}` }, ar.msg, ar.bad ? rawDetail(ar.detail) : null)) : null;
-  host.replaceChildren(h('div', { class: 'ar' }, ...kids(arHead(), talk, msg, arBar())));
+  host.replaceChildren(h('div', { class: 'ar' }, talk, arBox()));
   // 新的一轮、换了对话、本来就在最下面：滚到最下面；不然留在原来的位置。
   // 选中那一版的回复框跟着字变高要等下一次排版：气泡变高的那一会儿（0.4 秒内）再滚到底
   const follow = (fn, els) => { fn(); const ro = new ResizeObserver(fn); els.forEach((b) => ro.observe(b)); setTimeout(() => ro.disconnect(), 400); };
