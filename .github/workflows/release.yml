@@ -4,7 +4,7 @@
 # 已装的软件（1.0.7 起）从来财（laicrm.com/api/device/update/）更新、下载 MCP 文件，带团队登录的设备令牌
 # （package.json 的 build.publish、src/updater.js、src/mcp-module.js）。GitHub Releases 只留历史。
 # 发完 GitHub Release 后，scripts/upload-cloud-release.mjs 把安装包、Mac 的 zip、MCP 文件和 latest.yml / latest-mac.yml
-# 传到来财，再让来财换成新版本（来财只留新旧两个版本）。认证用 GitHub Actions 的 OIDC 令牌（publish 有 id-token: write），
+# 传到来财（直连 Cloudflare 的 app.laicrm.com，不经过 laicrm.com 的入口服务器），再让来财换成新版本（来财只留新旧两个版本）。认证用 GitHub Actions 的 OIDC 令牌（publish 有 id-token: write），
 # 来财只认本仓库 main 上手动运行的 release.yml，不用密钥。传不上去时整个 job 失败。
 # 1.0.6 及更早的版本只认 GitHub，更新不到 1.0.7：要手动装一次 1.0.7（覆盖安装，数据都在）。
 # 拆仓库时发到公开仓库用密钥 RELEASES_TOKEN（只能写 Kr1xxxx/WAswitch 的 Contents），本仓库自带的 GITHUB_TOKEN 只读。

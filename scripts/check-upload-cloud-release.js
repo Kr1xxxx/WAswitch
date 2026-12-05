@@ -2,7 +2,7 @@
 // 用本机的假后台（node:http）当来财的上传接口和 GitHub 的 OIDC 令牌接口，不联网。
 // 查：传哪些文件（不传 blockmap）、ymls 最后传、全部传完才 publish、分块拼回来和原文件一样、
 // 每个请求带 OIDC 令牌（audience 对）、401 时换新令牌、5xx 重试、一直失败时取消上传并非 0 退出、
-// 4xx 不重试、缺 yml 时不传、上传地址只认来财或本机、输出里没有令牌；
+// 4xx 不重试、缺 yml 时不传、上传地址只认来财（app.laicrm.com、laicrm.com）或本机、输出里没有令牌；
 // --mac-only 时不传 exe 和 latest.yml、publish 带 mac_only，release.yml 的 WINDOWS 开关关着时只打 Mac（2026-11-12 起开着）。
 // 运行：node scripts/check-upload-cloud-release.js
 const fs = require('fs');
@@ -216,6 +216,21 @@ const UPLOADED = ['WAswitch-1.0.7-arm64.dmg', 'WAswitch-1.0.7-arm64.zip', 'WAswi
     check(r.code !== 0 && st.calls.length === 0, 'tag 不是 x.y.z 时不传');
     r = await run(dir, 'v1.0.7', { WASWITCH_RELEASE_API: 'https://evil.example/api/release/waswitch/' });
     check(r.code !== 0 && st.oidc.length === 0, '上传地址不是来财（或本机）时不取令牌、不传');
+    const bad = ['https://app.laicrm.com.evil.example/api/release/waswitch/', 'https://x.app.laicrm.com/api/release/waswitch/', 'http://app.laicrm.com/api/release/waswitch/', 'http://laicrm.com/api/release/waswitch/', 'https://app.laicrm.com:8443/api/release/waswitch/', 'https://user@app.laicrm.com/api/release/waswitch/', 'https://app.laicrm.com/api/release/waswitch/?x=1', 'https://app.laicrm.com./api/release/waswitch/', 'https://app.laicrm.com/api/release/waswitch/#x'];
+    for (const api of bad) {
+      r = await run(dir, 'v1.0.7', { WASWITCH_RELEASE_API: api });
+      check(r.code !== 0 && /只能是/.test(r.out) && st.oidc.length === 0 && st.calls.length === 0, `上传地址 ${api} 被拒绝，不取令牌、不传`);
+    }
+    // 来财的两个地址能过地址检查：用一个空目录，过了检查后会在找文件时停下（不联网、不取令牌）
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-cloudrel-empty-'));
+    for (const api of ['https://app.laicrm.com/api/release/waswitch/', 'https://laicrm.com/api/release/waswitch/']) {
+      r = await run(empty, 'v1.0.7', { WASWITCH_RELEASE_API: api });
+      check(r.code !== 0 && !/只能是/.test(r.out) && /缺少 latest\.yml/.test(r.out) && st.oidc.length === 0 && st.calls.length === 0, `上传地址 ${api} 通过地址检查`);
+    }
+    // 不设 WASWITCH_RELEASE_API 时默认走 app.laicrm.com：空目录同样停在找文件，不报地址错
+    r = await run(empty, 'v1.0.7', { WASWITCH_RELEASE_API: '' });
+    check(r.code !== 0 && !/只能是|不是有效地址/.test(r.out) && /缺少 latest\.yml/.test(r.out) && st.oidc.length === 0, '不设上传地址时用默认地址，通过地址检查');
+    fs.rmSync(empty, { recursive: true, force: true });
     r = await run(dir, 'v1.0.7', { ACTIONS_ID_TOKEN_REQUEST_URL: '' });
     check(r.code !== 0 && /id-token: write/.test(r.out), '没有 OIDC 权限时说清楚要 id-token: write');
 
