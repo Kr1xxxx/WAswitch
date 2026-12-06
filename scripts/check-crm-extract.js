@@ -478,3 +478,179 @@ test('preload 与 main.js 接线完整：暴露 extract IPC、挂载 readChat / 
   assert.match(main, /personChanged:[\s\S]*?crmIpc\?\.reset\(\)/);
   assert.match(main, /readChat:\s*\(accId, max\)\s*=>\s*readChatForExtract\(accId, max\)/);
 });
+
+test('[B-1] fail-closed 聊天身份校验：拦截 peer: 跨客串单、轻量号 @g.us/@broadcast 群聊与无 JID 非单聊，同时放行合法单聊', async () => {
+  const h = ipcHarness({ watchDebounceMs: 0 });
+
+  // 打开老客 A（通过标题号码识别，形成 peer:<digits> 虚拟 JID）
+  await h.open('', '+49 151 12345678');
+  assert.equal(h.last().peer, DE);
+  assert.equal(h.last().jid, `peer:${DE}`);
+  const cA = h.last().customers[0];
+
+  // 1) peer:A 状态下收到 B 客户（33612345678@c.us）与 @lid 客户的 onChat -> 严格拦截
+  h.ipc.onChat('a', `${FR}@c.us`, { ok: true, chat: `${FR}@c.us`, title: 'Claire Martin', msgs: [{ id: 'b1', out: false, text: 'claire-new@beaute-martin.example' }] });
+  h.ipc.onChat('a', '98765432101234@lid', { ok: true, chat: '98765432101234@lid', title: 'Other', msgs: [{ id: 'b2', out: false, text: 'other@lid.example' }] });
+  // 2) 轻量号群聊（fromLite 返回对象不含 group 字段）与广播 -> 严格拦截
+  h.ipc.onChat('a', '120363012345678901@g.us', { ok: true, title: 'EU Salon Group', msgs: [{ id: 'g1', out: false, text: 'group@salon.example' }] });
+  h.ipc.onChat('a', 'status@broadcast', { ok: true, title: 'Status', msgs: [{ id: 's1', out: false, text: 'status@broadcast.example' }] });
+  // 3) peer:A 状态下无 JID 且 oneToOne !== true 或标题不匹配 -> 严格拦截
+  h.ipc.onChat('a', '', { ok: true, chat: '', title: '+49 151 12345678', oneToOne: false, msgs: [{ id: 'x1', out: false, text: 'ambig@salon.example' }] });
+  h.ipc.onChat('a', '', { ok: true, chat: '', title: 'Different Name', oneToOne: true, msgs: [{ id: 'x2', out: false, text: 'wrong-title@salon.example' }] });
+  await h.flush();
+  assert.equal(h.extractCalls.length, 0, '跨客/群聊/广播/非单聊均零 watch 请求');
+
+  // 4) extract() 在 peer:A 状态下读到 B 客户或轻量号群聊 -> 严格拒绝返回 stale
+  h.readChatFn = async () => ({ ok: true, chat: `${FR}@c.us`, title: 'Claire Martin', msgs: [{ id: 'b3', out: false, text: 'claire@beaute-martin.example' }] });
+  const rCross = await h.handlers['crm:extract']({ mode: 'fill', accountId: 'a', peer: DE, jid: `peer:${DE}`, customerId: cA.id });
+  assert.equal(rCross.ok, false);
+  assert.equal(rCross.stale, true);
+
+  h.readChatFn = async () => ({ ok: true, chat: '120363012345678901@g.us', title: 'Group', msgs: [{ id: 'g2', out: false, text: 'group@salon.example' }] });
+  const rGrp = await h.handlers['crm:extract']({ mode: 'fill', accountId: 'a', peer: DE, jid: `peer:${DE}`, customerId: cA.id });
+  assert.equal(rGrp.ok, false);
+  assert.equal(rGrp.stale, true);
+
+  // 5) 合法单聊放行：peer:A 匹配同号码 JID（4915112345678@c.us）与无 JID 同标题 oneToOne:true
+  h.readChatFn = async () => ({ ok: true, chat: `${DE}@c.us`, title: '+49 151 12345678', msgs: [{ id: 'ok1', out: false, text: 'new-office@salon-schneider.example' }] });
+  const rOk1 = await h.handlers['crm:extract']({ mode: 'fill', accountId: 'a', peer: DE, jid: `peer:${DE}`, customerId: cA.id });
+  assert.equal(rOk1.ok, true, 'peer:A + 同号码真实 JID 合法放行');
+
+  h.readChatFn = async () => ({ ok: true, chat: '', title: '+49 151 12345678', oneToOne: true, msgs: [{ id: 'ok2', out: false, text: 'new-office@salon-schneider.example' }] });
+  const rOk2 = await h.handlers['crm:extract']({ mode: 'fill', accountId: 'a', peer: DE, jid: `peer:${DE}`, customerId: cA.id });
+  assert.equal(rOk2.ok, true, 'peer:A + 空 JID + 同标题 oneToOne:true 合法放行');
+
+  // 6) 真实 JID 视图下空 readJid + oneToOne:false 拒绝，空 readJid + 同标题 oneToOne:true 放行
+  await h.open(`${DE}@c.us`, 'Lena Schneider');
+  h.readChatFn = async () => ({ ok: true, chat: '', title: 'Lena Schneider', oneToOne: false, msgs: [{ id: 'no1', out: false, text: 'x@salon.example' }] });
+  const rBadReal = await h.handlers['crm:extract']({ mode: 'fill', accountId: 'a', peer: DE, jid: `${DE}@c.us`, customerId: cA.id });
+  assert.equal(rBadReal.ok, false);
+  assert.equal(rBadReal.stale, true);
+
+  h.readChatFn = async () => ({ ok: true, chat: '', title: 'Lena Schneider', oneToOne: true, msgs: [{ id: 'ok3', out: false, text: 'x@salon.example' }] });
+  const rGoodReal = await h.handlers['crm:extract']({ mode: 'fill', accountId: 'a', peer: DE, jid: `${DE}@c.us`, customerId: cA.id });
+  assert.equal(rGoodReal.ok, true);
+});
+
+test('[B-2] 国家归一化：英文全称/别名与 ISO 码均映射标准中文下拉名，未知值不覆写且不产生英文 extra 或 fill 误报', () => {
+  const cases = [
+    ['Germany', '德国'],
+    ['DE', '德国'],
+    ['Deutschland', '德国'],
+    ['United States', '美国'],
+    ['USA', '美国'],
+    ['U.S.A.', '美国'],
+    ['US', '美国'],
+    ['United Kingdom', '英国'],
+    ['UK', '英国'],
+    ['Great Britain', '英国'],
+    ['GB', '英国'],
+    ['France', '法国'],
+    ['Sweden', '瑞典'],
+    ['SE', '瑞典'],
+    ['The Netherlands', '荷兰'],
+    ['Holland', '荷兰'],
+    ['UAE', '阿拉伯联合酋长国'],
+    ['Hong Kong', '中国香港'],
+    ['Atlantis', ''],
+    ['Europe', ''],
+  ];
+  for (const [raw, want] of cases) {
+    assert.equal(E.normalizeCountry(raw), want, `extract.js: ${raw} -> ${want}`);
+    assert.equal(C.normalizeCountry(raw), want, `crm-card.js: ${raw} -> ${want}`);
+    if (want) assert.equal(C.countryList(want).extra, '', `${want} 必须在下拉标准列表内（无 extra）`);
+  }
+
+  // create 预填：已有区号预填的「德国」不被未知值覆写，英文 Germany 保持标准「德国」
+  const form1 = { name: '', keys: ['country', 'email'], val: { country: '德国', email: '' } };
+  C.applyPrefill(form1, { country: 'Atlantis', email: 'anna@weber-studio.example' }, new Set());
+  assert.equal(form1.val.country, '德国', '未知国家绝不覆写已有有效国家');
+  assert.equal(form1.val.email, 'anna@weber-studio.example');
+
+  const form2 = { name: '', keys: ['country'], val: { country: '' } };
+  C.applyPrefill(form2, { country: 'United States' }, new Set());
+  assert.equal(form2.val.country, '美国');
+  assert.equal(C.countryList(form2.val.country).extra, '');
+
+  // fill 差分：老客已有「德国」，云端返回 Germany / DE / Atlantis 均返回零差异
+  const cust = { country: '德国', email: 'lena@salon-schneider.example' };
+  for (const c of ['Germany', 'DE', 'Deutschland', 'Atlantis']) {
+    assert.deepEqual(E.diffFillFields(cust, { country: c }, { editable: ['country'] }), [], `fill 不应误报 ${c}`);
+    assert.deepEqual(C.diffFill(cust, { country: c }, ['country']), [], `crm-card diffFill 不应误报 ${c}`);
+  }
+});
+
+test('[I-1][I-3][N-1] extract 返回前复核最新权限与客户存在性、watchSessionEpoch 同步递增、WatchController 单次 verify', async () => {
+  const h = ipcHarness({ watchDebounceMs: 0 });
+
+  // [I-1] create 途中权限被收回 -> 返回 stale
+  await h.open(`${UK}@c.us`, 'Anna Weber');
+  h.readChatFn = async () => ({ ok: true, chat: `${UK}@c.us`, title: 'Anna Weber', msgs: [{ id: '1', out: false, text: 'anna@weber-studio.example' }] });
+  let releaseCreate;
+  h.extractPlan.push(() => new Promise((r) => { releaseCreate = () => r({ ok: true, source: 'ai', fields: { email: 'anna@weber-studio.example' } }); }));
+  const pCreate = h.handlers['crm:extract']({ mode: 'create', accountId: 'a', peer: UK, jid: `${UK}@c.us` });
+  await new Promise((r) => setTimeout(r, 15));
+  // 途中权限收回，更新缓存
+  h.fake.can = { save: false, create: false, editable: [] };
+  await h.handlers['crm:refresh']({ force: true });
+  releaseCreate();
+  const resCreate = await pCreate;
+  assert.equal(resCreate.ok, false);
+  assert.equal(resCreate.stale, true, 'create 异步返回后发现无建档权应作废');
+
+  // [I-1] fill 途中客户不在名下或无编辑权 -> 返回 stale
+  h.fake.can = { save: true, create: true, editable: [...h.fake.FIELDS, 'product_type'] };
+  await h.open(`${DE}@c.us`, 'Lena Schneider');
+  const c1 = h.last().customers[0];
+  h.readChatFn = async () => ({ ok: true, chat: `${DE}@c.us`, title: 'Lena Schneider', msgs: [{ id: '2', out: false, text: 'new@salon-schneider.example' }] });
+  let releaseFill;
+  h.extractPlan.push(() => new Promise((r) => { releaseFill = () => r({ ok: true, source: 'ai', fields: { email: 'new@salon-schneider.example' } }); }));
+  const pFill = h.handlers['crm:extract']({ mode: 'fill', accountId: 'a', peer: DE, jid: `${DE}@c.us`, customerId: c1.id });
+  await new Promise((r) => setTimeout(r, 15));
+  h.fake.can = { save: false, create: false, editable: [] };
+  await h.handlers['crm:refresh']({ force: true });
+  releaseFill();
+  const resFill = await pFill;
+  assert.equal(resFill.ok, false);
+  assert.equal(resFill.stale, true, 'fill 异步返回后发现无编辑权应作废');
+
+  // [I-3] watchSessionEpoch 随锁屏 / reset / 换人递增
+  const e0 = h.last().watchSessionEpoch;
+  h.locked = true;
+  h.ipc.onLock(true);
+  const e1 = h.ipc.stateFor('a').watchSessionEpoch;
+  assert.ok(e1 > e0, 'onLock(true) 递增 watchSessionEpoch');
+  h.locked = false;
+  h.ipc.reset();
+  const e2 = h.ipc.stateFor('a').watchSessionEpoch;
+  assert.ok(e2 > e1, 'reset() 递增 watchSessionEpoch');
+  h.key = 'https://cloud.example|tokB';
+  const e3 = h.ipc.stateFor('a').watchSessionEpoch;
+  assert.ok(e3 > e2, '成员变更递增 watchSessionEpoch');
+
+  // [N-1] WatchController._start 中仅在 await 后调用一次 job.verify()
+  let postVerifyCount = 0;
+  let started = false;
+  const wc = new E.WatchController({
+    debounceMs: 0,
+    extract: async () => { started = true; return { ok: true, source: 'ai', fields: { email: 'billing@weber-studio.example' } }; },
+    onChange: () => {},
+  });
+  const cust = { id: 'c-1', version: 1, email: 'old@weber-studio.example' };
+  const can = { save: true, editable: ['email'] };
+  wc.observe({
+    accountId: 'a',
+    peer: DE,
+    jid: `${DE}@c.us`,
+    customer: cust,
+    can,
+    msgs: [{ id: 'm1', out: false, text: 'billing@weber-studio.example' }],
+    verify: () => {
+      if (started) postVerifyCount += 1;
+      return { customer: cust, can };
+    },
+  });
+  await wc.settle();
+  assert.equal(postVerifyCount, 1, 'WatchController._start 异步返回后只调用一次 job.verify()');
+  assert.ok(wc.active && wc.active.items[0].value === 'billing@weber-studio.example');
+});

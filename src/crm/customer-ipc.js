@@ -4,6 +4,7 @@
 // 规则见 customers.js；会变的状态（activeId、translator 等）通过 ctx 读，见 main.js 里的 ctx。号码不写日志。
 const { peerOf, Client, classify, Cache, mergeStale, readLookup, cleanCustomer, TTL_MS, TAKEN_MS, PEER } = require('./customers');
 const { MAX_CHAT_MSGS, buildChatPayload, cleanExtractFields, WatchController } = require('./extract');
+const { fromChatId } = require('../customer-time');
 const { parsePhone } = require('../phone-parse');
 
 const ANSWER_MAX = 1.2 * 1024 * 1024; // 查询的回答最多 1 MB，留点余量
@@ -39,8 +40,10 @@ function setupCustomerIpc(ctx, opts = {}) {
   let until = Object.fromEntries(ROUTES.map((r) => [r, 0])); // 429：每个接口到什么时候为止不再发
   let extractEpoch = 0;
   let extractInflight = null; // { epoch, ac }
+  let watchSessionEpoch = 0;
 
   const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+  const isGroupJid = (jid) => typeof jid === 'string' && /@(?:g\.us|broadcast|newsletter)$/.test(jid.trim());
 
   // 静默调 customers/extract：所有错误（404/426/403/429/5xx/超时/断网/非法响应）一律静默降级，且绝不触发 onUpgradeRequired
   async function extractSilent(mode, chat, signal) {
@@ -94,6 +97,7 @@ function setupCustomerIpc(ctx, opts = {}) {
   function sync() {
     const key = ctx.crmKey ? ctx.crmKey() : '';
     if (!cache.member(key)) return;
+    watchSessionEpoch += 1;
     abortExtract();
     watch.invalidate({ clearSession: true });
     lastChats.clear();
@@ -136,6 +140,7 @@ function setupCustomerIpc(ctx, opts = {}) {
       customers: [], can: { save: false, create: false, editable: [] }, payment_methods: [], cached: false, error: null, taken: null, notice: '',
       wait: { save: limited('save') ? until.save : 0, create: limited('create') ? until.create : 0 }, // 保存、新建的 429：按钮上倒计时
       watch: null,
+      watchSessionEpoch,
     };
     if (!on) {
       abortExtract();
@@ -399,12 +404,33 @@ function setupCustomerIpc(ctx, opts = {}) {
     kicking = true;
     try { ensure(accId); } finally { kicking = false; }
   }
-  // 检查最新读到的聊天是否匹配当前单聊
+  // fail-closed 检查读到的聊天是否严格匹配当前单聊（拒绝群聊、广播与跨客串单）
+  function readMatchesView(v, read) {
+    if (!v || v.chat !== 'peer' || !v.peer || !v.jid) return false;
+    if (!read || read.ok === false || read.group === true) return false;
+    const readJid = typeof read.jid === 'string' && read.jid.trim()
+      ? read.jid.trim()
+      : (typeof read.chat === 'string' ? read.chat.trim() : '');
+    if (isGroupJid(readJid) || isGroupJid(read.chat)) return false;
+
+    const readTitle = typeof read.title === 'string' ? read.title.trim() : '';
+    const viewTitle = typeof v.title === 'string' ? v.title.trim() : '';
+
+    if (v.jid.startsWith('peer:')) {
+      if (readJid) {
+        const parsed = fromChatId(readJid);
+        if (parsed.group) return false;
+        return !!parsed.digits && parsed.digits === v.peer;
+      }
+      return read.oneToOne === true && !!viewTitle && readTitle === viewTitle;
+    }
+
+    if (readJid) return readJid === v.jid;
+    return read.oneToOne === true && !!viewTitle && readTitle === viewTitle;
+  }
+
   function chatMatchesView(v, lc) {
-    if (!lc || lc.group === true || !Array.isArray(lc.msgs) || !lc.msgs.length) return false;
-    if (lc.jid && !v.jid.startsWith('peer:')) return lc.jid === v.jid;
-    if (!lc.jid && v.title) return lc.title === v.title && lc.oneToOne !== false;
-    return true;
+    return readMatchesView(v, lc) && Array.isArray(lc.msgs) && lc.msgs.length > 0;
   }
 
   // 后台静默发现入口（mode: 'watch'）：仅已建档老客单聊 + 有编辑权限 + 客户新消息指纹未检查过
@@ -446,12 +472,13 @@ function setupCustomerIpc(ctx, opts = {}) {
   // floatTick 每次读到当前对话消息时喂给客户卡，用于后台静默发现新邮箱/付款邮箱/地址
   function onChat(accId, jid, r) {
     if (!accId || !r || !r.ok || r.group === true) return;
-    const chatJid = typeof jid === 'string' && jid ? jid : (typeof r.chat === 'string' ? r.chat : '');
+    const chatJid = typeof jid === 'string' && jid.trim() ? jid.trim() : (typeof r.chat === 'string' ? r.chat.trim() : '');
+    if (isGroupJid(chatJid) || isGroupJid(r.chat)) return;
     lastChats.set(accId, {
       jid: chatJid,
       title: typeof r.title === 'string' ? r.title : '',
-      group: r.group === true,
-      oneToOne: r.oneToOne,
+      group: false,
+      oneToOne: r.oneToOne === true,
       msgs: Array.isArray(r.msgs) ? r.msgs : [],
     });
     tryWatch(accId);
@@ -468,12 +495,13 @@ function setupCustomerIpc(ctx, opts = {}) {
     if (v.chat !== 'peer' || !v.peer) return { ok: false, silent: true, fields: {} };
     if (isObj(req) && typeof req.peer === 'string' && req.peer && req.peer !== v.peer) return { ok: false, stale: true, fields: {} };
     if (isObj(req) && typeof req.jid === 'string' && req.jid && v.jid && req.jid !== v.jid) return { ok: false, stale: true, fields: {} };
+    const reqCustomerId = isObj(req) && typeof req.customerId === 'string' ? req.customerId : '';
     const entry = shownOf(v.peer);
     if (mode === 'create') {
       if (!entry || !entry.can || !entry.can.create || entry.customers.length > 0) return { ok: false, silent: true, fields: {} };
     } else {
       if (!entry || !entry.can || !entry.can.save || !entry.customers.length) return { ok: false, silent: true, fields: {} };
-      if (isObj(req) && typeof req.customerId === 'string' && req.customerId && !entry.customers.some((c) => c.id === req.customerId)) {
+      if (reqCustomerId && !entry.customers.some((c) => c.id === reqCustomerId)) {
         return { ok: false, stale: true, fields: {} };
       }
     }
@@ -490,17 +518,29 @@ function setupCustomerIpc(ctx, opts = {}) {
     try {
       const read = typeof ctx.readChat === 'function' ? await ctx.readChat(accId, MAX_CHAT_MSGS) : (lastChats.get(accId) || null);
       if (!stillSame()) return { ok: false, stale: true, fields: {} };
-      if (!read || (read.ok === false) || read.group === true) return { ok: true, empty: true, fields: {} };
-      const readJid = typeof read.chat === 'string' && read.chat ? read.chat : (typeof read.jid === 'string' ? read.jid : '');
-      if (readJid && myJid && !myJid.startsWith('peer:') && readJid !== myJid) return { ok: false, stale: true, fields: {} };
+      if (!read || read.ok === false) return { ok: true, empty: true, fields: {} };
+      if (!readMatchesView(view(accId), read)) return { ok: false, stale: true, fields: {} };
       const chat = buildChatPayload(read.msgs, { maxMsgs: MAX_CHAT_MSGS });
       if (!chat.length) return { ok: true, empty: true, fields: {} };
 
       const res = await extractSilent(mode, chat, ac.signal);
       if (!stillSame()) return { ok: false, stale: true, fields: {} };
       if (!res.ok) return { ok: false, silent: true, fields: {} };
-      const latestEntry = shownOf(myPeer) || entry;
-      const fields = cleanExtractFields(res.fields, { paymentMethods: latestEntry && latestEntry.payment_methods });
+      // 返回渲染层前复核最新权限与客户存在性
+      const latestEntry = shownOf(myPeer);
+      if (mode === 'create') {
+        if (!latestEntry || !latestEntry.can || !latestEntry.can.create || latestEntry.customers.length > 0) {
+          return { ok: false, stale: true, fields: {} };
+        }
+      } else {
+        if (!latestEntry || !latestEntry.can || !latestEntry.can.save || !latestEntry.customers.length) {
+          return { ok: false, stale: true, fields: {} };
+        }
+        if (reqCustomerId && !latestEntry.customers.some((c) => c.id === reqCustomerId)) {
+          return { ok: false, stale: true, fields: {} };
+        }
+      }
+      const fields = cleanExtractFields(res.fields, { paymentMethods: latestEntry.payment_methods });
       return {
         ok: true,
         source: res.source,
@@ -508,7 +548,7 @@ function setupCustomerIpc(ctx, opts = {}) {
         accountId: accId,
         peer: myPeer,
         jid: myJid,
-        customerId: isObj(req) && typeof req.customerId === 'string' ? req.customerId : '',
+        customerId: reqCustomerId,
       };
     } finally {
       if (extractInflight === run) extractInflight = null;
@@ -523,12 +563,14 @@ function setupCustomerIpc(ctx, opts = {}) {
 
   function onLock(isLocked) {
     if (!isLocked) return;
+    watchSessionEpoch += 1;
     abortExtract();
     lastChats.clear();
     watch.invalidate({ clearSession: true, notify: true, accountId: ctx.activeId });
   }
 
   function reset() {
+    watchSessionEpoch += 1;
     abortExtract();
     watch.invalidate({ clearSession: true });
     lastChats.clear();

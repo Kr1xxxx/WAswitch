@@ -99,6 +99,70 @@ function countryGroups() {
   }));
   return groupsCache;
 }
+const COUNTRY_ALIASES = {
+  usa: 'US', 'u.s.': 'US', 'u.s.a.': 'US', 'u.s.a': 'US', us: 'US', 'united states': 'US', 'united states of america': 'US', america: 'US',
+  uk: 'GB', 'u.k.': 'GB', 'u.k': 'GB', gbr: 'GB', 'united kingdom': 'GB', 'great britain': 'GB', britain: 'GB', england: 'GB', scotland: 'GB', wales: 'GB', 'northern ireland': 'GB',
+  holland: 'NL', netherlands: 'NL', nld: 'NL',
+  uae: 'AE', 'u.a.e.': 'AE', 'u.a.e': 'AE', 'united arab emirates': 'AE',
+  'south korea': 'KR', 'republic of korea': 'KR', korea: 'KR', kor: 'KR',
+  'north korea': 'KP', dprk: 'KP',
+  'czech republic': 'CZ', czechia: 'CZ', cze: 'CZ',
+  russia: 'RU', 'russian federation': 'RU', rus: 'RU',
+  vietnam: 'VN', 'viet nam': 'VN', vnm: 'VN',
+  deutschland: 'DE', deu: 'DE', ger: 'DE',
+  fra: 'FR', esp: 'ES', ita: 'IT', can: 'CA', aus: 'AU', nzl: 'NZ', swe: 'SE', che: 'CH', aut: 'AT', bel: 'BE', pol: 'PL', prt: 'PT', irl: 'IE', dnk: 'DK', nor: 'NO', fin: 'FI', mex: 'MX', bra: 'BR', zaf: 'ZA', jpn: 'JP', sgp: 'SG', mys: 'MY', tha: 'TH', phl: 'PH', idn: 'ID', ind: 'IN', chn: 'CN', china: 'CN', prc: 'CN',
+  turkey: 'TR', turkiye: 'TR', 'türkiye': 'TR', tur: 'TR',
+  'hong kong': 'HK', 香港: 'HK',
+  macau: 'MO', macao: 'MO', 澳门: 'MO',
+  taiwan: 'TW', 台湾: 'TW',
+  'ivory coast': 'CI', "cote d'ivoire": 'CI', "côte d'ivoire": 'CI',
+  swaziland: 'SZ', eswatini: 'SZ',
+  burma: 'MM', myanmar: 'MM',
+  'cape verde': 'CV', 'cabo verde': 'CV',
+  'dr congo': 'CD', drc: 'CD', 'democratic republic of the congo': 'CD',
+  'republic of the congo': 'CG',
+  tanzania: 'TZ', bolivia: 'BO', venezuela: 'VE', iran: 'IR', syria: 'SY', laos: 'LA', brunei: 'BN', moldova: 'MD', macedonia: 'MK', 'north macedonia': 'MK', bosnia: 'BA', 'bosnia and herzegovina': 'BA',
+};
+let countryLookupCache = null;
+function normalizeCountry(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (!countryLookupCache) {
+    let enNames = null;
+    try { enNames = new Intl.DisplayNames(['en'], { type: 'region' }); } catch (_) {}
+    const codeToZh = new Map();
+    const map = new Map();
+    const put = (k, zh) => {
+      const clean = String(k || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (clean && !map.has(clean)) map.set(clean, zh);
+    };
+    for (const g of countryGroups()) {
+      for (const item of g.items) {
+        codeToZh.set(item.code, item.name);
+        put(item.name, item.name);
+        put(item.code, item.name);
+        if (enNames) {
+          try {
+            const en = enNames.of(item.code);
+            if (en && !/^[A-Z]{2}$/.test(en)) put(en, item.name);
+          } catch (_) {}
+        }
+      }
+    }
+    for (const [alias, code] of Object.entries(COUNTRY_ALIASES)) {
+      const zh = codeToZh.get(code);
+      if (zh) put(alias, zh);
+    }
+    countryLookupCache = map;
+  }
+  const key = trimmed.toLowerCase().replace(/\s+/g, ' ');
+  return countryLookupCache.get(key)
+    || countryLookupCache.get(key.replace(/^the\s+/, ''))
+    || countryLookupCache.get(key.replace(/\./g, ''))
+    || countryLookupCache.get(key.replace(/^the\s+/, '').replace(/\./g, ''))
+    || '';
+}
 // 已存的值不在列表里时照原样多一项，返回 { groups, extra }
 function countryList(stored) {
   const groups = countryGroups();
@@ -216,7 +280,7 @@ function cleanExtractVal(key, raw, paymentMethods) {
     const list = Array.isArray(paymentMethods) && paymentMethods.length ? paymentMethods : VALID_PAY;
     return list.includes(v) ? v : '';
   }
-  if (key === 'country' && /^[A-Za-z]{2}$/.test(v)) v = countryName(v) || '';
+  if (key === 'country') return normalizeCountry(v);
   return v;
 }
 function normCompare(key, v) {
@@ -263,7 +327,7 @@ function applyPrefill(formState, extractedFields, dirtyFields, paymentMethods) {
   return { appliedKeys, expandedMore };
 }
 
-const helpers = { clock, scheduleTag, daysFromToday, shortDay, followOptions, levelStyle, countryName, countryGroups, countryList, validate, diff, tagList, stripInfo, diffFill, applyPrefill, PRODUCT_TYPES };
+const helpers = { clock, scheduleTag, daysFromToday, shortDay, followOptions, levelStyle, countryName, countryGroups, countryList, normalizeCountry, validate, diff, tagList, stripInfo, diffFill, applyPrefill, PRODUCT_TYPES };
 
 // ---------- 画 ----------
 
@@ -355,8 +419,11 @@ function create(api) {
   let fillEpoch = 0;        // 老客「从聊天补全」请求代次
   let fillBusy = false;     // 老客「从聊天补全」单飞锁
   let fillPanel = null;     // { accountId, peer, jid, customerId, items, selected, saving, err }
-  let watchSaving = false;  // 后台发现提示条一键采纳保存中
-  const localDismissed = new Set(); // 本会话本地乐观忽略 key: jid|field|normVal
+  let watchSaveEpoch = 0;   // 后台发现提示条一键采纳保存代次
+  const watchInflight = new Map(); // accountId|peer|customerId -> { epoch }（切走再切回仍保持单飞）
+  let watchSessionEpoch = null; // 同步自主进程的会话代次，锁屏/登出/换人时清空本地忽略与在途态
+  const MAX_LOCAL_DISMISSED = 500;
+  const localDismissed = new Set(); // 本会话有界本地乐观忽略 key: jid|field|normVal
   let panelObs = null;
   let timeNodes = [];
   let countNodes = [];
@@ -374,6 +441,24 @@ function create(api) {
     fillPanel = null;
   }
   const dismissKey = (jid, key, val) => `${textOf(jid)}|${key}|${normCompare(key, val)}`;
+  function rememberLocalDismissed(k) {
+    if (!k) return;
+    if (localDismissed.has(k)) {
+      localDismissed.delete(k);
+      localDismissed.add(k);
+      return;
+    }
+    if (localDismissed.size >= MAX_LOCAL_DISMISSED) {
+      const oldest = localDismissed.values().next().value;
+      if (oldest !== undefined) localDismissed.delete(oldest);
+    }
+    localDismissed.add(k);
+  }
+  const watchKeyOf = (accId, peer, customerId) => `${accId || ''}|${peer || ''}|${customerId || ''}`;
+  function isWatchSaving(c) {
+    if (!state || !c) return false;
+    return watchInflight.has(watchKeyOf(state.accountId, state.peer, c.id));
+  }
   function activeWatch(c) {
     const s = state;
     const w = s && s.watch;
@@ -558,12 +643,12 @@ function create(api) {
       head.append(el('button', {
         class: 'lc-ghost lc-fill',
         type: 'button',
-        disabled: offline() || quick || fillBusy || watchSaving || rateLeft() > 0,
+        disabled: offline() || quick || fillBusy || isWatchSaving(c) || rateLeft() > 0,
         onclick: () => startFill(c),
       }, fillBusy ? '识别中…' : '从聊天补全'));
     }
     if (can().save) {
-      const b = el('button', { class: 'lc-ghost lc-edit', type: 'button', disabled: offline() || quick || fillBusy || watchSaving || rateLeft() > 0, onclick: () => openEdit(c) }, '编辑');
+      const b = el('button', { class: 'lc-ghost lc-edit', type: 'button', disabled: offline() || quick || fillBusy || isWatchSaving(c) || rateLeft() > 0, onclick: () => openEdit(c) }, '编辑');
       head.append(b);
     }
     const box = el('section', { class: 'lc-card lc-summary', 'aria-label': '客户资料' }, head, facts(card.facts || [], false));
@@ -596,7 +681,7 @@ function create(api) {
     if (fillEpoch !== myEpoch) return;
     fillBusy = false;
     const cur = current();
-    if (!state || !state.on || (state.accountId || '') !== snap.accountId || state.peer !== snap.peer || (state.jid || '') !== snap.jid || !cur || cur.id !== snap.customerId) {
+    if (!state || !state.on || state.chat !== 'peer' || !can().save || (state.accountId || '') !== snap.accountId || state.peer !== snap.peer || (state.jid || '') !== snap.jid || !cur || cur.id !== snap.customerId) {
       render();
       return;
     }
@@ -683,12 +768,14 @@ function create(api) {
 
   // ---- 后台静默发现提示条（mode: 'watch'） ----
   async function adoptWatch(w) {
-    if (!w || watchSaving || !api.save) return;
+    if (!w || !api.save) return;
     const cur = current();
-    if (!state || !state.on || (state.accountId || '') !== (w.accountId || '') || state.peer !== w.peer || (state.jid || '') !== (w.jid || '') || !cur || cur.id !== w.customerId) {
+    if (!state || !state.on || state.chat !== 'peer' || !can().save || (state.accountId || '') !== (w.accountId || '') || state.peer !== w.peer || (state.jid || '') !== (w.jid || '') || !cur || cur.id !== w.customerId) {
       render();
       return;
     }
+    const key = watchKeyOf(w.accountId, w.peer, cur.id);
+    if (watchInflight.has(key)) return;
     const fields = {};
     const base = {};
     for (const item of w.items) {
@@ -696,29 +783,37 @@ function create(api) {
       base[item.key] = textOf(cur[item.key]);
     }
     if (Object.keys(validate(fields)).length) return;
-    watchSaving = true;
+    const myEpoch = ++watchSaveEpoch;
+    const sessionSnap = watchSessionEpoch;
+    watchInflight.set(key, { epoch: myEpoch });
     render();
     let r;
     try { r = await api.save({ id: cur.id, version: cur.version, fields, base, peer: w.peer }); } catch (_) { r = { error: { text: '保存没成功' } }; }
-    watchSaving = false;
-    afterQuick(r || {}, w.peer);
+    const inflight = watchInflight.get(key);
+    if (inflight && inflight.epoch === myEpoch) watchInflight.delete(key);
+    if (sessionSnap !== watchSessionEpoch) return;
+    const latest = current();
+    const stillSame = !!(state && state.on && (state.accountId || '') === (w.accountId || '') && state.peer === w.peer && (state.jid || '') === (w.jid || '') && latest && latest.id === w.customerId);
+    if (stillSame) afterQuick(r || {}, w.peer);
+    else render();
   }
 
   function dismissWatch(w) {
     if (!w) return;
-    for (const item of w.items) localDismissed.add(dismissKey(w.jid, item.key, item.value));
+    for (const item of w.items) rememberLocalDismissed(dismissKey(w.jid, item.key, item.value));
     const fn = watchDismissFn();
     if (fn) Promise.resolve(fn({ accountId: w.accountId, peer: w.peer, jid: w.jid, items: w.items })).catch(() => null);
     render();
   }
 
   function watchBanner(w) {
+    const busy = isWatchSaving(current());
     const rows = w.items.map((item) => el('div', { class: 'lc-watch-item', 'data-key': item.key },
       el('span', { class: 'lc-watch-tag' }, item.hintTitle || item.label),
       el('span', { class: 'lc-watch-val' }, item.value)));
     const acts = el('div', { class: 'lc-acts lc-watch-acts' },
-      el('button', { class: 'lc-ghost lc-watch-dismiss', type: 'button', disabled: quick || watchSaving, onclick: () => dismissWatch(w) }, '忽略'),
-      el('button', { class: 'lc-primary lc-watch-adopt', type: 'button', disabled: quick || watchSaving, onclick: () => adoptWatch(w) }, watchSaving ? [el('span', { class: 'lc-spin', 'aria-hidden': 'true' }), '采纳中…'] : '一键采纳'));
+      el('button', { class: 'lc-ghost lc-watch-dismiss', type: 'button', disabled: quick || busy, onclick: () => dismissWatch(w) }, '忽略'),
+      el('button', { class: 'lc-primary lc-watch-adopt', type: 'button', disabled: quick || busy, onclick: () => adoptWatch(w) }, busy ? [el('span', { class: 'lc-spin', 'aria-hidden': 'true' }), '采纳中…'] : '一键采纳'));
     return el('div', { class: 'lc-watch', role: 'status', 'aria-label': '发现新的客户资料' },
       el('div', { class: 'lc-watch-list' }, ...rows),
       acts);
@@ -1131,7 +1226,7 @@ function create(api) {
       Promise.resolve(fn({ mode: 'create', accountId: myAcc, peer: myPeer, jid: myJid })).catch(() => null).then((r) => {
         if (form !== f || extractEpoch !== myEpoch) return;
         f.extracting = false;
-        if (!state || !state.on || (state.accountId || '') !== myAcc || state.peer !== myPeer || (state.jid || '') !== myJid) {
+        if (!state || !state.on || state.chat !== 'peer' || !can().create || customers().length > 0 || (state.accountId || '') !== myAcc || state.peer !== myPeer || (state.jid || '') !== myJid) {
           renderPreserveFocus();
           return;
         }
@@ -1361,13 +1456,19 @@ function create(api) {
     const acc = state && state.accountId;
     const jid = state && state.jid;
     const on = !!(state && state.on);
+    const nextSession = state && Number.isInteger(state.watchSessionEpoch) ? state.watchSessionEpoch : null;
+    const sessionReset = (!on && prevOn) || (nextSession !== null && watchSessionEpoch !== null && nextSession !== watchSessionEpoch);
+    if (sessionReset) {
+      localDismissed.clear();
+      watchInflight.clear();
+      watchSaveEpoch += 1;
+    }
+    if (nextSession !== null) watchSessionEpoch = nextSession;
     const contextChanged = peer !== prevPeer || acc !== prevAcc || jid !== prevJid || !on;
-    if (!on && prevOn) localDismissed.clear();
     if (contextChanged) {
       if (pickPeer !== peer) { pick = 0; pickPeer = peer; }
       schedOpen = false; addingTag = false;
       cancelFillState();
-      watchSaving = false;
       if (form && form.kind === 'create' && form.extracting) {
         form.extracting = false;
         abortClientExtract();

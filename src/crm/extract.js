@@ -51,6 +51,98 @@ const CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 // eslint-disable-next-line no-control-regex
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 
+// 与 src/shell/crm-card.js 国家地区下拉框完全对齐的标准国家代码与固定中文名
+const COUNTRY_CODES = [
+  'CN HK MO TW JP KR KP IN ID MY SG TH VN PH BD PK LK NP BT MM LA KH BN TL AF IR IQ IL JO LB SY SA AE QA BH KW OM YE KZ KG UZ TJ TM MN AM AZ GE TR MV',
+  'US CA MX PA CR GT BZ HN SV NI CU DO HT JM TT BS BB GD LC VC AG KN DM PR',
+  'BR AR CL PE CO VE EC BO PY UY GY SR GF',
+  'GB IE FR DE ES PT IT NL BE LU CH AT PL CZ SK HU RO BG GR CY MT SI HR RS BA ME MK AL XK EE LV LT FI SE NO DK IS UA BY MD RU VA SM LI MC AD',
+  'ZA NG EG KE GH MA DZ TN LY SD SS ET UG TZ RW BI CD CG AO MZ ZM ZW BW NA SZ LS MG MU SC SN CI CM GA BF NE ML SO DJ ER GQ GM GN GW LR SL TG BJ CV CF TD MR ST KM MW RE YT EH',
+  'AU NZ FJ PG SB VU WS TO KI TV NR PW FM MH NC PF GU AS MP CK NU',
+].join(' ').split(' ');
+const FIXED_COUNTRY_NAMES = { HK: '中国香港', MO: '中国澳门', TW: '中国台湾' };
+const COUNTRY_ALIASES = {
+  usa: 'US', 'u.s.': 'US', 'u.s.a.': 'US', 'u.s.a': 'US', us: 'US', 'united states': 'US', 'united states of america': 'US', america: 'US',
+  uk: 'GB', 'u.k.': 'GB', 'u.k': 'GB', gbr: 'GB', 'united kingdom': 'GB', 'great britain': 'GB', britain: 'GB', england: 'GB', scotland: 'GB', wales: 'GB', 'northern ireland': 'GB',
+  holland: 'NL', netherlands: 'NL', nld: 'NL',
+  uae: 'AE', 'u.a.e.': 'AE', 'u.a.e': 'AE', 'united arab emirates': 'AE',
+  'south korea': 'KR', 'republic of korea': 'KR', korea: 'KR', kor: 'KR',
+  'north korea': 'KP', dprk: 'KP',
+  'czech republic': 'CZ', czechia: 'CZ', cze: 'CZ',
+  russia: 'RU', 'russian federation': 'RU', rus: 'RU',
+  vietnam: 'VN', 'viet nam': 'VN', vnm: 'VN',
+  deutschland: 'DE', deu: 'DE', ger: 'DE',
+  fra: 'FR', esp: 'ES', ita: 'IT', can: 'CA', aus: 'AU', nzl: 'NZ', swe: 'SE', che: 'CH', aut: 'AT', bel: 'BE', pol: 'PL', prt: 'PT', irl: 'IE', dnk: 'DK', nor: 'NO', fin: 'FI', mex: 'MX', bra: 'BR', zaf: 'ZA', jpn: 'JP', sgp: 'SG', mys: 'MY', tha: 'TH', phl: 'PH', idn: 'ID', ind: 'IN', chn: 'CN', china: 'CN', prc: 'CN',
+  turkey: 'TR', turkiye: 'TR', 'türkiye': 'TR', tur: 'TR',
+  'hong kong': 'HK', 香港: 'HK',
+  macau: 'MO', macao: 'MO', 澳门: 'MO',
+  taiwan: 'TW', 台湾: 'TW',
+  'ivory coast': 'CI', "cote d'ivoire": 'CI', "côte d'ivoire": 'CI',
+  swaziland: 'SZ', eswatini: 'SZ',
+  burma: 'MM', myanmar: 'MM',
+  'cape verde': 'CV', 'cabo verde': 'CV',
+  'dr congo': 'CD', drc: 'CD', 'democratic republic of the congo': 'CD',
+  'republic of the congo': 'CG',
+  tanzania: 'TZ', bolivia: 'BO', venezuela: 'VE', iran: 'IR', syria: 'SY', laos: 'LA', brunei: 'BN', moldova: 'MD', macedonia: 'MK', 'north macedonia': 'MK', bosnia: 'BA', 'bosnia and herzegovina': 'BA',
+};
+let countryIndex = null;
+function buildCountryIndex() {
+  if (countryIndex) return countryIndex;
+  let zhNames = null;
+  let enNames = null;
+  try { zhNames = new Intl.DisplayNames(['zh'], { type: 'region' }); } catch {}
+  try { enNames = new Intl.DisplayNames(['en'], { type: 'region' }); } catch {}
+  const codeToZh = new Map();
+  const lookup = new Map();
+  const putKey = (k, zh) => {
+    const clean = String(k || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (clean && !lookup.has(clean)) lookup.set(clean, zh);
+  };
+  for (const code of COUNTRY_CODES) {
+    let zh = FIXED_COUNTRY_NAMES[code] || '';
+    if (!zh && zhNames) {
+      try {
+        const n = zhNames.of(code);
+        if (n && !/^[A-Z]{2}$/.test(n)) zh = n;
+      } catch {}
+    }
+    if (!zh) continue;
+    codeToZh.set(code, zh);
+    putKey(zh, zh);
+    putKey(code, zh);
+    if (enNames) {
+      try {
+        const en = enNames.of(code);
+        if (en && !/^[A-Z]{2}$/.test(en)) putKey(en, zh);
+      } catch {}
+    }
+  }
+  for (const [alias, code] of Object.entries(COUNTRY_ALIASES)) {
+    const zh = codeToZh.get(code);
+    if (zh) putKey(alias, zh);
+  }
+  countryIndex = { codeToZh, lookup };
+  return countryIndex;
+}
+function normalizeCountry(raw, customCountryName) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const { codeToZh, lookup } = buildCountryIndex();
+  const key = trimmed.toLowerCase().replace(/\s+/g, ' ');
+  const hit = lookup.get(key)
+    || lookup.get(key.replace(/^the\s+/, ''))
+    || lookup.get(key.replace(/\./g, ''))
+    || lookup.get(key.replace(/^the\s+/, '').replace(/\./g, ''));
+  if (hit) return hit;
+  if (/^[A-Za-z]{2}$/.test(trimmed)) {
+    const cc = trimmed.toUpperCase();
+    if (codeToZh.has(cc)) return codeToZh.get(cc);
+    if (typeof customCountryName === 'function') return customCountryName(cc) || '';
+  }
+  return '';
+}
+
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const trimText = (v) => (v === undefined || v === null ? '' : String(v).trim());
 
@@ -133,8 +225,8 @@ function normalizeFieldValue(key, raw, { paymentMethods = DEFAULT_PAYMENT_METHOD
     const allowed = Array.isArray(paymentMethods) && paymentMethods.length ? paymentMethods : DEFAULT_PAYMENT_METHODS;
     return allowed.includes(v) ? v : '';
   }
-  if (key === 'country' && typeof countryName === 'function' && /^[A-Za-z]{2}$/.test(v)) {
-    return countryName(v) || '';
+  if (key === 'country') {
+    return normalizeCountry(v, countryName);
   }
   return v;
 }
@@ -459,14 +551,14 @@ class WatchController {
         this.seen.delete(job.key);
         return;
       }
-      if (typeof job.verify === 'function' && !job.verify()) {
+      const latest = typeof job.verify === 'function' ? job.verify() : true;
+      if (!latest) {
         this.seen.delete(job.key);
         return;
       }
       if (!res || !res.ok || res.skipped === true) return;
-      const latest = typeof job.verify === 'function' ? job.verify() : null;
-      const curCustomer = (latest && latest.customer) || job.customer;
-      const curCan = (latest && latest.can) || job.can;
+      const curCustomer = (isObj(latest) && latest.customer) || job.customer;
+      const curCan = (isObj(latest) && latest.can) || job.can;
       if (!curCustomer || curCustomer.id !== job.customer.id || !curCan || !curCan.save) return;
       const items = diffWatchFields(curCustomer, res.fields, { editable: curCan.editable, dismissed: this.dismissed, jid: job.jid });
       if (!items.length) return;
@@ -507,6 +599,7 @@ module.exports = {
   WATCH_DEBOUNCE_MS,
   buildChatPayload,
   lastIncomingFingerprint,
+  normalizeCountry,
   normalizeFieldValue,
   cleanExtractFields,
   normalizeCompare,

@@ -175,6 +175,91 @@ app.whenReady().then(async () => {
     await sleep(60);
     check(!(await page(`!!document.querySelector('.lc-watch')`)) && await page(`window.__watchDismisses.length === 1 && window.__watchDismisses[0].items[0].key === 'address'`), '点击「忽略」调用 crmWatchDismiss 并隐藏提示条');
 
+    // ---------- 4. [B-2] 新客表单英文国家全称/未知值不产生 extra 且不覆写已有有效国家 ----------
+    await page(`__pushCrm({ peer: '4915199998888', jid: '4915199998888@c.us', region: 'DE', peerShown: '+49 151 9999 8888', title: '+49 151 9999 8888', customers: [] }); 1`);
+    await sleep(60);
+    await page(`window.__extReplies.push({ ok: true, source: 'ai', fields: { country: 'Germany' } }); document.querySelector('#panel .lc-create').click(); 1`);
+    await sleep(100);
+    check(await page(`document.querySelector('.lc-creating .lc-sel').value === '德国' && ![...document.querySelectorAll('.lc-creating .lc-sel option')].some((o) => o.value === 'Germany')`), '[B-2] 英文 Germany 归一为标准「德国」且无英文 extra 项');
+    await page(`document.querySelector('.lc-creating .lc-cancel').click(); 1`);
+    await sleep(40);
+    await page(`window.__extReplies.push({ ok: true, source: 'ai', fields: { country: 'Atlantis' } }); document.querySelector('#panel .lc-create').click(); 1`);
+    await sleep(100);
+    check(await page(`document.querySelector('.lc-creating .lc-sel').value === '德国'`), '[B-2] 无法映射的未知国家字符串不覆写已预填的「德国」');
+    await page(`document.querySelector('.lc-creating .lc-cancel').click(); 1`);
+    await sleep(40);
+
+    // ---------- 5. [I-1] 渲染层 fill 异步返回前权限撤销不弹窗、不误报 ----------
+    await page(`__pushCrm({ peer: '4915123456789', jid: '4915123456789@c.us', customers: [CrmFake.customer({ version: 5 })] }); 1`);
+    await sleep(60);
+    await page(`window.__resolveFill = null; window.__extReplies.push(() => new Promise((r) => { window.__resolveFill = r; })); document.querySelector('#panel .lc-fill').click(); 1`);
+    await sleep(40);
+    await page(`__pushCrm({ peer: '4915123456789', jid: '4915123456789@c.us', customers: [CrmFake.customer({ version: 5 })], can: { save: false, create: false, editable: [] } }); 1`);
+    await sleep(30);
+    await page(`window.__resolveFill({ ok: true, source: 'ai', fields: { email: 'late@salon-schneider.example' } }); 1`);
+    await sleep(60);
+    check(!(await page(`!!document.querySelector('.lc-fill-box')`)) && !(await page(`!!document.querySelector('#panel .lc-note')`)), '[I-1] fill 回调发现无编辑权限后不打开确认区也不误提示');
+
+    // ---------- 6. [I-2] adoptWatch 切走再切回仍保持单飞禁用，防重复调用 api.save ----------
+    const watchA = `{ accountId: 'a1', peer: '4915123456789', jid: '4915123456789@c.us', customerId: 'c-1001', customerVersion: 6, items: [{ key: 'email', label: '邮箱', hintTitle: '聊到新邮箱', current: '', value: 'singleflight@salon-schneider.example' }] }`;
+    await page(`__pushCrm({ watchSessionEpoch: 1, peer: '4915123456789', jid: '4915123456789@c.us', customers: [CrmFake.customer({ version: 6 })], watch: ${watchA} }); 1`);
+    await sleep(60);
+    await page(`window.__crmCalls = []; window.__resolveAdopt = null; window.__crmReplies = [() => new Promise((r) => { window.__resolveAdopt = r; })]; document.querySelector('.lc-watch-adopt').click(); 1`);
+    await sleep(40);
+    // 切到客户 B 再切回客户 A
+    await page(`__pushCrm({ watchSessionEpoch: 1, peer: '33612345678', jid: '33612345678@c.us', customers: [CrmFake.customer({ id: 'c-2002', name: 'Beauté Martin', peer: '33612345678', version: 2 })], watch: null }); 1`);
+    await sleep(40);
+    await page(`__pushCrm({ watchSessionEpoch: 1, peer: '4915123456789', jid: '4915123456789@c.us', customers: [CrmFake.customer({ version: 6 })], watch: ${watchA} }); 1`);
+    await sleep(40);
+    check(await page(`document.querySelector('.lc-watch-adopt').disabled === true`), '[I-2] 切走再切回后 A 客户「一键采纳」仍保持禁用');
+    await page(`document.querySelector('.lc-watch-adopt').click(); 1`);
+    await sleep(30);
+    check(await page(`window.__crmCalls.filter((x) => x[0] === 'crmSave').length === 1`), '[I-2] 切回再次点击不会重复触发 api.save');
+    await page(`window.__resolveAdopt({ ok: true, customer: CrmFake.customer({ version: 7, email: 'singleflight@salon-schneider.example' }) }); 1`);
+    await sleep(60);
+    check(!(await page(`!!document.querySelector('.lc-watch')`)), '[I-2] 原保存完成后正常关闭提示条');
+
+    // ---------- 7. [I-3] watchSessionEpoch 变化同步清空 localDismissed，且 localDismissed 有 500 上限 ----------
+    const watchD = `{ accountId: 'a1', peer: '4915123456789', jid: '4915123456789@c.us', customerId: 'c-1001', customerVersion: 7, items: [{ key: 'address', label: '地址', hintTitle: '聊到新地址', current: '', value: 'Kurfürstendamm 99, Berlin' }] }`;
+    await page(`__pushCrm({ watchSessionEpoch: 1, peer: '4915123456789', jid: '4915123456789@c.us', customers: [CrmFake.customer({ version: 7 })], watch: ${watchD} }); 1`);
+    await sleep(40);
+    await page(`document.querySelector('.lc-watch-dismiss').click(); 1`);
+    await sleep(40);
+    check(!(await page(`!!document.querySelector('.lc-watch')`)), '[I-3] 同一会话代次内忽略后保持隐藏');
+    // 主进程锁屏/重登导致 watchSessionEpoch 递增 -> 清空 localDismissed，提示重新可见
+    await page(`__pushCrm({ watchSessionEpoch: 2, peer: '4915123456789', jid: '4915123456789@c.us', customers: [CrmFake.customer({ version: 7 })], watch: ${watchD} }); 1`);
+    await sleep(40);
+    check(await page(`!!document.querySelector('.lc-watch')`), '[I-3] watchSessionEpoch 变化后清空 localDismissed');
+    // 500 条 FIFO 上限验证：连续忽略 501 条不同地址，第 1 条被淘汰可重新显示，第 501 条仍隐藏
+    await page(`(() => {
+      for (let i = 0; i < 501; i += 1) {
+        __pushCrm({
+          watchSessionEpoch: 2, peer: '4915123456789', jid: '4915123456789@c.us', customers: [CrmFake.customer({ version: 7 })],
+          watch: { accountId: 'a1', peer: '4915123456789', jid: '4915123456789@c.us', customerId: 'c-1001', customerVersion: 7,
+            items: [{ key: 'address', label: '地址', hintTitle: '聊到新地址', current: '', value: 'Street ' + i + ', Berlin' }] },
+        });
+        const btn = document.querySelector('.lc-watch-dismiss');
+        if (btn) btn.click();
+      }
+      return 1;
+    })()`);
+    await sleep(40);
+    await page(`__pushCrm({
+      watchSessionEpoch: 2, peer: '4915123456789', jid: '4915123456789@c.us', customers: [CrmFake.customer({ version: 7 })],
+      watch: { accountId: 'a1', peer: '4915123456789', jid: '4915123456789@c.us', customerId: 'c-1001', customerVersion: 7,
+        items: [{ key: 'address', label: '地址', hintTitle: '聊到新地址', current: '', value: 'Street 0, Berlin' }] },
+    }); 1`);
+    await sleep(30);
+    const evictedShown = await page(`!!document.querySelector('.lc-watch')`);
+    await page(`__pushCrm({
+      watchSessionEpoch: 2, peer: '4915123456789', jid: '4915123456789@c.us', customers: [CrmFake.customer({ version: 7 })],
+      watch: { accountId: 'a1', peer: '4915123456789', jid: '4915123456789@c.us', customerId: 'c-1001', customerVersion: 7,
+        items: [{ key: 'address', label: '地址', hintTitle: '聊到新地址', current: '', value: 'Street 500, Berlin' }] },
+    }); 1`);
+    await sleep(30);
+    const latestHidden = !(await page(`!!document.querySelector('.lc-watch')`));
+    check(evictedShown && latestHidden, '[I-3] localDismissed 严格限 500 条 FIFO 淘汰');
+
     check(!errs.length, `页面零报错（${errs.join(' | ')}）`);
   } catch (e) {
     failures += 1;
