@@ -8,28 +8,51 @@
 //   wc()                                   这个号的页面（blocked() 为空时一定有）
 //   copyText(text) -> Promise<boolean>     写进剪贴板并读回来确认（copy-text.js）
 //   focusCompose(wc) -> Promise<'compose' | 'none' | 'other' | 'unknown'>
-// 返回 'ok' | 'no_chat'（没打开对话）| 'focus'（光标放不进输入框）| 'clip'（剪贴板没写上）| blocked() 的原因 | 'changed'
-async function pasteToCompose(text, { blocked, wc, copyText, focusCompose }) {
-  const ready = async () => {
-    const before = await blocked();
-    if (before) return before;
-    const page = wc();
-    page.focus(); // 先把键盘焦点给这个号的页面（贴完本来也要给），再放光标
-    const focus = await focusCompose(page);
-    const after = await blocked(); // 放光标期间可能换号、换对话、锁定
-    if (after) return after;
-    return { compose: '', none: 'no_chat', other: 'focus' }[focus] ?? 'changed';
-  };
-  let err = await ready();
+//   composeState(wc, probe) -> 可选，粘贴后轻量确认文字真的出现在输入框里（避免静默假成功）
+// 返回 'ok' | 'no_chat'（没打开对话）| 'focus'（光标放不进输入框或没贴进去）| 'clip'（剪贴板没写上）| blocked() 的原因 | 'changed'
+const CONFIRM_TRIES = 10;
+const CONFIRM_STEP_MS = 60;
+const probeOf = (text) => String(text || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+
+async function pasteToCompose(text, { blocked, wc, copyText, focusCompose, composeState, wait = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  const focusErr = (f) => ({ compose: '', none: 'no_chat', other: 'focus' }[f] ?? 'changed');
+  // 1. 进门先查一次对话和号，避免白碰剪贴板；再把光标放进输入框
+  let err = await blocked();
   if (err) return err;
-  // 剪贴板是异步的，别的程序占着时可能悄悄写不进去：写完读回来确认，没写上就不贴，免得把剪贴板里的旧内容贴进客户的输入框
+  let page = wc();
+  if (!page || (typeof page.isDestroyed === 'function' && page.isDestroyed())) return 'changed';
+  page.focus(); // 先把键盘焦点给这个号的页面（贴完本来也要给），再放光标
+  err = focusErr(await focusCompose(page));
+  if (err) return err;
+  // 2. 剪贴板是异步的，别的程序占着时可能悄悄写不进去：写完读回来确认，没写上就不贴，免得把剪贴板里的旧内容贴进客户的输入框
   if (!(await copyText(text))) return 'clip';
-  err = await ready(); // 写剪贴板可能重试半秒左右，期间用户可能点了别处
+  // 3. 写剪贴板期间可能换号、换对话或失去焦点：重新放光标后在贴之前最后查一次（整个流程只读两次标题，减少超时误报）
+  page = wc();
+  if (!page || (typeof page.isDestroyed === 'function' && page.isDestroyed())) return 'changed';
+  page.focus();
+  err = focusErr(await focusCompose(page));
   if (err) return err;
-  const page = wc();
+  err = await blocked();
+  if (err) return err;
+  page = wc();
+  if (!page || (typeof page.isDestroyed === 'function' && page.isDestroyed())) return 'changed';
+  const probe = probeOf(text);
+  const before = typeof composeState === 'function' && probe ? await composeState(page, probe) : null;
+  const beforeLen = before && typeof before.len === 'number' ? before.len : -1;
   page.focus();
   page.paste();
-  return 'ok';
+  if (typeof composeState !== 'function' || !probe) return 'ok';
+  let last = null;
+  for (let i = 0; i < CONFIRM_TRIES; i += 1) {
+    await wait(CONFIRM_STEP_MS);
+    if (typeof page.isDestroyed === 'function' && page.isDestroyed()) return 'changed';
+    const after = await composeState(page, probe);
+    if (!after) continue;
+    last = after;
+    if (!after.box) return 'no_chat';
+    if (after.has || (beforeLen >= 0 && typeof after.len === 'number' && after.len > beforeLen)) return 'ok';
+  }
+  return last && last.box ? 'focus' : 'ok';
 }
 
 // 面板里的回复、译文是给哪个对话写的：chat = { chatKey, title }（面板画出来时的对话）。
@@ -52,22 +75,31 @@ async function chatMoved(chat, chatKeyOf, readTitle) {
 // deps（main.js 提供）：
 //   blocked(id) -> '' | 'changed' | 'lite'   换号、锁定、页面有问题（只看号，不看对话）
 //   chatKeyOf(id)、readTitle(id)              见 chatMoved
-//   wc(id)、copyText、focusCompose            见 pasteToCompose
-// 对话的检查放在 blocked() 里：pasteToCompose 放光标后、写完剪贴板后都会再查一次
-function makeInsert({ blocked, chatKeyOf, readTitle, wc, copyText, focusCompose }) {
+//   wc(id)、copyText、focusCompose、composeState  见 pasteToCompose
+// 对话的检查放在 blocked() 里：进门和写完剪贴板贴之前各查一次；同时防连点并发交错写剪贴板或重复粘贴
+function makeInsert({ blocked, chatKeyOf, readTitle, wc, copyText, focusCompose, composeState, wait }) {
+  let inFlight = false;
   return async (accountId, text, chat) => {
     if (typeof accountId !== 'string' || typeof text !== 'string' || !text) return 'bad';
-    const check = async () => {
-      const b = blocked(accountId);
-      if (b && b !== 'lite') return b;
-      return (await chatMoved(chat, () => chatKeyOf(accountId), () => readTitle(accountId))) || b;
-    };
-    return pasteToCompose(text, {
-      blocked: check,
-      wc: () => wc(accountId),
-      copyText,
-      focusCompose,
-    });
+    if (inFlight) return 'busy';
+    inFlight = true;
+    try {
+      const check = async () => {
+        const b = blocked(accountId);
+        if (b && b !== 'lite') return b;
+        return (await chatMoved(chat, () => chatKeyOf(accountId), () => readTitle(accountId))) || b;
+      };
+      return await pasteToCompose(text, {
+        blocked: check,
+        wc: () => (blocked(accountId) ? null : wc(accountId)),
+        copyText,
+        focusCompose,
+        composeState,
+        wait,
+      });
+    } finally {
+      inFlight = false;
+    }
   };
 }
 

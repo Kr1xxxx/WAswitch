@@ -91,6 +91,7 @@
 .lc-time { font-variant-numeric: tabular-nums; }
 .lc-copy { width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--r-s); background: transparent; color: var(--lai-text-2); display: inline-flex; align-items: center; justify-content: center; flex: none; cursor: pointer; }
 .lc-copy:hover { background: var(--lai-hover); }
+.lc-copy.ok, .lc-copy.ok:hover { color: var(--green-11); }
 .lc-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 24px; margin-top: -2px; }
 .lc-tag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--r-s); background: var(--lai-chip); font-size: var(--fs-s); font-weight: 550; color: var(--lai-text); white-space: nowrap; }
 .lc-addtag { width: 24px; height: 24px; }
@@ -205,7 +206,7 @@
 /* ---------- WAswitch 加的 ---------- */
 .cc-card { flex: none; }
 /* 卡上的字可以选中复制（壳默认禁选） */
-.lc-field dd, .lc-cfield dd, .lc-pin p, .lc-contact-title strong, .lc-ro, .lc-say, .lc-taken .lc-num { user-select: text; }
+.lc-field dd, .lc-cfield dd, .lc-pin p, .lc-contact-title strong, .lc-ro, .lc-say, .lc-note, .lc-taken .lc-num { user-select: text; }
 .lc-field dd.lc-inline-dd { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .lc-field dd.lc-items { display: flex; flex-direction: column; gap: 2px; }
 .lc-link { color: var(--lai-primary); text-decoration: none; overflow-wrap: anywhere; }

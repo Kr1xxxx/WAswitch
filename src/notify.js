@@ -172,6 +172,7 @@ class Notifier {
     win.show();
     win.focus();
     if (mac) this.refocusWhenActive(win);
+    else if (this.hooks.focusActive) this.hooks.focusActive();
   }
 
   // Mac 上软件到前台是异步的：上面那次 win.focus() 常在软件真正到前台之前，不算数，窗口没成为当前窗口，
@@ -179,6 +180,7 @@ class Notifier {
   // 300 ms 后窗口还没拿到焦点再给一次；顺便把键盘焦点交回当前账号页面。每次都往日志写一行，没成功时能查
   refocusWhenActive(win) {
     if (this.refocusing) this.refocusing();
+    if (typeof app.isActive === 'function' && app.isActive() && win.isFocused() && this.hooks.focusActive) this.hooks.focusActive();
     const t0 = Date.now();
     const again = (why) => {
       if (win.isDestroyed() || !win.isVisible()) return;

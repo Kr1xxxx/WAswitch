@@ -769,7 +769,7 @@ function dockListSelected() {
   const sel = document.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
   const box = $panel.querySelector('.dk-listbox');
-  return !!box && box.contains(sel.anchorNode) && box.contains(sel.focusNode);
+  return !!box && (box.contains(sel.anchorNode) || box.contains(sel.focusNode));
 }
 document.addEventListener('selectionchange', () => { if (dk.listStale && !dockListSelected()) dockRender(false); });
 function dockRenderBody(force) {

@@ -10,9 +10,12 @@
 // 一次只有一条草稿：上一条还在顶部等着时，新的直接拒绝。
 // 由 main.js 的 mcpHooks.placeDraft 调用；MCP 的代码不直接引用这个文件。
 
+const { makeCopyText } = require('./copy-text');
+
 const DRAFT_ASK_MS = 5 * 60 * 1000; // 顶部草稿横幅 5 分钟没人点就消失
 const CONFIRM_TRIES = 20; // 粘贴后最多等 2 秒确认草稿出现在输入框里
 const CONFIRM_STEP_MS = 100;
+const normClip = (s) => String(s || '').replace(/\r\n/g, '\n');
 
 const normName = (s) => String(s || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 const digits = (s) => String(s || '').replace(/\D/g, '');
@@ -75,6 +78,7 @@ const WHY = {
   other_chat: '要回的对话现在没打开',
   not_empty: '输入框里已经有文字',
   focus: '光标不在聊天输入框里',
+  clip: '剪贴板暂时被其他程序占用',
   changed: '放的时候页面状态变了',
   no_history: '这个对话还没有聊天记录',
 };
@@ -84,6 +88,7 @@ const NOTE = {
   no_chat: (c) => `先在 WhatsApp 里打开和「${c}」的对话，再点「放进输入框」`,
   other_chat: (c) => `先在 WhatsApp 里打开和「${c}」的对话，再点「放进输入框」`,
   focus: () => '没能把光标放进聊天输入框，没有放',
+  clip: () => '剪贴板暂时不可用，没有放，请再点一次',
   not_found: (c) => `轻量模式里没找到「${c}」这个对话（或有重名的），没有放`,
   not_empty: () => '输入框里已经有文字，没有放',
   changed: () => '页面还没准备好，稍后再点「放进输入框」',
@@ -107,6 +112,7 @@ const NOTE = {
 function createDraftPlacer(deps) {
   let inFlight = false;
   let nonce = 0;
+  const copyText = deps.copyText || makeCopyText(deps.clipboard, deps.wait);
 
   async function fillWeb(acc, chat, text, byUser) {
     const wc = deps.webContents(acc.id);
@@ -146,7 +152,7 @@ function createDraftPlacer(deps) {
       const initialError = stateError(await deps.waPage.composeState(wc, probe));
       if (initialError) return initialError;
       saved = await saveClipboard(deps.clipboard);
-      await deps.clipboard.writeText(text);
+      if (!(await copyText(text))) return 'clip';
       // Clipboard IPC can take time. Recheck target, contents and focus together afterwards.
       await focusBox();
       const finalError = stateError(await deps.waPage.composeState(wc, probe));
@@ -159,7 +165,7 @@ function createDraftPlacer(deps) {
         const after = await deps.waPage.composeState(wc, probe);
         if (navigated || !deps.stillShown(acc.id) || !after || after.chat !== peer.chat) return 'unconfirmed';
         if (after.has) {
-          if ((await deps.clipboard.readText()) === text) await restoreClipboard(deps.clipboard, saved, deps.ClipboardItem);
+          if (normClip(await deps.clipboard.readText()) === normClip(text)) await restoreClipboard(deps.clipboard, saved, deps.ClipboardItem);
           return 'ok';
         }
         if (changed) return 'unconfirmed';
@@ -167,7 +173,7 @@ function createDraftPlacer(deps) {
       return 'unconfirmed';
     } finally {
       for (const [event, listener] of events) wc.removeListener(event, listener);
-      if (saved && !pasted && (await deps.clipboard.readText()) === text) {
+      if (saved && !pasted && normClip(await deps.clipboard.readText()) === normClip(text)) {
         await restoreClipboard(deps.clipboard, saved, deps.ClipboardItem);
       }
     }

@@ -753,11 +753,11 @@ function arClearSelGuard() {
   clearTimeout(ar.selGuardTimer);
   ar.selGuardTimer = null;
 }
-function arSelected() {
+function arSelected(host) {
   const sel = document.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
-  const host = $panel && $panel.querySelector('.ar-host');
-  return !!host && host.contains(sel.anchorNode) && host.contains(sel.focusNode);
+  const hEl = host || ($panel && $panel.querySelector('.ar-host'));
+  return !!hEl && (hEl.contains(sel.anchorNode) || hEl.contains(sel.focusNode));
 }
 document.addEventListener('selectionchange', () => {
   if (ar.selStale && !arSelected()) {
@@ -790,7 +790,7 @@ function arRender(force = false) {
   const overChanged = host.dataset.over !== undefined && overFlag !== host.dataset.over;
   const sig = JSON.stringify([base, !!st.aiOver, st.aiCtx ? st.aiCtx.last : null, arIncomingSig(st), ar.hasNewIncoming, ar.prefs, arTarget(st)]);
   if (!force && sig === host.dataset.sig && host.firstChild) return;
-  if (!force && arSelected() && base === host.dataset.base && !overChanged) {
+  if (!force && arSelected(host) && base === host.dataset.base && !overChanged) {
     const now = Date.now();
     if (!ar.selGuardAt) ar.selGuardAt = now;
     if (now - ar.selGuardAt < AR_SEL_STALE_MS) {
