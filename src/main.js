@@ -642,7 +642,7 @@ const memoryManager = new memory.MemoryManager(settings, {
     const each = Math.round(pids.reduce((sum, pid) => sum + (byPid.get(pid) || 0), 0) / lite.length);
     return lite.map((a) => [a.id, each]);
   },
-  isBackground: (id) => id !== activeId || page !== 'account' || !win || !win.isVisible(),
+  isBackground: (id) => id !== activeId || page !== 'account' || !win || !win.isVisible() || win.isMinimized(),
   unreadOf: (id) => notifier.unread.get(id) || 0,
   skip: (id) => problems.has(id) || isParkedId(id) || downloads.isDownloading(id), // 出错、停用、正在下载的账号不刷新
   onUpdate: () => { notifier.refresh(); pushState(); },
@@ -1386,18 +1386,10 @@ function checkFollowUps() {
   if (due.length > 3) notifier.notifyApp('跟进提醒', `还有 ${due.length - 3} 条跟进提醒`, () => notifier.showWindow());
 }
 
-// 切换提速：切走的号会被降级（定时器节流、画面缓存释放），放久了再切回来要先补做积压的活、
-// 重新画整页，看起来像刷新了一遍。最近用过的 2 个号不降级，切回来马上就有；
-// 其余的号照旧降级省内存省电（省内存模式下全部降级）。不休眠，收消息和通知不受影响。
-const WARM_KEEP = 2;
-const recentIds = []; // 最近切走的网页号，最新的在前
-function noteRecent(id) {
-  const i = recentIds.indexOf(id);
-  if (i >= 0) recentIds.splice(i, 1);
-  if (id) recentIds.unshift(id);
-  if (recentIds.length > 10) recentIds.length = 10;
-}
+// 后台降级：所有非当前可见网页号开启后台节流（省内存省电），当前可见网页号恢复前台不节流。
+// 离开账号页时保持页面尺寸不变，切回时不重排；后台收消息推送和未读红点不受影响。
 const throttled = new WeakMap(); // 账号页面 -> 现在是否允许后台节流（页面重建后重新设）
+const viewVisible = (id) => !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && viewShown(id);
 let lastViewBounds = null;
 function layout() {
   if (!win) return;
@@ -1414,20 +1406,14 @@ function layout() {
     height: Math.max(0, height - GAP * 2 - top),
   } : lastViewBounds;
   if (onAccount) lastViewBounds = bounds;
-  const keep = startupLowMemory ? 0 : WARM_KEEP;
-  const warm = new Set(recentIds.filter((id) => id !== activeId && views.has(id)).slice(0, keep));
-  if (activeId) warm.add(activeId);
+  const winHidden = !win.isVisible() || win.isMinimized();
   for (const [id, view] of views) {
     const current = onAccount && id === activeId;
     view.setBounds(bounds);
     view.setVisible(viewShown(id));
-    const allow = !warm.has(id);
-    if (throttled.get(view) !== allow && !view.webContents.isDestroyed()) {
-      view.webContents.setBackgroundThrottling(allow);
-      throttled.set(view, allow);
-    }
-    memoryManager.markBackground(id, !current || !win.isVisible());
+    memoryManager.markBackground(id, !current || winHidden);
   }
+  memory.syncBackgroundThrottling(views, { isVisible: viewVisible, throttled });
   trIpc.layoutFloat();
   selTr.sync();
   syncLiteWatch();
@@ -2201,8 +2187,10 @@ async function createView(acc, loadDelay = 0) {
   selTr.watch(acc.id, wc);
   focusGuard.watch(wc);
   trIpc.watchWebSuggest(acc.id, wc);
+  view.setVisible(viewShown(acc.id));
   win.contentView.addChildView(view);
   views.set(acc.id, view);
+  memory.syncBackgroundThrottling([[acc.id, view]], { isVisible: viewVisible, throttled });
   watchBlank(acc, view, ses);
   // 切走时正在放的语音放完了再静音；点进页面、开始放语音时也按当下看没看着重新对一遍
   wc.on('audio-state-changed', syncWaSound);
@@ -2604,7 +2592,6 @@ function activate(id, { focus = false } = {}) {
     // 切回来的号：等它的页面显示出来 1 秒后马上读一次，不用等下一轮
     if (id) setTimeout(() => crmReadWeb(id), CRM_SWITCH_READ_MS).unref?.();
   }
-  if (activeId && activeId !== id && views.has(activeId)) noteRecent(activeId);
   activeId = id;
   crmIpc?.onAccountChange(id);
   // 记住在看哪个号，下次启动直接打开它
@@ -3366,10 +3353,11 @@ app.whenReady().then(async () => {
   notifier.init();
   scheduleDndEnd();
   refreshDockMenu();
-  // 窗口隐藏到托盘时，当前账号也算后台
+  // 窗口隐藏到托盘或最小化时，当前账号也算后台并启用降级
   win.on('hide', layout);
+  win.on('minimize', layout);
   win.on('show', () => { layout(); armQrWatch(); focusGuard.onWindowFocus(); });
-  win.on('restore', () => { armQrWatch(); focusGuard.onWindowFocus(); }); // 窗口回来时，等扫码的号重新开始快检查并检查焦点
+  win.on('restore', () => { layout(); armQrWatch(); focusGuard.onWindowFocus(); }); // 窗口回来时，恢复前台不节流并检查扫码与焦点
   // 回到窗口时，如果正开着某个轻量账号的对话，把它标成已读
   win.on('blur', () => { unfocusedSince = Date.now(); syncWaSound(); });
   win.on('focus', () => {
@@ -4239,6 +4227,7 @@ let liteFlushed = false;
 app.on('before-quit', (event) => {
   quitting = true;
   paymentNotify?.stop();
+  popup.shutdown();
   selTr.shutdown(); // 选中文字的按钮/译文窗先拆掉，退出时不再处理账号页面的鼠标事件
   flushAll();
   if (liteHost && liteHost.running() && !liteFlushed) {
