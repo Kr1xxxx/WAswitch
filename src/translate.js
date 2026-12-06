@@ -358,6 +358,16 @@ function serviceText(row) {
   const t = Object.prototype.hasOwnProperty.call(SERVICE_TEXT, state) ? SERVICE_TEXT[state] : null;
   return t ? { text: t[0], time: '', tone: t[1] } : { text: '不能用', time: '', tone: 'bad' };
 }
+// 「AI 回复」v2 老服务端降级报错：老服务端尚未上线 v: 2 时会返回 400（非 upstream_rejected）或无 min_version 的 426，
+// 给用户清晰中文报错，不误判为客户端版本太旧。
+function replyCloudError(status, j, after = null) {
+  const code = j && typeof j.error === 'string' ? j.error : '';
+  const hasMinVer = !!(j && typeof j.min_version === 'string' && j.min_version);
+  if ((status === 400 && code !== 'upstream_rejected') || (status === 426 && !hasMinVer)) {
+    return { kind: 'server', text: '云端服务正在更新，请稍后再试' };
+  }
+  return cloudError(status, j, after);
+}
 // 语音转文字的错误：大部分和翻译一样，语音专有的几种单独说
 function asrError(status, j, after = null) {
   const code = j && typeof j.error === 'string' ? j.error : '';
@@ -687,9 +697,11 @@ class Translator {
     }
     const c = this.cloud(); // 等的时候可能退出了登录
     if (!c) throw { ...NO_LOGIN };
+    const reqV = body && body.v !== undefined ? body.v : PROTOCOL;
     const res = await this.post(`${c.server.replace(/\/+$/, '')}/api/device/${route}`,
       { 'Content-Type': 'application/json', Authorization: `Bearer ${c.token}` }, { v: PROTOCOL, ...body }, signal, Number.isFinite(max) && max > 0 ? max : MAX_BODY);
-    if (res.status === 426 && typeof this.deps.onUpgradeRequired === 'function') {
+    const serverNoV2 = reqV > PROTOCOL && res.status === 426 && !(res.json && typeof res.json.min_version === 'string' && res.json.min_version);
+    if (res.status === 426 && !serverNoV2 && typeof this.deps.onUpgradeRequired === 'function') {
       try { this.deps.onUpgradeRequired(); } catch {}
     }
     return res;
@@ -743,9 +755,9 @@ class Translator {
     }
   }
 
-  // 工作台的「AI 回复」（reply-ai.js 拼的 messages）：purpose: 'reply'，不重试，最多等 45 秒。
+  // 工作台的「AI 回复」（reply-ai.js 组装的 v2 结构化上下文 replyCtx）：v: 2、purpose: 'reply'、temperature: 0.4、max_tokens: 900，不重试，最多等 45 秒。
   // 返回模型的原话（由 reply-ai.js 解析）；失败抛出 { kind, text }。不占翻译的通道（this.busy）。signal：用户点了取消
-  async reply(messages, signal) {
+  async reply(replyCtx, signal) {
     if (!this.cloud()) throw { ...NO_LOGIN };
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort('timeout'), REPLY_TIMEOUT_MS);
@@ -754,13 +766,13 @@ class Translator {
     try {
       let res;
       try {
-        res = await this.callCloud('ai/chat', { messages, temperature: 0.4, max_tokens: 800, purpose: 'reply' }, ac.signal);
+        res = await this.callCloud('ai/chat', { v: 2, purpose: 'reply', temperature: 0.4, max_tokens: 900, replyCtx }, ac.signal);
       } catch (e) {
         if (e && e.kind === 'timeout') throw { kind: 'timeout', text: '超过 45 秒没有回应' };
         throw e;
       }
       const j = res.json;
-      if (!res.ok) throw cloudError(res.status, j, res.retryAfter);
+      if (!res.ok) throw replyCloudError(res.status, j, res.retryAfter);
       return j && j.ok === true && typeof j.text === 'string' ? j.text.slice(0, 20000) : '';
     } finally {
       clearTimeout(timer);
@@ -901,4 +913,4 @@ class Translator {
   }
 }
 
-module.exports = { CLOUD_BODY_MAX, queuedWait, QUEUED_MAX, retryAfterMs, backoffMs, RETRY_MAX, RETRY_WAIT_MAX, WIG_TERMS, LASH_TERMS, roleWithTerms, roleWithWig, DAILY_CAPS, Translator, CLOUD, LANGS, DEFAULT_MODES, RETIRED_MODES, retireModes, UPDATED_MODES, updateModes, fillPrompt, buildMessages, buildMtMessages, glossaryPairs, DEEPL_LANGS, deeplBody, chatBody, contextBlock, cleanOutput, extraContacts, cloudError, asrError, serviceRows, serviceText, SERVICE_MAX };
+module.exports = { CLOUD_BODY_MAX, queuedWait, QUEUED_MAX, retryAfterMs, backoffMs, RETRY_MAX, RETRY_WAIT_MAX, WIG_TERMS, LASH_TERMS, roleWithTerms, roleWithWig, DAILY_CAPS, Translator, CLOUD, LANGS, DEFAULT_MODES, RETIRED_MODES, retireModes, UPDATED_MODES, updateModes, fillPrompt, buildMessages, buildMtMessages, glossaryPairs, DEEPL_LANGS, deeplBody, chatBody, contextBlock, cleanOutput, extraContacts, cloudError, replyCloudError, asrError, serviceRows, serviceText, SERVICE_MAX };

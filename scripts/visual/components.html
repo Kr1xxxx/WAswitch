@@ -190,25 +190,57 @@
   <section data-shot="ai-reply">
     <h2>AI 回复</h2>
     <div class="ar" style="width: 350px; height: 756px; flex: none">
+      <div class="ar-head">
+        <select class="dk-lang ar-sel" aria-label="AI 读最近几条聊天"><option>读最近 20 条</option></select>
+        <button class="ar-link" type="button">新对话</button>
+      </div>
       <div class="ar-talk" role="log" aria-label="和 AI 的对话" style="overflow: visible">
-        <div class="ar-b ar-me">报价 5 美金一盒，起订 100 盒</div>
-        <div class="ar-b ar-ai ar-draft"><button class="ar-pick" data-force="hover">Hi Emma, the 0.07 D curl trays are 5 USD each, and our MOQ is 100 trays. They ship in 7 days.</button></div>
-        <div class="ar-b ar-me">短一点</div>
-        <div class="ar-b ar-ai ar-draft on" aria-current="true"><div class="ar-edit"><div class="ar-mirror" aria-hidden="true">Hi Emma, 5 USD per tray, MOQ 100 trays, ships in 【交期】. Freight is 【运费】.</div><div class="ar-marks" aria-hidden="true"></div><textarea class="ar-reply" aria-label="回复">Hi Emma, 5 USD per tray, MOQ 100 trays, ships in 【交期】. Freight is 【运费】.</textarea></div><div class="ar-zh">你好 Emma，每盒 5 美金，起订 100 盒，<span class="ar-tok">【交期】</span>发货。运费<span class="ar-tok">【运费】</span>。</div><div class="ar-acts"><button class="ar-put fill" data-force="hover">填交期</button><button class="dk-link">换个说法</button><button class="dk-link" data-force="hover">短一点</button><button class="dk-link">正式点</button><span class="grow"></span><button class="dk-tool" aria-label="复制"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="12" height="12" rx="2.5"/><path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/></svg></button></div></div>
-        <div class="ar-b ar-me">运费一般怎么算？</div>
-        <div class="ar-b ar-ai ar-answer">价格表里德国是每箱 25 美金，可以按这个报。</div>
+        <div class="ar-fold-stack">
+          <div class="ar-fold-group" data-fold="ctx">
+            <button class="ar-fold-btn" type="button" aria-expanded="false">
+              <span class="ar-fold-left"><span class="ar-fold-arrow"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>客户刚发来 2 句</span>
+              <span class="ar-fold-action">展开</span>
+            </button>
+          </div>
+          <div class="ar-fold-group" data-fold="earlier">
+            <button class="ar-fold-btn" type="button" aria-expanded="false" data-force="hover">
+              <span class="ar-fold-left"><span class="ar-fold-arrow"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>更早 3 轮对话（含 2 条建议）</span>
+              <span class="ar-fold-action">展开</span>
+            </button>
+          </div>
+        </div>
+        <div class="ar-spacer"></div>
+        <div class="ar-latest">
+          <div class="ar-round-block">
+            <div class="ar-b ar-me">按 5 美金一盒起订 100 盒写，交期和运费先留空我核完补</div>
+            <div class="ar-b ar-ai">
+              <div class="ar-ai-say">已按 100 盒单价 5 美金起草，交期与运费按你的要求保留空位。</div>
+              <div class="ar-card">
+                <div class="ar-edit"><div class="ar-mirror" aria-hidden="true">Hi Emma, 5 USD per tray for 100 trays MOQ. Production takes 【交期】 and freight is 【运费】.</div><div class="ar-marks" aria-hidden="true"></div><textarea class="ar-reply" aria-label="回复">Hi Emma, 5 USD per tray for 100 trays MOQ. Production takes 【交期】 and freight is 【运费】.</textarea></div>
+                <div class="ar-zh">你好 Emma，起订 100 盒每盒 5 美金。生产需要 <span class="ar-tok">【交期】</span>，运费为 <span class="ar-tok">【运费】</span>。</div>
+                <div class="ar-acts"><button class="btn primary ar-put" type="button">放进输入框</button><button class="ar-copy" type="button">复制</button><span class="ar-gap-note">含待填项</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
         <div class="ar-note bad"><span>服务器暂时连不上，请稍后再试</span><details class="err-raw"><summary>详细信息</summary><code>HTTP 502</code></details></div>
       </div>
-      <div class="ar-box"><textarea class="ar-ask" rows="1" aria-label="发给 AI 的话">加一句可以开发票</textarea><div class="ar-foot"><select class="dk-lang ar-sel" aria-label="AI 读最近几条聊天"><option>读最近 20 条</option></select><select class="dk-lang ar-sel" aria-label="每个对话留几轮" data-force="hover"><option>留 5 轮</option></select><span class="grow"></span><button class="dk-link">清空</button><button class="ar-send" aria-label="发给 AI"><span aria-hidden="true" style="display: flex"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></button></div></div>
+      <div class="ar-box"><textarea class="ar-ask" rows="1" aria-label="发给 AI 的话">加一句可以开发票</textarea><button class="ar-send" type="button" aria-label="发给 AI"><span aria-hidden="true" style="display: flex"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></button></div>
     </div>
   </section>
 
   <section data-shot="ai-reply-bar">
-    <h2>AI 回复：输入卡片</h2>
+    <h2>AI 回复：空态与提示条</h2>
     <div class="ar" style="width: 350px; height: 252px; flex: none">
-      <div class="ar-talk" role="log" aria-label="客户刚说的" style="overflow: visible; padding-bottom: 12px"><div class="ar-q">How long does shipping take?</div></div>
-      <div class="ar-box"><textarea class="ar-ask ar-gist" rows="1" aria-label="要点">报价 5 美金一盒</textarea><div class="ar-foot"><select class="dk-lang ar-sel" aria-label="AI 读最近几条聊天"><option>读最近 20 条</option></select><select class="dk-lang ar-sel" aria-label="每个对话留几轮"><option>留 5 轮</option></select><span class="grow"></span><button class="ar-send go">起草回复</button></div></div>
-      <div class="ar-box"><div class="ar-over">本月额度用完了，请找管理员</div><div class="ar-foot"><select class="dk-lang ar-sel" aria-label="AI 读最近几条聊天" disabled><option>读最近 20 条</option></select><select class="dk-lang ar-sel" aria-label="每个对话留几轮" disabled><option>留 5 轮</option></select><span class="grow"></span><button class="dk-link">清空</button><button class="ar-send stop" aria-label="取消"><span aria-hidden="true" style="display: flex"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/></svg></span></button></div></div>
+      <div class="ar-talk" role="log" aria-label="和 AI 的对话" style="overflow: visible; padding-bottom: 8px">
+        <div class="ar-empty">
+          <div class="ar-ctx-head"><span>客户刚发来（最近 1 句）</span></div>
+          <div class="ar-quotes"><div class="ar-q">How long does shipping take?</div></div>
+          <button class="btn primary ar-draft-cta" type="button">帮我起草一条回复</button>
+        </div>
+      </div>
+      <div class="ar-banners"><div class="ar-new-bar"><span class="ar-new-dot" aria-hidden="true"></span><span class="ar-new-text">客户刚发了新消息，下一轮将对准最新内容</span><button class="ar-new-btn" type="button">起草回复</button></div></div>
+      <div class="ar-box"><div class="ar-over">本月额度用完了，请找管理员</div><button class="ar-send stop" type="button" aria-label="取消"><span aria-hidden="true" style="display: flex"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/></svg></span></button></div>
     </div>
   </section>
 

@@ -1,24 +1,24 @@
-// 工作台「AI 回复」页每个对话和 AI 的几轮对话，存在本机：切到别的对话再切回来、重启软件都还在。
+// 工作台「AI 回复」页每个对话和 AI 的多轮对话，存在本机：切到别的对话再切回来、重启软件都还在。
 // 只有一个文件：userData/ai-replies.json，键是 `${号}:${chatKey}`（chatKey 是对话的 hash，不含号码，见 floatcore.js）。
-// 每个对话：{ turns, sel, ask, at }。turns 从旧到新，一句是 { who: 'me', kind: 'ask', text, label? }（业务员说的；快捷按钮的 label 是按钮上的字）、
-// { who: 'ai', kind: 'draft', reply, zh, edited }（一版回复）或 { who: 'ai', kind: 'answer', text }（AI 用中文回答问题）；
-// sel 是选中的那一版在 turns 里的位置（-1 = 没有）；ask 是框里还没发的话。
-// 留多少（shen 2026-12-05）：每个对话留几轮由 AI 回复页上的「留 N 轮」定（3 / 5 / 10，默认 5），一轮 = 业务员说一句 + AI 回一句；
-// 7 天没动的丢掉；最多 200 个对话，最久没动的先丢。1.0.26 存的 { versions, asks } 读的时候换成对话：每一版 = 业务员那句（by）+ 一版回复。
-// AI 回复页上的两个选择（读最近几条聊天、留几轮）也存在这个文件的 _prefs 里，所有对话共用，只在这台电脑上。
-// 放进输入框、点「清空」、删号时删掉。界面停手 300ms 后发来，这里 1 秒内写盘，退出前再写一次。
+// 每个对话：{ turns, ask, seenIncoming?, at }。turns 从旧到新：
+// - { who: 'me', kind: 'ask', text, label? }（业务员说的话）
+// - { who: 'ai', kind: 'draft', reply, zh, say?, edited }（一版建议回复，可附带中文说明 say）
+// - { who: 'ai', kind: 'answer', text }（纯中文说明 / 先问后答 / 拒答）
+// 内部按安全上限（ROUNDS_MAX = 20 轮）裁剪防膨胀；7 天没动丢掉；最多 200 个对话，最久没动的先丢。
+// 放进输入框不再删除对话；只有点「新对话 / 清空」、7 天过期或删号时清除。
+// 顶栏设置「读最近几条聊天」（10 / 20 / 40）存在 _prefs.msgs 里；兼容旧盘里的 keep 和 sel/versions 字段不崩溃。
 const fs = require('fs');
 const { writeJsonAtomic } = require('./atomic');
 
 const CHATS_MAX = 200;
-const ROUNDS_MAX = 10; // 硬上限；平时按 prefs.keep
+const ROUNDS_MAX = 20; // 内部安全保留上限（不再向用户暴露「留几轮」下拉框）
 const MSGS_CHOICES = [10, 20, 40]; // 读最近几条聊天
-const KEEP_CHOICES = [3, 5, 10]; // 每个对话留几轮
-const PREFS_DEFAULT = { msgs: 20, keep: 5 };
+const PREFS_DEFAULT = { msgs: 20 };
 const PREFS_KEY = '_prefs';
-const LABEL_CHARS = 20; // 快捷按钮上的字
-const UNSENT_CHARS = 1000; // 业务员说的一句、没发出去的话
-const TEXT_CHARS = 4000; // 回复、中文意思、AI 的回答各自
+const LABEL_CHARS = 20;
+const UNSENT_CHARS = 1000;
+const TEXT_CHARS = 4000;
+const SIG_CHARS = 64;
 const IDLE_MS = 7 * 24 * 3600 * 1000;
 const ACC_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const CHAT_RE = /^[0-9a-f]{16}$/;
@@ -27,13 +27,13 @@ const KEY_RE = /^[A-Za-z0-9_-]{1,80}:[0-9a-f]{16}$/;
 const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 const has = (v) => typeof v === 'string' && !!v.trim();
 
-// 两个选择：不在选项里的用默认
+// 顶栏「读最近几条聊天」偏好；忽略旧磁盘残留的 keep 等多余字段
 function cleanPrefs(p) {
   const o = p && typeof p === 'object' ? p : {};
-  return { msgs: MSGS_CHOICES.includes(o.msgs) ? o.msgs : PREFS_DEFAULT.msgs, keep: KEEP_CHOICES.includes(o.keep) ? o.keep : PREFS_DEFAULT.keep };
+  return { msgs: MSGS_CHOICES.includes(o.msgs) ? o.msgs : PREFS_DEFAULT.msgs };
 }
 
-// 一句：认得的才留，返回 null = 丢掉
+// 单条记录清洗：认得的才留，返回 null = 丢掉
 function cleanTurn(t) {
   if (!t || typeof t !== 'object') return null;
   if (t.who === 'me') {
@@ -42,49 +42,49 @@ function cleanTurn(t) {
     return me;
   }
   if (t.who !== 'ai') return null;
-  if (t.kind === 'draft' && has(t.reply)) return { who: 'ai', kind: 'draft', reply: str(t.reply, TEXT_CHARS), zh: str(t.zh, TEXT_CHARS), edited: t.edited === true };
-  if (t.kind === 'answer' && has(t.text)) return { who: 'ai', kind: 'answer', text: str(t.text, TEXT_CHARS) };
+  if ((t.kind === 'draft' || !t.kind) && has(t.reply)) {
+    const draft = { who: 'ai', kind: 'draft', reply: str(t.reply, TEXT_CHARS), zh: str(t.zh, TEXT_CHARS), edited: t.edited === true };
+    if (has(t.say)) draft.say = str(t.say, TEXT_CHARS);
+    return draft;
+  }
+  const sayText = has(t.text) ? t.text : (has(t.say) ? t.say : '');
+  if ((t.kind === 'answer' || !t.kind) && sayText) {
+    return { who: 'ai', kind: 'answer', text: str(sayText, TEXT_CHARS) };
+  }
   return null;
 }
 
-// 1.0.26 的 { versions: [{ n, reply, zh, by, edited }], cur } -> 对话：每一版 = 业务员那句 + 一版回复；sel 跟着 cur
+// 兼容 1.0.26 存的 { versions: [{ n, reply, zh, by, edited }] } -> 对话轮次
 function fromVersions(d) {
   const turns = [];
-  let sel = -1;
   for (const v of Array.isArray(d.versions) ? d.versions : []) {
     if (!v || typeof v !== 'object' || !has(v.reply)) continue;
     turns.push({ who: 'me', text: v.by }, { who: 'ai', kind: 'draft', reply: v.reply, zh: v.zh, edited: v.edited });
-    if (v.n === d.cur) sel = turns.length - 1;
   }
-  return { turns, sel };
+  return turns;
 }
 
-// 只留认得的字段；没有对话也没有没发的话就是 null（= 删掉）。keep：留几轮
-function clean(d, keep = PREFS_DEFAULT.keep) {
+// 只留认得的字段；没有对话也没有没发的话返回 null（= 删掉）。keep 默认内部安全上限 ROUNDS_MAX
+function clean(d, keep = ROUNDS_MAX) {
   if (!d || typeof d !== 'object') return null;
-  keep = Math.min(ROUNDS_MAX, Math.max(1, keep | 0));
-  const src = Array.isArray(d.turns) ? { turns: d.turns, sel: d.sel } : Array.isArray(d.versions) ? fromVersions(d) : { turns: [], sel: -1 };
-  // 丢掉认不出的句子，和不是紧跟在业务员那句后面的 AI 那句（存坏了；一轮只有一句 AI 的），选中的位置跟着挪
-  let sel = -1;
+  keep = Math.min(ROUNDS_MAX, Math.max(1, keep | 0 || ROUNDS_MAX));
+  const rawTurns = Array.isArray(d.turns) ? d.turns : (Array.isArray(d.versions) ? fromVersions(d) : []);
   let turns = [];
-  src.turns.forEach((t, i) => {
+  for (const t of rawTurns) {
     const c = cleanTurn(t);
-    if (!c) return;
-    if (c.who !== 'me' && !(turns.length && turns[turns.length - 1].who === 'me')) return;
-    if (i === src.sel) sel = turns.length;
+    if (!c) continue;
+    if (c.who !== 'me' && !(turns.length && turns[turns.length - 1].who === 'me')) continue;
     turns.push(c);
-  });
-  // 最多留 keep 轮（从最后第 keep 个业务员那句开始）
+  }
   const mine = turns.map((t, i) => (t.who === 'me' ? i : -1)).filter((i) => i >= 0);
   if (mine.length > keep) {
-    const cut = mine[mine.length - keep];
-    turns = turns.slice(cut);
-    sel -= cut;
+    turns = turns.slice(mine[mine.length - keep]);
   }
-  if (!(turns[sel] && turns[sel].kind === 'draft')) sel = turns.map((t) => t.kind).lastIndexOf('draft');
   const ask = str(d.ask, UNSENT_CHARS);
   if (!turns.length && !ask.trim()) return null;
-  return { turns, sel, ask };
+  const out = { turns, ask };
+  if (has(d.seenIncoming)) out.seenIncoming = str(d.seenIncoming, SIG_CHARS);
+  return out;
 }
 
 class AiReplyStore {
@@ -98,13 +98,11 @@ class AiReplyStore {
     this.opts = { ...PREFS_DEFAULT };
   }
 
-  // AI 回复页的两个选择：{ msgs, keep }（keep = 留几轮）
+  // AI 回复页偏好：{ msgs }
   prefs() { this.load(); return { ...this.opts }; }
   setPrefs(p) {
-    const data = this.load();
+    this.load();
     this.opts = cleanPrefs({ ...this.opts, ...(p && typeof p === 'object' ? p : {}) });
-    // 留的轮数改少了：每个对话马上按新的数删
-    for (const [k, d] of data) { const c = clean(d, this.opts.keep); if (c) data.set(k, { ...c, at: d.at }); else data.delete(k); }
     this.touch();
     return this.prefs();
   }
@@ -113,11 +111,10 @@ class AiReplyStore {
     if (this.data) return this.data;
     this.data = new Map();
     let raw;
-    try { raw = fs.readFileSync(this.file, 'utf8'); } catch { return this.data; } // 没有：空的
+    try { raw = fs.readFileSync(this.file, 'utf8'); } catch { return this.data; }
     let v;
     try { v = JSON.parse(raw); } catch { v = null; }
     if (!v || typeof v !== 'object' || Array.isArray(v)) {
-      // 坏了：先备份，不当成空的直接盖掉
       this.broken = true;
       try { fs.copyFileSync(this.file, `${this.file}.bad`); } catch {}
       return this.data;
@@ -125,11 +122,11 @@ class AiReplyStore {
     this.opts = cleanPrefs(v[PREFS_KEY]);
     const rows = Object.entries(v).filter(([k]) => KEY_RE.test(k)).sort((a, b) => (Number(a[1] && a[1].at) || 0) - (Number(b[1] && b[1].at) || 0));
     for (const [k, d] of rows) {
-      const c = clean(d, this.opts.keep);
+      const c = clean(d, ROUNDS_MAX);
       const at = Number(d && d.at) || 0;
       if (c && this.now() - at < IDLE_MS) this.data.set(k, { ...c, at });
       else this.dirty = true;
-      if (c && !Array.isArray(d.turns)) this.dirty = true; // 1.0.26 的样子换过了：写回新的样子
+      if (c && (!Array.isArray(d.turns) || 'sel' in d)) this.dirty = true;
     }
     while (this.data.size > CHATS_MAX) { this.data.delete(this.data.keys().next().value); this.dirty = true; }
     if (this.dirty) this.touch();
@@ -152,7 +149,7 @@ class AiReplyStore {
     if (!ACC_RE.test(String(acc)) || !CHAT_RE.test(String(chat))) return false;
     const data = this.load();
     const k = `${acc}:${chat}`;
-    const c = clean(d, this.opts.keep);
+    const c = clean(d, ROUNDS_MAX);
     if (!c) {
       if (data.delete(k)) this.touch();
       return true;
@@ -192,4 +189,4 @@ class AiReplyStore {
   }
 }
 
-module.exports = { AiReplyStore, clean, cleanTurn, cleanPrefs, MSGS_CHOICES, KEEP_CHOICES, PREFS_DEFAULT, CHATS_MAX, ROUNDS_MAX, LABEL_CHARS, UNSENT_CHARS, TEXT_CHARS, IDLE_MS };
+module.exports = { AiReplyStore, clean, cleanTurn, cleanPrefs, MSGS_CHOICES, PREFS_DEFAULT, CHATS_MAX, ROUNDS_MAX, LABEL_CHARS, UNSENT_CHARS, TEXT_CHARS, SIG_CHARS, IDLE_MS };
