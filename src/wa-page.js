@@ -1173,5 +1173,258 @@ async function readSelection(wc) {
   }
 }
 
-module.exports = { MAX_MSGS_LIMIT, SELECTORS, loginState, pageShown, readChatList, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
+// 空输入框「Tab 联想」幽灵字独立浮层：挂在 document.body 上，严禁向 WhatsApp Lexical contenteditable DOM 内部插入任何子节点。
+// 颜色随 WhatsApp 自身浅色/深色主题取合规 Radix 色阶（由主进程 translate-ipc.js 的 inlineLook 提供）；
+// 有幽灵字时隐藏 WA 原生空态 placeholder 避免重影；打字、输入法组合、粘贴、Esc、Tab 在隔离环境里同步 0ms 响应。
+const SUGGEST_CSS = (K) => [
+  `[data-wasw-suggest] { --hair: 1px; --fs-s: ${K.fsS}; --fs-m: ${K.fsM}; --r-s: ${K.rS}; position: fixed; z-index: 2147483640; pointer-events: none; user-select: none; box-sizing: border-box; display: flex; align-items: center; gap: 6px; overflow: hidden; color: ${K.ghost}; font-size: var(--fs-m); background: transparent; }`,
+  '@media (min-resolution: 2dppx) { [data-wasw-suggest] { --hair: .5px; } }',
+  '[data-wasw-suggest][hidden] { display: none; }',
+  '[data-wasw-suggest-text] { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+  `[data-wasw-suggest-kbd] { flex: none; display: inline-flex; align-items: center; padding: 0 5px; border: var(--hair) solid ${K.badgeLine}; border-radius: var(--r-s); background: ${K.badgeBg}; color: ${K.badgeText}; font-size: var(--fs-s); line-height: 1.35; white-space: nowrap; }`,
+  '[data-wasw-ph-hide="1"] { opacity: 0 !important; }',
+  'html[data-wasw-suggest-active="1"] #main footer [contenteditable="true"]::before, html[data-wasw-suggest-active="1"] #main [data-testid="conversation-compose-box-input"]::before { opacity: 0 !important; }',
+].join('\n');
+
+const SYNC_SUGGEST_CODE = (state, look) => `(() => {
+  const ST = ${JSON.stringify(state)};
+  const CSS_BY_TONE = ${JSON.stringify({ light: SUGGEST_CSS((look && look.light) || {}), dark: SUGGEST_CSS((look && look.dark) || {}) })};
+  const S = ${JSON.stringify({ composeBox: SELECTORS.composeBox })};
+  const w = window.__wsSuggest || (window.__wsSuggest = { key: '', text: '', visible: false, dismissedKey: '', pending: null, composing: false, ph: [], listeners: false });
+  const hit = () => { if (window.__wsChatWatch) window.__wsChatWatch.hit(); };
+  const findBox = () => {
+    for (const s of S.composeBox) {
+      for (const el of document.querySelectorAll(s)) {
+        const edit = el.isContentEditable ? el : el.querySelector('[contenteditable="true"]');
+        if (edit && edit.getClientRects().length) return edit;
+      }
+    }
+    return null;
+  };
+  const isFocused = (box) => { const a = document.activeElement; return !!box && !!a && (a === box || box.contains(a)); };
+  const isEmpty = (box) => {
+    if (!box) return false;
+    const norm = (x) => String(x || '').replace(/[\\u200b\\ufeff\\s]+/g, '').trim();
+    return !norm(box.innerText || box.textContent) && !box.querySelectorAll('img[alt]').length;
+  };
+  const inCompose = (t) => {
+    const b = findBox();
+    if (!b || !t) return false;
+    const el = t.nodeType === 1 ? t : t.parentElement;
+    return !!el && (el === b || b.contains(el));
+  };
+  const restorePh = () => {
+    document.documentElement.removeAttribute('data-wasw-suggest-active');
+    for (const el of w.ph) { try { el.removeAttribute('data-wasw-ph-hide'); } catch {} }
+    w.ph = [];
+  };
+  const hidePh = (box) => {
+    document.documentElement.setAttribute('data-wasw-suggest-active', '1');
+    const br = box.getBoundingClientRect();
+    const ariaPh = String(box.getAttribute('aria-placeholder') || box.getAttribute('data-placeholder') || '').trim();
+    const seen = new Set();
+    const scanParent = (parent) => {
+      if (!parent || parent === document.body || parent === document.documentElement) return;
+      for (const el of parent.children) {
+        if (seen.has(el)) continue;
+        seen.add(el);
+        if (el === box || el.contains(box) || box.contains(el) || el.hasAttribute('data-wasw-suggest')) continue;
+        if (el.matches('button, svg, img, input, textarea, [contenteditable="true"]')) continue;
+        if (el.querySelector('button, svg, img, input, textarea, [contenteditable="true"]')) continue;
+        const txt = String(el.textContent || '').trim();
+        if (!txt) continue;
+        const er = el.getBoundingClientRect();
+        const overlap = er.width > 0 && er.height > 0 && er.left < br.right && er.right > br.left && er.top < br.bottom && er.bottom > br.top;
+        const cls = typeof el.className === 'string' ? el.className : '';
+        const isPh = el.getAttribute('aria-hidden') === 'true' || /placeholder/i.test(cls) || (ariaPh && txt === ariaPh) || (overlap && getComputedStyle(el).position === 'absolute');
+        if (isPh) {
+          el.setAttribute('data-wasw-ph-hide', '1');
+          w.ph.push(el);
+        }
+      }
+    };
+    scanParent(box.parentElement);
+    const gp = box.parentElement && box.parentElement.parentElement;
+    if (gp && gp.closest('footer') && gp.tagName !== 'FOOTER') scanParent(gp);
+  };
+  const hideOverlay = () => {
+    w.visible = false;
+    restorePh();
+    const ov = document.querySelector('[data-wasw-suggest]');
+    if (ov) ov.hidden = true;
+  };
+  const luma = (c) => {
+    if (!/^rgb/.test(c)) return null;
+    const n = (c.match(/[\\d.]+/g) || []).slice(0, 3).map(Number);
+    if (n.length < 3 || n.some((v) => !(v >= 0))) return null;
+    const f = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(n[0]) + 0.7152 * f(n[1]) + 0.0722 * f(n[2]);
+  };
+  const detectTone = (box) => {
+    const l = box ? luma(getComputedStyle(box).color) : null;
+    if (l !== null) return l > 0.4 ? 'dark' : 'light';
+    const bl = document.body ? luma(getComputedStyle(document.body).color) : null;
+    if (bl !== null) return bl > 0.4 ? 'dark' : 'light';
+    return (window.__wsTr && window.__wsTr.tone) || 'light';
+  };
+  const placeOverlay = (box) => {
+    const r = box.getBoundingClientRect();
+    if (!r || r.width < 20 || r.height < 10) { hideOverlay(); return false; }
+    const tone = detectTone(box);
+    const cssText = CSS_BY_TONE[tone] || CSS_BY_TONE.light;
+    let style = document.querySelector('style[data-wasw-suggest-style]');
+    if (!style) {
+      style = document.createElement('style');
+      style.setAttribute('data-wasw-suggest-style', '');
+      (document.head || document.documentElement).appendChild(style);
+    }
+    if (style.textContent !== cssText) style.textContent = cssText;
+    let ov = document.querySelector('[data-wasw-suggest]');
+    if (!ov) {
+      ov = document.createElement('div');
+      ov.setAttribute('data-wasw-suggest', '1');
+      ov.setAttribute('aria-hidden', 'true');
+      const sp = document.createElement('span');
+      sp.setAttribute('data-wasw-suggest-text', '1');
+      const kb = document.createElement('span');
+      kb.setAttribute('data-wasw-suggest-kbd', '1');
+      kb.textContent = 'Tab';
+      ov.append(sp, kb);
+      (document.body || document.documentElement).appendChild(ov);
+    }
+    const cs = getComputedStyle(box);
+    ov.style.left = Math.round(r.left) + 'px';
+    ov.style.top = Math.round(r.top) + 'px';
+    ov.style.width = Math.round(r.width) + 'px';
+    ov.style.height = Math.round(r.height) + 'px';
+    ov.style.paddingLeft = cs.paddingLeft;
+    ov.style.paddingRight = cs.paddingRight;
+    ov.style.paddingTop = cs.paddingTop;
+    ov.style.paddingBottom = cs.paddingBottom;
+    ov.style.fontFamily = cs.fontFamily;
+    ov.style.lineHeight = cs.lineHeight;
+    ov.style.direction = cs.direction;
+    ov.style.textAlign = cs.textAlign;
+    ov.setAttribute('data-tone', tone);
+    const textEl = ov.querySelector('[data-wasw-suggest-text]');
+    if (textEl) textEl.textContent = String(w.text || '').replace(/\\s+/g, ' ');
+    ov.hidden = false;
+    w.visible = true;
+    restorePh();
+    hidePh(box);
+    return true;
+  };
+  if (!w.listeners) {
+    w.listeners = true;
+    document.addEventListener('compositionstart', (e) => {
+      if (!inCompose(e.target)) return;
+      w.composing = true;
+      hideOverlay();
+      hit();
+    }, true);
+    document.addEventListener('compositionend', (e) => {
+      if (!inCompose(e.target)) return;
+      w.composing = false;
+      const b = findBox();
+      if (!b || !isEmpty(b)) hideOverlay();
+      hit();
+    }, true);
+    document.addEventListener('beforeinput', (e) => {
+      if (!inCompose(e.target)) return;
+      if (w.visible) hideOverlay();
+    }, true);
+    document.addEventListener('paste', (e) => {
+      if (!inCompose(e.target)) return;
+      if (w.visible) hideOverlay();
+    }, true);
+    document.addEventListener('input', (e) => {
+      if (!inCompose(e.target)) return;
+      const b = findBox();
+      if (!b || !isEmpty(b)) hideOverlay();
+      hit();
+    }, true);
+    document.addEventListener('keydown', (e) => {
+      if (!inCompose(e.target)) return;
+      if (e.isComposing || e.keyCode === 229 || e.key === 'Process') {
+        if (w.visible) hideOverlay();
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (w.visible && w.key) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          w.dismissedKey = w.key;
+          w.pending = { type: 'dismiss', key: w.key };
+          hideOverlay();
+          hit();
+        }
+        return;
+      }
+      if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const b = findBox();
+        if (w.visible && w.text && w.key && b && isFocused(b) && isEmpty(b) && !w.composing) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          w.pending = { type: 'accept', key: w.key, text: w.text };
+          hideOverlay();
+          hit();
+        }
+        return;
+      }
+      if (w.visible && !e.ctrlKey && !e.metaKey && !e.altKey && e.key && e.key.length === 1) {
+        hideOverlay();
+      }
+    }, true);
+    window.addEventListener('resize', () => {
+      if (!w.visible) return;
+      const b = findBox();
+      if (b && isEmpty(b) && !w.composing) placeOverlay(b);
+      else hideOverlay();
+    }, { passive: true });
+  }
+  const pending = w.pending;
+  w.pending = null;
+  const box = findBox();
+  const empty = box ? isEmpty(box) : false;
+  const focused = box ? isFocused(box) : false;
+  if (ST && typeof ST === 'object') {
+    w.key = typeof ST.key === 'string' ? ST.key : '';
+    w.text = typeof ST.text === 'string' ? ST.text : '';
+    if (w.key && w.key !== w.dismissedKey && w.text && box && empty && !w.composing && !(pending && pending.type === 'accept' && pending.key === w.key)) {
+      placeOverlay(box);
+    } else {
+      hideOverlay();
+      if (ST.clear === true) {
+        const ov = document.querySelector('[data-wasw-suggest]');
+        if (ov) ov.remove();
+        const st = document.querySelector('style[data-wasw-suggest-style]');
+        if (st) st.remove();
+      }
+    }
+  } else if (w.visible) {
+    if (!box || !empty || w.composing) hideOverlay();
+    else placeOverlay(box);
+  }
+  return { pending, composer: { box: !!box, empty, focused, composing: !!w.composing }, visible: !!w.visible };
+})()`;
+
+async function syncSuggest(wc, state, look) {
+  const none = { pending: null, composer: null, visible: false };
+  if (!wc || wc.isDestroyed() || wc.isLoading()) return none;
+  try {
+    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SYNC_SUGGEST_CODE(state || null, look || {}) }]);
+    if (!r || typeof r !== 'object') return none;
+    const p = r.pending && typeof r.pending === 'object' && (r.pending.type === 'accept' || r.pending.type === 'dismiss') && typeof r.pending.key === 'string'
+      ? { type: r.pending.type, key: r.pending.key.slice(0, 200), text: typeof r.pending.text === 'string' ? r.pending.text.slice(0, 1000) : '' }
+      : null;
+    const c = r.composer && typeof r.composer === 'object'
+      ? { box: r.composer.box === true, empty: r.composer.empty === true, focused: r.composer.focused === true, composing: r.composer.composing === true }
+      : null;
+    return { pending: p, composer: c, visible: r.visible === true };
+  } catch {
+    return none;
+  }
+}
+
+module.exports = { MAX_MSGS_LIMIT, SELECTORS, loginState, pageShown, readChatList, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, syncSuggest, SUGGEST_CSS, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
 
