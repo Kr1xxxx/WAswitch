@@ -17,6 +17,8 @@ const { writeJsonAtomic, writeJsonQuiet, hasBrokenBackup } = require('./atomic')
 const exitFlush = require('./exit-flush');
 const fingerprint = require('./fingerprint');
 fingerprint.setupProcess(app); // Shared Worker、Service Worker 的 UA 和语言，要在 app ready 之前
+const { CacheTrimmer, DISK_CACHE_SIZE_BYTES } = require('./cache-trim');
+app.commandLine.appendSwitch('disk-cache-size', String(DISK_CACHE_SIZE_BYTES)); // 限制单分区 HTTP 磁盘缓存上限（100 MB），要在 app ready 之前
 const proxy = require('./proxy');
 const errtext = require('./errtext');
 const copyText = require('./copy-text').makeCopyText(clipboard);
@@ -507,7 +509,7 @@ function cleanupPartitions() {
 
 // ---------- 状态 ----------
 
-let win, shellView;
+let win, shellView, cacheTrimmer;
 const views = new Map(); // id -> WebContentsView
 const problems = new Map(); // id -> { title, text, retrying, config }
 const retries = new Map(); // id -> { attempt, timer }
@@ -3386,6 +3388,7 @@ app.whenReady().then(async () => {
   // Electron 这时不发 before-quit：数据在这里马上写盘，轻量模式后台进程也让它存好退出（和出错退出时一样，不等它）
   win.on('session-end', () => {
     quitting = true;
+    cacheTrimmer?.stop();
     paymentNotify?.stop();
     flushAll();
     try { liteHost?.shutdown().catch(() => {}); } catch { /* 后台进程可能已经不在了 */ }
@@ -3462,6 +3465,15 @@ app.whenReady().then(async () => {
   accounts = loadAccounts();
   if (accountsFileOk) saveAccounts();
   cleanupPartitions();
+  cacheTrimmer = new CacheTrimmer({
+    userDataDir: app.getPath('userData'),
+    session,
+    getActiveAccountIds: () => accounts.map((a) => a.id),
+    getWebAccountIds: () => accounts.filter((a) => a.mode === 'web').map((a) => a.id),
+    canCleanupOrphans: () => accountsFileOk && !hasBrokenBackup(storeFile()),
+    log: (m) => console.log(m),
+  });
+  cacheTrimmer.schedule();
   // 搬到 D 盘后第一次正常从 D 盘读到账号：过两分钟在后台删掉 C 盘那份旧数据
   if (accountsFileOk && dataStart.dir !== dataStart.home && dataStart.pointer?.cleanC) {
     setTimeout(() => datadir.cleanOld(dataStart.home, { log: (m) => console.log(m) }).catch((e) => console.warn(`删 C 盘旧数据出错：${e.message}`)), 2 * 60 * 1000).unref?.();
@@ -4238,6 +4250,7 @@ function flushAll() {
 let liteFlushed = false;
 app.on('before-quit', (event) => {
   quitting = true;
+  cacheTrimmer?.stop();
   paymentNotify?.stop();
   selTr.shutdown(); // 选中文字的按钮/译文窗先拆掉，退出时不再处理账号页面的鼠标事件
   flushAll();

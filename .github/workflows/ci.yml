@@ -202,6 +202,8 @@ jobs:
         run: npm run check:notify
       - name: 收款桌面通知自检（冷启动水位线、文案、外链安全、竞态清空、404/426/429 静默与主进程接线）
         run: node scripts/check-payment-notify.js
+      - name: 浏览器缓存上限与超标静默瘦身自检（100MB 开关、150MB 阈值、不碰登录态、单飞与孤儿分区安全清理）
+        run: node scripts/check-cache-trim.js
       - name: 待回复：列出客户最后说话、2 小时没回的对话，点一下打开
         run: npm run check:unreplied && xvfb-run -a -s "-screen 0 1920x1200x24" node scripts/run-check-electron.js scripts/check-unreplied-electron.js
       - name: CRM 采集：后台号、窗口藏起来时也读得到打开着的对话，只读，进上传队列
