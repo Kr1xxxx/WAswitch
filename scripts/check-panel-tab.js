@@ -11,7 +11,7 @@ const os = require('os');
 const path = require('path');
 const net = require('net');
 const electron = require('electron');
-const { startCloud, teamOn, CLOUD_MAIN } = require('./fixtures/cloud-team');
+const { startCloud, teamOn, CLOUD_MAIN, EMAIL, CODE } = require('./fixtures/cloud-team');
 
 const root = path.join(__dirname, '..');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -144,28 +144,37 @@ async function launch(profile, { mainFile = path.join(__dirname, 'fixtures', 'vi
     app.shell.close();
     app.child.kill();
 
-    // 5) 已登录且服务端开通 AI 回复：冷启动异步拿到 cloudCaps 后自动切入「AI 回复」，切号不踢回「翻译」；冷启动先手点页签不被覆盖；额度用完仍停「AI 回复」
+    // 5) 已登录且服务端开通 AI 回复：冷启动异步拿到 cloudCaps 后自动切入「AI 回复」，切号不踢回「翻译」；冷启动先手点页签不被覆盖；额度用完仍停「AI 回复」；
+    //    以及 I-1 回归：askCaps 失权与 optional 模式下 team:logout 在工作台收起态下不弹开工作台、不污染 userPickedTab
     let statusDelay = 0;
     let statusOver = false;
+    let statusReply = true;
     let releaseStatus = null;
     const cloud = await startCloud({
+      policy: 'optional',
       status: async () => {
         if (statusDelay < 0) await new Promise((r) => { releaseStatus = r; });
         else if (statusDelay > 0) await sleep(statusDelay);
         return {
           status: 200,
           body: {
-            ok: true, ready: true, over_budget: statusOver, reply: true, customers: false, todo: false,
-            reply_models: [
+            ok: true, ready: true, over_budget: statusOver, reply: statusReply, customers: false, todo: false,
+            reply_models: statusReply ? [
               { id: 'auto', label: '自动', hint: '推荐' },
               { id: 'gemini:gemini-3.8-flash', label: 'Gemini 3.8 Flash', hint: '均衡' },
               { id: 'deepseek:deepseek-chat', label: 'DeepSeek Chat', hint: '均衡' },
-            ],
-            reply_default_model: 'gemini:gemini-3.8-flash',
+            ] : [],
+            reply_default_model: statusReply ? 'gemini:gemini-3.8-flash' : '',
           },
         };
       },
     });
+    const stateOf = (sh) => sh.evaluate(`({ panelOpen: !!(s && s.panelOpen), panelTab: s ? s.panelTab : '', page: s ? s.page : '', loginLocked: !!(s && s.loginLocked), hidden: !!document.getElementById('panel')?.hidden })`);
+    const waitState = async (sh, pred, ms = 6000) => {
+      let cur = null;
+      for (let t = 0; t < ms; t += 150) { cur = await stateOf(sh); if (pred(cur)) return cur; await sleep(150); }
+      return cur;
+    };
     try {
       const profileAi = mkProfile(null);
       const envAi = teamOn(profileAi, cloud.url);
@@ -204,6 +213,63 @@ async function launch(profile, { mainFile = path.join(__dirname, 'fixtures', 'vi
       app = await launch(profileOver, { mainFile: CLOUD_MAIN, envExtra: envOver });
       children.push(app.child);
       check(await waitTab(app.shell, 'AI 回复', 8000) === 'AI 回复', 'AI 额度用完（over_budget: true）仍默认打开并留在「AI 回复」页');
+      app.shell.close();
+      app.child.kill();
+
+      // 5d) I-1 回归：askCaps 失权（工作台收起态 + 展开态）不弹开收起的工作台、不污染 userPickedTab，恢复 reply: true 后仍可落回「AI 回复」
+      statusOver = false;
+      statusReply = true;
+      const profileDrop = mkProfile(null);
+      const envDrop = { ...teamOn(profileDrop, cloud.url, { policy: 'optional' }), WASWITCH_TEST_CAPS_MS: '250' };
+      app = await launch(profileDrop, { mainFile: CLOUD_MAIN, envExtra: envDrop });
+      children.push(app.child);
+      check(await waitTab(app.shell, 'AI 回复', 8000) === 'AI 回复', 'I-1 准备：宽屏启动自动落入「AI 回复」');
+      await app.shell.evaluate(`window.wa.panelToggle(false)`);
+      let st = await waitState(app.shell, (x) => !x.panelOpen && x.hidden);
+      check(!st.panelOpen && st.hidden, 'I-1：用户收起工作台');
+      statusReply = false;
+      await sleep(350);
+      await app.shell.evaluate(`dockFetch()`);
+      st = await waitState(app.shell, (x) => x.panelTab === 'translate');
+      await sleep(400);
+      st = await stateOf(app.shell);
+      check(!st.panelOpen && st.hidden && st.panelTab === 'translate', `I-1 askCaps 收起态失权：降级到翻译且不弹开工作台（${JSON.stringify(st)}）`);
+      statusReply = true;
+      await sleep(350);
+      await app.shell.evaluate(`dockFetch()`);
+      st = await waitState(app.shell, (x) => x.panelTab === 'ai');
+      check(!st.panelOpen && st.hidden && st.panelTab === 'ai', `I-1 askCaps 收起态恢复：userPickedTab 未被污染，仍自动落回 ai 且保持收起（${JSON.stringify(st)}）`);
+      await app.shell.evaluate(`window.wa.panelToggle(true)`);
+      check(await waitTab(app.shell, 'AI 回复', 4000) === 'AI 回复', 'I-1 askCaps 恢复后重新展开工作台直接停在「AI 回复」');
+      // 展开态下失权再恢复：同样不能击穿 passiveFallback 污染 userPickedTab
+      statusReply = false;
+      await sleep(350);
+      await app.shell.evaluate(`dockFetch()`);
+      check(await waitTab(app.shell, '翻译', 5000) === '翻译', 'I-1 askCaps 展开态失权：平稳降级到「翻译」');
+      statusReply = true;
+      await sleep(350);
+      await app.shell.evaluate(`dockFetch()`);
+      check(await waitTab(app.shell, 'AI 回复', 5000) === 'AI 回复', 'I-1 askCaps 展开态恢复：userPickedTab 未被污染，自动回到「AI 回复」');
+
+      // 5e) I-1 回归：optional 非强锁模式下工作台收起态执行 team:logout，不弹开工作台、不污染 userPickedTab，重登录后仍自动落回「AI 回复」
+      await app.shell.evaluate(`window.wa.panelToggle(false)`);
+      st = await waitState(app.shell, (x) => !x.panelOpen && x.hidden);
+      check(!st.panelOpen && st.hidden, 'I-1 team:logout 前工作台保持收起');
+      await app.shell.evaluate(`(async () => { await window.wa.teamLogout(); await dockFetch(); })()`);
+      st = await waitState(app.shell, (x) => x.panelTab === 'translate');
+      await sleep(300);
+      if (st.page === 'login' && !st.loginLocked) {
+        await app.shell.evaluate(`window.wa.teamLater()`);
+        st = await waitState(app.shell, (x) => x.page === 'account');
+      }
+      await sleep(300);
+      st = await stateOf(app.shell);
+      check(!st.loginLocked && !st.panelOpen && st.hidden && st.panelTab === 'translate' && st.page === 'account', `I-1 optional team:logout 收起态：降级到翻译、非强锁且不弹开工作台（${JSON.stringify(st)}）`);
+      await app.shell.evaluate(`window.wa.teamLogin({ email: ${JSON.stringify(EMAIL)}, code: ${JSON.stringify(CODE)} })`);
+      st = await waitState(app.shell, (x) => x.panelTab === 'ai', 8000);
+      check(!st.panelOpen && st.hidden && st.panelTab === 'ai', `I-1 optional 重登录后：userPickedTab 未被污染，自动落回 ai 且保持收起（${JSON.stringify(st)}）`);
+      await app.shell.evaluate(`window.wa.panelToggle(true)`);
+      check(await waitTab(app.shell, 'AI 回复', 4000) === 'AI 回复', 'I-1 optional 重登录后展开工作台直接停在「AI 回复」');
       app.shell.close();
       app.child.kill();
     } finally {

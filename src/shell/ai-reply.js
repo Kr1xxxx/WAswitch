@@ -194,7 +194,7 @@ function arAdopt(st) {
   }
   if (cap !== ar.cap) {
     ar.cap = cap;
-    if (s && !cap && s.panelTab === 'ai') window.wa.panelTab('translate');
+    if (s && !cap && s.panelTab === 'ai') window.wa.panelTab('translate', { passive: true });
     if (s && typeof refreshPanelHead === 'function') refreshPanelHead();
   }
   if (!st) return;
@@ -212,6 +212,7 @@ function arAdopt(st) {
     if (!ar.emptyTitle) { ar.emptyTitle = title; arSyncIncoming(st); return; }
     if (title === ar.emptyTitle) { arSyncIncoming(st); return; }
     arStop();
+    ar.menuOpen = false;
     arLoad(null);
     ar.emptyTitle = title;
     arSyncIncoming(st);
@@ -229,6 +230,7 @@ function arAdopt(st) {
     return;
   }
   arStop();
+  ar.menuOpen = false;
   arFlush();
   ar.acc = st.accountId;
   ar.key = key;
@@ -627,7 +629,7 @@ function arRoundBlock(round, roundIndex, showTag) {
   const aiChildren = [];
   if (round.pend) {
     const active = arActiveModel();
-    const pendText = active ? `正在用「${active.label}」起草…` : '正在写';
+    const pendText = active && active.id !== 'auto' ? `正在用「${active.label}」起草…` : '正在起草…';
     aiChildren.push(h('div', { class: 'ar-b ar-ai ar-pend' }, h('span', { class: 'mb-spin', 'aria-hidden': 'true' }), h('span', null, pendText)));
   } else if (round.ai) {
     const parts = [];
@@ -795,7 +797,7 @@ document.addEventListener('pointerdown', (e) => {
 }, true);
 
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || !ar.menuOpen) return;
+  if (e.key !== 'Escape' || !ar.menuOpen || !arVisible()) return;
   e.preventDefault();
   arCloseModelMenu(true);
 });
@@ -815,6 +817,8 @@ function arModelMenu(active) {
         onclick: () => {
           ar.menuOpen = false;
           arSetPrefs({ model: item.id });
+          const trig = $panel && $panel.querySelector('.ar-model-trig');
+          if (trig && !trig.disabled) trig.focus({ preventScroll: true });
         },
       },
       h('span', { class: 'ar-mi-name' }, item.label),

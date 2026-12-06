@@ -1123,7 +1123,8 @@ function unrepliedDone() {
 let cloudCaps = { ...NO_CAPS };
 let capsAsking = null;
 const capsKey = () => { const c = translator && translator.cloud(); return c ? `${c.server}|${c.token}` : ''; };
-const capsFresh = (key) => cloudCaps.key === key && Date.now() - cloudCaps.at < CAPS_MS;
+const CAPS_TTL_MS = (!app.isPackaged && Number(process.env.WASWITCH_TEST_CAPS_MS)) || CAPS_MS;
+const capsFresh = (key) => cloudCaps.key === key && Date.now() - cloudCaps.at < CAPS_TTL_MS;
 function askCaps(key) {
   if (capsAsking) return capsAsking;
   capsAsking = (async () => {
@@ -1137,9 +1138,8 @@ function askCaps(key) {
     const replyReady = !locked && !loginLocked() && !!curKey && cloudCaps.key === curKey && cloudCaps.reply;
     const nextTab = nextPanelTabOnCaps({ panelTab, userPickedTab, replyReady });
     const tabChanged = nextTab !== panelTab;
-    if (tabChanged) panelTab = nextTab;
+    if (tabChanged) { panelTab = nextTab; pushState(); }
     if (capsSig(cloudCaps, key) !== was) { trIpc.pushFloat(); trIpc.layoutFloat(); }
-    if (tabChanged) pushState();
     if (crmReady() !== crmWas) crmIpc?.push(); // 客户卡：开关变了马上推（customer-ipc 的 kick 接着去查）
   })().finally(() => { capsAsking = null; });
   return capsAsking;
@@ -3598,14 +3598,20 @@ handleShell('netlog:clear', () => {
 });
 // ---- 面板 ----
 onShell('panel:toggle', (on) => togglePanel(typeof on === 'boolean' ? on : !panelWanted()));
-// 工作台的“客户资料 / 翻译 / AI 回复”：点哪个就打开面板到哪一页；权限丢失触发的被动降级不标记 userPickedTab，也不强行撑开收起的工作台
-onShell('panel:tab', (tab) => {
+// 工作台的“客户资料 / 翻译 / AI 回复”：点哪个就打开面板到哪一页；权限丢失触发的被动降级绝不标记 userPickedTab，也不强行撑开收起的工作台
+onShell('panel:tab', (tab, opts) => {
   if (!memory.PANEL_TABS.includes(tab)) return;
+  const passive = !!(opts && opts.passive === true);
+  if (passive) {
+    if (panelTab === 'ai' && tab === 'translate' && !aiReplyReady()) {
+      panelTab = 'translate';
+      pushState();
+    }
+    return;
+  }
   if (tab === 'ai' && !aiReplyReady()) return;
-  const passiveFallback = panelTab === 'ai' && tab === 'translate' && !aiReplyReady();
-  if (passiveFallback) {
-    panelTab = 'translate';
-    pushState();
+  if (tab === 'translate' && !aiReplyReady() && (panelTab === 'ai' || (panelTab === 'translate' && !panelShown()))) {
+    if (panelTab !== 'translate') { panelTab = 'translate'; pushState(); }
     return;
   }
   userPickedTab = true;
@@ -3882,18 +3888,25 @@ onShell('retry', (id) => { if (findAcc(id)) retryNow(id); });
 handleShell('team:code', async ({ email } = {}) => team.requestCode({ email: typeof email === 'string' ? email : '' }));
 handleShell('team:login', async ({ email, code } = {}) => {
   const r = await team.login({ email: typeof email === 'string' ? email : '', code: typeof code === 'string' ? code : '' });
-  if (r && r.ok) { loginPrompted = true; loginAsked = false; await checkLoginLock(); refresh(); trIpc.retryCloudErrors(); }
+  if (r && r.ok) {
+    loginPrompted = true; loginAsked = false;
+    await checkLoginLock(); refresh(); trIpc.retryCloudErrors();
+    const key = capsKey(); if (key && !capsFresh(key)) askCaps(key);
+  }
   return r;
 });
 // 主动退出登录：停止采集，本机还没传的聊天留着（同一个人再登录接着传；换了人登录时 login() 清掉团队号，crmReconcile 再删）
 handleShell('team:logout', async () => {
-  const r = await team.logout();
   cloudCaps = { ...NO_CAPS };
-  if (panelTab === 'ai') panelTab = 'translate';
+  userPickedTab = false;
+  const tabChanged = panelTab === 'ai';
+  if (tabChanged) panelTab = 'translate';
+  const r = await team.logout();
   crmIpc?.reset(); // 客户资料卡的缓存只属于这个成员
   trIpc?.clearSuggest(); // Tab 联想缓存与幽灵字只属于这个成员
   if (crmQueue && liteHost) for (const id of crmQueue.enabledIds()) liteHost.setCrm(id, 0);
   checkLoginLock();
+  if (tabChanged) pushState();
   trIpc?.pushFloat();
   return r;
 });

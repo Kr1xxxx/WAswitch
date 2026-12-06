@@ -140,10 +140,36 @@ const run = async () => {
   const closedByEsc = document.querySelector('.ar-model-menu').hidden && document.activeElement === document.querySelector('.ar-model-trig');
   document.querySelector('.ar-model-trig').click();
   await window.__wait(50);
-  document.querySelector('.ar-model-item[data-model-id="gemini:gemini-3.8-flash"]').click();
+  const pickEl = document.querySelector('.ar-model-item[data-model-id="gemini:gemini-3.8-flash"]');
+  pickEl.focus();
+  pickEl.click();
   await window.__wait(80);
   const pickedModelPrefs = window.__aiPrefs.slice();
   const trigAfterPick = document.querySelector('.ar-model-name').textContent;
+  const refocusedAfterPick = document.activeElement === document.querySelector('.ar-model-trig');
+  // I-2 回归：展开模型菜单后不经过 pointerdown 直接收起工作台或切走页签，Escape 不被误吞，再回到 AI 页菜单保持收起
+  document.querySelector('.ar-model-trig').click();
+  await window.__wait(40);
+  window.__st.panelOpen = false;
+  window.__cbs.state({ ...window.__st });
+  await window.__wait(40);
+  const escHideEv = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  document.dispatchEvent(escHideEv);
+  const escSwallowedWhenHidden = escHideEv.defaultPrevented;
+  window.__st.panelOpen = true;
+  window.__cbs.state({ ...window.__st });
+  await window.__wait(40);
+  const menuClosedAfterReopen = document.querySelector('.ar-model-menu').hidden;
+  document.querySelector('.ar-model-trig').click();
+  await window.__wait(40);
+  window.__tab('translate');
+  await window.__wait(40);
+  const escTabEv = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  document.dispatchEvent(escTabEv);
+  const escSwallowedOnOtherTab = escTabEv.defaultPrevented;
+  window.__tab('ai');
+  await window.__wait(40);
+  const menuClosedAfterReturnTab = document.querySelector('.ar-model-menu').hidden;
   // 单模型与老服务端：自动整块隐藏触发器与菜单
   window.__push({ aiModels: [{ id: 'auto', label: '自动', hint: '推荐' }, { id: 'deepseek:deepseek-chat', label: 'DeepSeek Chat', hint: '均衡' }] });
   await window.__wait(80);
@@ -174,18 +200,25 @@ const run = async () => {
   await window.__wait(80);
   out.modelPicker = {
     menuOpenItems, menuHiddenWhenOpen, closedByOutside, closedByEsc,
-    pickedModelPrefs, trigAfterPick, hiddenOnSingle, hiddenOnLegacy, fallbackToAuto,
+    pickedModelPrefs, trigAfterPick, refocusedAfterPick,
+    escSwallowedWhenHidden, menuClosedAfterReopen, escSwallowedOnOtherTab, menuClosedAfterReturnTab,
+    hiddenOnSingle, hiddenOnLegacy, fallbackToAuto,
   };
 
-  // 0 轮直接打字回车即可发给 AI 开聊（先测纯 say：先问后答，无白卡无放进输入框按钮）
+  // 0 轮直接打字回车即可发给 AI 开聊（先测纯 say：先问后答，无白卡无放进输入框按钮；同时检查具体模型等待文案）
   window.__type('.ar-ask', '帮我报价，她想要 100 盒');
   const sendEnabledAfterType = !window.__btn('发给 AI').disabled;
-  window.__trReply = async () => ({ say: '请问这批 0.07 D 卷每盒单价和交期怎么定？' });
+  let resolveR1 = null;
+  window.__trReply = () => new Promise((r) => { resolveR1 = r; });
   document.querySelector('.ar-ask').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await window.__wait(50);
+  const pendConcreteText = document.querySelector('.ar-pend') ? document.querySelector('.ar-pend').textContent.trim() : '';
+  resolveR1({ say: '请问这批 0.07 D 卷每盒单价和交期怎么定？' });
   await window.__wait(150);
   window.__trReply = null;
   out.round1PureSay = {
     sendEnabledAfterType,
+    pendConcreteText,
     call: window.__replyCalls[0],
     ctxFoldText: document.querySelector('[data-fold="ctx"] .ar-fold-left').textContent.trim(),
     hasEarlierFold: !!document.querySelector('[data-fold="earlier"]'),
@@ -203,18 +236,23 @@ const run = async () => {
   await window.__wait(80);
   out.ctxFoldToggle = { openCount: ctxOpenQuotes.length, closedCount: document.querySelectorAll('[data-fold="ctx"] .ar-q').length };
 
-  // 3) 第 2 轮（先切回「自动」验证 auto 省略 model）：返回 say + reply + zh（含【交期】【运费】待填项），第 1 轮自动并入「更早 1 轮对话」折叠组
+  // 3) 第 2 轮（先切回「自动」验证 auto 省略 model 且等待文案不生硬）：返回 say + reply + zh（含【交期】【运费】待填项），第 1 轮自动并入「更早 1 轮对话」折叠组
   document.querySelector('.ar-model-trig').click();
   await window.__wait(40);
   document.querySelector('.ar-model-item[data-model-id="auto"]').click();
   await window.__wait(60);
   window.__type('.ar-ask', '5 美金一盒，交期运费先留空我自己填');
-  window.__trReply = async () => ({ say: '已按 5 美金一盒起草，交期与运费按要求留空。', reply: R1, zh: Z1 });
+  let resolveR2 = null;
+  window.__trReply = () => new Promise((r) => { resolveR2 = r; });
   window.__btn('发给 AI').click();
+  await window.__wait(50);
+  const pendAutoText = document.querySelector('.ar-pend') ? document.querySelector('.ar-pend').textContent.trim() : '';
+  resolveR2({ say: '已按 5 美金一盒起草，交期与运费按要求留空。', reply: R1, zh: Z1 });
   await window.__wait(200);
   window.__trReply = null;
   const fs = (sel) => { const e = document.querySelector(sel); if (!e) return null; const cs = getComputedStyle(e); return `${cs.fontSize}/${cs.fontWeight}`; };
   out.round2Mixed = {
+    pendAutoText,
     autoCallHasModel: 'model' in window.__replyCalls[1],
     earlierLabel: document.querySelector('[data-fold="earlier"] .ar-fold-left').textContent.trim(),
     sayText: document.querySelector('.ar-latest .ar-ai-say').textContent,
@@ -640,12 +678,18 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.modelPicker.closedByEsc, true, '按 Esc 关闭模型菜单并将焦点还回触发器');
   assert.deepStrictEqual(r.modelPicker.pickedModelPrefs, [{ model: 'gemini:gemini-3.8-flash' }]);
   assert.strictEqual(r.modelPicker.trigAfterPick, 'Gemini 3.8 Flash');
+  assert.strictEqual(r.modelPicker.refocusedAfterPick, true, 'N-1：选完模型重绘后将焦点还回 .ar-model-trig');
+  assert.strictEqual(r.modelPicker.escSwallowedWhenHidden, false, 'I-2：收起工作台后按 Escape 不被模型菜单误吞');
+  assert.strictEqual(r.modelPicker.menuClosedAfterReopen, true, 'I-2：收起工作台再重新展开后模型菜单保持收起');
+  assert.strictEqual(r.modelPicker.escSwallowedOnOtherTab, false, 'I-2：切走页签后按 Escape 不被模型菜单误吞');
+  assert.strictEqual(r.modelPicker.menuClosedAfterReturnTab, true, 'I-2：切回 AI 页签后模型菜单保持收起');
   assert.strictEqual(r.modelPicker.hiddenOnSingle, true, '单具体模型自动隐藏模型触发器与菜单');
   assert.strictEqual(r.modelPicker.hiddenOnLegacy, true, '老服务端无列表自动隐藏模型触发器与菜单');
   assert.strictEqual(r.modelPicker.fallbackToAuto, '自动', '已选模型下线后自动平滑回落自动');
 
   // 第 1 轮纯 say（带着已选具体模型 gemini:gemini-3.8-flash）
   assert.strictEqual(r.round1PureSay.sendEnabledAfterType, true);
+  assert.strictEqual(r.round1PureSay.pendConcreteText, '正在用「Gemini 3.8 Flash」起草…', 'N-2：具体模型等待文案带模型名');
   assert.strictEqual(r.round1PureSay.call.ask, '帮我报价，她想要 100 盒');
   assert.strictEqual(r.round1PureSay.call.model, 'gemini:gemini-3.8-flash', '选中具体模型时 trReply 透传 model');
   assert.strictEqual(r.round1PureSay.ctxFoldText, '客户刚发来 3 句');
@@ -657,6 +701,7 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.ctxFoldToggle, { openCount: 3, closedCount: 0 });
 
   // 第 2 轮混合 + 折叠第 1 轮 + 统一字号与字重校验
+  assert.strictEqual(r.round2Mixed.pendAutoText, '正在起草…', 'N-2：自动模式等待文案简洁不拼「自动」');
   assert.strictEqual(r.round2Mixed.autoCallHasModel, false, '选回自动时 trReply 省略 model');
   assert.strictEqual(r.round2Mixed.earlierLabel, '更早 1 轮对话', '第 1 轮无建议时不显示（含 0 条建议）');
   assert.strictEqual(r.round2Mixed.sayText, '已按 5 美金一盒起草，交期与运费按要求留空。');
