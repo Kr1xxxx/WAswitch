@@ -8,7 +8,23 @@ const SERVER = 'https://cloud.example';
 const TOKEN = 'device-token-123';
 const json = (status, body, headers = {}) => ({ status, body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...headers } });
 
+function checkReplyV2(b) {
+  if (b.purpose !== 'reply') return 'purpose';
+  if (b.messages !== undefined || b.mt_messages !== undefined || b.deepl !== undefined) return 'reply_v2_extra';
+  if (b.temperature !== undefined && !(Number.isFinite(b.temperature) && b.temperature >= 0 && b.temperature <= 1.5)) return 'temperature';
+  if (b.max_tokens !== undefined && !(Number.isInteger(b.max_tokens) && b.max_tokens >= 16 && b.max_tokens <= 8192)) return 'max_tokens';
+  const c = b.replyCtx;
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return 'replyCtx';
+  for (const k of ['chat', 'last', 'talk']) {
+    if (!Array.isArray(c[k]) || c[k].some((x) => typeof x !== 'string')) return `replyCtx.${k}`;
+  }
+  if (c.customer !== undefined && typeof c.customer !== 'string') return 'replyCtx.customer';
+  if (typeof c.ask !== 'string' || typeof c.target !== 'string') return 'replyCtx.fields';
+  if (typeof c.today !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(c.today)) return 'replyCtx.today';
+  return '';
+}
 function checkChat(b) {
+  if (b.v === 2) return checkReplyV2(b);
   const roles = ['system', 'user', 'assistant'];
   if (!Array.isArray(b.messages) || b.messages.length < 1 || b.messages.length > 4) return 'messages';
   let total = 0;
@@ -67,7 +83,8 @@ function fakeCloud({ token = TOKEN, server = SERVER } = {}) {
     const max = { 'ai/chat': 64 * 1024, 'ai/transcribe': 1.5 * 1024 * 1024, 'ai/status': 4 * 1024 }[route] || 0;
     if (opt.headers.Authorization !== `Bearer ${token}`) return json(401, { ok: false, error: 'login_required' });
     if (String(opt.body).length > max) return json(413, { ok: false, error: 'too_large' });
-    if (!body || body.v !== 1) return json(426, { ok: false, error: 'old_version' });
+    const okVer = body && (body.v === 1 || (route === 'ai/chat' && body.v === 2 && body.purpose === 'reply'));
+    if (!okVer) return json(426, { ok: false, error: 'old_version' });
     const bad = route === 'ai/chat' ? checkChat(body) : route === 'ai/transcribe' ? checkAudio(body) : route === 'ai/status' && body.check !== undefined && body.check !== true ? 'check' : '';
     if (bad) return json(400, { ok: false, error: 'bad_input', why: bad });
     st.n[route] = (st.n[route] || 0) + 1;

@@ -14,11 +14,11 @@ const { detectLang } = require('./langdetect');
 const { makeOutTranslate } = require('./outcache');
 const { DraftStore } = require('./drafts');
 const { AiReplyStore, cleanTurn } = require('./ai-replies');
-const REPLY_TURNS = 40; // tr:reply 收的以前几轮，最多几句（留 10 轮 = 20 句）
+const REPLY_TURNS = 40; // tr:reply 收的以前几轮，最多几句（最多 20 轮 = 40 句）
 const { shortName } = require('./undo');
 const ReplyLang = require('./shell/reply-lang');
 const { friendly } = require('./errtext');
-const { buildReplyMessages, parseReply, replyChat, lastTexts } = require('./reply-ai');
+const { buildReplyContext, parseReply, replyChat, lastTexts } = require('./reply-ai');
 
 function setupTranslateIpc(ctx) {
   const {
@@ -92,13 +92,12 @@ function setupTranslateIpc(ctx) {
     return outTranslate({ text, mode, target, source, context, onWait }, fresh === true);
   });
   handleShell('tr:cancel', () => userCancel());
-  // ---- 工作台的「AI 回复」页（见 reply-ai.js、shell/ai-reply.js）：看当前对话写一条回复，或按业务员的话改现在这一版。结果交回工作台，不发送 ----
+  // ---- 工作台的「AI 回复」页（见 reply-ai.js、shell/ai-reply.js）：组装 v: 2 结构化上下文发给云端，解析单行 JSON 响应交回工作台，不发送 ----
   // 只认当前号、当前对话（chatKey 对得上）。同一时间只写一条，不占翻译的通道。
-  // 每轮发最近几条聊天（页上选的 10 / 20 / 40 条）、客户在我最后一条之后发的几条、以前几轮（太长从最旧的去掉）、选中的那一版和这一句
   let replyRun = null; // { ac }
-  // 「AI 回复」一轮（改成对话，shen 2026-12-05）：turns 是这段对话以前几轮，draft 是选中的那一版（带业务员改过的字），ask 是这一轮说的话（第一轮是要点）。
-  // 回 { reply, zh }（一版回复）或 { answer }（回答业务员的问题），出错回 { error, kind }
-  handleShell('tr:reply', async ({ accountId, chatKey, target, turns, draft, ask } = {}) => {
+  // 「AI 回复」一轮（v2 折叠真对话版）：turns 是此前对话轮次，ask 是本轮业务员输入（第一轮可空）。
+  // 回 { say } | { reply, zh } | { say, reply, zh }，出错回 { error, kind }
+  handleShell('tr:reply', async ({ accountId, chatKey, target, turns, ask } = {}) => {
     if (typeof target !== 'string' || target.length > 20) target = '';
     if (!ctx.aiReplyReady()) return { error: '来财还没开通 AI 回复', kind: 'config' };
     if (ctx.aiReplyOver()) return { error: '本月额度用完了，请找管理员', kind: 'quota' };
@@ -107,10 +106,8 @@ function setupTranslateIpc(ctx) {
     const v = floatCore.viewOf(acc.id);
     if ((v.chatKey || '') !== (typeof chatKey === 'string' ? chatKey : '')) return { error: '对话变了，请重新点', kind: 'input' };
     const msgs = floatCore.recentOf(acc.id);
-    const dr = typeof draft === 'string' ? draft : '';
     const a = typeof ask === 'string' ? ask : '';
-    if (dr.trim() && !a.trim()) return { error: '先写要怎么改', kind: 'input' };
-    if (!msgs.length && !a.trim() && !dr.trim()) return { error: '还没读到这个对话的消息', kind: 'input' };
+    if (!msgs.length && !a.trim()) return { error: '还没读到这个对话的消息', kind: 'input' };
     const talk = (Array.isArray(turns) ? turns : []).slice(-REPLY_TURNS).map(cleanTurn).filter(Boolean);
     if (replyRun) return { error: '上一条还在写', kind: 'busy' };
     const run = { ac: new AbortController() };
@@ -127,8 +124,8 @@ function setupTranslateIpc(ctx) {
       });
       if (run.ac.signal.aborted) return { error: '已取消', kind: 'cancel' };
       const c = replyCustomer(acc.id, v.title);
-      const messages = buildReplyMessages({ msgs: chatMsgs, note: c ? c.note : '', turns: talk, draft: dr, ask: a, target, limit });
-      const r = parseReply(await ctx.translator.reply(messages, run.ac.signal));
+      const replyCtx = buildReplyContext({ msgs: chatMsgs, note: c ? c.note : '', turns: talk, ask: a, target, limit });
+      const r = parseReply(await ctx.translator.reply(replyCtx, run.ac.signal));
       return r || { error: '没写出来，再试一次', kind: 'other' };
     } catch (e) {
       // 这个月额度用完（不是某家服务余额不足）：记下，AI 回复页马上变黄；再问一次服务器，补上额度后会自己恢复
@@ -148,13 +145,15 @@ function setupTranslateIpc(ctx) {
     if (!findAcc(accountId)) return;
     aiStore().set(accountId, chatKey, data);
   });
-  // AI 回复页上的两个选择（读最近几条聊天、每个对话留几轮）：所有对话共用，存在本机
+  // AI 回复页上的选择（读最近几条聊天）：所有对话共用，存在本机
   onShell('ai:prefs', (p) => { aiStore().setPrefs(p); pushFloat(); });
-  // AI 回复页空着时列出的：last 是客户在我最后一条之后说的（最多 3 句，从旧到新），
-  // 和提示词里的 <last> 同一个规则（reply-ai.js 的 lastTexts）：页上列出的就是 AI 要回的那几句。我最后说的就是空的
+  // AI 回复页空着或开聊后折叠条列出的客户刚发来原话（最多 3 句，从旧到新），附带客户最新消息指纹 incomingSig 供新消息感知
   function aiCtxOf(acc) {
-    if (!acc || !floatCore) return { last: [] };
-    return { last: lastTexts(floatCore.recentOf(acc.id)).slice(-3) };
+    if (!acc || !floatCore) return { last: [], incomingSig: '' };
+    return {
+      last: lastTexts(floatCore.recentOf(acc.id)).slice(-3),
+      incomingSig: floatCore.lastIncomingHash(acc.id),
+    };
   }
   // 左侧栏「翻译」页：不跟任何对话绑定，忠实翻译，不带上下文、不用发出译文的缓存。
   // 没指定原文语言时顺便返回本机认出来的语言（只用来显示）
@@ -691,7 +690,7 @@ function setupTranslateIpc(ctx) {
       aiOver: !!acc && ctx.aiReplyOver(), // 这个月额度用完了：AI 回复页不能再写，已有的照样能放
       aiDraft: acc && v.chatKey ? aiStore().get(acc.id, v.chatKey) : null, // 这个对话和 AI 的几轮对话（见 ai-replies.js）
       aiCtx: acc && ctx.aiReplyReady() ? aiCtxOf(acc) : null, // AI 回复页空着时列出客户刚说的几句
-      aiPrefs: aiStore().prefs(), // AI 回复页的两个选择：{ msgs: 读最近几条, keep: 留几轮 }
+      aiPrefs: aiStore().prefs(), // AI 回复页偏好：{ msgs: 读最近几条 }
     };
   }
   function pushFloat() {

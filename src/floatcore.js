@@ -86,6 +86,7 @@ const shown = (m) => !m.out && (!!String(m.text || '').trim() || isVoice(m));
 
 // 消息上显示的时间（WhatsApp 页面上写的“几点几分”），认不出就空着
 const hhmm = (t) => (t && Number.isInteger(t.h) && Number.isInteger(t.mi) ? `${String(t.h).padStart(2, '0')}:${String(t.mi).padStart(2, '0')}` : '');
+const msgAt = (m) => (m && m.t && Number.isFinite(m.t.at) && m.t.at > 0 ? m.t.at : 0);
 
 // 存着的记录里这条译文是什么时候、用多久、哪个模型翻的（点译文右下角的时间显示，shen 2026-10-30）：
 // 记录有 via 就用；以前存的没有，没手动改过的记录时间就是翻译（或采用纠错）的时间，只给时间；手动改过的 at 是改的时间，不给
@@ -374,9 +375,14 @@ class FloatCore {
     // 当前对话最近的消息（双方都有），入队时从这里截上下文；只在内存里，不含 data-id。
     // 下面判断“和上次读到的接不接得上”还要用上次的 st.recent，所以最后才写回
     // 没文字的语音记成「[语音]」（带 voice 标记，翻译的上下文跳过它，见 contextFrom）：AI 回复要知道客户发过语音
-    const recent = msgs.filter((m) => String(m.text || '').trim() || isVoice(m)).slice(-RECENT).map((m) => (String(m.text || '').trim()
-      ? { h: msgHash(accId, m.id), out: !!m.out, text: String(m.text).slice(0, 1000) }
-      : { h: msgHash(accId, m.id), out: !!m.out, text: '[语音]', voice: true }));
+    const recent = msgs.filter((m) => String(m.text || '').trim() || isVoice(m)).slice(-RECENT).map((m) => {
+      const at = msgAt(m);
+      const row = String(m.text || '').trim()
+        ? { h: msgHash(accId, m.id), out: !!m.out, text: String(m.text).slice(0, 1000) }
+        : { h: msgHash(accId, m.id), out: !!m.out, text: '[语音]', voice: true };
+      if (at) row.at = at;
+      return row;
+    });
     for (const m of msgs) {
       if (m.out) { this.dropOwn(accId, st, m.id); continue; }
       if (!shown(m)) continue;
@@ -829,7 +835,16 @@ class FloatCore {
 
   recentOf(accId) {
     const st = this.accs.get(accId);
-    return st ? st.recent.map(({ out, text }) => ({ out, text })) : [];
+    return st ? st.recent.map(({ out, text, at }) => (at ? { out, text, at } : { out, text })) : [];
+  }
+
+  lastIncomingHash(accId) {
+    const st = this.accs.get(accId);
+    if (!st) return '';
+    for (let i = st.recent.length - 1; i >= 0; i--) {
+      if (!st.recent[i].out) return st.recent[i].h || '';
+    }
+    return '';
   }
 
   contextOf(accId, h) {
@@ -1150,9 +1165,14 @@ class FloatCore {
   }
 }
 
-// 读到的消息 -> 「AI 回复」看的聊天：[{ out, text }]，没转文字的语音是「[语音]」，空的不要
+// 读到的消息 -> 「AI 回复」看的聊天：[{ out, text, at? }]，没转文字的语音是「[语音]」，空的不要
 const aiMsgs = (msgs) => (Array.isArray(msgs) ? msgs : [])
   .filter((m) => m && (String(m.text || '').trim() || isVoice(m)))
-  .map((m) => ({ out: !!m.out, text: String(m.text || '').trim() ? String(m.text).slice(0, 1000) : '[语音]' }));
+  .map((m) => {
+    const at = msgAt(m);
+    const row = { out: !!m.out, text: String(m.text || '').trim() ? String(m.text).slice(0, 1000) : '[语音]' };
+    if (at) row.at = at;
+    return row;
+  });
 
 module.exports = { FloatCore, aiMsgs, inlineEntry, inlineClicks, viaOf, fromLite, liteText, hashOf, chatOf, msgKey, msgHash, noWords, dropGist, PER_MINUTE, BACKFILL, AUTO_MAX_CHARS, VOICE_MAX_S, VOICE_TRIP };

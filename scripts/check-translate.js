@@ -236,17 +236,26 @@ const chats=()=>cloud.calls.filter((c)=>c.route==='ai/chat');
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,customers:true}}); assert.equal((await tr.cloudStatus()).customers,true);
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,customers:'true'}}); assert.equal((await tr.cloudStatus()).customers,false);
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false}}); assert.equal((await tr.cloudStatus()).customers,false);
-  // AI 回复：只带 messages、purpose reply、temperature 0.4、max_tokens 800，回答原样交回去；不占翻译的通道；不重试；能取消
+  // AI 回复 v2：走 v: 2 + replyCtx + purpose reply + temperature 0.4 + max_tokens 900（不带 messages），回答原样交回去；不占翻译的通道；不重试；能取消；老服务端 400/无 min_version 426 给出中文更新提示且不误触发升级提醒
   cloud.reset(); cloud.next({status:200,body:{ok:true,text:'{"reply":"Hi Emma","zh":"你好 Emma"}'}});
-  const replyMsgs=[{role:'system',content:'s'},{role:'user',content:'<chat>\n客户：Price?\n</chat>'}];
-  assert.equal(await tr.reply(replyMsgs),'{"reply":"Hi Emma","zh":"你好 Emma"}');
-  assert.deepEqual(cloud.calls[0].body,{v:1,messages:replyMsgs,temperature:0.4,max_tokens:800,purpose:'reply'});
+  const replyCtx={chat:['客户：Price?'],last:['客户：Price?'],talk:[],ask:'',target:'英语',today:'2026-12-03'};
+  assert.equal(await tr.reply(replyCtx),'{"reply":"Hi Emma","zh":"你好 Emma"}');
+  assert.deepEqual(cloud.calls[0].body,{v:2,purpose:'reply',temperature:0.4,max_tokens:900,replyCtx});
+  assert.equal('messages' in cloud.calls[0].body,false,'v2 不传客户端 messages');
   assert.equal(tr.busy,null);
-  cloud.next({status:429,error:'busy'}); await assert.rejects(tr.reply(replyMsgs),(e)=>e.kind==='overload');
-  assert.equal(cloud.calls.length,2,'AI 回复失败不重试');
-  { const ac2=new AbortController(); cloud.next('hang'); const pr2=tr.reply(replyMsgs,ac2.signal); setTimeout(()=>ac2.abort(),20); await assert.rejects(pr2,(e)=>e.kind==='cancel'); }
-  { const ac3=new AbortController(); ac3.abort(); cloud.next('hang'); await assert.rejects(tr.reply(replyMsgs,ac3.signal),(e)=>e.kind==='cancel'); }
-  cloud.logout(); await assert.rejects(tr.reply(replyMsgs),(e)=>e.kind==='auth'); cloud.loginAgain();
+  cloud.next({status:400,error:'bad_input'}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='server'&&e.text==='云端服务正在更新，请稍后再试');
+  cloud.next({status:400,error:'unsupported_v2'}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='server'&&e.text==='云端服务正在更新，请稍后再试');
+  let upgraded=0; tr.deps.onUpgradeRequired=()=>{ upgraded+=1; };
+  cloud.next({status:426,error:'old_version'}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='server'&&e.text==='云端服务正在更新，请稍后再试');
+  assert.equal(upgraded,0,'老服务端拒 v2 回无 min_version 的 426 时不误触发客户端升级');
+  cloud.next({status:426,error:'old_version',extra:{min_version:'1.0.99'}}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='config'&&e.text.includes('更新 WAswitch'));
+  assert.equal(upgraded,1,'真旧客户端带 min_version 的 426 仍触发升级');
+  tr.deps.onUpgradeRequired=null;
+  cloud.next({status:429,error:'busy'}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='overload');
+  assert.equal(cloud.calls.length,6,'AI 回复失败不重试');
+  { const ac2=new AbortController(); cloud.next('hang'); const pr2=tr.reply(replyCtx,ac2.signal); setTimeout(()=>ac2.abort(),20); await assert.rejects(pr2,(e)=>e.kind==='cancel'); }
+  { const ac3=new AbortController(); ac3.abort(); cloud.next('hang'); await assert.rejects(tr.reply(replyCtx,ac3.signal),(e)=>e.kind==='cancel'); }
+  cloud.logout(); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='auth'); cloud.loginAgain();
   // 待跟进分析：只带 messages、purpose todo、temperature 0、max_tokens 100，回答原样交回去；不占翻译的通道
   cloud.reset(); cloud.next({status:200,body:{ok:true,text:'{"todo": true, "what": "发报价单", "when": "soon"}'}});
   const todoMsgs=[{role:'system',content:'s'},{role:'user',content:'<chat>\n我：I will send it\n</chat>'}];
