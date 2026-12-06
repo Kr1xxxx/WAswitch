@@ -1212,6 +1212,25 @@ function followupSeen(accId, jid, r) {
   if (locked || !findAcc(accId)) return;
   const c = chatOf(r, jid, todoKey);
   if (c) followup.observe(accId, c.key, c.info, r.msgs);
+  crmIpc?.onChat(accId, jid, r);
+}
+async function readChatForExtract(accId, max = 40) {
+  if (locked || page !== 'account' || accId !== activeId) return null;
+  const acc = findAcc(accId);
+  if (!acc || problems.has(acc.id)) return null;
+  if (isLite(acc)) {
+    const jid = liteOpen.get(acc.id) || '';
+    if (!jid) return null;
+    const isGroup = jid.endsWith('@g.us') || jid.endsWith('@broadcast');
+    const r = fromLite(liteViews.get(acc.id) || null, jid);
+    if (!r || !r.ok) return null;
+    return { ...r, chat: jid, group: isGroup };
+  }
+  const view = views.get(acc.id);
+  if (!view || pendingLoad.has(acc.id)) return null;
+  const wc = view.webContents;
+  if (wc.isDestroyed() || wc.isLoading() || !isWhatsAppUrl(wc.getURL())) return null;
+  return withTimeout(waPage.readOpenChat(wc, { max: Math.min(max || 40, waPage.MAX_MSGS_LIMIT) }), 5000, null);
 }
 // 点了「待回复」里的一个对话：切到那个号并打开这个对话（做法见 unreplied.js 的 createUnrepliedOpener）
 const unrepliedOpener = createUnrepliedOpener({
@@ -1274,6 +1293,7 @@ function setLocked(on) {
   if (locked === on) return;
   if (on && !accounts.length) return;
   locked = on;
+  crmIpc?.onLock(on);
   popup.refresh(); // 锁上后弹窗马上遮住客户名字和内容
   // 先把键盘焦点从账号页面挪走，锁住后打字不会进到聊天里
   if (on && shellView && !shellView.webContents.isDestroyed()) shellView.webContents.focus();
@@ -2586,6 +2606,7 @@ function activate(id, { focus = false } = {}) {
   }
   if (activeId && activeId !== id && views.has(activeId)) noteRecent(activeId);
   activeId = id;
+  crmIpc?.onAccountChange(id);
   // 记住在看哪个号，下次启动直接打开它
   if (id && settings.lastAccountId !== id) { settings.lastAccountId = id; memory.saveSettings(settings); }
   if (!visibleAccounts().length) page = 'welcome';
@@ -3217,6 +3238,7 @@ async function checkLoginLock() {
   if (now) {
     console.warn('团队后台要求登录：所有账号停下，显示登录页');
     paymentNotify?.reset();
+    crmIpc?.reset();
     trIpc?.clearSuggest();
     for (const acc of accounts) parkAccount(acc);
     setAiRequest(null);
@@ -3270,7 +3292,7 @@ function setupTeam() {
       unpark: (acc) => { if (loginWasLocked) return; unparkAccount(acc).then(refresh, (e) => console.warn(`恢复账号 ${acc.id} 失败：${e.message}`)); },
       createSeat: (seat) => createTeamSeat(seat),
       // 换了人登录：上一个人解不开的旧队列文件也删（还在的队列由 crmReconcile 按 keepQueue 删）；清空 Tab 联想缓存与收款通知状态
-      personChanged: () => { crmQueue?.dropBad(); trIpc?.clearSuggest(); paymentNotify?.reset(); },
+      personChanged: () => { crmQueue?.dropBad(); crmIpc?.reset(); trIpc?.clearSuggest(); paymentNotify?.reset(); },
       onUpgradeRequired,
       refresh: () => {
         // 第一次问到后台是“提示登录”：用户在账号页或欢迎页时换成登录页
@@ -3853,6 +3875,7 @@ const ctx = {
   crmReady,
   crmKey: () => capsKey(),
   onPeer: (accId, info) => crmIpc?.onPeer(accId, info),
+  readChat: (accId, max) => readChatForExtract(accId, max),
   get editorPrefill() { return editorPrefill; },
   get editorColor() { return editorColor; },
   get editorEmoji() { return editorEmoji; },

@@ -29,12 +29,15 @@ contextBridge.exposeInMainWorld('wa', {
   panelTab: (tab, opts) => ipcRenderer.send('panel:tab', tab, opts && opts.passive === true ? { passive: true } : null),
   panelData: () => ipcRenderer.invoke('panel:data'),
   onPanelChanged: (cb) => ipcRenderer.on('panel:changed', () => cb()),
-  // 客户资料卡（来财的客户）：主进程推来的状态（带 seq，只留最大的）、查、刷新、保存、新建
+  // 客户资料卡（来财的客户）：主进程推来的状态（带 seq，只留最大的）、查、刷新、保存、新建、自动识别
   onCrm: (cb) => ipcRenderer.on('crm:state', (_e, st) => cb(st)),
   crmGet: () => ipcRenderer.invoke('crm:get'),
   crmRefresh: (force) => ipcRenderer.invoke('crm:refresh', { force: force === true }),
   crmSave: (data) => ipcRenderer.invoke('crm:save', data),
   crmCreate: (data) => ipcRenderer.invoke('crm:create', data),
+  crmExtract: (data) => ipcRenderer.invoke('crm:extract', data),
+  crmExtractAbort: () => ipcRenderer.send('crm:extract-abort'),
+  crmWatchDismiss: (data) => ipcRenderer.invoke('crm:watch-dismiss', data),
   onDock: (cb) => ipcRenderer.on('dock:state', (_e, st) => cb(st)),
   // 轻量号：每条收到的消息下面显示的译文（设置里选了「消息下面」时）
   onLiteTr: (cb) => ipcRenderer.on('lite:tr', (_e, d) => cb(d)),

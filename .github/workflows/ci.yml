@@ -234,6 +234,8 @@ jobs:
         run: npm run check:downloads
       - name: 空输入框 Tab 联想自检（纯 Node 协议/防抖/LRU/426 静默 + 网页号/轻量号 Electron 浮层与上屏）
         run: node scripts/check-tab-suggest.js && xvfb-run -a npx electron --no-sandbox scripts/check-tab-suggest-ui.js
+      - name: 客户资料聊天自动识别与后台静默发现自检（纯 Node 协议/防覆盖/去重/426 静默 + 350px 卡片 UI）
+        run: node scripts/check-crm-extract.js && xvfb-run -a -s "-screen 0 1920x2000x24" npx electron --no-sandbox scripts/check-crm-extract-ui.js
       - name: P0 回归自检（426 强更自救、轻量号断登 CRM 回补与 altPn、终态禁重连、Windows 译文归属隔离）
         run: node scripts/check-p0-426.js && xvfb-run -a -s "-screen 0 1920x1200x24" node scripts/check-p0-426-ui.js && node scripts/check-p0-crm-lite.mjs && node scripts/check-p0-lite-terminal.js && node scripts/check-p0-trstore-isolation.js
 
