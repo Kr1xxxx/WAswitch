@@ -35,6 +35,7 @@
     liteSend: async () => ({}), liteOpen: () => {}, openLink: () => {}, retry: () => {},
     onLiteFill: () => {}, liteFilled: () => {},
     onLiteTr: (cb) => { window.__liteTr = cb; },
+    onSuggest: (cb) => { window.__onSuggest = cb; },
     dockItem: (h, fix) => { if (fix) window.__calls.push(['fix', h]); else window.__items.push(h); return Promise.resolve({ ok: true }); },
     trItem: async (acc, h) => (window.__entries[h] ? { ...window.__entries[h] } : null),
     dockEdit: async (acc, h, text) => { window.__calls.push(['edit', h, text]); if (window.__entries[h]) Object.assign(window.__entries[h], { tr: text, edited: true }); return true; },

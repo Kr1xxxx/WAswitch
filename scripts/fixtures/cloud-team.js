@@ -36,7 +36,8 @@ function startCloud({ chat, transcribe, status } = {}) {
       if (route === 'logout') { st.loggedIn = false; return json(200, { ok: true }); }
       if (route === 'sync') return json(200, { ok: true, seats: [], cursor: 0, next_sync_s: 120, allow_private: true, login: 'off', user: { name: 'Emma Schneider' } });
       if (!route.startsWith('ai/')) return json(404, { ok: false, error: 'not_found' });
-      if (!body || body.v !== 1) return json(426, { ok: false, error: 'old_version' });
+      const okVer = body && (body.v === 1 || (route === 'ai/chat' && body.v === 2 && (body.purpose === 'reply' || body.purpose === 'suggest')));
+      if (!okVer) return json(426, { ok: false, error: 'old_version' });
       st.calls.push({ route, body });
       try {
         let r = null;

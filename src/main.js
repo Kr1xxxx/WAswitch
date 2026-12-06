@@ -40,8 +40,8 @@ const { Translator, DEFAULT_MODES, retireModes, updateModes } = require('./trans
 const { CAPS_MS, NO_CAPS, capsAfterPoll, capsOnQuota, capsSig, capsCustomers } = require('./cloud-caps');
 const memory = require('./memory');
 const waPage = require('./wa-page');
-const { createDraftPlacer } = require('./draft-place');
-const { makeInsert } = require('./compose-insert');
+const { createDraftPlacer, saveClipboard, restoreClipboard } = require('./draft-place');
+const { makeInsert, makeWebSuggestPaste } = require('./compose-insert');
 const { fromLite } = require('./floatcore');
 const { createChatOpener } = require('./chat-open');
 const { parsePhone, ccOf } = require('./phone-parse');
@@ -1133,7 +1133,7 @@ function askCaps(key) {
     const crmWas = crmReady();
     // reply：服务器开通了、认识这个用途，就有「AI 回复」页；over：这个月额度用完了，页还在，只是不能再写（已有的几版照样能放进输入框）
     cloudCaps = capsAfterPoll(cloudCaps, key, r);
-    if (capsSig(cloudCaps, key) !== was) trIpc.pushFloat();
+    if (capsSig(cloudCaps, key) !== was) { trIpc.pushFloat(); trIpc.layoutFloat(); }
     if (crmReady() !== crmWas) crmIpc?.push(); // 客户卡：开关变了马上推（customer-ipc 的 kick 接着去查）
   })().finally(() => { capsAsking = null; });
   return capsAsking;
@@ -2164,6 +2164,7 @@ async function createView(acc, loadDelay = 0) {
   setupPageMenu(wc, ses, acc.id);
   selTr.watch(acc.id, wc);
   focusGuard.watch(wc);
+  trIpc.watchWebSuggest(acc.id, wc);
   win.contentView.addChildView(view);
   views.set(acc.id, view);
   watchBlank(acc, view, ses);
@@ -3199,6 +3200,7 @@ async function checkLoginLock() {
   loginWasLocked = now;
   if (now) {
     console.warn('团队后台要求登录：所有账号停下，显示登录页');
+    trIpc?.clearSuggest();
     for (const acc of accounts) parkAccount(acc);
     setAiRequest(null);
     page = 'login';
@@ -3249,8 +3251,8 @@ function setupTeam() {
       // 刚解锁（登录成功、恢复）：交给 checkLoginLock 按 2.5 秒错开启动，不在这里一起启动
       unpark: (acc) => { if (loginWasLocked) return; unparkAccount(acc).then(refresh, (e) => console.warn(`恢复账号 ${acc.id} 失败：${e.message}`)); },
       createSeat: (seat) => createTeamSeat(seat),
-      // 换了人登录：上一个人解不开的旧队列文件也删（还在的队列由 crmReconcile 按 keepQueue 删）
-      personChanged: () => crmQueue?.dropBad(),
+      // 换了人登录：上一个人解不开的旧队列文件也删（还在的队列由 crmReconcile 按 keepQueue 删）；清空 Tab 联想缓存
+      personChanged: () => { crmQueue?.dropBad(); trIpc?.clearSuggest(); },
       onUpgradeRequired,
       refresh: () => {
         // 第一次问到后台是“提示登录”：用户在账号页或欢迎页时换成登录页
@@ -3644,6 +3646,19 @@ const insertText = makeInsert({
   composeState: waPage.composeState,
 });
 handleShell('panel:insert', ({ accountId, text, chat } = {}) => insertText(accountId, text, chat));
+const pasteWebSuggest = makeWebSuggestPaste({
+  blocked: insertBlocked,
+  chatKeyOf: (id) => (trIpc.floatCore ? trIpc.floatCore.viewOf(id).chatKey || '' : ''),
+  readTitle: openChatTitle,
+  wc: (id) => views.get(id)?.webContents || null,
+  clipboard,
+  ClipboardItem,
+  copyText,
+  focusCompose: waPage.focusCompose,
+  composeState: waPage.composeState,
+  saveClipboard,
+  restoreClipboard,
+});
 // 侧栏工具「开聊」：用户选一个网页号、粘贴号码（可填名字），切到这个号并打开和这个号码的对话（做法见 chat-open.js），
 // 号码和名字记进客户资料（同一个号下号码相同的只留一条；填了名字就改成这个名字）。不碰 WhatsApp 的通讯录
 // 客户资料里的号码按它所在的号的国家码整理成国际号码（客户编辑里可能填的是本国写法）
@@ -3802,7 +3817,7 @@ const ctx = {
   liteChat: (id) => ({ status: liteStates.get(id)?.status || '', jid: liteOpen.get(id) || null, view: liteViews.get(id) || null }),
   nextName, nextColor, cleanNote, cleanPhone, applyPhone, COLORS, LITE_SCHEMES, newLiteKey, WA_URL, webrtcPolicy,
   regionName, exitIps, exitChanges, recordExit, views, problems, notifier, primaryClash, comparePrimary,
-  saveAccounts, startAccount, startLite, createView, destroyView, refresh, pushState, layout, focusActive, lockLocalPage, insertText,
+  saveAccounts, startAccount, startLite, createView, destroyView, refresh, pushState, layout, focusActive, lockLocalPage, insertText, pasteWebSuggest,
 };
 
 // ---- 翻译和悬浮翻译窗（在 translate-ipc.js） ----
@@ -3850,6 +3865,7 @@ handleShell('team:login', async ({ email, code } = {}) => {
 handleShell('team:logout', async () => {
   const r = await team.logout();
   crmIpc?.reset(); // 客户资料卡的缓存只属于这个成员
+  trIpc?.clearSuggest(); // Tab 联想缓存与幽灵字只属于这个成员
   if (crmQueue && liteHost) for (const id of crmQueue.enabledIds()) liteHost.setCrm(id, 0);
   checkLoginLock();
   return r;
@@ -3893,8 +3909,10 @@ onShell('lite:open', ({ id, jid } = {}) => {
   const acc = findAcc(id);
   if (!isLite(acc) || typeof jid !== 'string' || !jid || jid.length > 200) return;
   liteOpen.set(id, jid);
+  trIpc.resetSuggest();
   syncLiteWatch();
   liteHost.read(id, jid); // 用户点开了这个对话，发已读回执
+  trIpc.liteChanged(id);
   pushState();
 });
 handleShell('lite:send', async ({ id, jid, text } = {}) => {

@@ -402,8 +402,14 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: 700; letter-spacing: -.01e
 .lite-err:not(:empty) { padding: 6px 16px 0; }
 .lite-compose { flex: none; display: flex; gap: 8px; align-items: flex-end; padding: 10px 12px; background: var(--white); border-top: var(--hair) solid var(--line); }
 .lite-compose .btn { flex: none; }
+.lite-input-wrap { position: relative; flex: 1; min-width: 0; display: flex; }
 .lite-compose textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.lite-compose textarea { flex: 1; min-width: 0; resize: none; min-height: 40px; max-height: 140px; border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 9px 12px; font: inherit; font-size: var(--fs-m); line-height: 1.45; background: var(--white); }
+.lite-compose textarea.has-ghost::placeholder { color: transparent; }
+.lite-compose textarea { width: 100%; flex: 1; min-width: 0; resize: none; min-height: 40px; max-height: 140px; border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 9px 12px; font: inherit; font-size: var(--fs-m); line-height: 1.45; background: var(--white); }
+.lite-ghost { position: absolute; inset: 0; pointer-events: none; user-select: none; overflow: hidden; padding: 9px 12px; border: var(--hair) solid transparent; border-radius: var(--r-m); font: inherit; font-size: var(--fs-m); line-height: 1.45; color: var(--sand-9); display: flex; align-items: center; gap: 6px; }
+.lite-ghost[hidden] { display: none; }
+.lite-ghost-text { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lite-ghost-kbd { flex: none; display: inline-flex; align-items: center; padding: 0 5px; border: var(--hair) solid var(--sand-6); border-radius: var(--r-s); background: var(--sand-2); color: var(--sand-11); font-family: inherit; font-size: var(--fs-s); line-height: 1.35; white-space: nowrap; }
 .field .check-row input { margin-top: 4px; }
 
 /* 关于页：软件更新卡片 */
