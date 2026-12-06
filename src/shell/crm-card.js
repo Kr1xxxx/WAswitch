@@ -99,6 +99,70 @@ function countryGroups() {
   }));
   return groupsCache;
 }
+const COUNTRY_ALIASES = {
+  usa: 'US', 'u.s.': 'US', 'u.s.a.': 'US', 'u.s.a': 'US', us: 'US', 'united states': 'US', 'united states of america': 'US', america: 'US',
+  uk: 'GB', 'u.k.': 'GB', 'u.k': 'GB', gbr: 'GB', 'united kingdom': 'GB', 'great britain': 'GB', britain: 'GB', england: 'GB', scotland: 'GB', wales: 'GB', 'northern ireland': 'GB',
+  holland: 'NL', netherlands: 'NL', nld: 'NL',
+  uae: 'AE', 'u.a.e.': 'AE', 'u.a.e': 'AE', 'united arab emirates': 'AE',
+  'south korea': 'KR', 'republic of korea': 'KR', korea: 'KR', kor: 'KR',
+  'north korea': 'KP', dprk: 'KP',
+  'czech republic': 'CZ', czechia: 'CZ', cze: 'CZ',
+  russia: 'RU', 'russian federation': 'RU', rus: 'RU',
+  vietnam: 'VN', 'viet nam': 'VN', vnm: 'VN',
+  deutschland: 'DE', deu: 'DE', ger: 'DE',
+  fra: 'FR', esp: 'ES', ita: 'IT', can: 'CA', aus: 'AU', nzl: 'NZ', swe: 'SE', che: 'CH', aut: 'AT', bel: 'BE', pol: 'PL', prt: 'PT', irl: 'IE', dnk: 'DK', nor: 'NO', fin: 'FI', mex: 'MX', bra: 'BR', zaf: 'ZA', jpn: 'JP', sgp: 'SG', mys: 'MY', tha: 'TH', phl: 'PH', idn: 'ID', ind: 'IN', chn: 'CN', china: 'CN', prc: 'CN',
+  turkey: 'TR', turkiye: 'TR', 'türkiye': 'TR', tur: 'TR',
+  'hong kong': 'HK', 香港: 'HK',
+  macau: 'MO', macao: 'MO', 澳门: 'MO',
+  taiwan: 'TW', 台湾: 'TW',
+  'ivory coast': 'CI', "cote d'ivoire": 'CI', "côte d'ivoire": 'CI',
+  swaziland: 'SZ', eswatini: 'SZ',
+  burma: 'MM', myanmar: 'MM',
+  'cape verde': 'CV', 'cabo verde': 'CV',
+  'dr congo': 'CD', drc: 'CD', 'democratic republic of the congo': 'CD',
+  'republic of the congo': 'CG',
+  tanzania: 'TZ', bolivia: 'BO', venezuela: 'VE', iran: 'IR', syria: 'SY', laos: 'LA', brunei: 'BN', moldova: 'MD', macedonia: 'MK', 'north macedonia': 'MK', bosnia: 'BA', 'bosnia and herzegovina': 'BA',
+};
+let countryLookupCache = null;
+function normalizeCountry(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (!countryLookupCache) {
+    let enNames = null;
+    try { enNames = new Intl.DisplayNames(['en'], { type: 'region' }); } catch (_) {}
+    const codeToZh = new Map();
+    const map = new Map();
+    const put = (k, zh) => {
+      const clean = String(k || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (clean && !map.has(clean)) map.set(clean, zh);
+    };
+    for (const g of countryGroups()) {
+      for (const item of g.items) {
+        codeToZh.set(item.code, item.name);
+        put(item.name, item.name);
+        put(item.code, item.name);
+        if (enNames) {
+          try {
+            const en = enNames.of(item.code);
+            if (en && !/^[A-Z]{2}$/.test(en)) put(en, item.name);
+          } catch (_) {}
+        }
+      }
+    }
+    for (const [alias, code] of Object.entries(COUNTRY_ALIASES)) {
+      const zh = codeToZh.get(code);
+      if (zh) put(alias, zh);
+    }
+    countryLookupCache = map;
+  }
+  const key = trimmed.toLowerCase().replace(/\s+/g, ' ');
+  return countryLookupCache.get(key)
+    || countryLookupCache.get(key.replace(/^the\s+/, ''))
+    || countryLookupCache.get(key.replace(/\./g, ''))
+    || countryLookupCache.get(key.replace(/^the\s+/, '').replace(/\./g, ''))
+    || '';
+}
 // 已存的值不在列表里时照原样多一项，返回 { groups, extra }
 function countryList(stored) {
   const groups = countryGroups();
@@ -108,7 +172,8 @@ function countryList(stored) {
 }
 
 // 和来财 readFields 一样的检查（服务器 device-customers.mjs）。返回 { 键: '格式不对' }，空对象就是都对。
-const LIMITS = { contact: 200, country: 100, address: 500, note: 5000, payment_method: 200, phone: 40, phones: 10, email: 254, tags: 20, tag: 40, name: 200 };
+const LIMITS = { contact: 200, country: 100, address: 500, note: 5000, payment_method: 200, product_type: 20, phone: 40, phones: 10, email: 254, payment_email: 254, tags: 20, tag: 40, name: 200 };
+const PRODUCT_TYPES = ['假发', '睫毛'];
 const PHONE = /^[0-9 +().-]*$/;
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
 // eslint-disable-next-line no-control-regex
@@ -128,6 +193,7 @@ function validate(fields, opts = {}) {
   for (const [key, v] of Object.entries(fields || {})) {
     let ok = true;
     if (key === 'contact' || key === 'country' || key === 'address' || key === 'note' || key === 'payment_method') ok = txt(v, LIMITS[key]);
+    else if (key === 'product_type') ok = typeof v === 'string' && (v.trim() === '' || PRODUCT_TYPES.includes(v.trim()));
     else if (key === 'phone') ok = phoneOk(v);
     else if (key === 'additional_phones') ok = Array.isArray(v) && v.length <= LIMITS.phones && v.every(phoneOk);
     else if (key === 'email' || key === 'payment_email') ok = txt(v, LIMITS.email) && (!v.trim() || EMAIL.test(v.trim()));
@@ -181,7 +247,87 @@ function stripInfo(state, now) {
   return null;
 }
 
-const helpers = { clock, scheduleTag, daysFromToday, shortDay, followOptions, levelStyle, countryName, countryGroups, countryList, validate, diff, tagList, stripInfo };
+// 聊天识别字段清洗、差分与防覆盖预填（与 src/crm/extract.js 口径一致，纯函数可单测）
+const EXTRACT_ORDER = ['name', 'contact', 'email', 'payment_email', 'country', 'address', 'payment_method', 'product_type', 'note'];
+const EXTRACT_LABELS = {
+  name: '品牌名',
+  contact: '客户名',
+  email: '邮箱',
+  payment_email: '付款邮箱',
+  country: '国家地区',
+  address: '地址',
+  payment_method: '客户付款方式',
+  product_type: '产品类型',
+  note: '客户备注',
+};
+const CREATE_MORE_SET = new Set(['email', 'product_type', 'tags', 'note', 'address', 'payment_method', 'payment_email']);
+const VALID_PAY = ['阿里信保', 'PayPal', '电汇', 'Stripe', '现金'];
+// eslint-disable-next-line no-control-regex
+const NOTE_CTRL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+
+function cleanExtractVal(key, raw, paymentMethods) {
+  if (typeof raw !== 'string') return '';
+  let v = raw.trim();
+  if (!v) return '';
+  const max = LIMITS[key];
+  if (!max || v.length > max) return '';
+  if (key === 'note') return NOTE_CTRL.test(v) ? '' : v;
+  if (CONTROL.test(v)) return '';
+  if (key === 'name' && v === '__proto__') return '';
+  if (key === 'email' || key === 'payment_email') return EMAIL.test(v) ? v : '';
+  if (key === 'product_type') return PRODUCT_TYPES.includes(v) ? v : '';
+  if (key === 'payment_method') {
+    const list = Array.isArray(paymentMethods) && paymentMethods.length ? paymentMethods : VALID_PAY;
+    return list.includes(v) ? v : '';
+  }
+  if (key === 'country') return normalizeCountry(v);
+  return v;
+}
+function normCompare(key, v) {
+  const s = textOf(v);
+  if (!s) return '';
+  if (key === 'email' || key === 'payment_email') return s.toLowerCase();
+  if (key === 'product_type' || key === 'payment_method') return s;
+  return s.replace(/\s+/g, ' ');
+}
+function diffFill(customer, extractedFields, editableKeys, paymentMethods) {
+  if (!customer || !extractedFields || typeof extractedFields !== 'object') return [];
+  const allow = Array.isArray(editableKeys) ? new Set(editableKeys) : null;
+  const out = [];
+  for (const key of EXTRACT_ORDER) {
+    if (key === 'name') continue;
+    if (allow && !allow.has(key)) continue;
+    const val = cleanExtractVal(key, extractedFields[key], paymentMethods);
+    if (!val) continue;
+    const cur = textOf(customer[key]);
+    if (normCompare(key, cur) === normCompare(key, val)) continue;
+    out.push({ key, label: EXTRACT_LABELS[key] || key, current: cur, value: val });
+  }
+  return out;
+}
+function applyPrefill(formState, extractedFields, dirtyFields, paymentMethods) {
+  if (!formState || !extractedFields || typeof extractedFields !== 'object') return { appliedKeys: [], expandedMore: false };
+  const dirty = dirtyFields instanceof Set ? dirtyFields : new Set(Array.isArray(dirtyFields) ? dirtyFields : []);
+  const keys = Array.isArray(formState.keys) ? formState.keys : [];
+  const appliedKeys = [];
+  let expandedMore = false;
+  const nameVal = cleanExtractVal('name', extractedFields.name, paymentMethods);
+  if (nameVal && !dirty.has('name')) {
+    formState.name = nameVal;
+    appliedKeys.push('name');
+  }
+  for (const key of EXTRACT_ORDER) {
+    if (key === 'name' || !keys.includes(key) || dirty.has(key)) continue;
+    const val = cleanExtractVal(key, extractedFields[key], paymentMethods);
+    if (!val) continue;
+    formState.val[key] = val;
+    appliedKeys.push(key);
+    if (CREATE_MORE_SET.has(key)) expandedMore = true;
+  }
+  return { appliedKeys, expandedMore };
+}
+
+const helpers = { clock, scheduleTag, daysFromToday, shortDay, followOptions, levelStyle, countryName, countryGroups, countryList, normalizeCountry, validate, diff, tagList, stripInfo, diffFill, applyPrefill, PRODUCT_TYPES };
 
 // ---------- 画 ----------
 
@@ -254,6 +400,9 @@ const shownValue = (v) => (Array.isArray(v) ? v.join('、') : textOf(v)) || '空
 function create(api) {
   api = api || {};
   const now = () => (typeof api.now === 'function' ? api.now() : Date.now());
+  const extractFn = () => (typeof api.extract === 'function' ? api.extract : (root.wa && typeof root.wa.crmExtract === 'function' ? (req) => root.wa.crmExtract(req) : null));
+  const extractAbortFn = () => (typeof api.extractAbort === 'function' ? api.extractAbort : (root.wa && typeof root.wa.crmExtractAbort === 'function' ? () => root.wa.crmExtractAbort() : null));
+  const watchDismissFn = () => (typeof api.watchDismiss === 'function' ? api.watchDismiss : (root.wa && typeof root.wa.crmWatchDismiss === 'function' ? (req) => root.wa.crmWatchDismiss(req) : null));
   let host = null;
   let rootEl = null;
   let state = null;
@@ -266,10 +415,81 @@ function create(api) {
   let flash = null;         // { peer, text, bad } 这个对话上的一句提示
   let override = null;      // { peer, customer } 保存、新建成功后回答里的客户
   let waitCreate = '';      // 点了「存到来财」、等重新查询的号码
+  let extractEpoch = 0;     // 新建预填请求代次，切聊/取消/登出立即递增作废
+  let fillEpoch = 0;        // 老客「从聊天补全」请求代次
+  let fillBusy = false;     // 老客「从聊天补全」单飞锁
+  let fillPanel = null;     // { accountId, peer, jid, customerId, items, selected, saving, err }
+  let watchSaveEpoch = 0;   // 后台发现提示条一键采纳保存代次
+  const watchInflight = new Map(); // accountId|peer|customerId -> { epoch }（切走再切回仍保持单飞）
+  let watchSessionEpoch = null; // 同步自主进程的会话代次，锁屏/登出/换人时清空本地忽略与在途态
+  const MAX_LOCAL_DISMISSED = 500;
+  const localDismissed = new Set(); // 本会话有界本地乐观忽略 key: jid|field|normVal
+  let panelObs = null;
   let timeNodes = [];
   let countNodes = [];
   let minuteTimer = null;
   let secTimer = null;
+
+  function abortClientExtract() {
+    extractEpoch += 1;
+    const fn = extractAbortFn();
+    if (fn) { try { fn(); } catch (_) {} }
+  }
+  function cancelFillState() {
+    fillEpoch += 1;
+    fillBusy = false;
+    fillPanel = null;
+  }
+  const dismissKey = (jid, key, val) => `${textOf(jid)}|${key}|${normCompare(key, val)}`;
+  function rememberLocalDismissed(k) {
+    if (!k) return;
+    if (localDismissed.has(k)) {
+      localDismissed.delete(k);
+      localDismissed.add(k);
+      return;
+    }
+    if (localDismissed.size >= MAX_LOCAL_DISMISSED) {
+      const oldest = localDismissed.values().next().value;
+      if (oldest !== undefined) localDismissed.delete(oldest);
+    }
+    localDismissed.add(k);
+  }
+  const watchKeyOf = (accId, peer, customerId) => `${accId || ''}|${peer || ''}|${customerId || ''}`;
+  function isWatchSaving(c) {
+    if (!state || !c) return false;
+    return watchInflight.has(watchKeyOf(state.accountId, state.peer, c.id));
+  }
+  function activeWatch(c) {
+    const s = state;
+    const w = s && s.watch;
+    if (!s || !s.on || s.chat !== 'peer' || form || !can().save || !c || !w || !Array.isArray(w.items) || !w.items.length) return null;
+    if ((w.accountId || '') !== (s.accountId || '') || w.peer !== s.peer || (w.jid || '') !== (s.jid || '') || w.customerId !== c.id) return null;
+    const items = w.items.filter((item) => {
+      if (!item || !item.key || !item.value) return false;
+      if (localDismissed.has(dismissKey(w.jid, item.key, item.value))) return false;
+      return normCompare(item.key, c[item.key]) !== normCompare(item.key, item.value);
+    });
+    return items.length ? { ...w, items } : null;
+  }
+  function syncWatchTabDot() {
+    if (typeof document === 'undefined' || !document.querySelector) return;
+    const tab = document.querySelector('#panel .wb-tabs .tb-tab[data-tab="customers"]');
+    if (!tab) return;
+    const lbl = tab.querySelector('.tb-lbl');
+    if (!lbl) return;
+    const onTab = tab.getAttribute('aria-selected') === 'true';
+    const want = !onTab && !!activeWatch(current());
+    const old = lbl.querySelector('.lc-watch-dot');
+    if (want && !old) lbl.append(el('span', { class: 'lc-watch-dot', title: '聊到新的客户资料', 'aria-label': '聊到新的客户资料' }));
+    else if (!want && old) old.remove();
+  }
+  function bindPanelObserver() {
+    if (panelObs || typeof document === 'undefined' || typeof MutationObserver !== 'function') return;
+    const panel = document.getElementById('panel');
+    if (!panel) return;
+    panelObs = new MutationObserver(() => syncWatchTabDot());
+    panelObs.observe(panel, { childList: true });
+  }
 
   const can = () => (state && state.can) || {};
   const editable = () => (Array.isArray(can().editable) ? can().editable : []);
@@ -418,9 +638,17 @@ function create(api) {
     const card = c.card;
     const list = customers();
     const head = el('div', { class: 'lc-head' }, el('h3', null, '客户资料'));
-    if (list.length > 1) head.append(el('button', { class: 'lc-ghost lc-switch', type: 'button', onclick: () => { pick += 1; schedOpen = false; addingTag = false; render(); } }, `${list.length} 位客户`));
+    if (list.length > 1) head.append(el('button', { class: 'lc-ghost lc-switch', type: 'button', onclick: () => { pick += 1; schedOpen = false; addingTag = false; cancelFillState(); render(); } }, `${list.length} 位客户`));
+    if (can().save && state && state.chat === 'peer' && extractFn()) {
+      head.append(el('button', {
+        class: 'lc-ghost lc-fill',
+        type: 'button',
+        disabled: offline() || quick || fillBusy || isWatchSaving(c) || rateLeft() > 0,
+        onclick: () => startFill(c),
+      }, fillBusy ? '识别中…' : '从聊天补全'));
+    }
     if (can().save) {
-      const b = el('button', { class: 'lc-ghost lc-edit', type: 'button', disabled: offline() || quick || rateLeft() > 0, onclick: () => openEdit(c) }, '编辑');
+      const b = el('button', { class: 'lc-ghost lc-edit', type: 'button', disabled: offline() || quick || fillBusy || isWatchSaving(c) || rateLeft() > 0, onclick: () => openEdit(c) }, '编辑');
       head.append(b);
     }
     const box = el('section', { class: 'lc-card lc-summary', 'aria-label': '客户资料' }, head, facts(card.facts || [], false));
@@ -432,6 +660,163 @@ function create(api) {
       box.append(el('div', { class: 'lc-more-wrap' }, btn, open ? facts(more, true) : null));
     }
     return box;
+  }
+
+  // ---- 老客「从聊天补全」（mode: 'fill'） ----
+  async function startFill(c) {
+    const fn = extractFn();
+    if (!fn || fillBusy || !state || !state.on || state.chat !== 'peer' || !can().save || !c) return;
+    const myEpoch = ++fillEpoch;
+    const snap = { accountId: state.accountId || '', peer: state.peer, jid: state.jid || '', customerId: c.id };
+    fillBusy = true;
+    fillPanel = null;
+    flash = null;
+    render();
+    let r = null;
+    try {
+      r = await fn({ mode: 'fill', accountId: snap.accountId, peer: snap.peer, jid: snap.jid, customerId: snap.customerId });
+    } catch (_) {
+      r = null;
+    }
+    if (fillEpoch !== myEpoch) return;
+    fillBusy = false;
+    const cur = current();
+    if (!state || !state.on || state.chat !== 'peer' || !can().save || (state.accountId || '') !== snap.accountId || state.peer !== snap.peer || (state.jid || '') !== snap.jid || !cur || cur.id !== snap.customerId) {
+      render();
+      return;
+    }
+    const items = r && r.ok && r.fields ? diffFill(cur, r.fields, editable(), state.payment_methods) : [];
+    if (!items.length) {
+      flash = { peer: snap.peer, text: '聊天里暂未发现新资料', bad: false };
+      render();
+      return;
+    }
+    fillPanel = {
+      accountId: snap.accountId,
+      peer: snap.peer,
+      jid: snap.jid,
+      customerId: cur.id,
+      items,
+      selected: new Set(items.map((x) => x.key)),
+      saving: false,
+      err: '',
+    };
+    render();
+  }
+
+  async function adoptFill(adoptAll) {
+    const fp = fillPanel;
+    if (!fp || fp.saving || !api.save) return;
+    const cur = current();
+    if (!state || !state.on || (state.accountId || '') !== fp.accountId || state.peer !== fp.peer || (state.jid || '') !== fp.jid || !cur || cur.id !== fp.customerId) {
+      fillPanel = null;
+      render();
+      return;
+    }
+    const chosen = adoptAll ? fp.items : fp.items.filter((x) => fp.selected.has(x.key));
+    if (!chosen.length) return;
+    const fields = {};
+    const base = {};
+    for (const item of chosen) {
+      fields[item.key] = item.value;
+      base[item.key] = textOf(cur[item.key]);
+    }
+    const errs = validate(fields);
+    if (Object.keys(errs).length) {
+      fp.err = BAD;
+      render();
+      return;
+    }
+    fp.saving = true;
+    fp.err = '';
+    render();
+    let r;
+    try { r = await api.save({ id: cur.id, version: cur.version, fields, base, peer: fp.peer }); } catch (_) { r = { error: { text: '保存没成功' } }; }
+    if (fillPanel !== fp) return;
+    fillPanel = null;
+    afterQuick(r || {}, fp.peer);
+  }
+
+  function fillBox() {
+    const fp = fillPanel;
+    if (!fp) return null;
+    const rows = fp.items.map((item) => {
+      const checked = fp.selected.has(item.key);
+      const cb = el('input', { type: 'checkbox', class: 'lc-fill-cb', 'aria-label': `选择${item.label}` });
+      cb.checked = checked;
+      cb.disabled = fp.saving;
+      cb.addEventListener('change', () => {
+        if (cb.checked) fp.selected.add(item.key);
+        else fp.selected.delete(item.key);
+        render();
+      });
+      const vals = el('div', { class: 'lc-fill-vals' },
+        item.current ? el('div', { class: 'lc-fill-old' }, `现有：${item.current}`) : null,
+        el('div', { class: 'lc-fill-new' }, item.current ? `识别：${item.value}` : item.value));
+      return el('label', { class: 'lc-fill-item', 'data-key': item.key }, cb, el('span', { class: 'lc-fill-lbl' }, item.label), vals);
+    });
+    const acts = el('div', { class: 'lc-acts' },
+      el('button', { class: 'lc-ghost lc-fill-cancel', type: 'button', disabled: fp.saving, onclick: () => { fillPanel = null; render(); } }, '取消'),
+      el('button', { class: 'lc-ghost lc-fill-apply', type: 'button', disabled: fp.saving || fp.selected.size === 0, onclick: () => adoptFill(false) }, '采纳所选'),
+      el('button', { class: 'lc-primary lc-fill-all', type: 'button', disabled: fp.saving, onclick: () => adoptFill(true) }, fp.saving ? [el('span', { class: 'lc-spin', 'aria-hidden': 'true' }), '保存中…'] : '一键采纳'));
+    return el('section', { class: 'lc-card lc-fill-box', 'aria-label': '从聊天补全确认' },
+      el('div', { class: 'lc-fill-head' }, el('h4', null, '从聊天识别到新资料')),
+      el('div', { class: 'lc-fill-list' }, ...rows),
+      fp.err ? el('div', { class: 'lc-err' }, fp.err) : null,
+      acts);
+  }
+
+  // ---- 后台静默发现提示条（mode: 'watch'） ----
+  async function adoptWatch(w) {
+    if (!w || !api.save) return;
+    const cur = current();
+    if (!state || !state.on || state.chat !== 'peer' || !can().save || (state.accountId || '') !== (w.accountId || '') || state.peer !== w.peer || (state.jid || '') !== (w.jid || '') || !cur || cur.id !== w.customerId) {
+      render();
+      return;
+    }
+    const key = watchKeyOf(w.accountId, w.peer, cur.id);
+    if (watchInflight.has(key)) return;
+    const fields = {};
+    const base = {};
+    for (const item of w.items) {
+      fields[item.key] = item.value;
+      base[item.key] = textOf(cur[item.key]);
+    }
+    if (Object.keys(validate(fields)).length) return;
+    const myEpoch = ++watchSaveEpoch;
+    const sessionSnap = watchSessionEpoch;
+    watchInflight.set(key, { epoch: myEpoch });
+    render();
+    let r;
+    try { r = await api.save({ id: cur.id, version: cur.version, fields, base, peer: w.peer }); } catch (_) { r = { error: { text: '保存没成功' } }; }
+    const inflight = watchInflight.get(key);
+    if (inflight && inflight.epoch === myEpoch) watchInflight.delete(key);
+    if (sessionSnap !== watchSessionEpoch) return;
+    const latest = current();
+    const stillSame = !!(state && state.on && (state.accountId || '') === (w.accountId || '') && state.peer === w.peer && (state.jid || '') === (w.jid || '') && latest && latest.id === w.customerId);
+    if (stillSame) afterQuick(r || {}, w.peer);
+    else render();
+  }
+
+  function dismissWatch(w) {
+    if (!w) return;
+    for (const item of w.items) rememberLocalDismissed(dismissKey(w.jid, item.key, item.value));
+    const fn = watchDismissFn();
+    if (fn) Promise.resolve(fn({ accountId: w.accountId, peer: w.peer, jid: w.jid, items: w.items })).catch(() => null);
+    render();
+  }
+
+  function watchBanner(w) {
+    const busy = isWatchSaving(current());
+    const rows = w.items.map((item) => el('div', { class: 'lc-watch-item', 'data-key': item.key },
+      el('span', { class: 'lc-watch-tag' }, item.hintTitle || item.label),
+      el('span', { class: 'lc-watch-val' }, item.value)));
+    const acts = el('div', { class: 'lc-acts lc-watch-acts' },
+      el('button', { class: 'lc-ghost lc-watch-dismiss', type: 'button', disabled: quick || busy, onclick: () => dismissWatch(w) }, '忽略'),
+      el('button', { class: 'lc-primary lc-watch-adopt', type: 'button', disabled: quick || busy, onclick: () => adoptWatch(w) }, busy ? [el('span', { class: 'lc-spin', 'aria-hidden': 'true' }), '采纳中…'] : '一键采纳'));
+    return el('div', { class: 'lc-watch', role: 'status', 'aria-label': '发现新的客户资料' },
+      el('div', { class: 'lc-watch-list' }, ...rows),
+      acts);
   }
   function optionGrid(value, choose, withClear, dateBtnLabel) {
     const t = now();
@@ -528,7 +913,7 @@ function create(api) {
   }
   function input(f, key, attrs) {
     const i = el('input', Object.assign({ class: `lc-in${f.errs[key] ? ' bad' : ''}`, value: f.val[key] || '' }, attrs));
-    i.addEventListener('input', () => { f.val[key] = i.value; changed(); });
+    i.addEventListener('input', () => { f.val[key] = i.value; if (f.dirty) f.dirty.add(key); changed(); });
     return i;
   }
   function countrySelect(f) {
@@ -538,7 +923,7 @@ function create(api) {
       extra ? el('option', { value: extra }, extra) : null,
       ...groups.map((g) => el('optgroup', { label: g.label }, ...g.items.map((x) => el('option', { value: x.name }, x.name)))));
     s.value = f.val.country || '';
-    s.addEventListener('change', () => { f.val.country = s.value; changed(); });
+    s.addEventListener('change', () => { f.val.country = s.value; if (f.dirty) f.dirty.add('country'); changed(); });
     return s;
   }
   function pills(f) {
@@ -551,7 +936,20 @@ function create(api) {
       for (const m of all) {
         const on = textOf(f.val.payment_method) === m;
         box.append(el('button', { type: 'button', class: `lc-pill${on ? ' on' : ''}`, 'data-t': PAY_DOT[m] || null, 'aria-pressed': on ? 'true' : 'false',
-          onclick: () => { f.val.payment_method = on ? '' : m; draw(); changed(); } }, el('i', null), m));
+          onclick: () => { f.val.payment_method = on ? '' : m; if (f.dirty) f.dirty.add('payment_method'); draw(); changed(); } }, el('i', null), m));
+      }
+    };
+    draw();
+    return box;
+  }
+  function productPills(f) {
+    const box = el('div', { class: 'lc-pills', role: 'group', 'aria-label': '产品类型' });
+    const draw = () => {
+      box.textContent = '';
+      for (const m of PRODUCT_TYPES) {
+        const on = textOf(f.val.product_type) === m;
+        box.append(el('button', { type: 'button', class: `lc-pill lc-pill-plain${on ? ' on' : ''}`, 'aria-pressed': on ? 'true' : 'false',
+          onclick: () => { f.val.product_type = on ? '' : m; if (f.dirty) f.dirty.add('product_type'); draw(); changed(); } }, m));
       }
     };
     draw();
@@ -563,19 +961,20 @@ function create(api) {
       box.textContent = '';
       const tags = f.val.tags || [];
       tags.forEach((t, i) => box.append(el('span', { class: 'lc-tag' }, t,
-        el('button', { type: 'button', 'aria-label': `删掉标签 ${t}`, onclick: () => { f.val.tags = tags.filter((_, j) => j !== i); draw(true); changed(); } }, icon('x', 10)))));
+        el('button', { type: 'button', 'aria-label': `删掉标签 ${t}`, onclick: () => { f.val.tags = tags.filter((_, j) => j !== i); if (f.dirty) f.dirty.add('tags'); draw(true); changed(); } }, icon('x', 10)))));
       const i = el('input', { 'aria-label': '加标签', maxlength: String(LIMITS.tag) });
       const add = () => {
         const v = i.value.replace(/[,，]/g, '').trim();
         if (!v) return false;
         f.val.tags = tagList([...(f.val.tags || []), v]);
+        if (f.dirty) f.dirty.add('tags');
         draw(true); changed();
         return true;
       };
       i.addEventListener('keydown', (e) => {
         if (e.isComposing || e.keyCode === 229) return;
         if (e.key === ',' || e.key === '，') { e.preventDefault(); add(); return; }
-        if (e.key === 'Backspace' && !i.value && tags.length) { f.val.tags = tags.slice(0, -1); draw(true); changed(); return; }
+        if (e.key === 'Backspace' && !i.value && tags.length) { f.val.tags = tags.slice(0, -1); if (f.dirty) f.dirty.add('tags'); draw(true); changed(); return; }
         if (e.key !== 'Enter') return;
         e.preventDefault();
         e.stopPropagation();
@@ -590,7 +989,7 @@ function create(api) {
   }
   function followField(f, withClear) {
     const box = el('div', null);
-    const draw = () => { box.textContent = ''; box.append(optionGrid(f.val.next_follow || '', (v) => { f.val.next_follow = v; draw(); changed(); }, withClear, true)); };
+    const draw = () => { box.textContent = ''; box.append(optionGrid(f.val.next_follow || '', (v) => { f.val.next_follow = v; if (f.dirty) f.dirty.add('next_follow'); draw(); changed(); }, withClear, true)); };
     draw();
     return box;
   }
@@ -651,6 +1050,7 @@ function create(api) {
     return countdown(b, label, formUntil());
   }
   function cancelForm() {
+    abortClientExtract();
     form = null;
     render();
   }
@@ -660,7 +1060,7 @@ function create(api) {
   }
 
   // ---- 编辑 ----
-  const EDIT_TOP = ['country', 'payment_email', 'payment_method', 'tags', 'next_follow', 'note'];
+  const EDIT_TOP = ['country', 'product_type', 'payment_email', 'payment_method', 'tags', 'next_follow', 'note'];
   const EDIT_CONTACT = ['contact', 'phone', 'additional_phones', 'email', 'address'];
   function valuesOf(c, keys) {
     const v = {};
@@ -670,6 +1070,7 @@ function create(api) {
   function openEdit(c) {
     flash = null;
     addingTag = false; schedOpen = false;
+    cancelFillState();
     const keys = [...EDIT_TOP, ...EDIT_CONTACT].filter((k) => editable().includes(k) && Object.prototype.hasOwnProperty.call(c, k));
     form = { kind: 'edit', id: c.id, version: c.version, name: textOf(c.name), keys, base: valuesOf(c, keys), val: valuesOf(c, keys), errs: {}, conflicts: {}, saving: false, note: '', peer: state && state.peer };
     render();
@@ -681,6 +1082,7 @@ function create(api) {
     const top = el('div', { class: 'lc-group' }, el('div', { class: 'lc-ce', 'data-key': 'name' }, el('div', { class: 'lc-label' }, '品牌名'), el('div', { class: 'lc-ro' }, f.name)));
     const has = (k) => f.keys.includes(k);
     if (has('country')) top.append(field('国家地区', countrySelect(f), 'country', f));
+    if (has('product_type')) top.append(field('产品类型', productPills(f), 'product_type', f));
     if (has('payment_email')) top.append(field('付款邮箱', input(f, 'payment_email', { type: 'email', 'aria-label': '付款邮箱' }), 'payment_email', f));
     if (has('payment_method')) top.append(field('客户付款方式', pills(f), 'payment_method', f));
     if (has('tags')) top.append(field('标签', tagEditor(f), 'tags', f));
@@ -758,38 +1160,107 @@ function create(api) {
   }
 
   // ---- 新建 ----
+  function renderPreserveFocus() {
+    if (!rootEl || typeof document === 'undefined') { render(); return; }
+    const ae = document.activeElement;
+    let saved = null;
+    if (ae && rootEl.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) {
+      const ce = ae.closest('.lc-ce');
+      saved = {
+        key: ce ? ce.dataset.key : '',
+        tag: ae.tagName,
+        start: typeof ae.selectionStart === 'number' ? ae.selectionStart : null,
+        end: typeof ae.selectionEnd === 'number' ? ae.selectionEnd : null,
+      };
+    }
+    render();
+    if (saved && saved.key) {
+      const next = rootEl.querySelector(`.lc-ce[data-key="${saved.key}"] ${saved.tag.toLowerCase()}`);
+      if (next) {
+        next.focus({ preventScroll: true });
+        if (saved.start !== null && typeof next.setSelectionRange === 'function') {
+          try { next.setSelectionRange(saved.start, saved.end ?? saved.start); } catch (_) {}
+        }
+      }
+    }
+  }
   function openCreate() {
     const s = state;
     if (!s || s.chat !== 'peer' || !s.peer) return;
     flash = null;
+    cancelFillState();
+    abortClientExtract();
     const title = textOf(s.title);
     const titleIsNumber = !title || digitsOf(title) === s.peer || /^[+\d\s().-]+$/.test(title);
     const prefill = titleIsNumber ? '' : title;
-    const keys = ['contact', 'country', 'next_follow', 'tags', 'note', 'address', 'payment_method', 'payment_email'].filter((k) => editable().includes(k));
-    const val = { contact: prefill, country: s.region ? countryName(s.region) : '', next_follow: '', tags: [], note: '', address: '', payment_method: '', payment_email: '' };
-    form = { kind: 'create', peer: s.peer, peerShown: s.peerShown || `+${s.peer}`, name: prefill, keys, base: {}, val, errs: {}, conflicts: {}, saving: false, note: '', more: false, focusName: !prefill, exists: null };
+    const keys = ['contact', 'country', 'next_follow', 'email', 'product_type', 'tags', 'note', 'address', 'payment_method', 'payment_email'].filter((k) => editable().includes(k));
+    const val = { contact: prefill, country: s.region ? countryName(s.region) : '', next_follow: '', email: '', product_type: '', tags: [], note: '', address: '', payment_method: '', payment_email: '' };
+    const f = {
+      kind: 'create',
+      accountId: s.accountId || '',
+      peer: s.peer,
+      jid: s.jid || '',
+      peerShown: s.peerShown || `+${s.peer}`,
+      name: prefill,
+      keys,
+      base: {},
+      val,
+      dirty: new Set(),
+      errs: {},
+      conflicts: {},
+      saving: false,
+      extracting: false,
+      note: '',
+      more: false,
+      focusName: !prefill,
+      exists: null,
+    };
+    form = f;
+    const fn = extractFn();
+    if (fn && can().create && !offline()) {
+      f.extracting = true;
+      const myEpoch = extractEpoch;
+      const myAcc = f.accountId;
+      const myPeer = f.peer;
+      const myJid = f.jid;
+      Promise.resolve(fn({ mode: 'create', accountId: myAcc, peer: myPeer, jid: myJid })).catch(() => null).then((r) => {
+        if (form !== f || extractEpoch !== myEpoch) return;
+        f.extracting = false;
+        if (!state || !state.on || state.chat !== 'peer' || !can().create || customers().length > 0 || (state.accountId || '') !== myAcc || state.peer !== myPeer || (state.jid || '') !== myJid) {
+          renderPreserveFocus();
+          return;
+        }
+        if (r && r.ok && r.fields && typeof r.fields === 'object') {
+          const applied = applyPrefill(f, r.fields, f.dirty, state.payment_methods);
+          if (applied.expandedMore) f.more = true;
+        }
+        renderPreserveFocus();
+      });
+    }
     render();
   }
   function createForm() {
     const f = form;
     const has = (k) => f.keys.includes(k);
     const nameIn = el('input', { class: `lc-in${f.errs.name ? ' bad' : ''}`, value: f.name, 'aria-label': '品牌名', maxlength: String(LIMITS.name), 'aria-required': 'true' });
-    nameIn.addEventListener('input', () => { f.name = nameIn.value; changed(); });
+    nameIn.addEventListener('input', () => { f.name = nameIn.value; if (f.dirty) f.dirty.add('name'); changed(); });
     const g = el('div', { class: 'lc-group' },
       el('div', { class: 'lc-ce', 'data-key': 'peer' }, el('div', { class: 'lc-label' }, '号码'), el('div', { class: 'lc-ro' }, f.peerShown)),
       field('品牌名', nameIn, 'name', f));
     if (has('contact')) g.append(field('客户名', input(f, 'contact', { 'aria-label': '客户名' }), 'contact', f));
     if (has('country')) g.append(field('国家地区', countrySelect(f), 'country', f));
     if (has('next_follow')) g.append(field('下次跟进', followField(f, false), 'next_follow', f));
-    const moreKeys = ['tags', 'note', 'address', 'payment_method', 'payment_email'].filter(has);
+    const moreKeys = ['email', 'product_type', 'tags', 'note', 'address', 'payment_method', 'payment_email'].filter(has);
     if (moreKeys.length) {
       g.append(el('button', { class: 'lc-foldbtn', type: 'button', 'aria-expanded': f.more ? 'true' : 'false', onclick: () => { f.more = !f.more; render(); } }, caret(), '更多'));
       if (f.more) {
+        if (has('email')) g.append(field('邮箱', input(f, 'email', { type: 'email', 'aria-label': '邮箱' }), 'email', f));
+        if (has('product_type')) g.append(field('产品类型', productPills(f), 'product_type', f));
         if (has('tags')) g.append(field('标签', tagEditor(f), 'tags', f));
         if (has('note')) {
           const ta = el('textarea', { class: 'lc-ta', 'aria-label': '客户备注', rows: '4' });
           ta.value = f.val.note || '';
-          ta.addEventListener('input', () => { f.val.note = ta.value; });
+          ta.addEventListener('input', () => { f.val.note = ta.value; if (f.dirty) f.dirty.add('note'); });
           g.append(field('客户备注', ta, 'note', f));
         }
         if (has('address')) g.append(field('地址', input(f, 'address', { 'aria-label': '地址' }), 'address', f));
@@ -801,8 +1272,9 @@ function create(api) {
     if (f.exists) fs.append(existsBlock(f));
     if (f.note) fs.append(el('div', { class: 'lc-err lc-formerr', role: 'alert' }, f.note));
     const acts = el('div', { class: 'lc-acts' }, el('button', { class: 'lc-ghost lc-cancel', type: 'button', disabled: f.saving, onclick: cancelForm }, '取消'), saveButton('存到来财'));
+    const stat = f.extracting ? el('div', { class: 'lc-extract-stat', role: 'status' }, el('span', { class: 'lc-spin', 'aria-hidden': 'true' }), el('span', null, '正在识别聊天信息…')) : null;
     const card = el('section', { class: 'lc-card lc-summary lc-creating', 'aria-label': '存到来财' },
-      el('div', { class: 'lc-head' }, el('h3', null, '存到来财')), fs, acts);
+      el('div', { class: 'lc-head' }, el('h3', null, '存到来财')), stat, fs, acts);
     card.addEventListener('keydown', onFormKey);
     if (f.focusName) { f.focusName = false; setTimeout(() => nameIn.focus(), 0); }
     return card;
@@ -844,6 +1316,7 @@ function create(api) {
     f.saving = false;
     if (form !== f) return;
     if (r.ok && r.customer) {
+      abortClientExtract();
       form = null;
       override = { peer: f.peer, customer: r.customer };
       // found：点保存前重新查时就查到了（不是这次新建撞上的），直接显示那张卡，不说「已在来财」
@@ -890,6 +1363,11 @@ function create(api) {
     if (list.length) {
       const c = current();
       if (!c.card) { out.push(s.phase === 'loading' ? note('读取中…', 'plain') : cutCard(c)); return out; }
+      const w = activeWatch(c);
+      if (w) out.push(watchBanner(w));
+      if (fillPanel && fillPanel.peer === s.peer && fillPanel.customerId === c.id && (fillPanel.accountId || '') === (s.accountId || '')) {
+        out.push(fillBox());
+      }
       if (c.card.pin_note) out.push(el('div', { class: 'lc-pin', role: 'note' }, el('div', { class: 'lc-pin-head' }, icon('pin', 12), '永久备注'), el('p', null, c.card.pin_note + (c.card.pin_note_cut ? '…' : ''))));
       out.push(summary(c));
       if (Object.prototype.hasOwnProperty.call(c, 'next_follow')) out.push(schedule(c));
@@ -938,11 +1416,13 @@ function create(api) {
     const parts = form ? [state && state.error && state.error.kind === 'rate' ? errorNote(state.error) : null, form.kind === 'edit' ? editForm() : createForm()].filter(Boolean) : blocks();
     rootEl.append(...parts);
     rootEl.hidden = !parts.length;
+    syncWatchTabDot();
     armTimers();
   }
 
   // ---- 走表 ----
   function tick(t) {
+    syncWatchTabDot();
     const at = typeof t === 'number' ? t : now();
     for (const n of timeNodes) {
       const c = clock(n.zone, at);
@@ -968,11 +1448,35 @@ function create(api) {
 
   function update(s) {
     const prevPeer = state && state.peer;
+    const prevAcc = state && state.accountId;
+    const prevJid = state && state.jid;
+    const prevOn = !!(state && state.on);
     state = s || null;
     const peer = state && state.peer;
-    if (peer !== prevPeer) {
+    const acc = state && state.accountId;
+    const jid = state && state.jid;
+    const on = !!(state && state.on);
+    const nextSession = state && Number.isInteger(state.watchSessionEpoch) ? state.watchSessionEpoch : null;
+    const sessionReset = (!on && prevOn) || (nextSession !== null && watchSessionEpoch !== null && nextSession !== watchSessionEpoch);
+    if (sessionReset) {
+      localDismissed.clear();
+      watchInflight.clear();
+      watchSaveEpoch += 1;
+    }
+    if (nextSession !== null) watchSessionEpoch = nextSession;
+    const contextChanged = peer !== prevPeer || acc !== prevAcc || jid !== prevJid || !on;
+    if (contextChanged) {
       if (pickPeer !== peer) { pick = 0; pickPeer = peer; }
       schedOpen = false; addingTag = false;
+      cancelFillState();
+      if (form && form.kind === 'create' && form.extracting) {
+        form.extracting = false;
+        abortClientExtract();
+        renderPreserveFocus();
+        return;
+      } else if (!form) {
+        abortClientExtract();
+      }
       if (waitCreate && waitCreate !== peer) waitCreate = '';
     }
     if (override && (!state || override.peer !== state.peer)) override = null;
@@ -981,8 +1485,8 @@ function create(api) {
       if (same && (Number(same.version) || 0) >= (Number(override.customer.version) || 0)) override = null;
     }
     // 表单开着时不换掉它（换对话也不丢他填的）；保存或取消后再画最新的
-    if (form) return;
-    render(peer !== prevPeer);
+    if (form) { syncWatchTabDot(); return; }
+    render(contextChanged);
   }
 
   return {
@@ -990,6 +1494,7 @@ function create(api) {
       host = h;
       rootEl = el('div', { class: 'cc-wrap cc-card' });
       host.append(rootEl);
+      bindPanelObserver();
       if (!selBound && typeof document !== 'undefined' && document.addEventListener) {
         selBound = true;
         document.addEventListener('selectionchange', onSelChange);

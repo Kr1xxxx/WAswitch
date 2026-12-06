@@ -228,3 +228,27 @@
 .lc-spin { width: 14px; height: 14px; margin-right: 6px; border: 2px solid currentColor; border-right-color: transparent; border-radius: var(--r-full); flex: none; animation: spin .9s linear infinite; }
 .lc-note { white-space: pre-line; }
 .lc-note > span { min-width: 0; overflow-wrap: anywhere; }
+
+/* ---------- 聊天资料识别、补全确认与后台静默发现 ---------- */
+.lc-head .lc-fill { font-size: var(--fs-s); padding: 0 8px; }
+.lc-extract-stat { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: var(--fs-s); color: var(--lai-text-2); user-select: none; }
+.lc-extract-stat .lc-spin { width: 12px; height: 12px; margin-right: 0; }
+.lc-pill-plain { padding: 0 12px; }
+.lc-fill-box { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.lc-fill-head h4 { margin: 0; font-size: var(--fs-s); font-weight: 600; color: var(--lai-text-2); white-space: nowrap; user-select: none; }
+.lc-fill-list { display: flex; flex-direction: column; gap: 8px; }
+.lc-fill-item { display: grid; grid-template-columns: 16px auto minmax(0, 1fr); column-gap: 8px; align-items: start; cursor: pointer; }
+.lc-fill-cb { margin: 3px 0 0; width: 14px; height: 14px; accent-color: var(--lai-accent); cursor: pointer; }
+.lc-fill-lbl { font-size: var(--fs-s); font-weight: 550; color: var(--lai-dt); white-space: nowrap; user-select: none; line-height: 20px; }
+.lc-fill-vals { min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-s); line-height: 18px; user-select: text; overflow-wrap: anywhere; }
+.lc-fill-old { color: var(--lai-text-2); }
+.lc-fill-new { color: var(--lai-text); font-weight: 550; }
+.lc-fill-box .lc-ghost, .lc-fill-box .lc-primary { height: 28px; padding: 0 10px; font-size: var(--fs-s); }
+.lc-watch { padding: 10px 12px; border: var(--hair) solid var(--lai-warn-line); border-radius: var(--r-m); background: var(--lai-warn-bg); display: flex; flex-direction: column; gap: 8px; }
+.lc-watch-list { display: flex; flex-direction: column; gap: 6px; }
+.lc-watch-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.lc-watch-tag { font-size: var(--fs-s); font-weight: 600; color: var(--lai-warn); white-space: nowrap; user-select: none; }
+.lc-watch-val { font-size: var(--fs-m); font-weight: 500; color: var(--lai-text); user-select: text; overflow-wrap: anywhere; }
+.lc-watch-acts { gap: 6px; }
+.lc-watch-acts .lc-ghost, .lc-watch-acts .lc-primary { height: 26px; padding: 0 10px; font-size: var(--fs-s); }
+.lc-watch-dot { position: absolute; top: -1px; right: -8px; width: 6px; height: 6px; border-radius: var(--r-full); background: var(--orange-9); pointer-events: none; }

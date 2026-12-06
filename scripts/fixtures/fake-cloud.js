@@ -77,6 +77,37 @@ function checkAudio(b) {
   if (!Number.isFinite(b.seconds) || b.seconds <= 0 || b.seconds > 30) return 'seconds';
   return '';
 }
+function checkExtract(b) {
+  if (!['create', 'fill', 'watch'].includes(b.mode)) return 'mode';
+  if (!Array.isArray(b.chat) || !b.chat.length || b.chat.length > 40) return 'chat';
+  for (const item of b.chat) {
+    if (!item || typeof item !== 'object' || !['in', 'out'].includes(item.who) || typeof item.text !== 'string' || !item.text.trim()) return 'chat_item';
+  }
+  return '';
+}
+function extractMockAnswer(body) {
+  const inTexts = (body.chat || []).filter((m) => m.who === 'in').map((m) => m.text);
+  const joined = inTexts.join('\n');
+  const emailMatch = joined.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+  const addrMatch = joined.match(/(?:address|ship to|deliver to)\s*[:：]?\s*([^\n]{6,120})/i);
+  if (body.mode === 'watch') {
+    const fields = {};
+    if (emailMatch) fields.email = emailMatch[0];
+    if (addrMatch) fields.address = addrMatch[1].trim();
+    if (!Object.keys(fields).length) return json(200, { ok: true, skipped: true, fields: {} });
+    return json(200, { ok: true, source: 'local', fields });
+  }
+  const fields = {
+    name: 'Weber Hair Studio',
+    contact: 'Anna Weber',
+    email: emailMatch ? emailMatch[0] : 'anna@weber-studio.example',
+    country: '德国',
+    payment_method: 'PayPal',
+    product_type: '假发',
+  };
+  if (addrMatch) fields.address = addrMatch[1].trim();
+  return json(200, { ok: true, source: 'ai', fields });
+}
 
 const SERVICES = [
   { provider: '智谱', model: 'glm-4-flash', roles: ['默认'], key: true, state: 'ok', ms: 812 },
@@ -93,12 +124,13 @@ function defaultAnswer(route, body, n) {
   // 1.0.14 起：带 check: true 时多回 services（每个选用的翻译服务试翻一句的结果）
   if (route === 'ai/status' && body && body.check === true) return json(200, { ok: true, ready: true, over_budget: false, services: SERVICES });
   if (route === 'ai/status') return json(200, { ok: true, ready: true, over_budget: false });
+  if (route === 'customers/extract') return extractMockAnswer(body);
   return json(404, { ok: false, error: 'not_found' });
 }
 
 function fakeCloud({ token = TOKEN, server = SERVER } = {}) {
   const st = {
-    loggedIn: true, calls: [], plan: [], n: { 'ai/chat': 0, 'ai/transcribe': 0, 'ai/status': 0, 'payments/recent': 0 },
+    loggedIn: true, calls: [], plan: [], n: { 'ai/chat': 0, 'ai/transcribe': 0, 'ai/status': 0, 'payments/recent': 0, 'customers/extract': 0 },
     paymentsCursor: 'v1:1700000000000:init',
     paymentsSeq: 0,
     paymentsQueue: [],
@@ -130,12 +162,12 @@ function fakeCloud({ token = TOKEN, server = SERVER } = {}) {
   };
   // plan 里的一项：'net'（连不上）| 'hang'（不回答，等取消）| { status, body?, error?, headers?, delay? } | (req) => 上面那些
   const answer = async (route, body, opt) => {
-    const max = { 'ai/chat': 64 * 1024, 'ai/transcribe': 1.5 * 1024 * 1024, 'ai/status': 4 * 1024 }[route] || 0;
+    const max = { 'ai/chat': 64 * 1024, 'ai/transcribe': 1.5 * 1024 * 1024, 'ai/status': 4 * 1024, 'customers/extract': 64 * 1024 }[route] || 0;
     if (opt.headers.Authorization !== `Bearer ${token}`) return json(401, { ok: false, error: 'login_required' });
     if (String(opt.body).length > max) return json(413, { ok: false, error: 'too_large' });
     const okVer = body && (body.v === 1 || (route === 'ai/chat' && body.v === 2 && (body.purpose === 'reply' || body.purpose === 'suggest')));
     if (!okVer) return json(426, { ok: false, error: 'old_version' });
-    const bad = route === 'ai/chat' ? checkChat(body) : route === 'ai/transcribe' ? checkAudio(body) : route === 'ai/status' && body.check !== undefined && body.check !== true ? 'check' : '';
+    const bad = route === 'ai/chat' ? checkChat(body) : route === 'ai/transcribe' ? checkAudio(body) : route === 'customers/extract' ? checkExtract(body) : route === 'ai/status' && body.check !== undefined && body.check !== true ? 'check' : '';
     if (bad) return json(400, { ok: false, error: 'bad_input', why: bad });
     st.n[route] = (st.n[route] || 0) + 1;
     let p = st.plan.length ? st.plan.shift() : null;

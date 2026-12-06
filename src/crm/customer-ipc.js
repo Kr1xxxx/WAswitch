@@ -3,10 +3,13 @@
 // 只在登录了团队、来财说能用（ai/status 的 customers: true）、单聊时查；别的时候不发任何请求。
 // 规则见 customers.js；会变的状态（activeId、translator 等）通过 ctx 读，见 main.js 里的 ctx。号码不写日志。
 const { peerOf, Client, classify, Cache, mergeStale, readLookup, cleanCustomer, TTL_MS, TAKEN_MS, PEER } = require('./customers');
+const { MAX_CHAT_MSGS, buildChatPayload, cleanExtractFields, WatchController } = require('./extract');
+const { fromChatId } = require('../customer-time');
 const { parsePhone } = require('../phone-parse');
 
 const ANSWER_MAX = 1.2 * 1024 * 1024; // 查询的回答最多 1 MB，留点余量
 const CALL_TIMEOUT_MS = 30000;
+const EXTRACT_TIMEOUT_MS = 25000;
 const DEBOUNCE_MS = 300; // 换对话后等一下再查，快速翻过的对话不查
 const STALE_TRIES = 2; // 409 stale 没有冲突时最多悄悄再发两次
 const ROUTES = ['lookup', 'save', 'create'];
@@ -29,19 +32,75 @@ function setupCustomerIpc(ctx, opts = {}) {
   });
   let seq = 0;
   let pushedFor = null;
-  const views = new Map(); // accountId -> { chat, peer, title, phase, error, notice, timer }
+  const views = new Map(); // accountId -> { chat, peer, jid, title, phase, error, notice, timer }
   const live = new Map(); // 成员|号码 -> 卡没发全（card_cut）、不进缓存的那次回答
   const inflight = new Map(); // 成员|号码 -> 正在查的 Promise
   const taken = new Map(); // 成员|号码 -> { taken, until }：新建时号码或邮箱被占用，10 分钟内记住
+  const lastChats = new Map(); // accountId -> { jid, title, group, oneToOne, msgs }
   let until = Object.fromEntries(ROUTES.map((r) => [r, 0])); // 429：每个接口到什么时候为止不再发
+  let extractEpoch = 0;
+  let extractInflight = null; // { epoch, ac }
+  let watchSessionEpoch = 0;
+
+  const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+  const isGroupJid = (jid) => typeof jid === 'string' && /@(?:g\.us|broadcast|newsletter)$/.test(jid.trim());
+
+  // 静默调 customers/extract：所有错误（404/426/403/429/5xx/超时/断网/非法响应）一律静默降级，且绝不触发 onUpgradeRequired
+  async function extractSilent(mode, chat, signal) {
+    if (!ctx.translator || typeof ctx.translator.callCloud !== 'function') return { ok: false, silent: true, status: 0, fields: {} };
+    const ac = new AbortController();
+    const onAbort = () => { try { ac.abort('cancelled'); } catch {} };
+    if (signal) {
+      if (signal.aborted) return { ok: false, silent: true, aborted: true, status: 0, fields: {} };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const timer = setTimeout(() => { try { ac.abort('timeout'); } catch {} }, opts.extractTimeoutMs ?? EXTRACT_TIMEOUT_MS);
+    try {
+      const res = await ctx.translator.callCloud('customers/extract', { v: 1, chat, mode }, ac.signal, { max: ANSWER_MAX, silentUpgrade: true });
+      if (!res || res.status < 200 || res.status >= 300 || !isObj(res.json) || res.json.ok !== true) {
+        return { ok: false, silent: true, status: (res && res.status) || 0, fields: {} };
+      }
+      if (res.json.skipped === true) return { ok: true, skipped: true, source: '', fields: {} };
+      return {
+        ok: true,
+        skipped: false,
+        source: res.json.source === 'ai' || res.json.source === 'local' ? res.json.source : '',
+        fields: isObj(res.json.fields) ? res.json.fields : {},
+      };
+    } catch {
+      return { ok: false, silent: true, aborted: !!(signal && signal.aborted), status: 0, fields: {} };
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  function abortExtract() {
+    extractEpoch += 1;
+    if (!extractInflight) return;
+    const prev = extractInflight;
+    extractInflight = null;
+    try { prev.ac.abort('cancelled'); } catch {}
+  }
+
+  const watch = new WatchController({
+    extract: (mode, chat, signal) => extractSilent(mode, chat, signal),
+    onChange: (accId) => { if (accId && accId === ctx.activeId) push(accId); },
+    debounceMs: opts.watchDebounceMs,
+    timers: opts.watchTimers,
+  });
 
   const gate = () => {
     try { return !!(ctx.crmReady && ctx.crmReady()); } catch { return false; }
   };
-  // 成员变了（换人登录、退出、令牌换了）：缓存、记住的占用、限流全清
+  // 成员变了（换人登录、退出、令牌换了）：缓存、记住的占用、限流、提取与后台监听态全清
   function sync() {
     const key = ctx.crmKey ? ctx.crmKey() : '';
     if (!cache.member(key)) return;
+    watchSessionEpoch += 1;
+    abortExtract();
+    watch.invalidate({ clearSession: true });
+    lastChats.clear();
     live.clear();
     inflight.clear();
     taken.clear();
@@ -53,7 +112,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     for (const v of views.values()) if (v.chat === 'peer') Object.assign(v, { phase: 'loading', error: null, notice: '' });
   }
   const view = (accId) => {
-    if (!views.has(accId)) views.set(accId, { chat: 'none', peer: '', title: '', phase: 'ready', error: null, notice: '', timer: null });
+    if (!views.has(accId)) views.set(accId, { chat: 'none', peer: '', jid: '', title: '', phase: 'ready', error: null, notice: '', timer: null });
     return views.get(accId);
   };
   const limited = (route) => now() < until[route];
@@ -77,17 +136,29 @@ function setupCustomerIpc(ctx, opts = {}) {
     const on = gate();
     const v = view(accId);
     const s = {
-      seq: ++seq, accountId: accId, on, chat: 'none', peer: '', peerShown: '', region: '', title: '', phase: 'ready',
+      seq: ++seq, accountId: accId, on, chat: 'none', peer: '', jid: '', peerShown: '', region: '', title: '', phase: 'ready',
       customers: [], can: { save: false, create: false, editable: [] }, payment_methods: [], cached: false, error: null, taken: null, notice: '',
       wait: { save: limited('save') ? until.save : 0, create: limited('create') ? until.create : 0 }, // 保存、新建的 429：按钮上倒计时
+      watch: null,
+      watchSessionEpoch,
     };
-    if (!on) return s;
+    if (!on) {
+      abortExtract();
+      watch.invalidate({ clearSession: false });
+      return s;
+    }
     Object.assign(s, { chat: v.chat, title: v.title, notice: v.notice });
     if (v.chat !== 'peer') return s;
     const p = parsePhone(`+${v.peer}`);
-    Object.assign(s, { peer: v.peer, peerShown: p.formatted || `+${v.peer}`, region: p.region || '', phase: v.phase, error: v.error });
+    Object.assign(s, { peer: v.peer, jid: v.jid, peerShown: p.formatted || `+${v.peer}`, region: p.region || '', phase: v.phase, error: v.error });
     const entry = shownOf(v.peer);
-    if (entry) Object.assign(s, { customers: entry.customers, can: entry.can, payment_methods: entry.payment_methods, cached: v.phase !== 'ready' || !entryOf(v.peer) });
+    if (entry) {
+      Object.assign(s, { customers: entry.customers, can: entry.can, payment_methods: entry.payment_methods, cached: v.phase !== 'ready' || !entryOf(v.peer) });
+      if (!ctx.locked && entry.customers.length) {
+        const targetCust = (watch.active && entry.customers.find((c) => c.id === watch.active.customerId)) || entry.customers[0];
+        s.watch = watch.forState({ accountId: accId, peer: v.peer, jid: v.jid, customer: targetCust, can: entry.can });
+      }
+    }
     const t = takenFor(v.peer);
     if (t) s.taken = { text: t.text };
     return s;
@@ -119,12 +190,20 @@ function setupCustomerIpc(ctx, opts = {}) {
         if (cache.set(peer, entry)) live.delete(key);
         else liveSet(key, entry);
       }
-      forPeer(peer, (v) => {
+      forPeer(peer, (v, id) => {
         v.phase = entry ? 'ready' : 'error';
         v.error = entry ? null : errOf(c);
+        if (id === ctx.activeId) {
+          const curCust = entry && entry.customers.length ? entry.customers[0] : null;
+          watch.reconcile({ accountId: id, peer: v.peer, jid: v.jid, customer: curCust, can: entry && entry.can });
+        }
       });
       return { c, entry };
-    })().finally(() => { if (inflight.get(key) === run) inflight.delete(key); pushPeer(peer); });
+    })().finally(() => {
+      if (inflight.get(key) === run) inflight.delete(key);
+      pushPeer(peer);
+      if (ctx.activeId && view(ctx.activeId).peer === peer) tryWatch(ctx.activeId);
+    });
     inflight.set(key, run);
     return run;
   }
@@ -152,13 +231,20 @@ function setupCustomerIpc(ctx, opts = {}) {
     const v = view(accId);
     const p = peerOf(info);
     const title = info && typeof info.title === 'string' ? info.title.slice(0, 200) : '';
-    const changed = v.chat !== p.chat || v.peer !== p.peer;
+    const rawJid = info && typeof info.chat === 'string' ? info.chat.trim().slice(0, 120) : '';
+    const jid = p.chat === 'peer' ? (rawJid || `peer:${p.peer}`) : '';
+    const changed = v.chat !== p.chat || v.peer !== p.peer || v.jid !== jid;
     if (!changed) {
       if (v.title !== title || pushedFor !== accId) { v.title = title; push(accId); } else kick(accId);
       return;
     }
+    if (accId === ctx.activeId) {
+      abortExtract();
+      watch.clearForChatChange(accId);
+    }
+    lastChats.delete(accId);
     clearTimeout(v.timer);
-    Object.assign(v, { chat: p.chat, peer: p.peer, title, error: null, notice: '', timer: null });
+    Object.assign(v, { chat: p.chat, peer: p.peer, jid, title, error: null, notice: '', timer: null });
     v.phase = p.peer && !entryOf(p.peer) ? 'loading' : 'ready';
     if (p.peer && gate() && panelOn() && !entryOf(p.peer)) {
       v.timer = setTimeout(() => { v.timer = null; if (v.peer === p.peer) lookup(accId); }, debounceMs);
@@ -189,7 +275,6 @@ function setupCustomerIpc(ctx, opts = {}) {
   }
   const setNotice = (peer, text) => forPeer(peer, (v) => { v.notice = text; });
 
-  const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
   const pick = (obj, keys) => Object.fromEntries(keys.map((k) => [k, obj ? obj[k] : undefined]).filter(([, x]) => x !== undefined));
 
   // 保存一次（悄悄合并 stale）。返回 { ok, customer } | { conflicts, customer } | { gone, text } | { taken } | { error }
@@ -204,7 +289,16 @@ function setupCustomerIpc(ctx, opts = {}) {
         if (!customer) return { error: errOf(classify(200, { ok: false })) };
         store(customer, peer);
         // 存成了：来财连得上、这份资料是新的，之前查询的错误提示不再挂着
-        if (peer) forPeer(peer, (v) => { v.phase = 'ready'; v.error = null; });
+        if (peer) {
+          forPeer(peer, (v, accId) => {
+            v.phase = 'ready';
+            v.error = null;
+            if (accId === ctx.activeId) {
+              const entry = shownOf(peer);
+              watch.reconcile({ accountId: accId, peer: v.peer, jid: v.jid, customer, can: entry && entry.can });
+            }
+          });
+        }
         if (c.kind === 'ok') return { ok: true, customer };
         const m = mergeStale(base, fields, customer);
         if (m.conflicts) return { conflicts: m.conflicts, customer };
@@ -310,7 +404,176 @@ function setupCustomerIpc(ctx, opts = {}) {
     kicking = true;
     try { ensure(accId); } finally { kicking = false; }
   }
+  // fail-closed 检查读到的聊天是否严格匹配当前单聊（拒绝群聊、广播与跨客串单）
+  function readMatchesView(v, read) {
+    if (!v || v.chat !== 'peer' || !v.peer || !v.jid) return false;
+    if (!read || read.ok === false || read.group === true) return false;
+    const readJid = typeof read.jid === 'string' && read.jid.trim()
+      ? read.jid.trim()
+      : (typeof read.chat === 'string' ? read.chat.trim() : '');
+    if (isGroupJid(readJid) || isGroupJid(read.chat)) return false;
+
+    const readTitle = typeof read.title === 'string' ? read.title.trim() : '';
+    const viewTitle = typeof v.title === 'string' ? v.title.trim() : '';
+
+    if (v.jid.startsWith('peer:')) {
+      if (readJid) {
+        const parsed = fromChatId(readJid);
+        if (parsed.group) return false;
+        return !!parsed.digits && parsed.digits === v.peer;
+      }
+      return read.oneToOne === true && !!viewTitle && readTitle === viewTitle;
+    }
+
+    if (readJid) return readJid === v.jid;
+    return read.oneToOne === true && !!viewTitle && readTitle === viewTitle;
+  }
+
+  function chatMatchesView(v, lc) {
+    return readMatchesView(v, lc) && Array.isArray(lc.msgs) && lc.msgs.length > 0;
+  }
+
+  // 后台静默发现入口（mode: 'watch'）：仅已建档老客单聊 + 有编辑权限 + 客户新消息指纹未检查过
+  function tryWatch(accId) {
+    sync();
+    if (!gate() || ctx.locked || !accId || accId !== ctx.activeId) return false;
+    const v = view(accId);
+    if (v.chat !== 'peer' || !v.peer || !v.jid) return false;
+    const lc = lastChats.get(accId);
+    if (!chatMatchesView(v, lc)) return false;
+    const entry = shownOf(v.peer);
+    if (!entry || !entry.customers.length || !entry.can || !entry.can.save) {
+      watch.reconcile({ accountId: accId, peer: v.peer, jid: v.jid, customer: null, can: entry && entry.can, notify: true });
+      return false;
+    }
+    const customer = entry.customers[0];
+    const targetPeer = v.peer;
+    const targetJid = v.jid;
+    return watch.observe({
+      accountId: accId,
+      peer: targetPeer,
+      jid: targetJid,
+      customer,
+      can: entry.can,
+      msgs: lc.msgs,
+      verify: () => {
+        if (!gate() || ctx.locked || accId !== ctx.activeId) return null;
+        const curV = view(accId);
+        if (curV.chat !== 'peer' || curV.peer !== targetPeer || curV.jid !== targetJid) return null;
+        const curEntry = shownOf(targetPeer);
+        if (!curEntry || !curEntry.can || !curEntry.can.save) return null;
+        const curCustomer = curEntry.customers.find((c) => c.id === customer.id);
+        if (!curCustomer) return null;
+        return { customer: curCustomer, can: curEntry.can };
+      },
+    });
+  }
+
+  // floatTick 每次读到当前对话消息时喂给客户卡，用于后台静默发现新邮箱/付款邮箱/地址
+  function onChat(accId, jid, r) {
+    if (!accId || !r || !r.ok || r.group === true) return;
+    const chatJid = typeof jid === 'string' && jid.trim() ? jid.trim() : (typeof r.chat === 'string' ? r.chat.trim() : '');
+    if (isGroupJid(chatJid) || isGroupJid(r.chat)) return;
+    lastChats.set(accId, {
+      jid: chatJid,
+      title: typeof r.title === 'string' ? r.title : '',
+      group: false,
+      oneToOne: r.oneToOne === true,
+      msgs: Array.isArray(r.msgs) ? r.msgs : [],
+    });
+    tryWatch(accId);
+  }
+
+  // 手动触发提取（新客建档自动预填 mode:'create' / 老客「从聊天补全」 mode:'fill'）
+  async function extract(req = {}) {
+    sync();
+    const mode = isObj(req) && (req.mode === 'create' || req.mode === 'fill') ? req.mode : '';
+    if (!mode || !gate() || ctx.locked) return { ok: false, silent: true, fields: {} };
+    const accId = (isObj(req) && typeof req.accountId === 'string' && req.accountId) || ctx.activeId;
+    if (!accId || accId !== ctx.activeId) return { ok: false, stale: true, fields: {} };
+    const v = view(accId);
+    if (v.chat !== 'peer' || !v.peer) return { ok: false, silent: true, fields: {} };
+    if (isObj(req) && typeof req.peer === 'string' && req.peer && req.peer !== v.peer) return { ok: false, stale: true, fields: {} };
+    if (isObj(req) && typeof req.jid === 'string' && req.jid && v.jid && req.jid !== v.jid) return { ok: false, stale: true, fields: {} };
+    const reqCustomerId = isObj(req) && typeof req.customerId === 'string' ? req.customerId : '';
+    const entry = shownOf(v.peer);
+    if (mode === 'create') {
+      if (!entry || !entry.can || !entry.can.create || entry.customers.length > 0) return { ok: false, silent: true, fields: {} };
+    } else {
+      if (!entry || !entry.can || !entry.can.save || !entry.customers.length) return { ok: false, silent: true, fields: {} };
+      if (reqCustomerId && !entry.customers.some((c) => c.id === reqCustomerId)) {
+        return { ok: false, stale: true, fields: {} };
+      }
+    }
+
+    abortExtract();
+    const myEpoch = extractEpoch;
+    const myPeer = v.peer;
+    const myJid = v.jid;
+    const ac = new AbortController();
+    const run = { epoch: myEpoch, ac };
+    extractInflight = run;
+    const stillSame = () => !ac.signal.aborted && extractEpoch === myEpoch && accId === ctx.activeId && !ctx.locked && gate() && view(accId).chat === 'peer' && view(accId).peer === myPeer && view(accId).jid === myJid;
+
+    try {
+      const read = typeof ctx.readChat === 'function' ? await ctx.readChat(accId, MAX_CHAT_MSGS) : (lastChats.get(accId) || null);
+      if (!stillSame()) return { ok: false, stale: true, fields: {} };
+      if (!read || read.ok === false) return { ok: true, empty: true, fields: {} };
+      if (!readMatchesView(view(accId), read)) return { ok: false, stale: true, fields: {} };
+      const chat = buildChatPayload(read.msgs, { maxMsgs: MAX_CHAT_MSGS });
+      if (!chat.length) return { ok: true, empty: true, fields: {} };
+
+      const res = await extractSilent(mode, chat, ac.signal);
+      if (!stillSame()) return { ok: false, stale: true, fields: {} };
+      if (!res.ok) return { ok: false, silent: true, fields: {} };
+      // 返回渲染层前复核最新权限与客户存在性
+      const latestEntry = shownOf(myPeer);
+      if (mode === 'create') {
+        if (!latestEntry || !latestEntry.can || !latestEntry.can.create || latestEntry.customers.length > 0) {
+          return { ok: false, stale: true, fields: {} };
+        }
+      } else {
+        if (!latestEntry || !latestEntry.can || !latestEntry.can.save || !latestEntry.customers.length) {
+          return { ok: false, stale: true, fields: {} };
+        }
+        if (reqCustomerId && !latestEntry.customers.some((c) => c.id === reqCustomerId)) {
+          return { ok: false, stale: true, fields: {} };
+        }
+      }
+      const fields = cleanExtractFields(res.fields, { paymentMethods: latestEntry.payment_methods });
+      return {
+        ok: true,
+        source: res.source,
+        fields,
+        accountId: accId,
+        peer: myPeer,
+        jid: myJid,
+        customerId: reqCustomerId,
+      };
+    } finally {
+      if (extractInflight === run) extractInflight = null;
+    }
+  }
+
+  function onAccountChange(nextId) {
+    abortExtract();
+    watch.clearForChatChange(nextId || ctx.activeId);
+    if (nextId) push(nextId);
+  }
+
+  function onLock(isLocked) {
+    if (!isLocked) return;
+    watchSessionEpoch += 1;
+    abortExtract();
+    lastChats.clear();
+    watch.invalidate({ clearSession: true, notify: true, accountId: ctx.activeId });
+  }
+
   function reset() {
+    watchSessionEpoch += 1;
+    abortExtract();
+    watch.invalidate({ clearSession: true });
+    lastChats.clear();
     cache.clear();
     live.clear();
     inflight.clear();
@@ -330,9 +593,20 @@ function setupCustomerIpc(ctx, opts = {}) {
     });
     ctx.handleShell('crm:save', (data) => save(data));
     ctx.handleShell('crm:create', (data) => create(data));
+    ctx.handleShell('crm:extract', (data) => extract(data));
+    ctx.handleShell('crm:watch-dismiss', (data) => {
+      sync();
+      return watch.dismiss(isObj(data) ? data : {});
+    });
+  }
+  if (ctx.onShell) {
+    ctx.onShell('crm:extract-abort', () => abortExtract());
   }
 
-  return { onPeer, push, reset, stateFor, lookup, save, create, cache, settle: () => Promise.all([...inflight.values()]) };
+  return {
+    onPeer, onChat, onAccountChange, onLock, abortExtract, push, reset, stateFor, lookup, save, create, extract, watch, cache,
+    settle: async () => { await Promise.all([...inflight.values()]); await watch.settle(); },
+  };
 }
 
 module.exports = { setupCustomerIpc, ANSWER_MAX };
