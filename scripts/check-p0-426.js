@@ -1,4 +1,4 @@
-// P0-1 行为级自检：426 强制更新（Updater / TeamSync / CrmUploader / Translator / 官方下载链接白名单）。
+// P0-1 行为级自检：426 强制更新（Updater / TeamSync / CrmUploader / Translator / 链接协议校验与私有仓无外链）。
 // 不联网，不需要 Electron。运行：node scripts/check-p0-426.js
 const assert = require('assert');
 const fs = require('fs');
@@ -50,7 +50,7 @@ const { TeamSync } = require('../src/team');
 const { CrmQueue } = require('../src/crm/queue');
 const { CrmUploader } = require('../src/crm/upload');
 const { Translator } = require('../src/translate');
-const { isSafeLink, isOfficialReleaseUrl, OFFICIAL_RELEASE_URL } = require('../src/links');
+const { isSafeLink } = require('../src/links');
 
 const fakeSafe = {
   isEncryptionAvailable: () => true,
@@ -70,20 +70,18 @@ const fakeSafe = {
       'updateErrorText status 426 给出明确中文');
   }
 
-  // 2) 官方下载链接白名单：只放行固定仓库 Releases 页，拒绝外部/伪造/任意路径
+  // 2) 链接协议白名单与客户端私有化外链清理：仅放行安全协议，且客户端源码不再含公开仓库外链
   {
-    check(typeof isOfficialReleaseUrl === 'function' && typeof OFFICIAL_RELEASE_URL === 'string',
-      'links.js 导出 OFFICIAL_RELEASE_URL 与 isOfficialReleaseUrl');
-    if (typeof isOfficialReleaseUrl === 'function') {
-      check(isSafeLink(OFFICIAL_RELEASE_URL) && isOfficialReleaseUrl(OFFICIAL_RELEASE_URL),
-        `官方发布地址通过安全校验（${OFFICIAL_RELEASE_URL}）`);
-      check(!isOfficialReleaseUrl('https://evil.example/Kr1xxxx/WAswitch/releases')
-        && !isOfficialReleaseUrl('http://github.com/Kr1xxxx/WAswitch/releases')
-        && !isOfficialReleaseUrl('https://github.com/Other/WAswitch/releases')
-        && !isOfficialReleaseUrl('https://github.com/Kr1xxxx/WAswitch/issues')
-        && !isOfficialReleaseUrl('javascript:alert(1)'),
-        '非官方/非 https/非 Releases 地址一律拒绝');
-    }
+    check(isSafeLink('https://laicrm.com') && isSafeLink('http://127.0.0.1:8080')
+      && isSafeLink('mailto:emma@example.com') && isSafeLink('tel:+4915111112222'),
+      'isSafeLink 放行 http/https/mailto/tel');
+    check(!isSafeLink('javascript:alert(1)') && !isSafeLink('file:///etc/passwd') && !isSafeLink('data:text/html,hi'),
+      'isSafeLink 拒绝 javascript/file/data 协议');
+    const clientFiles = ['src/links.js', 'src/main.js', 'src/shell/preload.js', 'src/shell/shell.js'];
+    const leaked = clientFiles.filter((rel) => /github\.com\/Kr1xxxx\/WAswitch/i.test(fs.readFileSync(path.join(__dirname, '..', rel), 'utf8')));
+    check(leaked.length === 0, `客户端源码不含公开 GitHub 仓库链接（命中：${leaked.join(', ') || '无'}）`);
+    const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'shell', 'preload.js'), 'utf8');
+    check(!/\bopenSource\b|\bopenUpdateDownload\b/.test(preloadSrc), 'preload 已移除 openSource 与 openUpdateDownload 外链接口');
   }
 
   // 3) Updater.checkForUpgrade：已登录立刻触发、防并发风暴节流、未登录不发请求
@@ -219,7 +217,7 @@ const fakeSafe = {
     const vm = require('vm');
     const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
     const fnStart = mainSrc.indexOf('function onUpgradeRequired()');
-    const fnEnd = mainSrc.indexOf('function openOfficialDownload()', fnStart);
+    const fnEnd = mainSrc.indexOf('function setupTeam()', fnStart);
     const trStart = mainSrc.indexOf('translator = new Translator(');
     const trEnd = mainSrc.indexOf('trIpc.setupFloatCore()', trStart);
     assert.ok(fnStart > 0 && fnEnd > fnStart && trStart > 0 && trEnd > trStart, '能定位 main.js 的 onUpgradeRequired 与 Translator 接线代码');
