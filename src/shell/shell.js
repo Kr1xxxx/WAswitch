@@ -312,6 +312,8 @@ function accountRow(acc) {
   // 从没登录过的号停在二维码页是正常的第一步：灰色“等待扫码”，不标红
   const waiting = acc.needsQr && !acc.everLoggedIn && !acc.problem;
   const lost = acc.needsQr && !waiting;
+  const ledTone = acc.problem || lost ? ' bad' : (waiting || acc.primaryClash || acc.exitChange) ? ' warn' : '';
+  avatar.append(h('span', { class: `acc-led${ledTone}`, 'aria-hidden': 'true' }));
   if (acc.problem || lost) avatar.append(h('span', { class: 'dot bad' }, '!'));
   else if (s.collapsed && acc.unread) avatar.append(h('span', { class: `dot${quiet ? ' quiet' : ''}` }, acc.unread > 9 ? '9+' : acc.unread));
   const via = acc.mode === 'lite' ? `轻量模式，${acc.proxyLabel}` : acc.proxyLabel;
@@ -325,7 +327,9 @@ function accountRow(acc) {
   },
   avatar,
   h('span', { class: 'meta' },
-    h('span', { class: 'name' }, h('span', { class: 'name-text' }, acc.name)),
+    h('span', { class: 'name' },
+      h('span', { class: 'name-text' }, acc.name),
+      acc.mode === 'lite' ? h('span', { class: 'acc-kind' }, '轻量') : null),
     sub ? h('span', { class: `sub${acc.problem || lost ? ' bad' : acc.primaryClash || acc.exitChange ? ' warn' : ''}` }, sub) : null),
   quiet ? h('span', { class: 'mute', title: acc.muted ? '不弹通知' : '所在分组整组不弹通知' }, icon('mute', 13)) : null,
   acc.unread ? h('span', { class: `pill${quiet ? ' quiet' : ''}` }, acc.unread) : null);
@@ -550,9 +554,9 @@ function exitTitle(acc) {
 
 // 线路：出口 IP 直接显示；巡检发现 IP 变了就标黄，点一下表示知道了
 function exitChip(acc) {
-  if (acc.problem) return h('span', { class: 'chip exit bad', title: exitTitle(acc) }, icon('globe', 12), h('span', null, acc.problemShort));
+  if (acc.problem) return h('span', { class: 'chip exit bad', title: exitTitle(acc) }, h('span', { class: 'chip-led bad', 'aria-hidden': 'true' }), h('span', null, acc.problemShort));
   // 换主号后后台比对发现这个轻量小号和主号出口相同：标黄，换个代理端口或节点后消失
-  if (acc.primaryClash) return h('span', { class: 'chip exit night', title: `和主号的出口 IP 相同：${acc.primaryClash}。请在编辑账号里换一个代理端口或节点。` }, icon('globe', 12), h('span', null, `和主号同一个 IP ${acc.primaryClash}`));
+  if (acc.primaryClash) return h('span', { class: 'chip exit night', title: `和主号的出口 IP 相同：${acc.primaryClash}。请在编辑账号里换一个代理端口或节点。` }, h('span', { class: 'chip-led warn', 'aria-hidden': 'true' }), h('span', null, `和主号同一个 IP ${acc.primaryClash}`));
   const ch = acc.exitChange;
   if (ch) {
     const when = new Date(ch.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
@@ -561,9 +565,9 @@ function exitChip(acc) {
       class: 'chip exit night', type: 'button',
       title: `${when} 巡检发现出口 IP 变了：${ch.from} → ${ch.to}${moved ? `（${ch.fromLabel} → ${ch.toLabel}，国家也变了）` : ''}。机场节点常会自动换 IP，频繁变化容易被 WhatsApp 当成异常。点一下表示知道了。`,
       onclick: () => window.wa.exitAck(acc.id),
-    }, icon('globe', 12), h('span', null, ...segs(`出口 IP 变了${moved ? `（${ch.toLabel}）` : ''}`, ch.to)));
+    }, h('span', { class: 'chip-led warn', 'aria-hidden': 'true' }), h('span', null, ...segs(`出口 IP 变了${moved ? `（${ch.toLabel}）` : ''}`, ch.to)));
   }
-  return h('span', { class: 'chip exit', title: exitTitle(acc) }, icon('globe', 12), h('span', null, ...(acc.exitIp && !acc.direct ? segs(acc.proxyLabel, acc.exitIp) : [acc.proxyLabel])));
+  return h('span', { class: 'chip exit', title: exitTitle(acc) }, h('span', { class: 'chip-led', 'aria-hidden': 'true' }), h('span', null, ...(acc.exitIp && !acc.direct ? segs(acc.proxyLabel, acc.exitIp) : [acc.proxyLabel])));
 }
 
 // 当地时间：按账号的时区显示，22:00–8:00 变黄，提醒这时候发消息不像真人。5:00 前写“深夜”，5:00–8:00 写“清晨”
@@ -1471,12 +1475,9 @@ function trWigBox(c, apply) {
   const terms = (list) => h('span', { class: 'desc' }, (list || []).flatMap((t, i) => [i ? '　' : '', h('span', { style: { whiteSpace: 'nowrap' } }, `${t.zh} = ${t.en}`)]));
   const row = (title, on, list, set) => setRow(title, '',
     sw(on, title, async (v) => { const r = await set(v); if (!r.error) trSay = v ? `${title}已打开` : `${title}已关闭`; apply(r); }), terms(list));
-  // 最后一行不画底线
-  const last = row('睫毛词汇', c.lashTerms !== false, c.lashList, (v) => window.wa.trLash(v));
-  last.style.borderBottom = 'none';
-  return h('div', { class: 'box' },
+  return h('div', { class: 'set-card' },
     row('假发词汇', c.wigTerms !== false, c.wigList, (v) => window.wa.trWig(v)),
-    last);
+    row('睫毛词汇', c.lashTerms !== false, c.lashList, (v) => window.wa.trLash(v)));
 }
 function translatePage(page) {
   if (!tr.cfg) { trLoad(); page.append(h('h1', null, '翻译'), h('p', { class: 'lead' }, '加载中…')); return; }
@@ -1498,35 +1499,41 @@ function translatePage(page) {
   ];
   if (!trAdvanced) {
     page.append(...kids(...head,
-      trPlaceRow(c, apply),
-      h('h2', { class: 'ov-h2' }, '行业词汇'),
-      trWigBox(c, apply)));
+      h('div', { class: 'set-card' }, trPlaceRow(c, apply)),
+      h('div', { class: 'set-sec' },
+        h('div', { class: 'set-sec-head' }, h('h2', { class: 'ov-h2' }, '行业词汇')),
+        trWigBox(c, apply))));
     return;
   }
   page.append(...kids(...head,
-    trPlaceRow(c, apply),
-    s.accounts.length ? setRow('自动翻译收到的消息', '',
-      h('span', { class: 'col tr-auto' }, s.accounts.map((a) => h('span', { class: 'hstack tr-auto-row' },
-        h('span', { class: 'tr-auto-name' }, mini(a), a.name),
-        sw(c.accountAuto[a.id] !== false, `${a.name} 自动翻译`, async (v) => apply(await window.wa.trAuto(a.id, v))))))) : null,
-    setRow('每个号每天最多自动翻译', '',
-      (() => { const sel = h('select', { 'aria-label': '每天上限', onchange: async (e) => apply(await window.wa.trDailyCap(Number(e.target.value))) }, (c.dailyCaps || [500]).map((n) => h('option', { value: String(n) }, `${n} 条`))); sel.value = String(c.dailyCap || 500); return sel; })()),
-    h('h2', { class: 'ov-h2' }, '角色设定'),
-    h('div', { class: 'box tr-form' }, trRoleBox(c, apply)),
-    trWigBox(c, apply),
-    h('h2', { class: 'ov-h2' }, '翻译模式'),
-    h('p', { class: 'hint' }, '工作台的回复用排第一个的「发出」模式。'),
-    trModeEdit ? trModeForm() : null,
-    h('div', { class: 'box' }, tr.modes.map((m) => h('div', { class: 'tr-prow' },
-      h('b', { title: m.name }, m.name), h('span', { class: 'hint' }, { out: '发出', in: '收到', both: '都可以' }[m.direction]),
-      h('span', { class: 'hint', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, m.prompt),
-      h('span', { class: 'hstack', style: { gap: '4px' } },
-        h('button', { class: 'pn-btn', onclick: () => { trModeEdit = { ...m }; render(true); } }, '修改'),
-        h('button', { class: 'pn-btn', onclick: async () => apply(await window.wa.tmodeDelete(m.id)) }, '删除'))))),
-    h('div', { class: 'hstack' },
-      h('button', { class: 'btn', onclick: () => { trModeEdit = { direction: 'out', temperature: 0.3 }; trSay = ''; render(true); } }, '+ 新建模式'),
-      h('button', { class: 'btn', onclick: async () => { const r = await window.wa.panelImport('tmodes'); if (!r) return; if (r.error) trSay = `导入失败：${r.error}`; else { trSay = importSay(r, '个'); tr.modes = r.modes; } render(true); } }, '导入'),
-      h('button', { class: 'btn', onclick: async () => { const r = await window.wa.panelExport('tmodes', 'json'); if (r) { trSay = `导出了 ${r.count} 个`; render(true); } } }, '导出'))));
+    h('div', { class: 'set-card' },
+      trPlaceRow(c, apply),
+      s.accounts.length ? setRow('自动翻译收到的消息', '',
+        h('span', { class: 'col tr-auto' }, s.accounts.map((a) => h('span', { class: 'hstack tr-auto-row' },
+          h('span', { class: 'tr-auto-name' }, mini(a), a.name),
+          sw(c.accountAuto[a.id] !== false, `${a.name} 自动翻译`, async (v) => apply(await window.wa.trAuto(a.id, v))))))) : null,
+      setRow('每个号每天最多自动翻译', '',
+        (() => { const sel = h('select', { 'aria-label': '每天上限', onchange: async (e) => apply(await window.wa.trDailyCap(Number(e.target.value))) }, (c.dailyCaps || [500]).map((n) => h('option', { value: String(n) }, `${n} 条`))); sel.value = String(c.dailyCap || 500); return sel; })())),
+    h('div', { class: 'set-sec' },
+      h('div', { class: 'set-sec-head' }, h('h2', { class: 'ov-h2' }, '角色设定')),
+      h('div', { class: 'box tr-form' }, trRoleBox(c, apply))),
+    h('div', { class: 'set-sec' },
+      h('div', { class: 'set-sec-head' }, h('h2', { class: 'ov-h2' }, '行业词汇')),
+      trWigBox(c, apply)),
+    h('div', { class: 'set-sec' },
+      h('div', { class: 'set-sec-head' }, h('h2', { class: 'ov-h2' }, '翻译模式')),
+      h('p', { class: 'hint' }, '工作台的回复用排第一个的「发出」模式。'),
+      trModeEdit ? trModeForm() : null,
+      h('div', { class: 'box' }, tr.modes.map((m) => h('div', { class: 'tr-prow' },
+        h('b', { title: m.name }, m.name), h('span', { class: 'hint' }, { out: '发出', in: '收到', both: '都可以' }[m.direction]),
+        h('span', { class: 'hint', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, m.prompt),
+        h('span', { class: 'hstack', style: { gap: '4px' } },
+          h('button', { class: 'pn-btn', onclick: () => { trModeEdit = { ...m }; render(true); } }, '修改'),
+          h('button', { class: 'pn-btn', onclick: async () => apply(await window.wa.tmodeDelete(m.id)) }, '删除'))))),
+      h('div', { class: 'hstack' },
+        h('button', { class: 'btn', onclick: () => { trModeEdit = { direction: 'out', temperature: 0.3 }; trSay = ''; render(true); } }, '+ 新建模式'),
+        h('button', { class: 'btn', onclick: async () => { const r = await window.wa.panelImport('tmodes'); if (!r) return; if (r.error) trSay = `导入失败：${r.error}`; else { trSay = importSay(r, '个'); tr.modes = r.modes; } render(true); } }, '导入'),
+        h('button', { class: 'btn', onclick: async () => { const r = await window.wa.panelExport('tmodes', 'json'); if (r) { trSay = `导出了 ${r.count} 个`; render(true); } } }, '导出')))));
 }
 
 // force：用户在面板里操作了；不 force 时，面板里正在输入就不重画
@@ -2200,26 +2207,29 @@ function quickPage(page) {
     h('h1', null, '快捷设置'),
     quickTiles(),
     memClean.result ? h('span', { class: 'hint', role: 'status' }, memClean.result) : null,
-    h('div', null,
+    h('div', { class: 'set-sec' },
       qkHead('消息提醒', 'notify'),
-      setRow('提示音', '',
-        sw(st.popupSound !== false, '弹窗提示音', (v) => window.wa.setSetting('popupSound', v))),
-      setRow('弹窗自动消失', '',
-        h('select', { 'aria-label': '弹窗自动消失时间', onchange: (e) => window.wa.setSetting('popupSeconds', Number(e.target.value)) },
-          (s.popupChoices || [4, 6, 10, 0]).map((n) => h('option', { value: String(n), selected: st.popupSeconds === n }, n ? `${n} 秒` : '不自动消失'))))),
-    h('div', null,
+      h('div', { class: 'set-card' },
+        setRow('提示音', '',
+          sw(st.popupSound !== false, '弹窗提示音', (v) => window.wa.setSetting('popupSound', v))),
+        setRow('弹窗自动消失', '',
+          h('select', { 'aria-label': '弹窗自动消失时间', onchange: (e) => window.wa.setSetting('popupSeconds', Number(e.target.value)) },
+            (s.popupChoices || [4, 6, 10, 0]).map((n) => h('option', { value: String(n), selected: st.popupSeconds === n }, n ? `${n} 秒` : '不自动消失')))))),
+    h('div', { class: 'set-sec' },
       qkHead('锁定和窗口', 'general'),
-      setRow('聊天锁', '',
-        h('span', { class: 'hstack', style: { gap: '8px', flex: 'none' } },
-          h('select', { 'aria-label': '聊天锁等待时间', onchange: (e) => window.wa.setSetting('lockMinutes', Number(e.target.value)) },
-            (s.lockChoices || [0, 5]).map((m) => h('option', { value: String(m), selected: st.lockMinutes === m }, m ? `${m} 分钟` : '关闭'))),
-          h('button', { class: 'btn', disabled: !s.accounts.length, title: s.accounts.length ? '' : '还没有账号', onclick: () => window.wa.lock(true) }, '立即锁定'))),
-      s.canLoginItem ? setRow('开机自动启动', '',
-        sw(st.openAtLogin, '开机自动启动', (v) => window.wa.setSetting('openAtLogin', v))) : null),
-    h('div', null,
+      h('div', { class: 'set-card' },
+        setRow('聊天锁', '',
+          h('span', { class: 'hstack', style: { gap: '8px', flex: 'none' } },
+            h('select', { 'aria-label': '聊天锁等待时间', onchange: (e) => window.wa.setSetting('lockMinutes', Number(e.target.value)) },
+              (s.lockChoices || [0, 5]).map((m) => h('option', { value: String(m), selected: st.lockMinutes === m }, m ? `${m} 分钟` : '关闭'))),
+            h('button', { class: 'btn', disabled: !s.accounts.length, title: s.accounts.length ? '' : '还没有账号', onclick: () => window.wa.lock(true) }, '立即锁定'))),
+        s.canLoginItem ? setRow('开机自动启动', '',
+          sw(st.openAtLogin, '开机自动启动', (v) => window.wa.setSetting('openAtLogin', v))) : null)),
+    h('div', { class: 'set-sec' },
       qkHead('内存', 'memory'),
-      setRow('自动回收后台账号', '不退出登录，不漏消息。',
-        sw(st.autoRecycle !== false, '自动回收后台账号', (v) => window.wa.setSetting('autoRecycle', v))))));
+      h('div', { class: 'set-card' },
+        setRow('自动回收后台账号', '不退出登录，不漏消息。',
+          sw(st.autoRecycle !== false, '自动回收后台账号', (v) => window.wa.setSetting('autoRecycle', v)))))));
 }
 
 function settingsPage() {
@@ -2247,42 +2257,43 @@ function settingsPage() {
           h('span', { class: 'bar' }, h('span', { style: { width: `${((a.memMB || 0) / max) * 100}%`, background: a.color } })),
           h('b', { style: { textAlign: 'right' } }, `${a.memMB || 0} MB`),
           h('span', { class: 'hint' }, a.problem ? a.problemShort : a.mode === 'lite' ? '轻量模式' : a.id === s.activeId ? '正在看' : '后台')))),
-      setRow('立即清理内存', '不退出登录，不漏消息。',
-        memCleanBtn('btn'),
-        memClean.result ? h('span', { class: 'hint', role: 'status' }, memClean.result) : null),
-      setRow('自动回收后台账号', '不影响当前和有未读的账号。',
-        sw(autoOn, '自动回收后台账号', (v) => window.wa.setSetting('autoRecycle', v)),
-        autoOn ? h('div', { class: 'col', style: { gap: '2px' } },
-          h('label', { class: 'inline' }, '单个后台账号超过', select, '时自动刷新'),
-          h('label', { class: 'inline' }, '所有账号加起来超过', capSelect, '时刷新占用最多的'),
-          st.capMB > 0 && s.capAdvice ? h('span', { class: 'inline', role: 'status' },
-            h('span', { class: 'bad-text' }, '账号多，总上限够不着，现在不起作用。'),
-            h('button', { class: 'btn', style: { height: '28px', padding: '0 12px' }, onclick: () => window.wa.setSetting('capMB', 0) }, '改为不限')) : null) : null),
-      setRow(h('span', null, '省内存模式 ', h('span', { class: 'badge-warn' }, '重启后生效')), '滚动可能变慢。',
-        h('span', { class: 'hstack', style: { gap: '10px' } },
-          s.restartNeeded ? h('button', { class: 'btn primary', style: { height: '32px', padding: '0 14px' }, onclick: () => window.wa.restart() }, '立即重启') : null,
-          sw(st.lowMemoryMode, '省内存模式', (v) => window.wa.setSetting('lowMemoryMode', v)))),
-      setRow('磁盘缓存',
-        `${cacheInfo.mb === null ? '' : `约 ${mb(cacheInfo.mb)}。`}不退出登录，不删聊天记录。`,
-        morphBtn('cacheClean', { idle: '清空', busy: '清空中', ok: '完成', err: '失败' }, async () => {
-          cacheInfo.busy = true; cacheInfo.result = ''; render(true);
-          const r = await window.wa.clearCache();
-          cacheInfo.busy = false;
-          if (r.error) cacheInfo.result = r.error;
-          else {
-            cacheInfo.mb = r.afterMB;
-            cacheInfo.at = Date.now();
-            cacheInfo.result = `至少释放了 ${mb(r.freedMB)}${r.skipped ? `，${r.skipped} 个正在出错或加载的账号这次跳过了` : ''}。`;
-          }
-          render(true);
-          return { ok: !r.error };
-        }, { disabled: cacheInfo.busy || !s.accounts.length }),
-        cacheInfo.result ? h('span', { class: 'hint', role: 'status' }, cacheInfo.result) : null));
+      h('div', { class: 'set-card' },
+        setRow('立即清理内存', '不退出登录，不漏消息。',
+          memCleanBtn('btn'),
+          memClean.result ? h('span', { class: 'hint', role: 'status' }, memClean.result) : null),
+        setRow('自动回收后台账号', '不影响当前和有未读的账号。',
+          sw(autoOn, '自动回收后台账号', (v) => window.wa.setSetting('autoRecycle', v)),
+          autoOn ? h('div', { class: 'col', style: { gap: '2px' } },
+            h('label', { class: 'inline' }, '单个后台账号超过', select, '时自动刷新'),
+            h('label', { class: 'inline' }, '所有账号加起来超过', capSelect, '时刷新占用最多的'),
+            st.capMB > 0 && s.capAdvice ? h('span', { class: 'inline', role: 'status' },
+              h('span', { class: 'bad-text' }, '账号多，总上限够不着，现在不起作用。'),
+              h('button', { class: 'btn', style: { height: '28px', padding: '0 12px' }, onclick: () => window.wa.setSetting('capMB', 0) }, '改为不限')) : null) : null),
+        setRow(h('span', null, '省内存模式 ', h('span', { class: 'badge-warn' }, '重启后生效')), '滚动可能变慢。',
+          h('span', { class: 'hstack', style: { gap: '10px' } },
+            s.restartNeeded ? h('button', { class: 'btn primary', style: { height: '32px', padding: '0 14px' }, onclick: () => window.wa.restart() }, '立即重启') : null,
+            sw(st.lowMemoryMode, '省内存模式', (v) => window.wa.setSetting('lowMemoryMode', v)))),
+        setRow('磁盘缓存',
+          `${cacheInfo.mb === null ? '' : `约 ${mb(cacheInfo.mb)}。`}不退出登录，不删聊天记录。`,
+          morphBtn('cacheClean', { idle: '清空', busy: '清空中', ok: '完成', err: '失败' }, async () => {
+            cacheInfo.busy = true; cacheInfo.result = ''; render(true);
+            const r = await window.wa.clearCache();
+            cacheInfo.busy = false;
+            if (r.error) cacheInfo.result = r.error;
+            else {
+              cacheInfo.mb = r.afterMB;
+              cacheInfo.at = Date.now();
+              cacheInfo.result = `至少释放了 ${mb(r.freedMB)}${r.skipped ? `，${r.skipped} 个正在出错或加载的账号这次跳过了` : ''}。`;
+            }
+            render(true);
+            return { ok: !r.error };
+          }, { disabled: cacheInfo.busy || !s.accounts.length }),
+          cacheInfo.result ? h('span', { class: 'hint', role: 'status' }, cacheInfo.result) : null)));
     refreshCacheSize();
   } else if (settingsTab === 'notify') {
     page.append(
       h('h1', null, '通知'),
-      h('div', null,
+      h('div', { class: 'set-card' },
         setRow('弹窗自动消失', '',
           h('select', { 'aria-label': '弹窗自动消失时间', onchange: (e) => window.wa.setSetting('popupSeconds', Number(e.target.value)) },
             (s.popupChoices || [4, 6, 10, 0]).map((n) => h('option', { value: String(n), selected: st.popupSeconds === n }, n ? `${n} 秒` : '不自动消失')))),
@@ -2294,14 +2305,18 @@ function settingsPage() {
           sw(!!st.popupDnd, '勿扰', (v) => window.wa.setSetting('popupDnd', v))),
         setRow('测试通知', '',
           h('button', { class: 'btn', disabled: !!st.popupDnd, title: st.popupDnd ? '勿扰开着，先关掉勿扰' : '', onclick: () => window.wa.popupTest() }, '发送'))),
-      h('h2', { class: 'ov-h2' }, '接收通知的账号'),
-      h('div', null, s.accounts.length ? s.accounts.map((a) => h('div', { class: 'setrow', style: { alignItems: 'center' } },
-        avatarOf(a),
-        h('span', { class: 'meta' }, a.name),
-        sw(!a.muted, `${a.name}的通知`, (v) => window.wa.setMuted(a.id, !v)))) : h('p', { class: 'lead' }, '还没有账号。')));
+      h('div', { class: 'set-sec' },
+        h('div', { class: 'set-sec-head' }, h('h2', { class: 'ov-h2' }, '接收通知的账号')),
+        s.accounts.length
+          ? h('div', { class: 'set-card' }, s.accounts.map((a) => h('div', { class: 'setrow solo' },
+            avatarOf(a),
+            h('span', { class: 'meta' }, h('span', { class: 'title' }, a.name)),
+            sw(!a.muted, `${a.name}的通知`, (v) => window.wa.setMuted(a.id, !v)))))
+          : h('p', { class: 'lead' }, '还没有账号。')));
   } else if (settingsTab === 'general') {
+    const mod = s.platform === 'darwin' ? 'Cmd' : 'Ctrl';
     page.append(h('h1', null, '通用'),
-      h('div', null,
+      h('div', { class: 'set-card' },
         setRow('关闭窗口时缩到托盘', '',
           sw(st.closeToTray, '关闭窗口时缩到托盘', (v) => window.wa.setSetting('closeToTray', v))),
         s.canLoginItem ? setRow('开机自动启动', '',
@@ -2311,7 +2326,8 @@ function settingsPage() {
         setRow('聊天锁', '',
           h('select', { 'aria-label': '聊天锁等待时间', onchange: (e) => window.wa.setSetting('lockMinutes', Number(e.target.value)) },
             (s.lockChoices || [0, 5]).map((m) => h('option', { value: String(m), selected: st.lockMinutes === m }, m ? `${m} 分钟` : '关闭')))),
-        setRow('快捷键', `${s.platform === 'darwin' ? 'Cmd' : 'Ctrl'} + 1 到 9 切换到第几个账号；${s.platform === 'darwin' ? 'Cmd' : 'Ctrl'} + L 立即锁定聊天。`, h('span'))));
+        setRow('快捷键', `${mod} + 1 到 9 切换到第几个账号；${mod} + L 立即锁定聊天。`,
+          h('span', { class: 'chip' }, `${mod} + L`))));
   } else if (settingsTab === 'net') {
     netPage(page);
   } else if (settingsTab === 'tips') {
@@ -2343,7 +2359,7 @@ function settingsPage() {
       h('div', { class: 'hstack', style: { gap: '18px' } },
         h('img', { class: 'about-icon', src: '../../assets/icon.png', alt: '', width: '64', height: '64' }),
         h('div', { class: 'col', style: { gap: '2px' } }, h('h1', null, 'WAswitch'), h('span', { class: 'hint about-ver', style: { fontSize: 'var(--fs-m)' } }, `版本 ${a.version}`))),
-      h('div', { class: 'kv' },
+      h('div', { class: 'box kv' },
         ...(a.updated ? [h('span', null, '最后更新'), h('span', null, a.updated)] : []),
         h('span', null, '浏览器版本'), h('span', null, `Chrome ${a.chrome}`),
         ...(s.team && s.team.login === 'none' ? [h('span', null, '团队'), h('span', null, h('button', { class: 'link-btn', type: 'button', onclick: () => window.wa.showLogin() }, '登录…'))] : [])),
@@ -2403,12 +2419,13 @@ function mcpPage(page, m) {
     page.append(h('div', { class: 'note warn' }, '这个版本没带 MCP 的下载信息。更新到新版后就能下载。'));
     return;
   }
-  const rows = h('div');
+  const rows = h('div', { class: m.status === 'downloading' ? '' : 'set-card' });
+  let errNote = null;
   if (m.legacy) page.append(h('div', { class: 'note warn' }, 'MCP 现在要单独下载。你之前开着 MCP：下载后在这里重新打开，AI 客户端里的连接命令或配置也要重新复制一次。'));
   if (m.status === 'none' || m.status === 'error') {
     rows.append(setRow('下载 MCP', `约 ${m.sizeMB} MB`,
       h('button', { class: 'btn primary', onclick: () => window.wa.mcpDownload() }, m.status === 'error' ? '重试' : '下载')));
-    if (m.status === 'error') rows.append(h('div', { class: 'note bad', role: 'status' }, `${m.error}${m.updating ? ' 软件更新后要配套的新版 MCP，30 分钟后会自动再试。' : ''}`));
+    if (m.status === 'error') errNote = h('div', { class: 'note bad', role: 'status' }, `${m.error}${m.updating ? ' 软件更新后要配套的新版 MCP，30 分钟后会自动再试。' : ''}`);
   } else if (m.status === 'downloading') {
     rows.append(h('div', { class: 'update-box busy', role: 'status' },
       h('div', { class: 'upd-main' },
@@ -2423,14 +2440,15 @@ function mcpPage(page, m) {
     rows.append(...[
       setRow('开启 MCP', m.running ? `运行中：${m.url}` : '',
         sw(m.enabled, '开启 MCP', (v) => window.wa.mcpEnable(v))),
-      m.runError ? h('div', { class: 'note bad', role: 'status' }, `没能开启：${m.runError}`) : null,
       setRow('详细设置', '',
         h('button', { class: 'btn', onclick: () => window.wa.mcpOpen() }, '打开…')),
       m.status === 'dev' ? null : mcpUninstallRow(),
     ].filter(Boolean));
+    if (m.runError) errNote = h('div', { class: 'note bad', role: 'status' }, `没能开启：${m.runError}`);
   }
   if (m.status === 'error' && m.installed) rows.append(mcpUninstallRow());
   page.append(rows);
+  if (errNote) page.append(errNote);
   page.append(h('span', { class: 'hint' }, m.status === 'dev' ? '开发版：直接用源码里的 MCP，不下载。' : `MCP ${m.version}，跟着软件一起更新。`));
 }
 
@@ -2454,7 +2472,7 @@ function teamPage(t) {
 
   const ok = !t.offline && !t.lastError;
   wrap.append(...kids(
-    h('div', { class: 'kv' },
+    h('div', { class: 'box kv' },
       h('span', null, '登录'), h('span', null, t.userName || '已登录'),
       ...(t.email ? [h('span', null, '邮箱'), h('span', null, t.email)] : []),
       h('span', null, '团队账号'), h('span', null, `${t.teamCount} 个`),

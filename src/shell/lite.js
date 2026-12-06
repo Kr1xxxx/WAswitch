@@ -38,7 +38,7 @@ function makeLitePage(id) {
   const ghostKbd = h('kbd', { class: 'lite-ghost-kbd' }, 'Tab');
   const ghost = h('div', { class: 'lite-ghost', 'aria-hidden': 'true', hidden: true }, ghostText, ghostKbd);
   const inputWrap = h('div', { class: 'lite-input-wrap' }, input, ghost);
-  const sendBtn = h('button', { class: 'btn primary', type: 'button' }, '发送');
+  const sendBtn = h('button', { class: 'btn primary lite-send', type: 'button' }, '发送');
   const err = h('div', { class: 'lite-err', role: 'alert' });
   const conv = h('div', { class: 'lite-conv' }, title, msgs, err, h('div', { class: 'lite-compose' }, inputWrap, sendBtn));
   const empty = h('div', { class: 'lite-empty' }, '在左边选一个对话。');
@@ -234,7 +234,13 @@ function makeLitePage(id) {
     // 本机还没聊过的号码（AI 用 open_chat 打开的）没有名字，显示号码
     const bare = /@s\.whatsapp\.net$/.test(view.jid || '') ? `+${view.jid.split('@')[0]}` : '';
     const name = view.title || (chats.find((c) => c.jid === view.jid) || {}).name || bare;
-    title.replaceChildren(h('b', { title: name }, name));
+    const mono = (name.replace(/^\+/, '').trim().match(/[A-Za-z0-9\u4e00-\u9fff]+/g) || []).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || name.trim().slice(0, 2).toUpperCase() || '?';
+    const showSub = bare && bare !== name;
+    title.replaceChildren(
+      h('span', { class: 'lite-head-av', 'aria-hidden': 'true' }, mono),
+      h('div', { class: 'lite-head-meta' },
+        h('b', { title: name }, name),
+        showSub ? h('span', { class: 'lite-head-sub' }, bare) : null));
     painted.clear();
     clicked.clear();
     trHold = 0;

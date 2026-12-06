@@ -94,9 +94,9 @@
   <section data-shot="tags">
     <h2>标签和角标</h2>
     <div class="line">
-      <span class="chip">伦敦 09:30</span>
-      <span class="chip bad">代理断开</span>
-      <span class="chip night">纽约 03:30</span>
+      <span class="chip"><span class="chip-led" aria-hidden="true"></span>伦敦 09:30</span>
+      <span class="chip bad"><span class="chip-led bad" aria-hidden="true"></span>代理断开</span>
+      <span class="chip night"><span class="chip-led warn" aria-hidden="true"></span>纽约 03:30</span>
       <span class="badge-warn">需要测试</span>
       <span class="pn-tag">默认</span>
       <span class="dk-fixed">已纠错</span>
@@ -124,10 +124,10 @@
       <div class="head"><span class="brand">WAswitch</span></div>
       <div class="label side-label"><span>账号</span><button class="icon-btn add-btn" aria-label="添加"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button></div>
       <div class="list">
-        <button class="row acc-row on" style="--acc-color: var(--green-9)"><span class="avatar" style="background: var(--green-9)">L</span><span class="meta"><span class="name">Lukas</span><span class="sub">+49 151 2345 6789</span></span><span class="pill">3</span></button>
-        <button class="row acc-row" style="--acc-color: var(--violet-9)" data-force="hover"><span class="avatar" style="background: var(--violet-9)">E</span><span class="meta"><span class="name">Emma</span><span class="sub">+44 7700 900123</span></span></button>
-        <button class="row acc-row" style="--acc-color: var(--orange-9)"><span class="avatar" style="background: var(--orange-9)">S<span class="dot bad">!</span></span><span class="meta"><span class="name">Sophie</span><span class="sub bad">代理断开</span></span></button>
-        <button class="row acc-row" style="--acc-color: var(--blue-9)"><span class="avatar" style="background: var(--blue-9)">M</span><span class="meta"><span class="name">Marco</span><span class="sub warn">出口 IP 变了</span></span><span class="pill quiet">1</span></button>
+        <button class="row acc-row on" style="--acc-color: var(--green-9)"><span class="avatar" style="background: var(--green-9)">L<span class="acc-led" aria-hidden="true"></span></span><span class="meta"><span class="name"><span class="name-text">Lukas</span></span><span class="sub">+49 151 2345 6789</span></span><span class="pill">3</span></button>
+        <button class="row acc-row" style="--acc-color: var(--violet-9)" data-force="hover"><span class="avatar" style="background: var(--violet-9)">E<span class="acc-led" aria-hidden="true"></span></span><span class="meta"><span class="name"><span class="name-text">Emma</span></span><span class="sub">+44 7700 900123</span></span></button>
+        <button class="row acc-row" style="--acc-color: var(--orange-9)"><span class="avatar" style="background: var(--orange-9)">S<span class="acc-led bad" aria-hidden="true"></span><span class="dot bad">!</span></span><span class="meta"><span class="name"><span class="name-text">Sophie</span></span><span class="sub bad">代理断开</span></span></button>
+        <button class="row acc-row" style="--acc-color: var(--blue-9)"><span class="avatar" style="background: var(--blue-9)">M<span class="acc-led warn" aria-hidden="true"></span></span><span class="meta"><span class="name"><span class="name-text">Marco</span><span class="acc-kind">轻量</span></span><span class="sub warn">出口 IP 变了</span></span><span class="pill quiet">1</span></button>
         <button class="group-head"><span class="gname">欧洲客户</span><span class="pill">4</span></button>
       </div>
       <div class="membox"><div class="top"><span>内存</span><b>1.2 GB</b></div><div class="bars"><span style="width: 60%; background: var(--green-9)"></span><span style="width: 40%; background: var(--violet-9)"></span></div></div>
@@ -333,7 +333,7 @@
       <div class="qk-tile"><span class="qk-k">自检</span><b class="qk-v warn">1 个提醒</b><span class="qk-s">Marco 出口 IP 变了</span></div>
       <div class="qk-tile"><span class="qk-k">版本</span><b class="qk-v bad">更新失败</b><button class="link-btn qk-act">重试</button></div>
     </div>
-    <div>
+    <div class="set-card">
       <div class="setrow"><div class="meta"><span class="title">自动翻译收到的消息</span><span class="desc">只翻客户发来的</span></div><button class="switch" role="switch" aria-checked="true" aria-label="开"></button></div>
       <div class="setrow solo"><div class="meta"><span class="title">界面语言</span></div><select><option>中文</option></select></div>
     </div>
