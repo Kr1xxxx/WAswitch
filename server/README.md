@@ -1,6 +1,6 @@
 # WAswitch 团队后台
 
-**已停用（2026-11-11 定下线）。** WAswitch 1.0.5 起直接连来财（laicrm.com），不再用这个后台；线上的库里没有任何电脑登记过。Worker `waswitch-teama` 和域名 `wa.laicrm.com` 下线后不要再部署。代码和迁移留着，是因为 `check:team`、`check:audit` 拿它当假后台跑自检。下面是它还在用时的说明。
+**已停用（2026-11-11 定下线）。** WAswitch 1.0.5 起直接连来财（laicrm.com），不再用这个后台；线上的库里没有任何电脑登记过。该旧 Worker 和对应域名下线后不要再部署。代码和迁移留着，是因为 `check:team`、`check:audit` 拿它当假后台跑自检；`wrangler.jsonc` 中的资源 ID 与服务绑定已脱敏为占位值。下面是它还在用时的说明。
 
 Cloudflare Worker + D1。老板和主管在 `/admin/` 填邮箱收验证码登录后台网页；员工在 WAswitch 里用自己的工作邮箱收验证码登录，软件通过 `/api/device/*` 同步。没有密码。
 不上传聊天内容（聊天同步到来财另说，见下面）、通讯录、代理地址和密码，也不采集员工活动。
@@ -24,27 +24,27 @@ node server/test/run.mjs        # 后台接口（发信是假的）
 node scripts/check-team.mjs     # WAswitch 同步模块对着后台跑一遍
 ```
 
-## 部署（老板做，一次）
+## 部署参考（历史流程，已停用）
 
-D1 数据库 `waswitch-team` 已经建好，`wrangler.jsonc` 里填了它的 ID，迁移也跑完了。剩下 5 步（第 1 步 2026-11-03 已做）：
+`wrangler.jsonc` 中的 `database_id` 与 `services` 绑定均为脱敏占位值，如需自建测试环境请先替换为你自己的 D1 ID 与服务绑定：
 
-1. Cloudflare 控制台 › Workers & Pages › Create › Import a repository，选这个仓库（第一次会让你给 Cloudflare 的 GitHub App 授权，只勾这个仓库），Worker 名字填 `waswitch-teama`（和 `wrangler.jsonc` 的 `name` 一样），Root directory 填 `server`，Production branch 选 `main`，关掉非 main 分支的构建，部署。
-2. 这个 Worker › Settings › Domains & Routes › Add › Custom domain，填 `wa.laicrm.com`（`workers.dev` 和预览网址已在配置里关掉）。
-3. 登录 resend.com（没有就注册），Domains › Add Domain 填 `laicrm.com`，按提示把 DNS 加到 Cloudflare，等它变成 Verified；然后 API Keys › Create，权限选 Sending access，复制出来。如果 Resend 里已经验证过别的域名，就用那个，下一步多加一个 `MAIL_FROM`（比如 `WAswitch <no-reply@你的域名>`）。
-4. Worker › Settings › Variables and Secrets › Add，类型都选 **Secret**：`RESEND_API_KEY` 粘上一步的 key；`OWNER_EMAIL` 填你自己的邮箱。key 不要发到聊天里。
-5. 打开 https://wa.laicrm.com/admin/ ，填你的邮箱收码登录；到「人员与电脑」给每个员工建账号（名字 + 工作邮箱）。先拿自己和一个员工的邮箱各收一次码，确认没进垃圾箱。
+1. Cloudflare 控制台 › Workers & Pages › Create › Import a repository，选这个仓库（第一次会让你给 Cloudflare 的 GitHub App 授权，只勾这个仓库），Worker 名字与 `wrangler.jsonc` 的 `name` 保持一致，Root directory 填 `server`，Production branch 选 `main`，关掉非 main 分支的构建，部署。
+2. 这个 Worker › Settings › Domains & Routes › Add › Custom domain，填你的自定义域名（`workers.dev` 和预览网址已在配置里关掉）。
+3. 登录 resend.com（没有就注册），添加并验证你的发信域名，然后 API Keys › Create，权限选 Sending access，复制出来；按需配置 `MAIL_FROM`（比如 `WAswitch <no-reply@你的域名>`）。
+4. Worker › Settings › Variables and Secrets › Add，类型都选 **Secret**：`RESEND_API_KEY` 粘上一步的 key；`OWNER_EMAIL` 填管理员邮箱。key 不要发到聊天里。
+5. 打开 `https://<你的域名>/admin/`，填管理员邮箱收码登录；到「人员与电脑」给每个员工建账号（名字 + 工作邮箱）。先拿自己和一个员工的邮箱各收一次码，确认没进垃圾箱。
 
-以后加新的迁移：`npx wrangler d1 migrations apply waswitch-team --remote`（2026-11-03 已跑到 0007）（`d1_migrations` 表里记着已经跑过的）。
+以后加新的迁移：`npx wrangler d1 migrations apply waswitch-team --remote`（`d1_migrations` 表里记着已经跑过的）。
 
 ## 聊天同步到来财（第 2 步）
 
 团队里每个号都同步，没有按号的开关。团队电脑上不许有私人号（公司规定，2026-11-03）：后台没有这个开关，登录团队的电脑会把私人号停掉并隐藏（数据不删）。员工电脑每 10 分钟把团队号单聊里的文字传上来，后台加密暂存，每 30 分钟推给来财（带员工姓名和邮箱，来财按邮箱对上员工），推完就删，最多留 7 天。对不上来财客户的号码，来财也先收下，放在来财的「沟通 › 未匹配的 WhatsApp」里，由那边匹配到客户、建成新客户或不要；来财没收下的（比如格式不对）这边只计数。格式见交接说明文档。
 
-已经打开（2026-11-03）：`wrangler.jsonc` 里 `CRM_PUSH` 是 `"1"`，`services` 绑定到来财 `laicrm-app` 的 `WaswitchIngest`；迁移已跑到 `0006_crm_all_numbers.sql`。还要放两个 secret（`npx wrangler secret put`，或控制台 Variables and Secrets 里选 Secret），不要发在聊天里：
+`wrangler.jsonc` 里 `CRM_PUSH` 为 `"1"`，`services` 中的 `LAICRM` 绑定为占位配置（实际接入时替换为目标服务与入口）。还要放两个 secret（`npx wrangler secret put`，或控制台 Variables and Secrets 里选 Secret），不要发在聊天里：
 
 - `CRM_KEY`：32 字节随机数的 base64（`openssl rand -base64 32`），加密暂存的聊天、算消息编号。换了它，还没推出去的聊天会作废。
-- `LAICRM_SECRET`：推送签名密钥（`openssl rand -hex 32`），和来财的 `WASWITCH_INGEST_SECRET` 放同一个（来财那边 `GEN_WASWITCH_SECRET=1` 部署时生成）。
+- `LAICRM_SECRET`：推送签名密钥（`openssl rand -hex 32`），与接收端配置的签名密钥保持一致。
 
 这两个没放好时，员工电脑上传会收到 503，聊天留在本机（最多 7 天），不会丢。
 
-Cloudflare 免费版每个账号最多 5 个定时任务，这个 Worker 只用 1 个（每 30 分钟：推送；每天 UTC 19:00 那次顺便清理旧记录），和来财、mailflare 共用。后台“账号”页显示每个号已写入和来财没收下的条数；来财拒绝签名时页面顶上会提示。
+这个 Worker 只用 1 个定时任务（每 30 分钟：推送；每天 UTC 19:00 那次顺便清理旧记录）。后台“账号”页显示每个号已写入和来财没收下的条数；接收端拒绝签名时页面顶上会提示。

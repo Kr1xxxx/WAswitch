@@ -50,7 +50,7 @@ const { createMessageReader } = require('./read-messages');
 const { McpModule, loadExpected } = require('./mcp-module');
 const { LiteHost } = require('./lite/host');
 const { fillLite } = require('./trfill');
-const { isSafeLink, isOfficialReleaseUrl, OFFICIAL_RELEASE_URL } = require('./links');
+const { isSafeLink } = require('./links');
 const { clearSessionCache } = require('./cache');
 const { Updater, request: updateRequest, FEED: UPDATE_FEED } = require('./updater');
 const { TeamSync } = require('./team');
@@ -167,7 +167,6 @@ const RADIX = require('./colors/radix');
 const COLORS = RADIX.ACCOUNT_COLORS;
 // 账号头像的 emoji（打包在 src/emoji 里）
 const EMOJI = require('./emoji/list');
-const SOURCE_URL = 'https://github.com/Kr1xxxx/WAswitch';
 const canLoginItem = process.platform === 'win32' || process.platform === 'darwin';
 // 开机自启时是否直接缩在托盘（在 app ready 之后判断）。
 // macOS 13 以后系统不告诉软件是不是开机启动的，所以 Mac 上开机自启会正常弹出窗口。
@@ -3230,10 +3229,6 @@ async function checkLoginLock() {
 function onUpgradeRequired() {
   if (team && team.tokenPlain()) updater?.checkForUpgrade();
 }
-function openOfficialDownload() {
-  if (!isOfficialReleaseUrl(OFFICIAL_RELEASE_URL)) return;
-  shell.openExternal(OFFICIAL_RELEASE_URL);
-}
 
 function setupTeam() {
   team = new TeamSync({
@@ -3972,7 +3967,6 @@ handleShell('mem:clean', () => memoryManager.cleanNow());
 
 // 聊天里的链接：只放行 http、https、mailto、tel，用系统程序打开
 onShell('open-link', (url) => { if (isSafeLink(url)) shell.openExternal(url); });
-onShell('open-source', () => shell.openExternal(SOURCE_URL));
 
 // 右键账号或点顶栏“⋯”：编辑 / 刷新 / 通知 / 删除
 // 顶栏“⋯”旁边已经有常驻的刷新按钮，从顶栏打开时菜单里不再放“刷新”（shen 2026-10-27）；右键侧栏的号照旧有
@@ -4118,7 +4112,6 @@ onShell('update:check', () => updater?.userUpdate()); // 用户点的：下好�
 onShell('update:later', () => updater?.userLater()); // 等停手时点了“稍后”：不马上更新了，改成人不在时再装
 onShell('update:check-only', () => updater?.check()); // 侧栏的检查更新按钮：只检查，下好后和后台下好一样，人不在时再装
 onShell('update:install', () => { if (!updater) return; if (updater.state.manual) updater.openMacInstaller(); else updater.install(); });
-onShell('update:open-download', () => openOfficialDownload()); // 未登录遇 426：只打开白名单校验后的固定官方发布地址
 
 // 还没写盘的数据马上同步写掉（见 exit-flush.js）。正常退出、出错退出、Windows 关机三处都调。
 // 用函数声明：出错处理在文件开头就装好，那时下面这些变量可能还没声明，取的时候抛错，exit-flush 会跳过那一项

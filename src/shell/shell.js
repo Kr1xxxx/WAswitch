@@ -506,9 +506,6 @@ function updateWaitLine(u) {
   return u.waitReason ? `${u.waitReason}，结束后自动更新` : '';
 }
 function openAbout() { settingsTab = 'about'; window.wa.showPage('settings'); render(true); }
-function openUpgradeDownload() {
-  if (typeof window.wa.openUpdateDownload === 'function') window.wa.openUpdateDownload();
-}
 function updateCard() {
   const u = s.update;
   if (s.collapsed) return null;
@@ -533,11 +530,11 @@ function updateCard() {
   const checking = !!(u && u.status === 'checking');
   return h('div', { class: 'updcard ready', role: 'status' },
     h('div', { class: 'top' }, h('span', { class: 'updicon' }, icon('update', 13)), h('b', { class: 'grow' }, '需要更新')),
-    h('small', null, '这个版本太旧，请更新 WAswitch'),
-    h('div', { class: 'updbtns' },
-      canAuto
-        ? h('button', { class: 'go', disabled: checking, onclick: () => window.wa.updateCheck() }, checking ? '检查中…' : '检查并更新')
-        : h('button', { class: 'go', onclick: openUpgradeDownload }, '下载最新版')));
+    h('small', null, canAuto ? '这个版本太旧，请更新 WAswitch' : '这个版本太旧，请联系管理员获取最新安装包'),
+    canAuto
+      ? h('div', { class: 'updbtns' },
+        h('button', { class: 'go', disabled: checking, onclick: () => window.wa.updateCheck() }, checking ? '检查中…' : '检查并更新'))
+      : null);
 }
 
 // ---------- 顶栏 ----------
@@ -835,9 +832,22 @@ function problemDetails(acc) {
     h('p', null, '日志里也记着这个代码。', ' ', logs));
 }
 
-// Clash 说明在 GitHub 上（安装包里不带 docs/），用浏览器打开
-const CLASH_DOC = 'https://github.com/Kr1xxxx/WAswitch/blob/main/docs/clash.md';
-const clashLink = () => h('a', { href: '#', onclick: (e) => { e.preventDefault(); window.wa.openLink(CLASH_DOC); } }, 'Clash 设置说明');
+// Clash 分端口设置说明内置在界面里，不跳转外链
+const CLASH_YAML = [
+  'listeners:',
+  '  - name: wa-1',
+  '    type: socks',
+  '    port: 7891',
+  '    listen: 127.0.0.1',
+  '    udp: true',
+  '    proxy: "美国 01"',
+].join('\n');
+function clashGuideBox() {
+  return h('div', { class: 'note plain clash-guide', hidden: true, style: { fontSize: 'var(--fs-s)' } },
+    h('div', null, '在 Clash（mihomo 内核，如 Clash Verge Rev、FlClash）的「配置覆写 / 扩展配置」里加入下面这段，把 proxy 改成单个固定节点名称（不要选自动选择或故障转移），保存并重载配置：'),
+    h('pre', { class: 'mono', style: { margin: '8px 0', padding: '8px 10px', borderRadius: 'var(--r-s)', background: 'var(--white)', border: 'var(--hair) solid var(--line)', overflowX: 'auto', fontSize: 'var(--fs-s)', lineHeight: '1.5', color: 'var(--text)' } }, CLASH_YAML),
+    h('div', null, '每个账号单独开一个端口（如 7891、7892），再把地址填成 socks5://127.0.0.1:7891 并点「测试」。'));
+}
 
 // ---------- 未读总览 ----------
 // 上半：哪些号有未读（多的在前），点一下切过去；下半：最近的通知记录（只有号、时间、未读数）
@@ -1667,11 +1677,8 @@ function loginPage() {
       } else if (loginForm.retry === 'code') requestCode();
       else submit();
     } }, '重试');
-    // 未登录 / 令牌清空遇 426：保持登录锁，同时提供官方新版自救入口（已有下好更新则直接安装）
-    const download = h('button', { type: 'button', class: 'link-btn', onclick: () => {
-      if (s.update && s.update.status === 'downloaded') window.wa.updateInstall();
-      else openUpgradeDownload();
-    } }, '下载最新版');
+    // 已有下好更新时直接安装；未登录遇 426 无本地安装包则提示联系管理员获取最新版
+    const installUpdate = h('button', { type: 'button', class: 'link-btn', onclick: () => window.wa.updateInstall() }, '立即更新');
     loginEl = h('div', { class: 'center login-page' }, h('div', { class: 'login-card' },
       h('h1', null, '邮箱登录'),
       h('label', { class: 'field' }, '公司邮箱', h('div', { class: 'login-row' }, email, getCode)),
@@ -1684,16 +1691,16 @@ function loginPage() {
       if (!email.value && st.email && document.activeElement !== email) email.value = st.email;
       // 不是自己点出的错：版本过旧、被停用、7 天连不上，进来就说明为什么
       const upgrade = loginForm.upgradeRequired || !!st.upgradeRequired;
-      const why = loginForm.error
-        || (upgrade ? '这个版本太旧，请更新 WAswitch'
-          : st.login === 'disabled' ? '这台电脑已被管理员停用'
-          : st.locked && st.login === 'ok' ? '连不上团队后台' : '');
-      const offline = loginForm.error ? loginForm.offline : !!why && !upgrade && st.login === 'ok';
       const downloaded = !!(s.update && s.update.status === 'downloaded');
       const downloading = !!(s.update && s.update.status === 'downloading');
-      download.textContent = downloaded ? '立即更新' : '下载最新版';
+      const why = upgrade
+        ? (downloaded || downloading ? (loginForm.error || '这个版本太旧，请更新 WAswitch') : '这个版本太旧，请联系管理员获取最新安装包')
+        : loginForm.error
+          || (st.login === 'disabled' ? '这台电脑已被管理员停用'
+            : st.locked && st.login === 'ok' ? '连不上团队后台' : '');
+      const offline = loginForm.error ? loginForm.offline : !!why && !upgrade && st.login === 'ok';
       err.hidden = !why;
-      err.replaceChildren(h('span', null, why), upgrade && !downloading ? download : offline ? retry : '');
+      err.replaceChildren(h('span', null, why), upgrade && downloaded ? installUpdate : offline ? retry : '');
       const left = Math.ceil((loginForm.until - Date.now()) / 1000);
       getCode.textContent = loginForm.sending ? '发送中' : left > 0 ? `${left} 秒后重新获取` : '获取验证码';
       getCode.disabled = loginForm.sending || loginForm.busy || left > 0;
@@ -1720,14 +1727,26 @@ function loginPage() {
 }
 
 function welcomePage() {
-  const step = (n, title, text) => h('li', null, h('span', { class: 'n' }, n), h('span', { class: 'meta' }, h('b', null, title), text ? h('small', null, text) : null));
+  const step = (n, title, text, extra) => h('li', null, h('span', { class: 'n' }, n), h('span', { class: 'meta' }, h('b', null, title), text ? h('small', null, text) : null, extra || null));
+  const clashGuide = clashGuideBox();
+  clashGuide.style.marginTop = '6px';
+  const clashToggle = h('button', {
+    type: 'button',
+    class: 'link-btn',
+    style: { fontSize: 'inherit' },
+    'aria-expanded': 'false',
+    onclick: () => {
+      clashGuide.hidden = !clashGuide.hidden;
+      clashToggle.setAttribute('aria-expanded', String(!clashGuide.hidden));
+    },
+  }, 'Clash 设置说明');
   return h('div', { class: 'center', style: { background: 'var(--white)' } }, h('div', { class: 'col', style: { maxWidth: '640px', gap: '26px' } },
     // D 盘打不开、这次先用 C 盘：账号为什么不见了
     s.dataNote ? h('div', { class: 'note bad' }, s.dataNote) : null,
     h('h1', null, '一个窗口，同时登录多个 WhatsApp'),
     h('ol', { class: 'steps' },
       step(1, '起个名字，选个颜色'),
-      step(2, '选网络线路', ['可以直连（几个号都直连也行，只是出口 IP 相同）；想分开 IP，就在 Clash 里给每个号开一个本地端口（填 socks5://127.0.0.1:端口），点「测试」。详见', clashLink(), '。']),
+      step(2, '选网络线路', ['可以直连（几个号都直连也行，只是出口 IP 相同）；想分开 IP，就在 Clash 里给每个号开一个本地端口（填 socks5://127.0.0.1:端口），点「测试」。详见 ', clashToggle, '。'], clashGuide),
       step(3, '手机扫码登录', 'WhatsApp › 设置 › 已关联的设备 › 关联新设备。')),
     h('div', null, h('button', { class: 'btn primary', style: { height: '46px', padding: '0 26px' }, onclick: () => window.wa.add() }, '添加第一个账号'))));
 }
@@ -1844,21 +1863,42 @@ function editorPage(id) {
         h('button', { class: 'preset-refresh', type: 'button', title: '重新检测本机 7890–7899 端口', disabled: !portState, onclick: () => { portState = null; drawPresets(); drawPortNote(); probePorts(); } }, portState ? '重新检测' : '检测中…'));
     };
     // 选了（或手动填了）本机端口时，按检测结果说一句：没开怎么办、被谁用了、7890 是 Clash 主端口
+    const clashGuide = clashGuideBox();
+    const clashHelpBtn = h('button', {
+      type: 'button',
+      class: 'link-btn help',
+      'aria-expanded': 'false',
+      onclick: () => {
+        clashGuide.hidden = !clashGuide.hidden;
+        clashHelpBtn.setAttribute('aria-expanded', String(!clashGuide.hidden));
+      },
+    }, '怎么在 Clash 里开端口？');
+    const openClashGuide = () => {
+      clashGuide.hidden = false;
+      clashHelpBtn.setAttribute('aria-expanded', 'true');
+      clashGuide.scrollIntoView({ block: 'nearest' });
+    };
+    const clashNoteBtn = () => h('button', {
+      type: 'button',
+      class: 'link-btn',
+      style: { fontSize: 'inherit', color: 'inherit', fontWeight: '600' },
+      onclick: openClashGuide,
+    }, 'Clash 设置说明');
     const portNote = h('div', { role: 'status' });
     const drawPortNote = () => {
       const cur = localProxyPort(proxyInput.value);
       const st = cur && portState ? portState[cur.port] : null;
       const lines = [];
       if (st && !st.open) {
-        lines.push(h('div', { class: 'note bad' }, `${cur.port} 端口现在没开：要么 Clash 没开，要么还没在 Clash 里开这个端口。按 `, clashLink(), ` 加上这个端口，重新加载配置后点「重新检测」或「测试」。这样保存也可以，端口开好之前这个号会暂停联网，不会改用直连。`));
+        lines.push(h('div', { class: 'note bad' }, `${cur.port} 端口现在没开：要么 Clash 没开，要么还没在 Clash 里开这个端口。按 `, clashNoteBtn(), ` 加上这个端口，重新加载配置后点「重新检测」或「测试」。这样保存也可以，端口开好之前这个号会暂停联网，不会改用直连。`));
       } else if (st && cur.socks && !st.socks) {
-        lines.push(h('div', { class: 'note bad' }, `${cur.port} 端口被别的程序占着，或者要密码，不能当 socks5 代理用。请换一个端口，详见 `, clashLink(), '。'));
+        lines.push(h('div', { class: 'note bad' }, `${cur.port} 端口被别的程序占着，或者要密码，不能当 socks5 代理用。请换一个端口，详见 `, clashNoteBtn(), '。'));
       }
       if (st && st.usedBy.length) {
         lines.push(h('div', { class: 'note warn' }, `「${st.usedBy.join('」「')}」已经在用这个端口，两个号会是同一个出口 IP，有被关联的风险。建议给这个号单独开一个端口。`));
       }
       if (cur && cur.port === 7890 && (!st || st.open)) {
-        lines.push(h('div', { class: 'note plain' }, '7890 一般是 Clash 自己的端口，跟着 Clash 界面上选的节点走，节点一换出口 IP 就变，也可能和直连号同一个 IP。建议按 ', clashLink(), ' 给这个号单独开一个端口。'));
+        lines.push(h('div', { class: 'note plain' }, '7890 一般是 Clash 自己的端口，跟着 Clash 界面上选的节点走，节点一换出口 IP 就变，也可能和直连号同一个 IP。建议按 ', clashNoteBtn(), ' 给这个号单独开一个端口。'));
       }
       portNote.replaceChildren(...lines);
       portNote.hidden = !lines.length;
@@ -2004,7 +2044,8 @@ function editorPage(id) {
         modeRow,
         primaryRow,
         h('div', { class: 'field' },
-          h('span', { class: 'field-head' }, '网络线路（代理）', h('a', { href: '#', class: 'help', onclick: (e) => { e.preventDefault(); window.wa.openLink(CLASH_DOC); } }, '怎么在 Clash 里开端口？')),
+          h('span', { class: 'field-head' }, '网络线路（代理）', clashHelpBtn),
+          clashGuide,
           presets, portNote, h('div', { class: 'hstack' }, proxyInput, testBtn), result, proxyHint, liteDirectHint),
         passwordRow,
         callsRow,
@@ -2296,7 +2337,6 @@ function settingsPage() {
       h('div', { class: 'kv' },
         ...(a.updated ? [h('span', null, '最后更新'), h('span', null, a.updated)] : []),
         h('span', null, '浏览器版本'), h('span', null, `Chrome ${a.chrome}`),
-        h('span', null, '源码'), h('span', null, h('a', { href: '#', onclick: (e) => { e.preventDefault(); window.wa.openSource(); } }, 'github.com/Kr1xxxx/WAswitch')),
         ...(s.team && s.team.login === 'none' ? [h('span', null, '团队'), h('span', null, h('button', { class: 'link-btn', type: 'button', onclick: () => window.wa.showLogin() }, '登录…'))] : [])),
       updateBox(s.update),
       h('div', { class: 'btns' },
@@ -2438,7 +2478,7 @@ function updateBox(u) {
     idle: ['自动更新已开启', '', 'idle'],
     checking: ['正在检查更新…', '', 'busy'],
     // 没登录团队时不检查（更新从来财下，要设备令牌）
-    none: u.needLogin ? [needUpgrade ? '需要更新 WAswitch' : '还没登录团队', needUpgrade ? '这个版本太旧，请更新 WAswitch' : '', needUpgrade ? 'new' : 'idle']
+    none: u.needLogin ? [needUpgrade ? '需要更新 WAswitch' : '还没登录团队', needUpgrade ? '这个版本太旧，请联系管理员获取最新安装包' : '', needUpgrade ? 'new' : 'idle']
       : u.pending ? [`新版本${u.version ? ` ${u.version} ` : ''}正在上传`, '稍后自动再查', 'idle']
       : ['已是最新版本', u.current ? `当前版本 ${u.current}` : '', 'ok'],
     downloading: [`正在下载 ${u.version}`, u.userAsked ? (u.manual ? '下载完会自动打开安装包。' : '下载完自动更新') : '', 'busy'],
@@ -2456,7 +2496,7 @@ function updateBox(u) {
     : u.status === 'downloaded'
       ? h('button', { class: 'btn primary', onclick: () => window.wa.updateInstall() }, u.manual ? '打开安装包' : '立即更新')
       : u.status === 'none' && u.needLogin && needUpgrade
-        ? h('button', { class: 'btn primary', onclick: openUpgradeDownload }, '下载最新版')
+        ? null
         : morphBtn('updateCheck', { idle: '检查并更新', busy: '检查中' }, () => window.wa.updateCheck(), { busy });
   return h('div', { class: `update-box ${t}`, role: 'status' },
     h('div', { class: 'upd-main' },

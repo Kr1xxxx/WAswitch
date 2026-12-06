@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   checks-1:
     # 只用 GitHub 自带的机器，写死，不读仓库变量。仓库公开后外人的 PR 也会跑这三组，

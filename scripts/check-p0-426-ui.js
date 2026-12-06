@@ -1,8 +1,7 @@
 // P0-1 Electron 界面级自检：
 // 1. 未登录且强制登录锁定时遇 426（policy / code / login）：保持登录锁不被绕过，登录页与侧栏提示一致，
-//    并直接提供「下载最新版」自救入口，900×600 下不裁切、不换行。
-// 2. 点击自救按钮走受控的 openUpdateDownload()（不传渲染层 URL）；已有下好更新时显示「立即更新」；
-//    已登录遇 426 时侧栏提示一致并可触发检查更新。
+//    提示联系管理员获取最新安装包（不再暴露会 404 的公开 GitHub 外链按钮），900×600 下不裁切、不溢出。
+// 2. preload 已移除 openUpdateDownload / openSource 外链接口；发码遇 426 后仍保持中文升级引导（不退化成「重试」）。
 // 运行：node scripts/check-p0-426-ui.js（不联网）
 const { spawn } = require('child_process');
 const fs = require('fs');
@@ -79,7 +78,7 @@ const account = (id, name, proxyPort, seed) => ({
       `未登录遇 426 仍严格保持登录锁（${JSON.stringify(st)}）`);
     check(st.upgradeRequired === true, '启动问策略遇 426 后 s.team.upgradeRequired === true');
 
-    // 检查登录页与侧栏提示和自救入口
+    // 检查登录页与侧栏提示（未登录 426：联系管理员获取最新安装包，无 404 外链按钮）
     const ui = await shell.evaluate(`(() => {
       const err = document.querySelector('.login-err');
       const errBtn = err && err.querySelector('button');
@@ -89,32 +88,35 @@ const account = (id, name, proxyPort, seed) => ({
         errVisible: !!(err && !err.hidden),
         errText: err ? err.innerText.replace(/\\s+/g, ' ').trim() : '',
         errBtn: errBtn ? errBtn.textContent.trim() : '',
-        hasOpenApi: typeof window.wa.openUpdateDownload === 'function',
+        hasOpenDownload: typeof window.wa.openUpdateDownload === 'function',
+        hasOpenSource: typeof window.wa.openSource === 'function',
         sideText: sideCard ? sideCard.innerText.replace(/\\s+/g, ' ').trim() : '',
         sideBtn: sideBtn ? sideBtn.textContent.trim() : '',
       };
     })()`);
-    check(ui.errVisible && ui.errText.includes('这个版本太旧，请更新 WAswitch') && ui.errBtn === '下载最新版',
-      `登录页显示 426 提示和自救入口（${JSON.stringify(ui)}）`);
-    check(ui.sideText.includes('这个版本太旧，请更新 WAswitch') && ui.sideBtn === '下载最新版',
-      `侧栏显示一致的 426 提示和自救入口（${JSON.stringify(ui)}）`);
-    check(ui.hasOpenApi, 'preload 暴露受控的 window.wa.openUpdateDownload');
+    check(ui.errVisible && ui.errText.includes('这个版本太旧，请联系管理员获取最新安装包') && ui.errBtn === '',
+      `登录页显示 426 联系管理员提示且无 404 外链按钮（${JSON.stringify(ui)}）`);
+    check(ui.sideText.includes('这个版本太旧，请联系管理员获取最新安装包') && ui.sideBtn === '',
+      `侧栏显示一致的 426 联系管理员提示且无 404 外链按钮（${JSON.stringify(ui)}）`);
+    check(!ui.hasOpenDownload && !ui.hasOpenSource, 'preload 已移除公开仓库外链接口');
 
-    // 900×600 下不裁切、不换行
+    // 900×600 下不裁切、不溢出
     await shell.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
     await sleep(300);
     const fit = await shell.evaluate(`(() => {
       const card = document.querySelector('.login-card');
       const r = card.getBoundingClientRect();
       const bad = [...card.querySelectorAll('h1, label, button, input')].filter((el) => !el.hidden && el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent);
+      const err = card.querySelector('.login-err');
+      const errBad = !err || err.hidden || err.scrollWidth > err.clientWidth + 1;
       const side = document.querySelector('#side .updcard');
-      const sideBad = side ? [...side.querySelectorAll('button')].some((b) => b.scrollWidth > b.clientWidth + 1 || b.getBoundingClientRect().height > 40) : true;
-      return { bad, sideBad, inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight };
+      const sideBad = !side || side.scrollWidth > side.clientWidth + 1 || [...side.querySelectorAll('button')].some((b) => b.scrollWidth > b.clientWidth + 1 || b.getBoundingClientRect().height > 40);
+      return { bad, errBad, sideBad, inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight };
     })()`);
-    check(!fit.bad.length && !fit.sideBad && fit.inside, `900×600 下 426 登录页与侧栏不裁不换行（${JSON.stringify(fit)}）`);
+    check(!fit.bad.length && !fit.errBad && !fit.sideBad && fit.inside, `900×600 下 426 登录页与侧栏不裁不溢出（${JSON.stringify(fit)}）`);
     await shell.send('Emulation.clearDeviceMetricsOverride');
 
-    // 输入邮箱请求验证码遇 426：依然显示 426 提示与下载按钮（不退化成“重试”）
+    // 输入邮箱请求验证码遇 426：依然显示 426 联系管理员提示（不退化成「重试」）
     await shell.evaluate(`(() => {
       const el = document.querySelector('.login-card input[type=email]');
       el.value = 'emma@example.com'; el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -126,8 +128,8 @@ const account = (id, name, proxyPort, seed) => ({
       const btn = err && err.querySelector('button');
       return { text: err && !err.hidden ? err.innerText.replace(/\\s+/g, ' ').trim() : '', btn: btn ? btn.textContent.trim() : '' };
     })()`);
-    check(afterCode.text.includes('这个版本太旧，请更新 WAswitch') && afterCode.btn === '下载最新版',
-      `发码遇 426 后仍显示更新自救入口（${JSON.stringify(afterCode)}）`);
+    check(afterCode.text.includes('这个版本太旧，请联系管理员获取最新安装包') && afterCode.btn === '',
+      `发码遇 426 后仍显示联系管理员升级提示且不退化成重试（${JSON.stringify(afterCode)}）`);
 
     shell.close();
   } finally {

@@ -1,9 +1,9 @@
 {
-  // WAswitch 团队后台。部署：Cloudflare Workers Builds 连 GitHub，只从 main 分支部署，根目录 server。
-  // 在控制台放的一律用 Secret 类型（普通变量每次部署会被这个文件覆盖）：
-  //   RESEND_API_KEY（必须，发验证码邮件）、OWNER_EMAIL（必须，老板邮箱）、MAIL_FROM（可选，发件人）
-  //   ACCESS_TEAM_DOMAIN、ACCESS_AUD（可选，再加一道 Cloudflare Access）
-  "name": "waswitch-teama",
+  // WAswitch 旧团队后台配置样例（此 Worker 已停用，仅保留用于本地自检；ID 与服务绑定均已脱敏为占位值）。
+  // 如需重新部署，请通过控制台或 wrangler secret 配置：
+  //   RESEND_API_KEY（发验证码邮件）、OWNER_EMAIL（管理员邮箱）、MAIL_FROM（可选发件人）
+  //   ACCESS_TEAM_DOMAIN、ACCESS_AUD（可选 Cloudflare Access）
+  "name": "waswitch-team",
   "main": "src/index.js",
   "compatibility_date": "2026-10-01",
   // 审计要求：关掉 workers.dev 和预览网址（预览版本连同一个 D1）
@@ -19,21 +19,18 @@
     {
       "binding": "DB",
       "database_name": "waswitch-team",
-      "database_id": "b6a2215c-22c4-44b6-87e8-6df1c71ebfe4",
+      "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }
   ],
-  // 只用一个定时任务（免费版一个账号最多 5 个，和来财共用）：每 30 分钟推聊天，每天 UTC 19:00 那次顺便清理
+  // 只用一个定时任务：每 30 分钟推聊天，每天 UTC 19:00 那次顺便清理过期记录
   "triggers": { "crons": ["*/30 * * * *"] },
-  // CRM_PUSH：来财接收入口已上线（2026-11-03，来财 3.10），打开。团队里每个号的单聊文字都同步，没有按号的开关。
-  // CRM_KEY、LAICRM_SECRET 没放好时上传回 503，电脑留着本机队列。
+  // CRM_PUSH：开启聊天同步；CRM_KEY、LAICRM_SECRET 未配置时上传回 503，电脑留着本机队列。
   "vars": { "SYNC_INTERVAL_S": "120", "CRM_PUSH": "1" },
-  // 聊天同步：推给来财 laicrm-app 的命名入口 WaswitchIngest（同一个 Cloudflare 账号）
-  "services": [{ "binding": "LAICRM", "service": "laicrm-app", "entrypoint": "WaswitchIngest" }],
-  // 另外两个 secret 由老板自己放（wrangler secret put），不写在这里：
+  // 聊天同步：同账号 Service Binding 占位配置（实际接入时替换为目标服务与入口）
+  "services": [{ "binding": "LAICRM", "service": "crm-service-placeholder", "entrypoint": "IngestEntrypoint" }],
+  // 另外两个 secret 通过 wrangler secret put 配置，不写在这里：
   //   CRM_KEY        32 字节随机数的 base64，用来加密暂存的聊天和算消息编号
-  //   LAICRM_SECRET  推送签名密钥，和来财的 WASWITCH_INGEST_SECRET 一样
-  // D1 在美国东部（ENAM）：Worker 放到旁边跑，每句查询少走一趟远路（后台每次点击从约 0.3 秒降到几十毫秒）
-  "placement": { "region": "aws:us-east-1" },
+  //   LAICRM_SECRET  推送签名密钥，与接收端配置的签名密钥保持一致
   "observability": { "enabled": true }
 }
