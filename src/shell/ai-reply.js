@@ -12,6 +12,9 @@ const AR_GAP = /【[^】\n]{1,20}】/g; // AI 留的待填项（价格、交期�
 const AR_KEEP_MAX = 20; // 与 ai-replies.js 的 ROUNDS_MAX 保持一致
 const AR_SEL_STALE_MS = 15000; // 活跃选区重绘保护超时兜底，避免长期选中卡死状态更新
 const AR_MODEL_RE = /^(?:auto|[a-z0-9_-]{1,32}:[a-zA-Z0-9._:/-]{1,96})$/;
+const AR_QUICK_DRAFT_ASK = '结合最近聊天，帮我直接起草一条自然得体的回复';
+const AR_QUICK_DRAFT_LABEL = '帮我回';
+const AR_REGEN_LABEL = '换一版';
 
 const ar = {
   cap: false, // 服务器开通了 AI 回复：显示这一页
@@ -61,6 +64,26 @@ const arData = () => {
 const arHas = () => ar.turns.length > 0 || !!ar.ask.trim();
 const arOver = () => !!(dk.st && dk.st.aiOver);
 const arTarget = (st) => (dockManual(st) && st.target !== '中文' ? st.target : st.autoTarget || '英语');
+const arChatReady = (st = dk.st) => !!(st && st.accountId && !arHint(st));
+const arCanQuickDraft = (st = dk.st) => !!(ar.cap && !ar.busy && !arOver() && arChatReady(st));
+
+function arQuickDraft() {
+  if (!arCanQuickDraft()) return;
+  arSend(AR_QUICK_DRAFT_ASK, AR_QUICK_DRAFT_LABEL);
+}
+
+function arRegenAsk(replyText) {
+  const prev = String(replyText || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+  if (!prev) return '请换一种表达方式和角度重新起草一版回复，不要重复上一版句式。';
+  return `请换一种表达方式和角度重新起草一版回复，不要重复这版句式：「${prev}」`;
+}
+
+function arRegen(turnIdx) {
+  const v = ar.turns[turnIdx];
+  if (!v || v.kind !== 'draft' || !arCanQuickDraft()) return;
+  arGapEnd();
+  arSend(arRegenAsk(v.reply), AR_REGEN_LABEL);
+}
 
 function arCleanModels(raw) {
   if (!Array.isArray(raw)) return [];
@@ -430,6 +453,7 @@ async function arInsert(turnIdx) {
 
 function arClear() {
   if (ar.busy || !ar.turns.length) return;
+  ar.run += 1;
   const old = {
     turns: ar.turns.map((t) => ({ ...t })),
     ask: ar.ask,
@@ -565,6 +589,13 @@ function arDraftCard(v, idx) {
     onclick: () => arInsert(idx),
   }, done ? '已放进' : '放进输入框');
 
+  const regen = h('button', {
+    class: 'ar-regen',
+    type: 'button',
+    disabled: !arCanQuickDraft(),
+    onclick: () => arRegen(idx),
+  }, AR_REGEN_LABEL);
+
   const copy = h('button', {
     class: 'ar-copy',
     type: 'button',
@@ -598,7 +629,7 @@ function arDraftCard(v, idx) {
   return h('div', { class: 'ar-card', 'data-turn-idx': String(idx) },
     edit,
     arShowZh(v) ? h('div', { class: 'ar-zh' }, arZhText(v.zh)) : null,
-    h('div', { class: 'ar-acts' }, put, copy, gapNote));
+    h('div', { class: 'ar-acts' }, put, regen, copy, gapNote));
 }
 
 // 把扁平 turns 组装成按轮次分组：[{ me, ai, meIdx, aiIdx, pend }]
@@ -760,6 +791,14 @@ function arAskKeys(box) {
     ar.ask = box.value;
   });
   box.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab' || e.isComposing || e.keyCode === 229) return;
+    if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (box.value.trim() || ar.busy || ar.menuOpen || !arCanQuickDraft()) return;
+    e.preventDefault();
+    if (box.value) { box.value = ''; ar.ask = ''; }
+    arQuickDraft();
+  });
+  box.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return; // 输入法选字时的回车不算
     if (e.shiftKey) return;
     e.preventDefault();
@@ -885,6 +924,15 @@ function arBox() {
   active.hint ? h('span', { class: 'ar-model-hint' }, active.hint) : null,
   h('span', { class: 'ar-model-chev', 'aria-hidden': 'true' }, arIcon('chev', 12))) : null;
 
+  const canDraft = arCanQuickDraft();
+  const quick = h('button', {
+    class: 'ar-quick',
+    type: 'button',
+    'data-k': 'quick-draft',
+    disabled: !canDraft,
+    onclick: arQuickDraft,
+  }, AR_QUICK_DRAFT_LABEL);
+
   return h('div', { class: 'ar-composer' },
     arModelMenu(active),
     h('div', { class: 'ar-shell' },
@@ -892,7 +940,7 @@ function arBox() {
         over ? h('div', { class: 'ar-over' }, '本月额度用完了，请找管理员') : ask,
         h('div', { class: 'ar-box-bar' },
           h('div', { class: 'ar-box-left' }, trig),
-          send))));
+          h('div', { class: 'ar-box-right' }, quick, send)))));
 }
 
 // 原地同步底部新消息提示条：在输入区聚焦或选区保护暂缓全量重绘时，仍可即时增删 .ar-banners 且不碰 textarea

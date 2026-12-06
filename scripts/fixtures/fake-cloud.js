@@ -24,24 +24,8 @@ function checkReplyV2(b) {
   if (typeof c.today !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(c.today)) return 'replyCtx.today';
   return '';
 }
-function checkSuggestV2(b) {
-  if (b.purpose !== 'suggest') return 'purpose';
-  if (b.messages !== undefined || b.mt_messages !== undefined || b.deepl !== undefined || b.replyCtx !== undefined) return 'suggest_v2_extra';
-  if (b.temperature !== undefined && !(Number.isFinite(b.temperature) && b.temperature >= 0 && b.temperature <= 1.5)) return 'temperature';
-  if (b.max_tokens !== undefined && !(Number.isInteger(b.max_tokens) && b.max_tokens >= 16 && b.max_tokens <= 8192)) return 'max_tokens';
-  const c = b.suggestCtx;
-  if (!c || typeof c !== 'object' || Array.isArray(c)) return 'suggestCtx';
-  if (typeof c.target !== 'string' || !c.target.trim()) return 'suggestCtx.target';
-  if (typeof c.today !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(c.today)) return 'suggestCtx.today';
-  if (!Array.isArray(c.chat) || !c.chat.length || c.chat.length > 8) return 'suggestCtx.chat';
-  for (const item of c.chat) {
-    if (!item || typeof item !== 'object' || !['in', 'out'].includes(item.who) || typeof item.text !== 'string' || !item.text.trim()) return 'suggestCtx.chat_item';
-  }
-  if (Buffer.byteLength(JSON.stringify(c.chat), 'utf8') > 8192) return 'suggestCtx.chat_size';
-  return '';
-}
 function checkChat(b) {
-  if (b.v === 2) return b.purpose === 'suggest' ? checkSuggestV2(b) : checkReplyV2(b);
+  if (b.v === 2) return checkReplyV2(b);
   const roles = ['system', 'user', 'assistant'];
   if (!Array.isArray(b.messages) || b.messages.length < 1 || b.messages.length > 4) return 'messages';
   let total = 0;
@@ -116,9 +100,6 @@ const SERVICES = [
 ];
 // 默认回答：翻译回 Hola，转写回「第 n 段」，状态是开通了、没超额
 function defaultAnswer(route, body, n) {
-  if (route === 'ai/chat' && body && body.v === 2 && body.purpose === 'suggest') {
-    return json(200, { ok: true, text: 'Sure, let me check that for you right away.', usage: { input_tokens: 18, output_tokens: 10 } });
-  }
   if (route === 'ai/chat') return json(200, { ok: true, text: 'Hola', usage: { input_tokens: 12, output_tokens: 3 } });
   if (route === 'ai/transcribe') return json(200, { ok: true, text: `第${n}段` });
   // 1.0.14 起：带 check: true 时多回 services（每个选用的翻译服务试翻一句的结果）
@@ -165,7 +146,7 @@ function fakeCloud({ token = TOKEN, server = SERVER } = {}) {
     const max = { 'ai/chat': 64 * 1024, 'ai/transcribe': 1.5 * 1024 * 1024, 'ai/status': 4 * 1024, 'customers/extract': 64 * 1024 }[route] || 0;
     if (opt.headers.Authorization !== `Bearer ${token}`) return json(401, { ok: false, error: 'login_required' });
     if (String(opt.body).length > max) return json(413, { ok: false, error: 'too_large' });
-    const okVer = body && (body.v === 1 || (route === 'ai/chat' && body.v === 2 && (body.purpose === 'reply' || body.purpose === 'suggest')));
+    const okVer = body && (body.v === 1 || (route === 'ai/chat' && body.v === 2 && body.purpose === 'reply'));
     if (!okVer) return json(426, { ok: false, error: 'old_version' });
     const bad = route === 'ai/chat' ? checkChat(body) : route === 'ai/transcribe' ? checkAudio(body) : route === 'customers/extract' ? checkExtract(body) : route === 'ai/status' && body.check !== undefined && body.check !== true ? 'check' : '';
     if (bad) return json(400, { ok: false, error: 'bad_input', why: bad });

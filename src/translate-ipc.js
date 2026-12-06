@@ -20,7 +20,6 @@ const ReplyLang = require('./shell/reply-lang');
 const { friendly } = require('./errtext');
 const { buildReplyContext, parseReply, replyChat, lastTexts } = require('./reply-ai');
 const { hasReplyModelPicker, resolveReplyModel } = require('./cloud-caps');
-const { TabSuggest, suggestKey } = require('./tab-suggest');
 
 function setupTranslateIpc(ctx) {
   const {
@@ -209,13 +208,7 @@ function setupTranslateIpc(ctx) {
     const c = chatCustomer(acc.id, r.title);
     return { title: r.title, lang: c ? c.lang : '', name: c ? c.name : '' };
   });
-  handleShell('tr:lang', ({ accountId, lang } = {}) => {
-    if (findAcc(accountId)) {
-      ctx.translator.setAccountLang(accountId, lang);
-      if (accountId === ctx.activeId) feedSuggestFromCore(accountId);
-    }
-    return trState();
-  });
+  handleShell('tr:lang', ({ accountId, lang } = {}) => { if (findAcc(accountId)) ctx.translator.setAccountLang(accountId, lang); return trState(); });
   handleShell('tmode:save', (data) => {
     if (!data || typeof data !== 'object') return { error: '数据不对' };
     const rec = ctx.modeStore.upsert({ id: data.id, name: data.name, direction: data.direction, prompt: data.prompt, temperature: data.temperature });
@@ -243,10 +236,8 @@ function setupTranslateIpc(ctx) {
   const floatAuto = (id) => !!id && ctx.translator.load().accountAuto[id] !== false;
   // 收到的消息的译文显示在聊天里消息下面（默认）还是右侧工作台的翻译页
   const inlineOn = () => ctx.translator.load().trPlace !== 'panel';
-  // 空输入框 Tab 联想启用条件：团队登录有效且云端 aiReply 启用（未超额），且当前在账号页且未锁定
-  const suggestEnabled = () => !!(ctx.aiReplyReady && ctx.aiReplyReady() && !(ctx.aiReplyOver && ctx.aiReplyOver()) && (!ctx.page || ctx.page === 'account') && !ctx.locked);
-  // 读当前对话的条件：右侧面板开着（翻译页显示收到的消息，其他页给“翻译”记未读）、译文显示在消息下面、或启用空输入框 Tab 联想
-  const readerOn = () => panelShown() || inlineOn() || suggestEnabled();
+  // 读当前对话的条件：右侧面板开着（翻译页显示收到的消息，其他页给“翻译”记未读），或者译文显示在消息下面
+  const readerOn = () => panelShown() || inlineOn();
   let floatBusy = false;
   function floatInMode() {
     const cfg = ctx.translator.load();
@@ -391,19 +382,17 @@ function setupTranslateIpc(ctx) {
   let inlineLookCache = null;
   const inlineLook = () => {
     if (inlineLookCache) return inlineLookCache;
-    const base = { fsS: cssVar('fonts/fonts.css', 'fs-s') || 'inherit', fsM: cssVar('fonts/fonts.css', 'fs-m') || 'inherit', rS: cssVar('tokens.css', 'r-s') || '0' };
+    const base = { fsS: cssVar('fonts/fonts.css', 'fs-s') || 'inherit', rS: cssVar('tokens.css', 'r-s') || '0' };
     return (inlineLookCache = {
       light: {
         ...base,
         text: RADIX.hex('slate', 11), strong: RADIX.hex('slate', 12), line: RADIX.hex('slate', 6), bad: RADIX.hex('red', 11),
         btn: RADIX.hex('slate', 4), btnHover: RADIX.hex('slate', 5), focus: RADIX.hex('blue', 8),
-        ghost: RADIX.hex('sand', 9), badgeText: RADIX.hex('sand', 11), badgeBg: RADIX.hex('sand', 3), badgeLine: RADIX.hex('sand', 6),
       },
       dark: {
         ...base,
         text: RADIX.hexDark('slate', 12), strong: RADIX.hexDark('slate', 12), line: RADIX.hexDark('slate-a', 6), bad: RADIX.hexDark('red', 11),
         btn: RADIX.hexDark('slate-a', 4), btnHover: RADIX.hexDark('slate-a', 5), focus: RADIX.hexDark('blue', 8),
-        ghost: RADIX.hexDark('sand', 9), badgeText: RADIX.hexDark('sand', 11), badgeBg: RADIX.hexDark('sand-a', 4), badgeLine: RADIX.hexDark('sand-a', 6),
       },
     });
   };
@@ -515,169 +504,6 @@ function setupTranslateIpc(ctx) {
   // 轻量号：小窗要的这条现在的状态 + 上次没保存的字（草稿表在 shell 里，这里不给）
   handleShell('tr:item', ({ accountId, h } = {}) => trEntry(accountId, h));
 
-  // ---- 空输入框「Tab 联想」浅灰幽灵字（网页号 + 轻量号共用主进程单一状态机 TabSuggest） ----
-  let lastWebSuggestWc = null;
-  const webSuggestTimers = new Map(); // accId -> timer
-  let webSuggestSyncing = false;
-  let webSuggestQueued = null; // { accId, wc, state }
-  let webAccepting = 0; // 网页号 Tab 粘贴进行中的竞争保护时间戳
-  function parseSuggestKey(k) {
-    const parts = typeof k === 'string' ? k.split('\0') : [];
-    return parts.length >= 3
-      ? { accountId: parts[0], chatKey: parts[1], lastIncomingSig: parts[2], target: parts[3] || '' }
-      : { accountId: '', chatKey: '', lastIncomingSig: '', target: '' };
-  }
-  async function syncWebSuggest(accId, wc, state = null) {
-    if (!wc || wc.isDestroyed() || wc.isLoading()) return null;
-    if (webSuggestSyncing) {
-      if (state !== null || !webSuggestQueued) webSuggestQueued = { accId, wc, state };
-      return null;
-    }
-    webSuggestSyncing = true;
-    let res = null;
-    try {
-      res = await waPage.syncSuggest(wc, state, inlineLook());
-    } finally {
-      webSuggestSyncing = false;
-    }
-    if (accId === ctx.activeId && res) {
-      if (res.pending && res.pending.type === 'dismiss') {
-        tabSuggest.dismiss(parseSuggestKey(res.pending.key));
-      } else if (res.pending && res.pending.type === 'accept') {
-        const meta = parseSuggestKey(res.pending.key);
-        const accepted = tabSuggest.accept(meta);
-        if (accepted && typeof ctx.pasteWebSuggest === 'function') {
-          const v = floatCore ? floatCore.viewOf(accId) : { title: '' };
-          webAccepting = Date.now() + 3000;
-          tabSuggest.updateComposer({ accountId: accId, empty: false, composing: false, focused: true });
-          ctx.pasteWebSuggest(accId, accepted, { chatKey: meta.chatKey, title: v.title || '' })
-            .catch(() => {})
-            .finally(() => { webAccepting = 0; });
-        }
-      } else if (res.composer && Date.now() >= webAccepting) {
-        tabSuggest.updateComposer({ accountId: accId, empty: res.composer.empty, composing: res.composer.composing, focused: res.composer.focused });
-      }
-    }
-    if (webSuggestQueued) {
-      const next = webSuggestQueued;
-      webSuggestQueued = null;
-      syncWebSuggest(next.accId, next.wc, next.state);
-    }
-    return res;
-  }
-  function pushSuggestToUi(st) {
-    const acc = findAcc(ctx.activeId);
-    const wcShell = ctx.shellView && ctx.shellView.webContents;
-    if (wcShell && !wcShell.isDestroyed()) {
-      const curJid = acc && isLite(acc) ? (liteChat(acc.id)?.jid || '') : '';
-      const forLite = !!(acc && isLite(acc) && st.accountId === acc.id && st.text && st.jid && st.jid === curJid);
-      wcShell.send('suggest:state', forLite
-        ? { accountId: st.accountId, jid: st.jid, chatKey: st.chatKey, lastIncomingSig: st.lastIncomingSig, target: st.target || '', text: st.text }
-        : { accountId: '', jid: '', chatKey: '', lastIncomingSig: '', target: '', text: '' });
-    }
-    const curWebView = acc && !isLite(acc) ? views.get(acc.id) : null;
-    const curWc = curWebView && !curWebView.webContents.isDestroyed() ? curWebView.webContents : null;
-    if (lastWebSuggestWc && lastWebSuggestWc !== curWc && !lastWebSuggestWc.isDestroyed()) {
-      waPage.syncSuggest(lastWebSuggestWc, { key: '', text: '', clear: true }, inlineLook());
-      lastWebSuggestWc = null;
-    }
-    if (curWc) {
-      const has = st.accountId === acc.id && !!st.text;
-      if (has) lastWebSuggestWc = curWc;
-      if (has || lastWebSuggestWc === curWc) {
-        const key = has ? suggestKey(st.accountId, st.chatKey, st.lastIncomingSig, st.target) : '';
-        syncWebSuggest(acc.id, curWc, { key, text: has ? st.text : '', clear: !suggestEnabled() });
-        if (!has && !suggestEnabled()) lastWebSuggestWc = null;
-      }
-    }
-  }
-  const tabSuggest = new TabSuggest({
-    enabled: suggestEnabled,
-    fetch: (suggestCtx, signal) => (ctx.translator && typeof ctx.translator.suggest === 'function' ? ctx.translator.suggest(suggestCtx, signal) : Promise.resolve('')),
-    onChange: (st) => pushSuggestToUi(st),
-  });
-  function feedSuggestFromCore(accId, composer) {
-    if (!floatCore || accId !== ctx.activeId) return;
-    if (!suggestEnabled()) { tabSuggest.refresh(); return; }
-    const acc = findAcc(accId);
-    if (!acc || problems.has(acc.id)) { tabSuggest.reset(); return; }
-    const v = floatCore.viewOf(acc.id);
-    const recent = floatCore.recentOf(acc.id);
-    const last = recent.length ? recent[recent.length - 1] : null;
-    const lastWho = last ? (last.out ? 'out' : 'in') : '';
-    const lastIncomingSig = floatCore.lastIncomingHash(acc.id);
-    const out = outTarget(acc, v);
-    const jid = isLite(acc) ? (liteChat(acc.id)?.jid || '') : '';
-    tabSuggest.updateChat({
-      accountId: acc.id,
-      chatKey: v.chatKey || '',
-      lastIncomingSig,
-      lastWho,
-      msgs: recent,
-      target: out.lang,
-      jid,
-      ...(composer ? { empty: composer.empty, composing: composer.composing, focused: composer.focused } : {}),
-    });
-  }
-  function clearSuggest() {
-    tabSuggest.clearAll();
-    const wcShell = ctx.shellView && ctx.shellView.webContents;
-    if (wcShell && !wcShell.isDestroyed()) {
-      wcShell.send('suggest:state', { accountId: '', jid: '', chatKey: '', lastIncomingSig: '', target: '', text: '' });
-    }
-    if (lastWebSuggestWc && !lastWebSuggestWc.isDestroyed()) {
-      waPage.syncSuggest(lastWebSuggestWc, { key: '', text: '', clear: true }, inlineLook());
-      lastWebSuggestWc = null;
-    }
-    for (const view of views.values()) {
-      const wc = view && view.webContents;
-      if (wc && !wc.isDestroyed()) waPage.syncSuggest(wc, { key: '', text: '', clear: true }, inlineLook());
-    }
-  }
-  function webSuggestNudge(accId, wc, delay = 60) {
-    if (accId !== ctx.activeId || !suggestEnabled() || !wc || wc.isDestroyed()) return;
-    const old = webSuggestTimers.get(accId);
-    if (old) clearTimeout(old);
-    const t = setTimeout(() => {
-      webSuggestTimers.delete(accId);
-      if (accId === ctx.activeId && suggestEnabled() && !wc.isDestroyed()) syncWebSuggest(accId, wc, null);
-    }, delay);
-    webSuggestTimers.set(accId, t);
-  }
-  function watchWebSuggest(accId, wc) {
-    if (!wc || wc.isDestroyed()) return;
-    wc.on('before-input-event', (_e, input) => {
-      if (!input || input.type !== 'keyDown' || accId !== ctx.activeId || !suggestEnabled()) return;
-      const fast = input.key === 'Tab' || input.key === 'Escape';
-      webSuggestNudge(accId, wc, fast ? 10 : 80);
-    });
-    wc.on('input-event', (_e, ev) => {
-      if (!ev || accId !== ctx.activeId || !suggestEnabled()) return;
-      if (ev.type === 'mouseUp') webSuggestNudge(accId, wc, 60);
-    });
-  }
-  onShell('suggest:composer', ({ accountId, jid, empty, composing, focused } = {}) => {
-    if (typeof accountId !== 'string' || accountId !== ctx.activeId) return;
-    const acc = findAcc(accountId);
-    if (acc && isLite(acc)) {
-      const curJid = liteChat(accountId)?.jid || '';
-      if (!jid || jid !== curJid) {
-        tabSuggest.reset();
-        return;
-      }
-      if (tabSuggest.ctx.jid && tabSuggest.ctx.jid !== jid) {
-        tabSuggest.reset();
-      }
-    }
-    tabSuggest.updateComposer({ accountId, empty: empty === true, composing: composing === true, focused: focused === true });
-  });
-  onShell('suggest:dismiss', ({ accountId, chatKey, lastIncomingSig, target } = {}) => {
-    tabSuggest.dismiss({ accountId, chatKey, lastIncomingSig, target });
-  });
-  onShell('suggest:accept', ({ accountId, chatKey, lastIncomingSig, target } = {}) => {
-    tabSuggest.accept({ accountId, chatKey, lastIncomingSig, target });
-  });
-
   function inlineSoon() {
     if (inlineTimer) return;
     inlineTimer = setTimeout(() => { inlineTimer = null; inlinePaint(); }, 30);
@@ -756,18 +582,9 @@ function setupTranslateIpc(ctx) {
         let changed = floatCore.ingest(target.acc.id, r, { auto: floatAuto(target.acc.id), dailyCap: cfg.dailyCap });
         if (changed) changed = rememberDetected(target.acc.id) || changed;
         if (changed || was !== 'ok') pushFloat();
-        if (suggestEnabled()) {
-          let comp = null;
-          if (!target.lite && target.wc && !target.wc.isDestroyed()) {
-            const probed = await syncWebSuggest(target.acc.id, target.wc, null);
-            if (probed && !probed.pending && probed.composer && Date.now() >= webAccepting) comp = probed.composer;
-          }
-          if (target.acc.id === ctx.activeId) feedSuggestFromCore(target.acc.id, comp);
-        }
         inlineSoon(); // 每次读到都放一遍：WhatsApp 重画了气泡、译文块被冲掉时补回来（没变就不动页面）
       } else if (r.why === 'nochat' || r.why === 'qr') {
         if (inlineRead && inlineRead.accId === target.acc.id) { inlineRead = null; inlineLiteClear(target.acc.id); }
-        tabSuggest.reset();
         // 没打开对话：不算失败，0.3 秒后再看（没有 #main，页面变化等不到，用户一点开对话要马上显示）
         // 还在二维码页没登录：不算失败，3 秒后再看
         floatFails = 0;
@@ -777,7 +594,6 @@ function setupTranslateIpc(ctx) {
         // 读不出消息，但标题换了（换到了读不出来的对话）：翻译页跟着换到这个对话，上一个对话的消息不再挂着
         if (floatCore.readFailed(target.acc.id, r)) {
           if (inlineRead && inlineRead.accId === target.acc.id) inlineRead = null;
-          tabSuggest.reset();
           pushFloat();
         }
         // 读不到，或对话里有消息行但一条都认不出来：连续 3 次就放慢到 30 秒一次，并提示
@@ -910,15 +726,11 @@ function setupTranslateIpc(ctx) {
       floatLastAcc = ctx.activeId;
       floatFails = 0;
       floatReadable = 'loading';
-      tabSuggest.reset();
       pushFloat();
       scheduleFloat(200);
     } else if (readerOn() && !floatTimer && !floatBusy && !floatWaiting) scheduleFloat(300); // 面板刚打开、回到账号页、解锁
-    if (!suggestEnabled()) tabSuggest.refresh();
-    else if (floatReadable === 'ok' && ctx.activeId && ctx.activeId === floatLastAcc) feedSuggestFromCore(ctx.activeId);
     if (!readerOn()) { // 面板关了：不再等页面变化，页面里也停止看着
       floatLastAcc = null; floatWaitGen += 1; floatWaiting = false;
-      tabSuggest.reset();
       if (floatWatchWc) { waPage.stopChatWatch(floatWatchWc); floatWatchWc = null; }
     }
   }
@@ -956,7 +768,6 @@ function setupTranslateIpc(ctx) {
     if (v.chatKey && v.title === title) ctx.translator.setChatLang(`${acc.id}:${v.chatKey}`, lang || '', 'manual');
     else if (!v.chatKey) ctx.translator.setAccountLang(acc.id, lang || ''); // 读不到对话：改这个号的默认语言，空 = 回到自动
     pushFloat();
-    feedSuggestFromCore(acc.id);
     return floatState();
   });
   // 回复框的草稿：写了、翻了、改了就存；清空就删。对话可能已经切走了（切走时才把上一个对话的写下来），所以按 chatKey 存，不看当前对话
@@ -1007,15 +818,11 @@ function setupTranslateIpc(ctx) {
     trEdit,
     // 当前网页号松开鼠标（可能刚点了铅笔）：马上放一次译文，不等读页面那一轮
     inlineNudge() { if (inlineOn() && inlineRead && !inlineRead.lite && inlineRead.accId === ctx.activeId) inlineSoon(); },
-    watchWebSuggest,
-    resetSuggest() { tabSuggest.reset(); },
-    clearSuggest,
-    get tabSuggest() { return tabSuggest; },
     get trStore() { return trStore; },
     get drafts() { return drafts; },
     get aiReplies() { return aiReplies; },
-    // 删号：这个号的草稿、AI 回复和 Tab 联想缓存一起删
-    forgetDrafts(id) { draftStore().forgetAccount(id); aiStore().forgetAccount(id); tabSuggest.forgetAccount(id); },
+    // 删号：这个号的草稿和 AI 回复一起删
+    forgetDrafts(id) { draftStore().forgetAccount(id); aiStore().forgetAccount(id); },
   };
 }
 

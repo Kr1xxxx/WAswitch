@@ -41,11 +41,6 @@ contextBridge.exposeInMainWorld('wa', {
   onDock: (cb) => ipcRenderer.on('dock:state', (_e, st) => cb(st)),
   // 轻量号：每条收到的消息下面显示的译文（设置里选了「消息下面」时）
   onLiteTr: (cb) => ipcRenderer.on('lite:tr', (_e, d) => cb(d)),
-  // 空输入框「Tab 联想」幽灵字（轻量号聊天页）
-  onSuggest: (cb) => ipcRenderer.on('suggest:state', (_e, d) => cb(d)),
-  suggestComposer: (data) => ipcRenderer.send('suggest:composer', data),
-  suggestDismiss: (data) => ipcRenderer.send('suggest:dismiss', data),
-  suggestAccept: (data) => ipcRenderer.send('suggest:accept', data),
   // 语音转文字：主进程把下载好的语音给界面解码（见 shell/voice.js）
   onVoiceDecode: (cb) => ipcRenderer.on('voice:decode', (_e, req) => cb(req)),
   voiceDecoded: (n, r) => ipcRenderer.send('voice:decoded', n, r),

@@ -301,6 +301,24 @@ app.whenReady().then(async () => {
       return { fmtHasSub: !!fmtSub, euAv, euSub };
     })()`);
     check(!headCheck.fmtHasSub && headCheck.euAv === 'É' && headCheck.euSub === '+33612345678', `轻量号顶栏变音符头像与号码去重正常（${JSON.stringify(headCheck)}）`);
+
+    // 撤除输入框 Tab 联想注入回归：轻量号无幽灵浮层、空框按 Tab 不劫持、原有填草稿能力完好
+    const noSuggestCheck = await page(`(() => {
+      const ta = document.querySelector('.lite-compose textarea');
+      ta.value = '';
+      ta.focus();
+      const ev = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+      ta.dispatchEvent(ev);
+      const jid = '33612345678@s.whatsapp.net';
+      const fillRes = litePages.get('l1').fill(jid, 'Bonjour Élodie, we can ship on Monday.', { force: false, focus: true });
+      return {
+        hasGhost: !!document.querySelector('.lite-ghost, .lite-ghost-kbd, .lite-input-wrap'),
+        tabPrevented: ev.defaultPrevented,
+        fillRes,
+        val: ta.value,
+      };
+    })()`);
+    check(!noSuggestCheck.hasGhost && !noSuggestCheck.tabPrevented && noSuggestCheck.fillRes === 'ok' && noSuggestCheck.val === 'Bonjour Élodie, we can ship on Monday.', `轻量号无 Tab 幽灵注入/不劫持 Tab 且填草稿完好（${JSON.stringify(noSuggestCheck)}）`);
   } catch (e) {
     console.log(`失败：出错 ${e && e.stack}`);
     failures += 1;

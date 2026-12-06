@@ -68,14 +68,18 @@ const helpers = () => {
     const tabs = document.querySelector('.wb-tabs');
     const panel = document.querySelector('#panel').getBoundingClientRect();
     const one = (el) => { const r = el.getBoundingClientRect(); const lh = parseFloat(getComputedStyle(el).lineHeight) || 21; return r.height < lh * 1.9 || el.classList.contains('tb-tab'); };
-    const labels = [...document.querySelectorAll('#panel .tb-tab, #panel .wb-tabs button, #panel .wb-tabs select, #panel .ar-acts button, #panel .ar-gap-note, #panel .ar-draft-cta, #panel .ar-new-btn, #panel .ar-model-trig')].filter((el) => el.offsetParent);
-    const clipped = [...document.querySelectorAll('#panel .wb-tabs button, #panel .wb-tabs select, #panel .ar-acts button, #panel .ar-draft-cta, #panel .ar-new-btn')].filter((el) => el.offsetParent && el.scrollWidth > el.clientWidth + 1);
+    const labels = [...document.querySelectorAll('#panel .tb-tab, #panel .wb-tabs button, #panel .wb-tabs select, #panel .ar-acts button, #panel .ar-gap-note, #panel .ar-draft-cta, #panel .ar-new-btn, #panel .ar-model-trig, #panel .ar-quick')].filter((el) => el.offsetParent);
+    const clipped = [...document.querySelectorAll('#panel .wb-tabs button, #panel .wb-tabs select, #panel .ar-acts button, #panel .ar-draft-cta, #panel .ar-new-btn, #panel .ar-quick')].filter((el) => el.offsetParent && el.scrollWidth > el.clientWidth + 1);
     const bar = document.querySelector('.ar-composer');
+    const trig = document.querySelector('.ar-model-trig');
+    const right = document.querySelector('.ar-box-right');
+    const barOverlap = !!(trig && right && trig.offsetParent && right.offsetParent && trig.getBoundingClientRect().right > right.getBoundingClientRect().left + 0.5);
     return {
       pw: Math.round(panel.width),
       fits: tabs.scrollWidth <= tabs.clientWidth,
       wrapped: labels.filter((el) => !one(el)).map((el) => el.textContent.trim()),
       clipped: clipped.map((el) => el.textContent.trim()),
+      barOverlap,
       pinned: bar ? Math.abs(bar.getBoundingClientRect().bottom + 12 - panel.bottom) <= 1 : null,
       noXScroll: document.querySelector('.ar-talk') ? document.querySelector('.ar-talk').scrollWidth <= document.querySelector('.ar-talk').clientWidth + 1 : true,
     };
@@ -270,7 +274,9 @@ const run = async () => {
       zh: fs('.ar-latest .ar-zh'),
       ask: fs('.ar-ask'),
       put: fs('.ar-latest .ar-put'),
+      regen: fs('.ar-latest .ar-regen'),
       copy: fs('.ar-latest .ar-copy'),
+      quick: fs('.ar-quick'),
       gapNote: fs('.ar-latest .ar-gap-note'),
       fold: fs('[data-fold="earlier"] .ar-fold-btn'),
       msgsSel: fs('.wb-tabs .ar-msgs-sel'),
@@ -411,6 +417,8 @@ const run = async () => {
     overText: document.querySelector('.ar-over') ? document.querySelector('.ar-over').textContent : '',
     selDisabled: document.querySelector('.wb-tabs .ar-msgs-sel').disabled,
     putStillEnabled: !document.querySelector('.ar-latest .ar-put').disabled,
+    regenDisabled: document.querySelector('.ar-latest .ar-regen').disabled,
+    quickDisabled: document.querySelector('.ar-quick').disabled,
   };
   window.__push({ aiOver: false });
   await window.__wait(100);
@@ -634,6 +642,180 @@ const run = async () => {
   sel2.removeAllRanges();
   out.n3AndSelTimeout = { n3NoCrossNote, staleMs: AR_SEL_STALE_MS, deferredInWindow, flushedAfterStaleMs };
 
+  // 21) 常驻「帮我回」+ 350px 窄栏长模型名 / 单模型隐藏防挤 + 透传当前条数与模型
+  window.__push({
+    title: 'Claire Moreau',
+    chatKey: '8888888888888888',
+    aiOver: false,
+    aiDraft: null,
+    aiCtx: { last: ['Could you share your catalog and price list for Paris delivery?'], incomingSig: 'sig-quick-1' },
+    aiModels: [
+      { id: 'auto', label: '自动', hint: '推荐' },
+      { id: 'gemini:gemini-3-flash', label: 'Gemini 3 Flash 极速旗舰', hint: '快速' },
+      { id: 'deepseek:deepseek-chat', label: 'DeepSeek Chat', hint: '均衡' },
+    ],
+    aiPrefs: { msgs: 40, model: 'gemini:gemini-3-flash' },
+  });
+  await window.__wait(120);
+  const layLongModel = window.__layout();
+  const quickBtn = document.querySelector('.ar-quick');
+  const quickText = quickBtn ? quickBtn.textContent.trim() : '';
+  const callsBeforeQuick = window.__replyCalls.length;
+  let resolveQuick;
+  window.__trReply = () => new Promise((res) => { resolveQuick = res; });
+  quickBtn.click();
+  await window.__wait(80);
+  const quickBusyState = {
+    quickDisabled: document.querySelector('.ar-quick').disabled,
+    stopEnabled: !document.querySelector('.ar-send.stop').disabled,
+    meLabel: document.querySelector('.ar-latest .ar-me').textContent.trim(),
+  };
+  resolveQuick({
+    reply: 'Hi Claire, I am attaching our latest lash catalog and Paris shipping price list.',
+    zh: '你好 Claire，附上我们的最新睫毛目录和巴黎运费价目表。',
+  });
+  await window.__wait(150);
+  window.__trReply = null;
+  const quickCall = window.__replyCalls[callsBeforeQuick];
+  // 切到单模型/老服务端隐藏模型选择器时，「帮我回」仍在右侧且零裁切零换行
+  window.__push({ aiModels: [] });
+  await window.__wait(80);
+  const layNoModel = window.__layout();
+  window.__push({
+    aiModels: [
+      { id: 'auto', label: '自动', hint: '推荐' },
+      { id: 'gemini:gemini-3-flash', label: 'Gemini 3 Flash', hint: '快速' },
+      { id: 'deepseek:deepseek-chat', label: 'DeepSeek Chat', hint: '均衡' },
+    ],
+    aiPrefs: { msgs: 40, model: 'gemini:gemini-3-flash' },
+  });
+  await window.__wait(80);
+  out.quickDraft = {
+    quickText,
+    layLongModel,
+    quickBusyState,
+    quickCall,
+    layNoModel,
+    hasCardPutAndRegen: !!document.querySelector('.ar-latest .ar-put') && !!document.querySelector('.ar-latest .ar-regen'),
+  };
+
+  // 22) AI 回复空框按 Tab 触发「帮我回」；非空 / Shift+Tab / 修饰键 / IME 组合态 / 模型菜单展开态 / 生成中均不劫持
+  const fireTab = (opts = {}) => {
+    const box = document.querySelector('.ar-ask');
+    box.focus();
+    const ev = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true, ...opts });
+    if (opts.keyCode) Object.defineProperty(ev, 'keyCode', { value: opts.keyCode });
+    box.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  };
+  window.__clear('.ar-ask');
+  const callsBeforeTab = window.__replyCalls.length;
+  let resolveTab;
+  window.__trReply = () => new Promise((res) => { resolveTab = res; });
+  const emptyTabPrevented = fireTab();
+  await window.__wait(60);
+  // 生成中按 Tab 不劫持、不重复触发
+  const busyTabPrevented = fireTab();
+  resolveTab({
+    reply: 'Hello Claire, here is our updated price sheet and delivery lead time to Paris.',
+    zh: '你好 Claire，这是我们发往巴黎的最新价目表和交期。',
+  });
+  await window.__wait(150);
+  window.__trReply = null;
+  const tabCall = window.__replyCalls[callsBeforeTab];
+  const callsAfterValidTab = window.__replyCalls.length;
+  // 非空按 Tab 不劫持
+  window.__type('.ar-ask', '已有草稿');
+  const nonEmptyTabPrevented = fireTab();
+  window.__clear('.ar-ask');
+  // Shift+Tab / Ctrl+Tab / Meta+Tab / Alt+Tab 均不劫持
+  const shiftTabPrevented = fireTab({ shiftKey: true });
+  const ctrlTabPrevented = fireTab({ ctrlKey: true });
+  const metaTabPrevented = fireTab({ metaKey: true });
+  const altTabPrevented = fireTab({ altKey: true });
+  // IME 组合态（isComposing / keyCode 229）不劫持
+  const imeComposingPrevented = fireTab({ isComposing: true });
+  const ime229Prevented = fireTab({ keyCode: 229 });
+  // 模型菜单展开态不劫持
+  document.querySelector('.ar-model-trig').click();
+  await window.__wait(50);
+  const menuOpenTabPrevented = fireTab();
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await window.__wait(50);
+  out.tabShortcut = {
+    emptyTabPrevented,
+    busyTabPrevented,
+    tabCall,
+    nonEmptyTabPrevented,
+    shiftTabPrevented,
+    ctrlTabPrevented,
+    metaTabPrevented,
+    altTabPrevented,
+    imeComposingPrevented,
+    ime229Prevented,
+    menuOpenTabPrevented,
+    extraCalls: window.__replyCalls.length - callsAfterValidTab,
+  };
+
+  // 23) 卡片常驻「换一版」：按新角度重生成、生成中全卡片禁用防重入、连续换版、切聊迟到结果不串入
+  // 先展开更早轮次让多张建议卡同时在场
+  document.querySelector('[data-fold="earlier"] .ar-fold-btn').click();
+  await window.__wait(80);
+  const layMultiCardWithRegen = window.__layout();
+  const prevReplyText = document.querySelector('.ar-latest .ar-reply').value;
+  const callsBeforeRegen = window.__replyCalls.length;
+  let resolveRegen1;
+  window.__trReply = () => new Promise((res) => { resolveRegen1 = res; });
+  document.querySelector('.ar-latest .ar-regen').click();
+  await window.__wait(80);
+  const allRegenDisabledBusy = [...document.querySelectorAll('.ar-regen')].every((b) => b.disabled);
+  const regenCountDuringBusy = window.__replyCalls.length - callsBeforeRegen;
+  // 生成中尝试点击禁用中的按钮不发并发请求
+  document.querySelectorAll('.ar-regen').forEach((b) => b.click());
+  await window.__wait(50);
+  const regenCountAfterDoubleClick = window.__replyCalls.length - callsBeforeRegen;
+  resolveRegen1({
+    reply: 'Hi Claire, happy to help — I can send our EU price list right away. Do you prefer express air or sea shipping?',
+    zh: '你好 Claire，很高兴为您服务，我现在就把欧洲价目表发给您。您更倾向空运还是海运？',
+  });
+  await window.__wait(150);
+  window.__trReply = null;
+  const regen1Call = window.__replyCalls[callsBeforeRegen];
+  const regen1MeLabel = document.querySelector('.ar-latest .ar-me').textContent.trim();
+  const regen1HasActs = !!document.querySelector('.ar-latest .ar-put') && !!document.querySelector('.ar-latest .ar-regen');
+  // 连续第 2 次换一版，并在返回前切换联系人验证迟到响应不串入
+  const callsBeforeRegen2 = window.__replyCalls.length;
+  let resolveRegen2;
+  window.__trReply = () => new Promise((res) => { resolveRegen2 = res; });
+  document.querySelector('.ar-latest .ar-regen').click();
+  await window.__wait(80);
+  const regen2Call = window.__replyCalls[callsBeforeRegen2];
+  window.__push({
+    title: 'Martin Schulz',
+    chatKey: '9999999999999999',
+    aiDraft: null,
+    aiCtx: { last: ['Guten Tag, haben Sie 0.05 C curl?'], incomingSig: 'sig-martin' },
+  });
+  await window.__wait(80);
+  resolveRegen2({
+    reply: 'STALE_REGEN_SHOULD_DROP',
+    zh: '迟到换版结果不应串聊',
+  });
+  await window.__wait(150);
+  window.__trReply = null;
+  out.regen = {
+    layMultiCardWithRegen,
+    prevReplyText,
+    allRegenDisabledBusy,
+    regenCountDuringBusy,
+    regenCountAfterDoubleClick,
+    regen1Call,
+    regen1MeLabel,
+    regen1HasActs,
+    regen2Call,
+    noCrossLeak: !!document.querySelector('.ar-empty') && !document.body.textContent.includes('STALE_REGEN_SHOULD_DROP'),
+  };
+
   return out;
 };
 
@@ -668,7 +850,7 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.idle.boxRadius, '10px', '内层白盒同心圆角 10px');
   assert.strictEqual(r.idle.barTopBorder, '0px', '底栏无内部水平分割线');
   assert(r.idle.modelTrigText.includes('自动') && r.idle.modelTrigText.includes('推荐'), `左下角显示模型触发器：${r.idle.modelTrigText}`);
-  assert.deepStrictEqual([r.idle.lay.pw, r.idle.lay.fits, r.idle.lay.wrapped, r.idle.lay.clipped, r.idle.lay.pinned, r.idle.lay.noXScroll], [350, true, [], [], true, true], JSON.stringify(r.idle.lay));
+  assert.deepStrictEqual([r.idle.lay.pw, r.idle.lay.fits, r.idle.lay.wrapped, r.idle.lay.clipped, r.idle.lay.barOverlap, r.idle.lay.pinned, r.idle.lay.noXScroll], [350, true, [], [], false, true, true], JSON.stringify(r.idle.lay));
 
   // 多模型选择器交互、隐藏与下线回落校验
   assert.strictEqual(r.modelPicker.menuHiddenWhenOpen, false);
@@ -718,7 +900,9 @@ app.whenReady().then(async () => {
     zh: '14px/400',
     ask: '14px/400',
     put: '12px/500',
+    regen: '12px/500',
     copy: '12px/500',
+    quick: '12px/500',
     gapNote: '12px/400',
     fold: '12px/400',
     msgsSel: '12px/400',
@@ -771,6 +955,8 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.over.overText, '本月额度用完了，请找管理员');
   assert.strictEqual(r.over.selDisabled, true);
   assert.strictEqual(r.over.putStillEnabled, true);
+  assert.strictEqual(r.over.regenDisabled, true, '额度用完时换一版禁用');
+  assert.strictEqual(r.over.quickDisabled, true, '额度用完时帮我回禁用');
   assert.deepStrictEqual(r.overRecover, { hasAsk: true, selDisabled: false });
 
   // 中文回复不重复列中文意思
@@ -792,6 +978,39 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.i2.i2DuringTyping, { barVisible: true, sameInput: true, valKept: '正在打字别打断', caretAt: 3 }, 'I-2 聚焦输入时新消息条即时同步且不破坏光标草稿');
   assert.deepStrictEqual(r.i2.i2OverFlipped, { hasOver: true, hasAsk: false }, 'I-2 聚焦输入时 aiOver 翻转即时切换额度提示');
   assert.deepStrictEqual(r.n3AndSelTimeout, { n3NoCrossNote: true, staleMs: 15000, deferredInWindow: true, flushedAfterStaleMs: true }, 'N-3 跨对话隔离 + AR_SEL_STALE_MS 选区超时兜底');
+
+  // 21) 常驻「帮我回」+ 350px 窄栏长模型名 / 单模型隐藏校验
+  assert.strictEqual(r.quickDraft.quickText, '帮我回');
+  assert.deepStrictEqual([r.quickDraft.layLongModel.wrapped, r.quickDraft.layLongModel.clipped, r.quickDraft.layLongModel.barOverlap, r.quickDraft.layLongModel.noXScroll], [[], [], false, true], `长模型名 350px 窄栏不换行不裁切不重叠：${JSON.stringify(r.quickDraft.layLongModel)}`);
+  assert.deepStrictEqual(r.quickDraft.quickBusyState, { quickDisabled: true, stopEnabled: true, meLabel: '帮我回' });
+  assert(r.quickDraft.quickCall && r.quickDraft.quickCall.ask.includes('起草') && r.quickDraft.quickCall.model === 'gemini:gemini-3-flash', `点击「帮我回」应带起草意图与当前模型：${JSON.stringify(r.quickDraft.quickCall)}`);
+  assert.deepStrictEqual([r.quickDraft.layNoModel.wrapped, r.quickDraft.layNoModel.clipped, r.quickDraft.layNoModel.barOverlap], [[], [], false], `单模型/老服务端隐藏选择器时「帮我回」排版正常：${JSON.stringify(r.quickDraft.layNoModel)}`);
+  assert.strictEqual(r.quickDraft.hasCardPutAndRegen, true);
+
+  // 22) 空框 Tab 触发与全边界不劫持校验
+  assert.strictEqual(r.tabShortcut.emptyTabPrevented, true, '空 .ar-ask 按 Tab 应阻止焦点跳走并触发起草');
+  assert.strictEqual(r.tabShortcut.busyTabPrevented, false, '生成中按 Tab 不劫持');
+  assert(r.tabShortcut.tabCall && r.tabShortcut.tabCall.ask.includes('起草') && r.tabShortcut.tabCall.model === 'gemini:gemini-3-flash', `空框 Tab 应复用「帮我回」起草：${JSON.stringify(r.tabShortcut.tabCall)}`);
+  assert.strictEqual(r.tabShortcut.nonEmptyTabPrevented, false, '非空框按 Tab 不劫持');
+  assert.strictEqual(r.tabShortcut.shiftTabPrevented, false, 'Shift+Tab 不劫持');
+  assert.strictEqual(r.tabShortcut.ctrlTabPrevented, false, 'Ctrl+Tab 不劫持');
+  assert.strictEqual(r.tabShortcut.metaTabPrevented, false, 'Meta+Tab 不劫持');
+  assert.strictEqual(r.tabShortcut.altTabPrevented, false, 'Alt+Tab 不劫持');
+  assert.strictEqual(r.tabShortcut.imeComposingPrevented, false, 'IME isComposing 时按 Tab 不劫持');
+  assert.strictEqual(r.tabShortcut.ime229Prevented, false, 'IME keyCode 229 时按 Tab 不劫持');
+  assert.strictEqual(r.tabShortcut.menuOpenTabPrevented, false, '模型菜单展开时按 Tab 不劫持');
+  assert.strictEqual(r.tabShortcut.extraCalls, 0, '非触发边界绝不额外发起请求');
+
+  // 23) 卡片「换一版」+ 防重入 + 连续换版 + 切聊迟到防串聊校验
+  assert.deepStrictEqual([r.regen.layMultiCardWithRegen.wrapped, r.regen.layMultiCardWithRegen.clipped, r.regen.layMultiCardWithRegen.noXScroll], [[], [], true], `多卡含换一版 350px 排版零换行零溢出：${JSON.stringify(r.regen.layMultiCardWithRegen)}`);
+  assert.strictEqual(r.regen.allRegenDisabledBusy, true, '生成中所有卡片「换一版」必须禁用');
+  assert.strictEqual(r.regen.regenCountDuringBusy, 1);
+  assert.strictEqual(r.regen.regenCountAfterDoubleClick, 1, '生成中连点「换一版」不得并发重入');
+  assert(r.regen.regen1Call && r.regen.regen1Call.ask.includes('换一种') && r.regen.regen1Call.ask.includes(r.regen.prevReplyText.slice(0, 30)) && r.regen.regen1Call.model === 'gemini:gemini-3-flash', `换一版应带新角度重生成指令、原草稿与当前模型：${JSON.stringify(r.regen.regen1Call)}`);
+  assert.strictEqual(r.regen.regen1MeLabel, '换一版');
+  assert.strictEqual(r.regen.regen1HasActs, true, '新生成卡片同样带放进输入框与换一版');
+  assert(r.regen.regen2Call && r.regen.regen2Call.ask.includes('happy to help'), `连续换一版应针对最新草稿重生成：${JSON.stringify(r.regen.regen2Call)}`);
+  assert.strictEqual(r.regen.noCrossLeak, true, '换一版进行中切联系人，迟到结果必须丢弃不串聊');
 
   console.log('AI 回复 v2 折叠真对话版 Electron 自检：全部通过');
   app.exit(0);
