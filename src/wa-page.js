@@ -597,7 +597,8 @@ async function waitChatChange(wc, ms = 2000) {
 // emoji 是带 alt 的 img，有的换行是 br：都要算进去。pre = true：选到不止一条消息时，每条前面加上 WhatsApp 自己复制时加的「[时间] 发送人: 」（data-pre-plain-text）。
 // 返回 { text, src: 只有正文的那部分（点「翻译」时只翻原文）, body: 选到了正文, tr: 选到了译文 }
 const SEL_TEXT_FN = `function wsSelText(r, pre) {
-  const BODY = 'span.selectable-text, [data-testid*="selectable-text"], [data-pre-plain-text] span[dir]';
+  const BODY = 'span.selectable-text, [data-testid*="selectable-text"]';
+  const BODY_FALLBACK = '[data-pre-plain-text] span[dir]';
   let rootNode = r.commonAncestorContainer;
   if (rootNode.nodeType !== 1) rootNode = rootNode.parentElement;
   const out = { text: '', src: '', body: false, tr: false };
@@ -613,7 +614,7 @@ const SEL_TEXT_FN = `function wsSelText(r, pre) {
     const tr = el.closest('[data-wasw-tr]');
     if (tr && el.closest('button, [data-wasw-pad]')) continue;
     if (!tr && el.closest('[role="button"], .quoted-mention')) continue;
-    const unit = tr || el.closest(BODY);
+    const unit = tr || el.closest(BODY) || el.closest(BODY_FALLBACK);
     if (!unit) continue;
     let t;
     if (n.tagName === 'IMG') t = n.getAttribute('alt') || '';

@@ -175,8 +175,9 @@ app.whenReady().then(async () => {
       && /win\.on\('show'[\s\S]{0,120}focusGuard\.onWindowFocus\(\)/.test(main)
       && /win\.on\('restore'[\s\S]{0,120}focusGuard\.onWindowFocus\(\)/.test(main), 'main.js：窗口 focus / show / restore 都调用 focusGuard.onWindowFocus()');
     check(/function showPage\([\s\S]{0,260}focusActive\(\)/.test(main)
-      && /function openEditor\([\s\S]{0,420}focusActive\(\)/.test(main)
-      && /function togglePanel\([\s\S]{0,300}focusActive\(\)/.test(main), 'main.js：showPage / openEditor / togglePanel 补齐 focusActive()');
+      && /function openEditor\([\s\S]{0,560}if \(focus && win && !win\.isDestroyed\(\) && win\.isFocused\(\)\) focusActive\(\)/.test(main)
+      && /openEditor\(null, \{ name: req\.name \}, \{ focus: byUser \}\)/.test(main)
+      && /function togglePanel\([\s\S]{0,300}focusActive\(\)/.test(main), 'main.js：showPage / openEditor / togglePanel 补齐 focusActive() 且 MCP 后台不抢焦点');
     check(/else if \(this\.hooks\.focusActive\) this\.hooks\.focusActive\(\)/.test(notify), 'notify.js：非 Mac showWindow 补齐 focusActive()');
   }
 

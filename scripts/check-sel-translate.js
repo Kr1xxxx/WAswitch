@@ -97,6 +97,19 @@ app.whenReady().then(async () => {
   const mixDir = await waPage.readSelection(wc);
   check(!!mixDir && mixDir.text === 'Plain dir body\n纯译文' && mixDir.src === 'Plain dir body' && mixDir.copyOnly === false, `span[dir] 正文与译文混选不丢原文（${JSON.stringify(mixDir)}）`);
 
+  // 正常 selectable-text 消息内嵌套 <span dir="ltr">：按外层 selectable-text 合为单行，不被拆成多行
+  await pageEval(`(() => {
+    document.querySelector('[role=application]').insertAdjacentHTML('beforeend',
+      '<div data-id="false_12125550147@c.us_M10" id="msg10"><div class="copyable-text" data-pre-plain-text="[04:33, 26/10/2026] Sarah: "><span class="selectable-text" id="m10">Order <span dir="ltr">#4471</span> shipped</span></div></div>');
+    const m = document.getElementById('m10');
+    const r = document.createRange();
+    r.selectNodeContents(m);
+    const g = getSelection(); g.removeAllRanges(); g.addRange(r);
+    return 1;
+  })()`);
+  const nestedDir = await waPage.readSelection(wc);
+  check(!!nestedDir && nestedDir.text === 'Order #4471 shipped' && nestedDir.copyOnly === false, `嵌套 span[dir] 保持单行不拆分（${JSON.stringify(nestedDir)}）`);
+
   // 源码里不能有往页面里放东西、挂监听的写法（只读）
   const src = waPage.SELECTION_CODE;
   check(!/addEventListener|appendChild|append\(|insert|innerHTML|setAttribute|removeAllRanges|addRange|\.focus\(|\.click\(/.test(src), '读选区的代码里没有改页面、挂监听、改选区的写法');

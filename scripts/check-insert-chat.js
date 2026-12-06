@@ -13,10 +13,11 @@ const ANNA = { chatKey: 'a1b2c3d4e5f60718', title: 'Anna Schmidt' };
 const JEAN = { chatKey: '9f8e7d6c5b4a3921', title: 'Jean Dupont' };
 
 // 一个号的 WhatsApp 页面：openChat 是页面上现在打开的对话；mainKey 是主进程记的当前对话（读不出来时停在上一个）
-function setup({ open, mainKey, blocked = '', titles = null, composeState = null, copyDelay = 0, dropPaste = false }) {
-  const st = { open, mainKey, clip: 'ORIGINAL', boxes: {}, reads: 0, pastes: 0 };
+function setup({ open, mainKey, blocked = '', titles = null, composeState = null, copyDelay = 0, dropPaste = false, onCopy = null }) {
+  const st = { open, mainKey, blocked, clip: 'ORIGINAL', boxes: {}, reads: 0, pastes: 0, focuses: 0, focusComposes: 0, destroyed: false, missing: false };
   const page = {
-    focus() {},
+    isDestroyed() { return st.destroyed; },
+    focus() { st.focuses += 1; },
     paste() {
       st.pastes += 1;
       if (dropPaste) return;
@@ -25,13 +26,13 @@ function setup({ open, mainKey, blocked = '', titles = null, composeState = null
     },
   };
   const insert = makeInsert({
-    blocked: () => blocked,
+    blocked: () => st.blocked,
     chatKeyOf: () => st.mainKey,
     // titles：按读的次数给标题（模拟读的中途换了对话）；open 为 null = 没打开对话（''）；busy = 读不出来（null）
     readTitle: async () => { const i = st.reads++; if (titles) return titles[Math.min(i, titles.length - 1)]; if (st.busy) return null; return st.open ? st.open.title : ''; },
-    wc: () => page,
-    copyText: async (t) => { if (copyDelay) await new Promise((r) => setTimeout(r, copyDelay)); st.clip = t; return true; },
-    focusCompose: async () => 'compose',
+    wc: () => (st.missing ? null : page),
+    copyText: async (t) => { if (copyDelay) await new Promise((r) => setTimeout(r, copyDelay)); st.clip = t; if (onCopy) onCopy(st); return true; },
+    focusCompose: async () => { st.focusComposes += 1; return 'compose'; },
     composeState: composeState || undefined,
     wait: () => Promise.resolve(),
   });
@@ -83,6 +84,19 @@ function setup({ open, mainKey, blocked = '', titles = null, composeState = null
   });
   r = await t.insert('1', replyForAnna, ANNA);
   check(r === 'focus' && t.st.pastes === 1 && !t.st.boxes['Anna Schmidt'], `粘贴没进输入框时不假报成功，返回 focus（${r}）`);
+
+  // 4e. 写剪贴板期间账号视图被销毁/移除（wc 返回 null 或 isDestroyed）：不抛 TypeError，返回 changed 且不再 focus/paste
+  t = setup({ open: ANNA, mainKey: ANNA.chatKey, onCopy: (st) => { st.missing = true; } });
+  r = await t.insert('1', replyForAnna, ANNA);
+  check(r === 'changed' && t.st.focuses === 1 && t.st.focusComposes === 1 && t.st.pastes === 0, `写剪贴板期间账号被删/视图消失：安全返回 changed 且不二次 focus（${r}，focus=${t.st.focuses}）`);
+  t = setup({ open: ANNA, mainKey: ANNA.chatKey, onCopy: (st) => { st.destroyed = true; } });
+  r = await t.insert('1', replyForAnna, ANNA);
+  check(r === 'changed' && t.st.focuses === 1 && t.st.focusComposes === 1 && t.st.pastes === 0, `写剪贴板期间页面崩溃销毁：安全返回 changed 且不二次 focus（${r}，focus=${t.st.focuses}）`);
+
+  // 4f. 写剪贴板期间切号或锁屏（blocked 变为 changed）：拦截在二次 page.focus / focusCompose 之前，不惊动隐藏视图
+  t = setup({ open: ANNA, mainKey: ANNA.chatKey, onCopy: (st) => { st.blocked = 'changed'; } });
+  r = await t.insert('1', replyForAnna, ANNA);
+  check(r === 'changed' && t.st.focuses === 1 && t.st.focusComposes === 1 && t.st.pastes === 0, `写剪贴板期间切号/锁屏：不给隐藏视图 focus 或 focusCompose，直接返回 changed（${r}，focus=${t.st.focuses}，fc=${t.st.focusComposes}）`);
 
   // 5. 页面没响应（在加载、读超时）：不放，返回 busy
   t = setup({ open: ANNA, mainKey: ANNA.chatKey });

@@ -2642,7 +2642,7 @@ function runAiRequest(req, byUser) {
     page = 'account';
     activate(req.id, { focus: false });
   } else {
-    openEditor(null, { name: req.name });
+    openEditor(null, { name: req.name }, { focus: byUser });
   }
 }
 
@@ -2677,7 +2677,7 @@ function showPage(next) {
 
 // prefill：新建账号时预填的名称（MCP 的 add_account 用）
 let editorPrefill = null;
-function openEditor(id, prefill = null) {
+function openEditor(id, prefill = null, { focus = true } = {}) {
   if (loginLocked()) return;
   loginPrompted = true;
   loginAsked = false;
@@ -2691,7 +2691,7 @@ function openEditor(id, prefill = null) {
   editorDirty = false;
   page = 'editor';
   refresh();
-  focusActive();
+  if (focus && win && !win.isDestroyed() && win.isFocused()) focusActive();
 }
 
 // 返回 'removed' | 'cancelled' | 'busy' | 'not_found'。timeoutMs：超时没人点就当取消（MCP 调用用）
@@ -3643,7 +3643,7 @@ const insertText = makeInsert({
   blocked: insertBlocked,
   chatKeyOf: (id) => (trIpc.floatCore ? trIpc.floatCore.viewOf(id).chatKey || '' : ''),
   readTitle: openChatTitle,
-  wc: (id) => views.get(id).webContents,
+  wc: (id) => views.get(id)?.webContents || null,
   copyText,
   focusCompose: waPage.focusCompose,
   composeState: waPage.composeState,

@@ -68,9 +68,17 @@ function makeLitePage(id) {
     if (openJid) drafts.set(openJid, { text: input.value });
   }
 
+  function clearMsgHold() {
+    msgHold = 0;
+    clearTimeout(msgHoldTimer);
+    msgHoldTimer = null;
+    pendingView = null;
+  }
+
   function switchChat(jid) {
     if (jid === openJid) return;
     openJid = jid;
+    clearMsgHold();
     input.value = drafts.get(jid)?.text || '';
     input.style.height = '';
     err.textContent = '';
@@ -146,10 +154,14 @@ function makeLitePage(id) {
     liteTrPlace(id); // 编辑小窗开着：译文块换了，重新找位置（这条不在了就收起）
   }
   const trFlush = () => {
-    if (msgHold && pendingView && !msgsSelected()) {
-      const v = pendingView;
-      drawMessages(v, true);
-      return;
+    if (msgHold && !msgsSelected()) {
+      if (!pendingView || openJid !== pendingView.jid || conv.hidden || main.hidden) {
+        clearMsgHold();
+      } else {
+        const v = pendingView;
+        drawMessages(v, true);
+        return;
+      }
     }
     if (trHold && !msgsSelected()) patchTrs();
   };
@@ -175,7 +187,11 @@ function makeLitePage(id) {
         msgHold = Date.now();
         msgHoldTimer = setTimeout(() => {
           msgHoldTimer = null;
-          if (pendingView && openJid === pendingView.jid) drawMessages(pendingView, true);
+          if (!pendingView || openJid !== pendingView.jid || conv.hidden || main.hidden) {
+            clearMsgHold();
+            return;
+          }
+          drawMessages(pendingView, true);
         }, LITE_TR_HOLD_MS);
       }
       if (Date.now() - msgHold < LITE_TR_HOLD_MS) return;

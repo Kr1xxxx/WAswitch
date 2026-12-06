@@ -20,6 +20,7 @@ async function pasteToCompose(text, { blocked, wc, copyText, focusCompose, compo
   let err = await blocked();
   if (err) return err;
   let page = wc();
+  if (!page || (typeof page.isDestroyed === 'function' && page.isDestroyed())) return 'changed';
   page.focus(); // 先把键盘焦点给这个号的页面（贴完本来也要给），再放光标
   err = focusErr(await focusCompose(page));
   if (err) return err;
@@ -90,7 +91,7 @@ function makeInsert({ blocked, chatKeyOf, readTitle, wc, copyText, focusCompose,
       };
       return await pasteToCompose(text, {
         blocked: check,
-        wc: () => wc(accountId),
+        wc: () => (blocked(accountId) ? null : wc(accountId)),
         copyText,
         focusCompose,
         composeState,

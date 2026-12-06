@@ -92,21 +92,25 @@ function createSelTranslate(deps) {
     });
     let giveBackTimer = null;
     let lastDown = 0; // 用户在小视图上按下鼠标的时间；点击时焦点事件和按下事件同一毫秒到，先后不定
+    const giveFocusBack = () => {
+      const w = deps.win();
+      if (w && !w.isDestroyed() && w.isFocused()) deps.focus();
+    };
     own.on('focus', () => {
       const focusAt = Date.now();
       clearTimeout(giveBackTimer);
       if (!visible) {
-        deps.focus();
+        giveFocusBack();
         giveBackTimer = setTimeout(() => {
           giveBackTimer = null;
-          if (!own.isDestroyed() && own.isFocused() && !visible) deps.focus();
+          if (!own.isDestroyed() && own.isFocused() && !visible) giveFocusBack();
         }, 0);
         return;
       }
       giveBackTimer = setTimeout(() => {
         giveBackTimer = null;
         // 编辑小窗要的就是焦点在小窗里（打字），不还
-        if (!own.isDestroyed() && own.isFocused() && lastDown < focusAt - 100 && !(shown && shown.mode === 'tr')) deps.focus();
+        if (!own.isDestroyed() && own.isFocused() && lastDown < focusAt - 100 && !(shown && shown.mode === 'tr')) giveFocusBack();
       }, 10);
     });
     own.on('before-mouse-event', (_e, ev) => { if (ev.type === 'mouseDown') lastDown = Date.now(); });

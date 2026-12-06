@@ -240,6 +240,37 @@ app.whenReady().then(async () => {
       await page('getSelection().removeAllRanges()');
       await new Promise((r) => setTimeout(r, 80));
       check((await page("document.querySelectorAll('.lite-msg').length")) === 6 && (await page("document.querySelectorAll('.lite-msg')[5].querySelector('.text').textContent")) === 'One more question about DHL.', '选区没了以后立刻补画出新消息');
+
+      // 选着字压住 A 对话的待补画新消息（M7）后切到 B 对话再清选区：trFlush 不得把 A 对话的 M7 串台画出来
+      const jid2 = '4915199999999@s.whatsapp.net';
+      await page(`(() => {
+        const jid = ${JSON.stringify(jid)};
+        const jid2 = ${JSON.stringify(jid2)};
+        const acc = { id: 'l1', proxyLabel: 'DE 7891', direct: false };
+        const chats = [
+          { jid, name: 'Anna Müller', ts: 0, unread: 0, preview: 'New' },
+          { jid: jid2, name: 'Klaus Weber', ts: 0, unread: 0, preview: 'Order' },
+        ];
+        const baseMsgs = [
+          { id: 'M1', me: false, text: 'Hallo! Gibt es die Perücke auch in 24 Zoll?', ts: 1793370000 },
+          { id: 'M2', me: true, text: 'Yes, 24 inch is available.', ts: 1793370060 },
+          { id: 'M3', me: false, text: 'Wie lange dauert der Versand nach München?', ts: 1793370120 },
+          { id: 'M4', me: false, text: 'Kann ich mit PayPal bezahlen?', ts: 1793370180 },
+          { id: 'M5', me: false, text: 'Bitte schicken Sie mir den Katalog.', ts: 1793370240 },
+          { id: 'M6', me: false, text: 'One more question about DHL.', ts: 1793370300 },
+        ];
+        litePage(acc, { id: 'l1', status: 'open', openJid: jid, view: { rev: 3, jid, title: 'Anna Müller', chats, messages: baseMsgs } });
+        const t = document.querySelectorAll('.lite-msg .text')[0];
+        const r = document.createRange(); r.selectNodeContents(t);
+        const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+        litePage(acc, { id: 'l1', status: 'open', openJid: jid, view: { rev: 4, jid, title: 'Anna Müller', chats, messages: [...baseMsgs, { id: 'M7', me: false, text: 'Stale message from Anna', ts: 1793370360 }] } });
+        // 点击左侧 B 对话（触发 switchChat(jid2)，清空 msgHold/pendingView）
+        document.querySelectorAll('.lite-chat')[1].click();
+        return true;
+      })()`);
+      await page('getSelection().removeAllRanges()');
+      await new Promise((r) => setTimeout(r, 80));
+      check(await page("![...document.querySelectorAll('.lite-msg')].some((m) => m.dataset.id === 'M7')"), '压住重画后切到另一个对话再清选区：不把旧对话的 M7 串台画出来');
     }
     // 对话满 200 条后补进来一条更早的消息（条数和最后一条都没变）：也要重画出来
     const cap = await page(`(() => {
