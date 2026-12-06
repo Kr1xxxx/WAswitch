@@ -287,6 +287,20 @@ app.whenReady().then(async () => {
       return { before, n: ids.length, old: ids.includes('OLD'), first: ids[0] };
     })()`);
     check(cap.before === 200 && cap.n === 200 && cap.old && cap.first === 'C1', `满 200 条后补进来的旧消息也画出来（${JSON.stringify(cap)}）`);
+
+    // 轻量号顶栏：欧美变音符首字母 + 格式化号码与 JID 去重不重复展示
+    const headCheck = await page(`(() => {
+      const acc = { id: 'l1', proxyLabel: 'DE 7891', direct: false };
+      const jidFmt = '4915123456789@s.whatsapp.net';
+      const jidEu = '33612345678@s.whatsapp.net';
+      litePage(acc, { id: 'l1', status: 'open', openJid: jidFmt, view: { rev: 60, jid: jidFmt, title: '+49 151 2345 6789', chats: [{ jid: jidFmt, name: '+49 151 2345 6789', ts: 0, unread: 0, preview: '' }], messages: [] } });
+      const fmtSub = document.querySelector('.lite-head-sub');
+      litePage(acc, { id: 'l1', status: 'open', openJid: jidEu, view: { rev: 61, jid: jidEu, title: 'Élodie', chats: [{ jid: jidEu, name: 'Élodie', ts: 0, unread: 0, preview: '' }], messages: [] } });
+      const euAv = document.querySelector('.lite-head-av')?.textContent;
+      const euSub = document.querySelector('.lite-head-sub')?.textContent;
+      return { fmtHasSub: !!fmtSub, euAv, euSub };
+    })()`);
+    check(!headCheck.fmtHasSub && headCheck.euAv === 'É' && headCheck.euSub === '+33612345678', `轻量号顶栏变音符头像与号码去重正常（${JSON.stringify(headCheck)}）`);
   } catch (e) {
     console.log(`失败：出错 ${e && e.stack}`);
     failures += 1;

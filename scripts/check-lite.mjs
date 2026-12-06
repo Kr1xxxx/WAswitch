@@ -438,6 +438,11 @@ try {
   check('没有安装 link-preview-js、sharp、jimp（会抓网页或起原生线程）', !risky.length, risky.join(', '));
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   check('baileys 版本固定为 7.0.0-rc14', pkg.dependencies.baileys === '7.0.0-rc14');
+
+  // 11. 轻量号聊天顶栏头像缩写（变音符 / 码点安全）与手机号数字归一去重
+  const { runLiteHeadChecks } = require(path.join(root, 'scripts', 'check-lite-head.js'));
+  runLiteHeadChecks();
+  check('轻量号顶栏头像缩写支持变音符与码点安全切片，且手机号按数字归一去重', true);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

@@ -18,7 +18,7 @@ const accounts = [
   { id: 'a1', name: 'Lukas DE', phone: '+49 151 2345 6789', color: RADIX.ACCOUNT_COLORS[0], emoji: 'avocado', proxyLabel: 'Clash 7891', exitIp: '203.0.113.7', mode: 'web', groupId: '', unread: 3, memMB: 320 },
   { id: 'a2', name: 'Emma UK', phone: '+44 7700 900123', color: RADIX.ACCOUNT_COLORS[1], emoji: '', proxyLabel: 'Clash 7892', exitIp: '203.0.113.8', mode: 'web', groupId: 'g1', unread: 0, memMB: 280 },
   { id: 'a3', name: 'Sophie FR', phone: '+33 6 12 34 56 78', color: RADIX.ACCOUNT_COLORS[2], emoji: '', proxyLabel: 'Clash 7893', exitIp: '', mode: 'web', groupId: 'g1', problem: 'P1', problemShort: '代理连不上', memMB: 180 },
-  { id: 'a4', name: 'Marco US', phone: '+1 212 555 0147', color: RADIX.ACCOUNT_COLORS[3], emoji: 'bee', proxyLabel: 'Clash 7894', exitIp: '203.0.113.9', mode: 'lite', groupId: '', exitChange: true, muted: true, unread: 2, memMB: 45 },
+  { id: 'a4', name: 'Marco US', phone: '+1 212 555 0147', color: RADIX.ACCOUNT_COLORS[3], emoji: 'bee', proxyLabel: 'Clash 7894', exitIp: '203.0.113.9', mode: 'lite', liteStatus: 'open', groupId: '', exitChange: true, muted: true, unread: 2, memMB: 45 },
 ];
 // 多放几条账号，触发侧栏真实滚动
 for (let i = 5; i <= 18; i++) {
@@ -85,15 +85,31 @@ app.whenReady().then(async () => {
       const activeRowStyle = getComputedStyle(activeRow);
       const barStyle = getComputedStyle(activeRow, '::before');
       const badDot = document.querySelector('#side .dot.bad');
+      const okLed = document.querySelector('#side .acc-led:not(.warn):not(.bad)');
+      const warnLed = document.querySelector('#side .acc-led.warn');
+      const badLed = document.querySelector('#side .acc-led.bad');
+      const kindTag = document.querySelector('#side .acc-kind');
+      const exitChip = document.querySelector('#topbar .chip.exit');
+      const exitLed = document.querySelector('#topbar .chip.exit .chip-led');
+      const activeTopBtn = document.querySelector('#topbar .top-acts .icon-btn.on');
       return {
         bodyBg: body.backgroundColor,
         sideBg: side.backgroundColor,
         cardBg: card.backgroundColor,
         topbarBg: topbar.backgroundColor,
         rowBg: activeRowStyle.backgroundColor,
+        rowBorder: activeRowStyle.borderTopColor,
         barBg: barStyle.backgroundColor,
         barWidth: barStyle.width,
         badDotBorder: badDot ? getComputedStyle(badDot).borderTopColor : '',
+        okLedBg: okLed ? getComputedStyle(okLed).backgroundColor : '',
+        warnLedBg: warnLed ? getComputedStyle(warnLed).backgroundColor : '',
+        badLedBg: badLed ? getComputedStyle(badLed).backgroundColor : '',
+        kindText: kindTag ? kindTag.textContent : '',
+        kindWrap: kindTag ? getComputedStyle(kindTag).whiteSpace : '',
+        exitChipBg: exitChip ? getComputedStyle(exitChip).backgroundColor : '',
+        exitHasLed: !!exitLed,
+        activeTopBtnBg: activeTopBtn ? getComputedStyle(activeTopBtn).backgroundColor : '',
       };
     });
     assert.strictEqual(theme.bodyBg, wantSideBg, `切到 ${id} 后窗口底色应恒为深炭 ${wantSideBg}，实际 ${theme.bodyBg}`);
@@ -101,10 +117,70 @@ app.whenReady().then(async () => {
     assert.strictEqual(theme.cardBg, wantPaperBg, `主卡片应为暖纸底 ${wantPaperBg}，实际 ${theme.cardBg}`);
     assert.strictEqual(theme.topbarBg, wantPaperBg, `顶栏应为暖纸底 ${wantPaperBg}，实际 ${theme.topbarBg}`);
     assert.strictEqual(theme.rowBg, wantActiveRowBg, `选中账号行应为深暖灰高亮 ${wantActiveRowBg}，实际 ${theme.rowBg}`);
+    assert.strictEqual(theme.rowBorder, hexToRgb(RADIX.hexDark('sand', 6)), `选中账号行边框应为 charcoal-6，实际 ${theme.rowBorder}`);
     assert.strictEqual(theme.barBg, hexToRgb(wantAccColor), `选中账号左侧指示条应为账号色 ${wantAccColor}，实际 ${theme.barBg}`);
     assert.strictEqual(theme.barWidth, '3px', `选中账号指示条宽 3px，实际 ${theme.barWidth}`);
     assert.strictEqual(theme.badDotBorder, wantSideBg, `侧栏红点描边应匹配深炭底色 ${wantSideBg}，实际 ${theme.badDotBorder}`);
+    assert.strictEqual(theme.okLedBg, hexToRgb(RADIX.hexDark('green', 9)), `侧栏在线 Micro-LED 应为绿色，实际 ${theme.okLedBg}`);
+    assert.strictEqual(theme.warnLedBg, hexToRgb(RADIX.hexDark('amber', 9)), `侧栏提醒 Micro-LED 应为琥珀色，实际 ${theme.warnLedBg}`);
+    assert.strictEqual(theme.badLedBg, hexToRgb(RADIX.hexDark('red', 9)), `侧栏离线 Micro-LED 应为红色，实际 ${theme.badLedBg}`);
+    assert.strictEqual(theme.kindText, '轻量', `轻量号应显示「轻量」角标，实际 ${theme.kindText}`);
+    assert.strictEqual(theme.kindWrap, 'nowrap', '轻量角标不换行');
+    assert.strictEqual(theme.exitHasLed, true, '顶栏线路键帽应带 Micro-LED');
+    if (id === 'a1' || id === 'a2') assert.strictEqual(theme.exitChipBg, 'rgb(255, 255, 255)', `正常线路键帽应为白底，实际 ${theme.exitChipBg}`);
+    assert.strictEqual(theme.activeTopBtnBg, 'rgb(255, 255, 255)', `顶栏展开态工作台按钮应为白底键帽，实际 ${theme.activeTopBtnBg}`);
   }
+
+  // 1b) 轻量号 Micro-LED 纳入 liteStatus：仅 open 亮绿，reconnecting / connecting / 空状态亮琥珀警示灯
+  const liteCases = [
+    ['open', false, hexToRgb(RADIX.hexDark('green', 9)), '在线绿灯'],
+    ['reconnecting', true, hexToRgb(RADIX.hexDark('amber', 9)), '重连琥珀灯'],
+    ['connecting', true, hexToRgb(RADIX.hexDark('amber', 9)), '连接中琥珀灯'],
+    ['', true, hexToRgb(RADIX.hexDark('amber', 9)), '未就绪琥珀灯'],
+  ];
+  for (const [liteStatus, expectWarn, wantBg, label] of liteCases) {
+    const liteAccs = accounts.map((a) => (a.id === 'a4' ? { ...a, exitChange: false, liteStatus } : a));
+    await push({ accounts: liteAccs, activeId: 'a4', page: 'account' });
+    const led = await js(() => {
+      const row = [...document.querySelectorAll('#side .row.acc-row')].find((r) => r.querySelector('.name-text')?.textContent === 'Marco US');
+      const el = row && row.querySelector('.acc-led');
+      return el ? { warn: el.classList.contains('warn'), bad: el.classList.contains('bad'), bg: getComputedStyle(el).backgroundColor } : null;
+    });
+    assert(led && led.warn === expectWarn && !led.bad && led.bg === wantBg, `轻量号 liteStatus=${JSON.stringify(liteStatus)} 应为${label}（${wantBg}），实际 ${JSON.stringify(led)}`);
+  }
+
+  // 1c) 轻量号搜索框不压制全局 :focus-visible 焦点环（AGENTS.md §1）
+  await push({
+    activeId: 'a4',
+    page: 'account',
+    lite: {
+      id: 'a4',
+      status: 'open',
+      openJid: '4915123456789@s.whatsapp.net',
+      view: {
+        rev: 1,
+        jid: '4915123456789@s.whatsapp.net',
+        title: 'Élodie Moreau',
+        chats: [{ jid: '4915123456789@s.whatsapp.net', name: 'Élodie Moreau', ts: 1793370000, unread: 0, preview: 'Bonjour' }],
+        messages: [{ id: 'L1', me: false, text: 'Bonjour!', ts: 1793370000 }],
+      },
+    },
+  });
+  w.focus();
+  w.webContents.focus();
+  await wait(80);
+  const liteFocus = await js(() => {
+    const inp = document.querySelector('.lite-search input');
+    if (!inp) return null;
+    inp.focus();
+    const cs = getComputedStyle(inp);
+    return { active: document.activeElement === inp, outlineStyle: cs.outlineStyle, outlineWidth: cs.outlineWidth, outlineColor: cs.outlineColor };
+  });
+  assert(
+    liteFocus && liteFocus.active && liteFocus.outlineStyle === 'solid' && liteFocus.outlineWidth === '2px'
+    && liteFocus.outlineColor === hexToRgb(RADIX.hex('blue', 8)),
+    `轻量号搜索框聚焦应保留全局 2px --focus 焦点环，实际 ${JSON.stringify(liteFocus)}`,
+  );
 
   // 2) Electron user-select: none 铁律（主壳、顶栏、工作台、翻译页、设置页、关于页）
   await push({ activeId: 'a1', page: 'account', panelOpen: true, panelTab: 'translate' });
@@ -147,10 +223,12 @@ app.whenReady().then(async () => {
   assert.strictEqual(tpSel.histHead, 'none', `最近记录标题应为 none，实际 ${tpSel.histHead}`);
   assert.strictEqual(tpSel.text, 'text', `翻译页文本框应为 text，实际 ${tpSel.text}`);
 
-  // 设置页 › 快捷设置：标题、标签、磁贴、按钮全为 none
+  // 设置页 › 快捷设置：标题、标签、磁贴、按钮全为 none，且分组采用 14px 圆角纯白卡 + 凹槽机械开关
   await push({ page: 'settings', panelOpen: false });
   const setSel = await js(() => {
     const u = (sel) => { const el = document.querySelector(sel); return el ? getComputedStyle(el).userSelect : 'MISSING'; };
+    const card = document.querySelector('.set-card');
+    const swOn = document.querySelector('.set-card .switch[aria-checked="true"]');
     return {
       content: u('#content'),
       h1: u('#content h1'),
@@ -159,11 +237,17 @@ app.whenReady().then(async () => {
       setDesc: u('.setrow .desc'),
       tab: u('#side .tab'),
       back: u('#side .back'),
+      cardBg: card ? getComputedStyle(card).backgroundColor : '',
+      cardRadius: card ? getComputedStyle(card).borderRadius : '',
+      swLed: swOn ? getComputedStyle(swOn, '::before').backgroundColor : '',
     };
   });
-  for (const [k, v] of Object.entries(setSel)) {
-    assert.strictEqual(v, 'none', `设置页 UI 元素 ${k} 必须为 user-select: none，实际 ${v}`);
+  for (const k of ['content', 'h1', 'qkTile', 'setTitle', 'setDesc', 'tab', 'back']) {
+    assert.strictEqual(setSel[k], 'none', `设置页 UI 元素 ${k} 必须为 user-select: none，实际 ${setSel[k]}`);
   }
+  assert.strictEqual(setSel.cardBg, 'rgb(255, 255, 255)', `设置页分组白卡应为纯白底，实际 ${setSel.cardBg}`);
+  assert.strictEqual(setSel.cardRadius, '14px', `设置页分组白卡应为 14px 圆角，实际 ${setSel.cardRadius}`);
+  assert.strictEqual(setSel.swLed, hexToRgb(RADIX.hex('green', 9)), `机械开关开启态槽内 Micro-LED 应为绿色，实际 ${setSel.swLed}`);
 
   // 设置页 › 关于：标签 none，版本号与 KV 右列值 text
   await js(() => { const b = [...document.querySelectorAll('#side .tab')].find((x) => x.textContent.trim() === '关于'); if (b) b.click(); });
