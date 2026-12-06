@@ -114,6 +114,17 @@ assert.deepStrictEqual(R.replyBody(ctx), {
   max_tokens: 900,
   replyCtx: ctx,
 });
+assert.deepStrictEqual(R.replyBody(ctx, 'auto'), R.replyBody(ctx), '选 auto 时省略 model 字段');
+assert.deepStrictEqual(R.replyBody(ctx, '   '), R.replyBody(ctx), '空 model 时省略 model 字段');
+assert.deepStrictEqual(R.replyBody(ctx, 'gemini:gemini-3.8-flash'), {
+  v: 2,
+  purpose: 'reply',
+  temperature: 0.4,
+  max_tokens: 900,
+  replyCtx: ctx,
+  model: 'gemini:gemini-3.8-flash',
+}, '指定具体模型时透传 model 字段');
+assert(R.bodyBytes(ctx, 'gemini:gemini-3.8-flash') > R.bodyBytes(ctx), 'bodyBytes 计入可选 model 字段');
 const noNote = R.buildReplyContext({ msgs: [msg(false, 'Price?'), msg(true, 'Let me check')], target: '德语', now });
 assert.deepStrictEqual(noNote, {
   chat: ['客户：Price?', '我：Let me check'],

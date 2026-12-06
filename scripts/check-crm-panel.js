@@ -1,7 +1,7 @@
-// 自检：工作台里的来财客户卡（shell.js 的 crm* 和 renderPanel 客户资料页、dock.js 的 dockBackToTranslate）。
+// 自检：工作台里的来财客户卡（shell.js 的 crm* 和 renderPanel 客户资料页、去翻译页黑钮改 6px 提示点、换对话稳停当前页签）。
 // 真的 shell 页面 + 假的主进程（fixtures/dock-fake-preload.js），客户卡的假数据用 fixtures/crm-states.js，不连来财。
-// 查：翻译页那一条（字、点了去客户资料）；「存到来财」那一种（点了去客户资料、接着开新建表单）；没缓存在读时不显示；
-// 编辑时换对话不跳回翻译、表单还在，取消后显示新对话的卡；客户资料页只有一个滚动区，卡和本地列表一起滚，导入导出固定在下面；
+// 查：翻译页老客那一条（字、点了去客户资料）；未建档新客单聊不放 .cc-strip.act 黑钮，改为「客户资料」页签右上 6px 暖橙轻点，建档后立即消失；
+// 换对话无论是否在编辑表单均稳停当前页签不回跳翻译；客户资料页只有一个滚动区，卡和本地列表一起滚，导入导出固定在下面；
 // 字不被裁、不一字一行；撤销条在滚动区里面。窗口 900×600，工作台 350px。
 // 用法：xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-crm-panel.js（SHOT_DIR=目录 时存截图）
 const path = require('path');
@@ -93,41 +93,43 @@ app.whenReady().then(async () => {
     await page(`window.__cbs.crm(CrmFake.state({ seq: 1, customers: [CrmFake.customer({ name: 'Alt GmbH', next_follow: __tomorrow() })] })); 1`);
     await sleep(50);
     check((await page('__text("#panel > .cc-strip .cc-sname")')) === 'Salon Schneider', '编号比手上的小的状态不用');
-    // 没缓存、在读：不显示
+    // 没缓存、在读：不显示条也不显示 6px 轻点
     await page(`__pushCrm({ phase: 'loading', customers: [] }); 1`);
     await sleep(50);
-    check(!(await page('!!__q("#panel > .cc-strip")')), '没缓存、在读时那一条不显示');
-    // 查不到也不能新建：不显示
+    check(!(await page('!!__q("#panel > .cc-strip")')) && !(await page('!!__q("#panel .wb-tabs .crm-dot")')), '没缓存、在读时那一条和轻点都不显示');
+    // 查不到也不能新建：不显示条也不显示 6px 轻点
     await page(`__pushCrm({ customers: [], can: { save: false, create: false, editable: [] } }); 1`);
     await sleep(50);
-    check(!(await page('!!__q("#panel > .cc-strip")')), '查不到又不能新建：不显示');
-    // 群聊：不显示
+    check(!(await page('!!__q("#panel > .cc-strip")')) && !(await page('!!__q("#panel .wb-tabs .crm-dot")')), '查不到又不能新建：不显示条和轻点');
+    // 群聊：不显示条也不显示 6px 轻点
     await page(`__pushCrm({ chat: 'group', peer: '', customers: [] }); 1`);
     await sleep(50);
-    check(!(await page('!!__q("#panel > .cc-strip")')), '群聊：不显示');
+    check(!(await page('!!__q("#panel > .cc-strip")')) && !(await page('!!__q("#panel .wb-tabs .crm-dot")')), '群聊：不显示条和轻点');
 
-    // ---------- 「存到来财」那一种 ----------
+    // ---------- 未建档新客单聊：彻底砍掉翻译页 .cc-strip.act 黑钮，改为客户资料页签右上 6px 暖橙轻点 ----------
     await page(`__pushCrm({ customers: [] }); 1`);
     await sleep(50);
-    check((await page('__text("#panel > .cc-strip.act")')) === '存到来财', '查不到、能新建：只有「存到来财」');
+    check(!(await page('!!__q("#panel > .cc-strip")')) && !(await page('!!__q("#panel > .cc-strip.act")')), '未建档新客单聊：翻译页不再显示 .cc-strip.act 孤儿黑钮');
+    const dotRect = await page('(() => { const d = document.querySelector("#panel .wb-tabs .tb-tab[data-tab=customers] .crm-dot"); if (!d) return null; const r = d.getBoundingClientRect(); const cs = getComputedStyle(d); return { w: Math.round(r.width), h: Math.round(r.height), r: cs.borderRadius }; })()');
+    check(!!dotRect && dotRect.w === 6 && dotRect.h === 6 && parseInt(dotRect.r, 10) >= 99, `客户资料页签右上显示 6px 圆形轻点（${JSON.stringify(dotRect)}）`);
     lay = await page('__layout()');
-    check(!lay.oneChar.length && !lay.clipped.length, `「存到来财」那一条不被裁（${JSON.stringify(lay)}）`);
-    await page('window.__panelTabs = []; window.__crmRefreshes = []; document.querySelector("#panel > .cc-strip.act button").click(); 1');
-    check(JSON.stringify(await page('window.__panelTabs')) === '["customers"]', '点「存到来财」打开客户资料');
+    check(!lay.oneChar.length && !lay.clipped.length, `未建档新客带 6px 轻点时页签不裁切不折行（${JSON.stringify(lay)}）`);
+    // 切到客户资料页可正常点卡上「存到来财」开新建表单，且不自动强开
     await page(`__app({ panelTab: 'customers' }); 1`);
-    await sleep(300);
-    check(JSON.stringify(await page('window.__crmRefreshes')) === '[true]', '接着点了卡上的「存到来财」：先强制重新查一次');
+    await sleep(200);
+    check(!(await page('!!__q(".lc-creating")')) && (await page('!!__q("#panel .lc-create")')), '切到客户资料：显示卡内「存到来财」，不自动强开新建表单');
+    await page('window.__crmRefreshes = []; __q("#panel .lc-create").click(); 1');
+    await sleep(200);
+    check(JSON.stringify(await page('window.__crmRefreshes')) === '[true]', '点卡上「存到来财」先强制重新查一次');
     check(await page('!!__q("#panel .cc-scroll .lc-creating")'), '重新查还是没有：开新建表单');
     check(await page('__q(".lc-creating .lc-in[aria-label=品牌名]").value') === 'Emma Schneider', '品牌名先填对话名字');
     await page('__q(".lc-creating .lc-cancel").click(); 1');
     await sleep(50);
     check(await page('!__q(".lc-creating") && !!__q("#panel .lc-create")'), '取消后回到「存到来财」按钮');
-    // 自己打开客户资料（没点那一条）：不自动开表单
-    await page(`__app({ panelTab: 'translate' }); 1`);
-    await sleep(100);
-    await page(`__app({ panelTab: 'customers' }); 1`);
-    await sleep(200);
-    check(!(await page('!!__q(".lc-creating")')), '自己切到客户资料：不自动开新建表单');
+    // 建档后：6px 暖橙轻点立即消失
+    await page(`__pushCrm({ customers: [CrmFake.customer({ next_follow: __tomorrow() })] }); 1`);
+    await sleep(50);
+    check(!(await page('!!__q("#panel .wb-tabs .crm-dot")')), '客户存到来财建档后，客户资料页签右上 6px 轻点立即消失');
 
     // ---------- 一个滚动区：卡和本地列表一起滚 ----------
     const locals = JSON.stringify(['Lucas Martin|+33 6 12 34 56 78|样品', 'Sophie Dubois|+33 1 23 45 67 89|批发', 'Oliver Brown|+44 7700 900123|报价', 'Marta García|+34 612 345 678|样品'].map((x, i) => { const [name, phone, tag] = x.split('|'); return { id: `l${i}`, accountId: 'a1', accountName: 'Shop', name, phone, note: 'Wants 20 units, asks for EU shipping.', tags: [tag], followUpAt: 0, updatedAt: i, lang: '' }; }));
@@ -183,11 +185,10 @@ app.whenReady().then(async () => {
     await page(`__app({ panelTab: 'customers' }); 1`);
     await sleep(100);
 
-    // ---------- 编辑时换对话 ----------
-    // 对照：没在编辑时换对话，跳回翻译
+    // ---------- 换对话保持当前页签不回跳翻译 ----------
     await page('window.__panelTabs = []; __pushDock({ chatKey: "cccccccccccccccc", title: "Lucas Martin" }); 1');
     await sleep(50);
-    check(JSON.stringify(await page('window.__panelTabs')) === '["translate"]', '没在编辑：换对话回到翻译（对照）');
+    check(JSON.stringify(await page('window.__panelTabs')) === '[]', '没在编辑：换对话也保持当前页签不踢回翻译');
     await page(`__app({ panelTab: 'customers' }); 1`);
     await sleep(100);
     await page('__q("#panel .lc-edit").click(); 1');
@@ -206,7 +207,7 @@ app.whenReady().then(async () => {
     check(await page('__text("#panel .lc-field[data-key=name] dd")') === 'Beauté Martin', `取消后显示新对话的卡（${await page('__text("#panel .lc-field[data-key=name] dd")')}）`);
     await page('window.__panelTabs = []; __pushDock({ chatKey: "dddddddddddddddd", title: "Oliver Brown" }); 1');
     await sleep(50);
-    check(JSON.stringify(await page('window.__panelTabs')) === '["translate"]', '表单关了以后换对话照样回到翻译');
+    check(JSON.stringify(await page('window.__panelTabs')) === '[]', '表单关了以后换对话仍保持当前页签不踢回翻译');
 
     // ---------- 卡的 api 接到主进程 ----------
     await page(`__app({ panelTab: 'customers' }); __pushCrm({ customers: [CrmFake.customer({ next_follow: __tomorrow() })] }); 1`);

@@ -1,16 +1,17 @@
-// 右侧工作台的「AI 回复」页（v2 折叠真对话版）：
-// 1) 顶栏极简一行：左上「读最近 10/20/40 条」，右上「新对话」（直接清空并给撤销条）；彻底移除「留 N 轮」下拉框。
+// 右侧工作台的「AI 回复」页（v2 折叠真对话版 + 暖纸一体化多模型底盒）：
+// 1) 取消独立 36px 子顶栏，将「10/20/40 条」与「新对话」收进右侧页签栏 .wb-tabs 末尾空槽（非 AI 页签时不显示）。
 // 2) 未开聊（0 轮）：展示客户刚发来最近 3 句 + 一键「帮我起草一条回复」，底部输入卡片可直接打字回车开聊。
 // 3) 开聊后自动集合折叠：客户原话收成顶部一行可点击折叠条；对话 >= 2 轮时始终仅展开最新 1 轮，更早轮次自动集合进一条折叠分组条，发新轮自动并入并更新计数。
 // 4) 取消「选中那一版」与待填项锁死：每张建议回复白卡（含展开的历史卡）均完整渲染外文回复（可直接微调）、中文意思、独立「放进输入框」与「复制」按钮；
 //    含【交期】等待填项仅柔和标黄，绝不阻断「放进输入框」；点完「放进输入框」不清空右侧对话记录（7 天内持久保留）。
-// 5) 客户新消息感知：已有对话时左侧客户发来新消息，在底部输入框上方轻浮提示条与「起草回复」轻按钮。
+// 5) 底部暖纸双层同心输入盒：左下角仅在多模型可用（>=2 个具体模型）时显示轻量模型触发器与向上单选菜单，单模型/老服务端整块隐藏；右下角放圆形发送/停止按钮。
 // 6) 复制粘贴友好：arRender 内置活跃选区重绘保护，防止 2 秒轮询冲掉拖选文字。
 // 这个文件在 shell.js 之前加载，用到的 h、kids、s、pn、dk、$panel、panelInsert、showUndo、rawDetail 等在运行时调用。
 
 const AR_GAP = /【[^】\n]{1,20}】/g; // AI 留的待填项（价格、交期等）
 const AR_KEEP_MAX = 20; // 与 ai-replies.js 的 ROUNDS_MAX 保持一致
 const AR_SEL_STALE_MS = 15000; // 活跃选区重绘保护超时兜底，避免长期选中卡死状态更新
+const AR_MODEL_RE = /^(?:auto|[a-z0-9_-]{1,32}:[a-zA-Z0-9._:/-]{1,96})$/;
 
 const ar = {
   cap: false, // 服务器开通了 AI 回复：显示这一页
@@ -19,7 +20,10 @@ const ar = {
   emptyTitle: '', // 未识别出 chatKey 时记住当前对话标题，识别出来同人才归属
   turns: [], // 从旧到新：{ who:'me', kind:'ask', text, label? } / { who:'ai', kind:'draft', reply, zh, say?, edited } / { who:'ai', kind:'answer', text }
   ask: '', // 底部框里未发出的草稿
-  prefs: { msgs: 20 }, // 读最近几条聊天（主进程持久化，所有对话共用）
+  prefs: { msgs: 20, model: 'auto' }, // 读最近几条聊天 + 选用的模型（主进程持久化，所有对话共用）
+  models: [], // 服务器下发的可选模型白名单 [{ id, label, hint }]
+  defaultModel: '', // 服务器默认模型 id
+  menuOpen: false, // 底部模型单选菜单是否展开
   busy: false,
   pend: null, // 正在等待 AI 的这一轮：{ text, label }
   pendTyped: false, // 本轮是业务员自己打的字：出错或换对话时放回输入框
@@ -57,6 +61,36 @@ const arData = () => {
 const arHas = () => ar.turns.length > 0 || !!ar.ask.trim();
 const arOver = () => !!(dk.st && dk.st.aiOver);
 const arTarget = (st) => (dockManual(st) && st.target !== '中文' ? st.target : st.autoTarget || '英语');
+
+function arCleanModels(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (out.length >= 20) break;
+    if (!item || typeof item !== 'object') continue;
+    const id = typeof item.id === 'string' && AR_MODEL_RE.test(item.id.trim()) ? item.id.trim() : '';
+    const label = typeof item.label === 'string' ? item.label.trim().slice(0, 40) : '';
+    const hint = typeof item.hint === 'string' ? item.hint.trim().slice(0, 16) : '';
+    if (!id || !label || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, label, hint });
+  }
+  return out;
+}
+function arHasModelPicker(models = ar.models) {
+  if (!Array.isArray(models) || models.length <= 1) return false;
+  let concrete = 0;
+  for (const m of models) if (m && m.id && m.id !== 'auto') concrete += 1;
+  return concrete > 1;
+}
+function arActiveModel() {
+  if (!arHasModelPicker(ar.models)) return null;
+  const want = ar.prefs.model || 'auto';
+  return ar.models.find((m) => m.id === want)
+    || ar.models.find((m) => m.id === 'auto')
+    || ar.models[0];
+}
 
 function arGaps(text) {
   return [...String(text || '').matchAll(AR_GAP)].map((m) => ({ text: m[0], start: m.index, end: m.index + m[0].length }));
@@ -125,7 +159,7 @@ function arLoad(d) {
   Object.assign(ar, {
     turns,
     ask: d.ask || '',
-    busy: false, pend: null, pendTyped: false, pendPrevSeen: '',
+    busy: false, pend: null, pendTyped: false, pendPrevSeen: '', menuOpen: false,
     msg: '', bad: false, warn: false, ok: false, detail: '',
     recall: -1, gap: null,
     ctxOpen: false, earlierOpen: false,
@@ -142,14 +176,32 @@ function arLoad(d) {
 // 主进程推送新状态：换号或换对话时保存上一个对话并切到新对话
 function arAdopt(st) {
   const cap = !!(st && st.accountId && st.aiReply);
-  if (st && st.aiPrefs) ar.prefs = { msgs: [10, 20, 40].includes(st.aiPrefs.msgs) ? st.aiPrefs.msgs : 20 };
+  const models = st && Array.isArray(st.aiModels) ? arCleanModels(st.aiModels) : [];
+  ar.models = models;
+  ar.defaultModel = st && typeof st.aiDefaultModel === 'string' ? st.aiDefaultModel.trim() : '';
+  if (!arHasModelPicker(models)) ar.menuOpen = false;
+  if (st && st.aiPrefs) {
+    const msgs = [10, 20, 40].includes(st.aiPrefs.msgs) ? st.aiPrefs.msgs : 20;
+    const rawModel = typeof st.aiPrefs.model === 'string' && AR_MODEL_RE.test(st.aiPrefs.model.trim()) ? st.aiPrefs.model.trim() : 'auto';
+    const model = arHasModelPicker(models)
+      ? (models.some((m) => m.id === rawModel) ? rawModel : (models.some((m) => m.id === 'auto') ? 'auto' : models[0].id))
+      : 'auto';
+    ar.prefs = { msgs, model };
+  } else if (arHasModelPicker(models) && !models.some((m) => m.id === ar.prefs.model)) {
+    ar.prefs = { msgs: ar.prefs.msgs, model: models.some((m) => m.id === 'auto') ? 'auto' : models[0].id };
+  } else if (!arHasModelPicker(models) && ar.prefs.model !== 'auto') {
+    ar.prefs = { msgs: ar.prefs.msgs, model: 'auto' };
+  }
   if (cap !== ar.cap) {
     ar.cap = cap;
     if (s && !cap && s.panelTab === 'ai') window.wa.panelTab('translate');
     if (s && typeof refreshPanelHead === 'function') refreshPanelHead();
   }
   if (!st) return;
-  if (st.aiOver && ar.warn) { ar.msg = ''; ar.warn = false; }
+  if (st.aiOver) {
+    ar.menuOpen = false;
+    if (ar.warn) { ar.msg = ''; ar.warn = false; }
+  }
   const key = st.accountId ? `${st.accountId}|${st.chatKey || ''}` : '';
   const title = String(st.title || '');
   if (key === ar.key) {
@@ -226,6 +278,7 @@ async function arSend(text, label = '') {
   const curSig = arIncomingSig(st);
   Object.assign(ar, {
     busy: true,
+    menuOpen: false,
     pend: { text, label },
     pendTyped: typed && !!text,
     pendPrevSeen: prevSeen,
@@ -244,7 +297,10 @@ async function arSend(text, label = '') {
   arRender(true);
   let r;
   try {
-    r = await window.wa.trReply({ accountId: st.accountId, chatKey: st.chatKey || '', target, turns, ask: text });
+    const active = arActiveModel();
+    const req = { accountId: st.accountId, chatKey: st.chatKey || '', target, turns, ask: text };
+    if (active && active.id && active.id !== 'auto') req.model = active.id;
+    r = await window.wa.trReply(req);
   } catch { r = null; }
   if (p.run !== ar.run) return;
   const sayText = r && (typeof r.say === 'string' && r.say.trim() ? r.say.trim() : (typeof r.answer === 'string' && r.answer.trim() ? r.answer.trim() : ''));
@@ -383,7 +439,7 @@ function arClear() {
   ar.putDoneTimer = null;
   Object.assign(ar, {
     turns: [], ask: '', msg: '', bad: false, warn: false, ok: false, detail: '',
-    gap: null, ctxOpen: false, earlierOpen: false, hasNewIncoming: false,
+    gap: null, ctxOpen: false, earlierOpen: false, hasNewIncoming: false, menuOpen: false,
     seenIncoming: arIncomingSig(dk.st), putDoneIdx: -1, bottom: true,
   });
   arFlush();
@@ -401,20 +457,52 @@ function arClear() {
   });
 }
 
-// ---- 顶栏「读最近几条聊天」偏好 ----
+// ---- 偏好设置（读最近几条聊天 + 模型选择）与右侧页签栏槽位 ----
 function arSetPrefs(p) {
   if (!p || typeof p !== 'object') return;
-  const msgs = [10, 20, 40].includes(p.msgs) ? p.msgs : ar.prefs.msgs;
-  ar.prefs = { msgs };
-  if (window.wa.aiPrefs) window.wa.aiPrefs({ msgs });
+  const patch = {};
+  let msgs = ar.prefs.msgs;
+  let model = ar.prefs.model || 'auto';
+  if ('msgs' in p && [10, 20, 40].includes(p.msgs)) { msgs = p.msgs; patch.msgs = msgs; }
+  if ('model' in p && typeof p.model === 'string' && AR_MODEL_RE.test(p.model.trim())) {
+    model = p.model.trim();
+    patch.model = model;
+  }
+  ar.prefs = { msgs, model };
+  if (window.wa.aiPrefs && Object.keys(patch).length) window.wa.aiPrefs(patch);
+  arSyncTabTools();
   arRender(true);
 }
 
-function arSel(label, key, choices, text) {
-  const sel = h('select', { class: 'dk-lang ar-sel', 'aria-label': label, disabled: arOver(), onchange: (e) => arSetPrefs({ [key]: Number(e.target.value) }) },
-    choices.map((n) => h('option', { value: String(n) }, text(n))));
-  sel.value = String(ar.prefs[key] || 20);
-  return sel;
+// 收进右侧页签栏 .wb-tabs 末尾空槽的条数选择与「新对话」按钮（非 AI 页签时隐藏）
+function arTabTools() {
+  const sel = h('select', {
+    class: 'ar-msgs-sel',
+    'aria-label': 'AI 读最近几条聊天',
+    title: 'AI 读最近几条聊天',
+    disabled: arOver(),
+    onchange: (e) => arSetPrefs({ msgs: Number(e.target.value) }),
+  }, [10, 20, 40].map((n) => h('option', { value: String(n) }, `${n} 条`)));
+  sel.value = String(ar.prefs.msgs || 20);
+  const clearBtn = h('button', {
+    class: 'ar-link ar-new-chat',
+    type: 'button',
+    disabled: ar.busy || !ar.turns.length,
+    onclick: arClear,
+  }, '新对话');
+  return h('span', { class: 'wb-tools ar-tab-tools' }, sel, clearBtn);
+}
+
+function arSyncTabTools() {
+  const box = $panel && $panel.querySelector('.wb-tabs .ar-tab-tools');
+  if (!box) return;
+  const sel = box.querySelector('.ar-msgs-sel');
+  if (sel) {
+    sel.disabled = arOver();
+    if (document.activeElement !== sel) sel.value = String(ar.prefs.msgs || 20);
+  }
+  const clearBtn = box.querySelector('.ar-new-chat');
+  if (clearBtn) clearBtn.disabled = ar.busy || !ar.turns.length;
 }
 
 // ---- 界面渲染 ----
@@ -440,23 +528,20 @@ const arShowZh = (v) => { const zh = String(v.zh || '').trim(); return !!zh && z
 
 const AR_ICONS = {
   send: '<path d="M12 19V5M6 11l6-6 6 6"/>',
-  stop: '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>',
   right: '<path d="M9 6l6 6-6 6"/>',
   down: '<path d="M6 9l6 6 6-6"/>',
+  chev: '<path d="M3 4.5l3 3 3-3"/>',
+  check: '<path d="M3.5 8.5l3 3 6-6.5"/>',
 };
 function arIcon(name, size = 16) {
   const span = document.createElement('span');
   span.setAttribute('aria-hidden', 'true');
   span.style.display = 'flex';
-  span.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${AR_ICONS[name]}</svg>`;
+  const vb = name === 'chev' ? '0 0 12 12' : name === 'check' ? '0 0 16 16' : '0 0 24 24';
+  const sw = name === 'chev' ? '1.5' : name === 'check' ? '1.8' : '2';
+  span.innerHTML = `<svg width="${size}" height="${size}" viewBox="${vb}" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round">${AR_ICONS[name]}</svg>`;
   return span;
-}
-
-// 顶栏极简一行：左上读最近几条，右上新对话
-function arHead() {
-  return h('div', { class: 'ar-head' },
-    arSel('AI 读最近几条聊天', 'msgs', [10, 20, 40], (n) => `读最近 ${n} 条`),
-    h('button', { class: 'ar-link', type: 'button', disabled: ar.busy || !ar.turns.length, onclick: arClear }, '新对话'));
 }
 
 // 建议回复白卡：外文回复（支持微调与复制，待填项标黄）+ 中文意思 + 独立「放进输入框」与「复制」
@@ -541,7 +626,9 @@ function arRoundBlock(round, roundIndex, showTag) {
   const meText = round.me.label || round.me.text || '帮我起草一条回复';
   const aiChildren = [];
   if (round.pend) {
-    aiChildren.push(h('div', { class: 'ar-b ar-ai ar-pend' }, h('span', { class: 'mb-spin', 'aria-hidden': 'true' }), h('span', null, '正在写')));
+    const active = arActiveModel();
+    const pendText = active ? `正在用「${active.label}」起草…` : '正在写';
+    aiChildren.push(h('div', { class: 'ar-b ar-ai ar-pend' }, h('span', { class: 'mb-spin', 'aria-hidden': 'true' }), h('span', null, pendText)));
   } else if (round.ai) {
     const parts = [];
     if (round.ai.kind === 'answer') {
@@ -679,7 +766,65 @@ function arAskKeys(box) {
   box.addEventListener('input', () => { ar.ask = box.value; ar.recall = -1; arSave(); });
 }
 
-// 底部输入卡片：无论 0 轮还是多轮，均支持直接打字回车发给 AI
+// ---- 底部一体化暖纸输入盒与向上模型单选菜单 ----
+function arSyncModelMenu() {
+  const composer = $panel && $panel.querySelector('.ar-composer');
+  if (!composer) return;
+  const trig = composer.querySelector('.ar-model-trig');
+  const menu = composer.querySelector('.ar-model-menu');
+  const open = !!(ar.menuOpen && arHasModelPicker(ar.models) && !ar.busy && !arOver());
+  if (!open) ar.menuOpen = false;
+  if (trig) trig.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (menu) menu.hidden = !open;
+}
+
+function arCloseModelMenu(refocus = false) {
+  if (!ar.menuOpen) return;
+  ar.menuOpen = false;
+  arSyncModelMenu();
+  if (refocus) {
+    const trig = $panel && $panel.querySelector('.ar-model-trig');
+    if (trig && !trig.disabled) trig.focus({ preventScroll: true });
+  }
+}
+
+document.addEventListener('pointerdown', (e) => {
+  if (!ar.menuOpen) return;
+  if (e.target && e.target.closest && e.target.closest('.ar-composer')) return;
+  arCloseModelMenu(false);
+}, true);
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !ar.menuOpen) return;
+  e.preventDefault();
+  arCloseModelMenu(true);
+});
+
+function arModelMenu(active) {
+  if (!arHasModelPicker(ar.models)) return null;
+  const open = !!(ar.menuOpen && !ar.busy && !arOver());
+  return h('div', { class: 'ar-model-menu', role: 'menu', 'aria-label': '选择 AI 模型', hidden: !open },
+    ...ar.models.map((item) => {
+      const checked = !!active && item.id === active.id;
+      return h('button', {
+        class: 'ar-model-item',
+        type: 'button',
+        role: 'menuitemradio',
+        'aria-checked': checked ? 'true' : 'false',
+        'data-model-id': item.id,
+        onclick: () => {
+          ar.menuOpen = false;
+          arSetPrefs({ model: item.id });
+        },
+      },
+      h('span', { class: 'ar-mi-name' }, item.label),
+      h('span', { class: 'ar-mi-right' },
+        item.hint ? h('span', { class: 'ar-mi-hint' }, item.hint) : null,
+        h('span', { class: 'ar-mi-chk', 'aria-hidden': 'true' }, arIcon('check', 14))));
+    }));
+}
+
+// 底部暖纸双层同心输入盒：上多行输入 + 极简内嵌底栏（左下多模型触发器 / 右下圆形发送或停止按钮）
 function arBox() {
   const over = arOver();
   const off = ar.busy || over;
@@ -700,10 +845,10 @@ function arBox() {
       class: 'ar-send stop',
       type: 'button',
       'data-k': 'send',
-      title: '取消',
-      'aria-label': '取消',
+      title: '停止生成',
+      'aria-label': '停止生成',
       onclick: () => window.wa.trReplyCancel(),
-    }, arIcon('stop', 16));
+    }, arIcon('stop', 14));
   } else {
     send = h('button', {
       class: 'ar-send',
@@ -713,14 +858,37 @@ function arBox() {
       'aria-label': '发给 AI',
       disabled: off || blank(),
       onclick: () => arSend(ask.value),
-    }, arIcon('send', 16));
+    }, arIcon('send', 15));
     const sync = () => { send.disabled = off || blank(); };
     ask.addEventListener('input', sync);
     ask.addEventListener('keyup', sync);
   }
-  return h('div', { class: 'ar-box' },
-    over ? h('div', { class: 'ar-over' }, '本月额度用完了，请找管理员') : ask,
-    send);
+  const active = arActiveModel();
+  const trig = active ? h('button', {
+    class: 'ar-model-trig',
+    type: 'button',
+    'data-k': 'model-trig',
+    'aria-haspopup': 'menu',
+    'aria-expanded': ar.menuOpen && !off ? 'true' : 'false',
+    disabled: off,
+    onclick: () => {
+      if (off) return;
+      ar.menuOpen = !ar.menuOpen;
+      arSyncModelMenu();
+    },
+  },
+  h('span', { class: 'ar-model-name' }, active.label),
+  active.hint ? h('span', { class: 'ar-model-hint' }, active.hint) : null,
+  h('span', { class: 'ar-model-chev', 'aria-hidden': 'true' }, arIcon('chev', 12))) : null;
+
+  return h('div', { class: 'ar-composer' },
+    arModelMenu(active),
+    h('div', { class: 'ar-shell' },
+      h('div', { class: 'ar-box' },
+        over ? h('div', { class: 'ar-over' }, '本月额度用完了，请找管理员') : ask,
+        h('div', { class: 'ar-box-bar' },
+          h('div', { class: 'ar-box-left' }, trig),
+          send))));
 }
 
 // 原地同步底部新消息提示条：在输入区聚焦或选区保护暂缓全量重绘时，仍可即时增删 .ar-banners 且不碰 textarea
@@ -740,7 +908,7 @@ function arSyncBanners(host) {
   }
   const next = arBanners();
   if (!next) return;
-  const box = wrap.querySelector('.ar-box');
+  const box = wrap.querySelector('.ar-composer');
   if (old) old.replaceWith(next);
   else if (box) wrap.insertBefore(next, box);
   else wrap.append(next);
@@ -788,7 +956,10 @@ function arRender(force = false) {
   const base = JSON.stringify([st.accountId, st.chatKey, hint]);
   const overFlag = st.aiOver ? '1' : '0';
   const overChanged = host.dataset.over !== undefined && overFlag !== host.dataset.over;
-  const sig = JSON.stringify([base, !!st.aiOver, st.aiCtx ? st.aiCtx.last : null, arIncomingSig(st), ar.hasNewIncoming, ar.prefs, arTarget(st)]);
+  const sig = JSON.stringify([base, !!st.aiOver, st.aiCtx ? st.aiCtx.last : null, arIncomingSig(st), ar.hasNewIncoming, ar.prefs, ar.models, arTarget(st)]);
+  const modelsSig = JSON.stringify(ar.models);
+  const modelsChanged = host.dataset.models !== undefined && modelsSig !== host.dataset.models;
+  arSyncTabTools();
   if (!force && sig === host.dataset.sig && host.firstChild) return;
   if (!force && arSelected(host) && base === host.dataset.base && !overChanged) {
     const now = Date.now();
@@ -808,21 +979,26 @@ function arRender(force = false) {
   arClearSelGuard();
   const ae = document.activeElement;
   const typing = ae && host.contains(ae) && ['TEXTAREA', 'SELECT'].includes(ae.tagName);
-  if (!force && typing && base === host.dataset.base && !overChanged) {
+  if (!force && (typing || ar.menuOpen) && base === host.dataset.base && !overChanged && !modelsChanged) {
     arSyncBanners(host);
     return;
   }
   host.dataset.sig = sig;
   host.dataset.base = base;
   host.dataset.over = overFlag;
+  host.dataset.models = modelsSig;
   const focusK = ae && host.contains(ae) && ae.dataset ? ae.dataset.k : '';
   const sel = focusK && 'selectionStart' in ae ? [ae.selectionStart, ae.selectionEnd] : null;
   const oldTalk = host.querySelector('.ar-talk');
   const keepScroll = oldTalk ? oldTalk.scrollTop : 0;
   const atEnd = !oldTalk || oldTalk.scrollTop + oldTalk.clientHeight >= oldTalk.scrollHeight - 2;
-  if (hint) { host.replaceChildren(h('p', { class: `hint dk-hint${hint[1] ? ' bad' : ''}` }, hint[0])); return; }
+  if (hint) {
+    ar.menuOpen = false;
+    host.replaceChildren(h('p', { class: `hint dk-hint${hint[1] ? ' bad' : ''}` }, hint[0]));
+    return;
+  }
   const talk = arTalk(st);
-  host.replaceChildren(h('div', { class: 'ar' }, ...kids(arHead(), talk, arBanners(), arBox())));
+  host.replaceChildren(h('div', { class: 'ar' }, ...kids(talk, arBanners(), arBox())));
   const follow = (fn, els) => { fn(); const ro = new ResizeObserver(fn); els.forEach((b) => ro.observe(b)); setTimeout(() => ro.disconnect(), 400); };
   if (ar.scrollTop) {
     talk.scrollTop = 0;

@@ -37,7 +37,7 @@ const { Unreplied, createUnrepliedOpener, withTimeout, todoKey } = require('./un
 const { Followup, chatOf } = require('./followup');
 const { customerHooks } = require('./customer-mcp');
 const { Translator, DEFAULT_MODES, retireModes, updateModes } = require('./translate');
-const { CAPS_MS, NO_CAPS, capsAfterPoll, capsOnQuota, capsSig, capsCustomers } = require('./cloud-caps');
+const { CAPS_MS, NO_CAPS, capsAfterPoll, capsOnQuota, capsSig, capsCustomers, nextPanelTabOnCaps } = require('./cloud-caps');
 const memory = require('./memory');
 const waPage = require('./wa-page');
 const { createDraftPlacer, saveClipboard, restoreClipboard } = require('./draft-place');
@@ -1133,7 +1133,13 @@ function askCaps(key) {
     const crmWas = crmReady();
     // reply：服务器开通了、认识这个用途，就有「AI 回复」页；over：这个月额度用完了，页还在，只是不能再写（已有的几版照样能放进输入框）
     cloudCaps = capsAfterPoll(cloudCaps, key, r);
+    const curKey = capsKey();
+    const replyReady = !locked && !loginLocked() && !!curKey && cloudCaps.key === curKey && cloudCaps.reply;
+    const nextTab = nextPanelTabOnCaps({ panelTab, userPickedTab, replyReady });
+    const tabChanged = nextTab !== panelTab;
+    if (tabChanged) panelTab = nextTab;
     if (capsSig(cloudCaps, key) !== was) { trIpc.pushFloat(); trIpc.layoutFloat(); }
+    if (tabChanged) pushState();
     if (crmReady() !== crmWas) crmIpc?.push(); // 客户卡：开关变了马上推（customer-ipc 的 kick 接着去查）
   })().finally(() => { capsAsking = null; });
   return capsAsking;
@@ -1168,6 +1174,12 @@ function crmReady() {
 // 「AI 回复」这个月额度用完了（跟着 aiReplyReady 一起问到的，不另外问）
 function aiReplyOver() {
   return !!(aiReplyReady() && cloudCaps.over);
+}
+function aiReplyModels() {
+  return aiReplyReady() && Array.isArray(cloudCaps.replyModels) ? cloudCaps.replyModels.map((m) => ({ ...m })) : [];
+}
+function aiReplyDefaultModel() {
+  return aiReplyReady() && typeof cloudCaps.replyDefaultModel === 'string' ? cloudCaps.replyDefaultModel : '';
 }
 // 写回复时服务器说额度用完了：先记下（AI 回复页马上变黄），再问一次服务器；管理员补了额度，问到的 over 是 false 就恢复
 function aiReplyQuota() {
@@ -1293,9 +1305,11 @@ function checkIdleLock() {
 // 所有账号视图大小相同，只显示当前账号。其他账号设为隐藏，
 // Chromium 会把它们当作后台页面处理（降低优先级、节流、释放画面缓存），但消息照常接收。
 // ---------- 右侧面板：客户名单（只存本机，不同步、不上传）；话术页 2026-12-04 去掉了，存着的话术留在本机（MCP 的 list_quick_replies 还能读，panel:export/import 的 replies 也留着） ----------
-// 一打开软件就展开（shen 2026-10-28：右侧翻译栏每个客户都默认打开）；用户点顶栏按钮或 Ctrl/Cmd+Shift+K 收起后，这次运行内保持收起
+// 一打开软件就展开；未拿到 cloudCaps 前先平稳停在「翻译」不闪空白 AI 页，拿到 reply 权限且未手动切过页时自动切入「AI 回复」；
+// 切账号、切联系人保持当前页签不回跳；用户点顶栏按钮或 Ctrl/Cmd+Shift+K 收起后，这次运行内保持收起
 let panelOpen = true;
-let panelTab = 'translate'; // customers | translate | ai；每次启动都是翻译，不记在设置里（换号、换客户对话时界面会切回翻译）
+let panelTab = 'translate'; // customers | translate | ai；不记在设置里
+let userPickedTab = false;
 let replyStore = null;
 let customerStore = null;
 let modeStore = null; // 翻译模式
@@ -3584,9 +3598,17 @@ handleShell('netlog:clear', () => {
 });
 // ---- 面板 ----
 onShell('panel:toggle', (on) => togglePanel(typeof on === 'boolean' ? on : !panelWanted()));
-// 工作台的“客户资料 / 翻译 / AI 回复”：点哪个就打开面板到哪一页
+// 工作台的“客户资料 / 翻译 / AI 回复”：点哪个就打开面板到哪一页；权限丢失触发的被动降级不标记 userPickedTab，也不强行撑开收起的工作台
 onShell('panel:tab', (tab) => {
   if (!memory.PANEL_TABS.includes(tab)) return;
+  if (tab === 'ai' && !aiReplyReady()) return;
+  const passiveFallback = panelTab === 'ai' && tab === 'translate' && !aiReplyReady();
+  if (passiveFallback) {
+    panelTab = 'translate';
+    pushState();
+    return;
+  }
+  userPickedTab = true;
   panelTab = tab;
   togglePanel(true);
 });
@@ -3801,6 +3823,8 @@ const ctx = {
   get customerStore() { return customerStore; },
   aiReplyReady,
   aiReplyOver,
+  aiReplyModels,
+  aiReplyDefaultModel,
   aiReplyQuota,
   crmReady,
   crmKey: () => capsKey(),
@@ -3864,10 +3888,13 @@ handleShell('team:login', async ({ email, code } = {}) => {
 // 主动退出登录：停止采集，本机还没传的聊天留着（同一个人再登录接着传；换了人登录时 login() 清掉团队号，crmReconcile 再删）
 handleShell('team:logout', async () => {
   const r = await team.logout();
+  cloudCaps = { ...NO_CAPS };
+  if (panelTab === 'ai') panelTab = 'translate';
   crmIpc?.reset(); // 客户资料卡的缓存只属于这个成员
   trIpc?.clearSuggest(); // Tab 联想缓存与幽灵字只属于这个成员
   if (crmQueue && liteHost) for (const id of crmQueue.enabledIds()) liteHost.setCrm(id, 0);
   checkLoginLock();
+  trIpc?.pushFloat();
   return r;
 });
 onShell('team:later', () => {

@@ -651,7 +651,7 @@ const TR_SPACER = 64; // 译文末尾留出 WhatsApp 右下角时间的位置（
 // 样式放在页面 head 里的一个 <style data-wasw-style>（全部拿掉时一起拿掉）。字号、圆角用软件的变量名，值由主进程从 fonts.css、tokens.css 读出来给。
 // 颜色有浅、深两套（PAINT_CODE 里按 WhatsApp 原文的字色选一套，只换这一段样式文字）：深色那套是 Radix 的深色色阶，只给这一块用，软件自己的界面不做深色
 const TR_CSS = (K) => [
-  `[data-wasw-tr] { --hair: 1px; --fs-s: ${K.fsS}; --r-s: ${K.rS}; display: block; margin-top: 6px; padding-top: 6px; border-top: var(--hair) solid ${K.line}; color: ${K.text}; font-size: inherit; line-height: inherit; text-align: start; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }`,
+  `[data-wasw-tr] { --hair: 1px; --fs-s: ${K.fsS}; --fs-m: ${K.fsM}; --r-s: ${K.rS}; display: block; margin-top: 6px; padding-top: 6px; border-top: var(--hair) solid ${K.line}; color: ${K.text}; font-size: var(--fs-m); font-weight: 400; line-height: 1.55; text-align: start; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }`,
   '@media (min-resolution: 2dppx) { [data-wasw-tr] { --hair: .5px; } }',
   `[data-wasw-tr] [data-wasw-bad] { color: ${K.bad}; }`,
   `[data-wasw-tr] button { font-family: inherit; font-size: var(--fs-s); line-height: 16px; padding: 2px 8px; margin: 0; border: 0; border-radius: var(--r-s); cursor: pointer; vertical-align: baseline; white-space: nowrap; background: ${K.btn}; color: ${K.strong}; }`,

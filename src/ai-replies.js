@@ -9,11 +9,12 @@
 // 顶栏设置「读最近几条聊天」（10 / 20 / 40）存在 _prefs.msgs 里；兼容旧盘里的 keep 和 sel/versions 字段不崩溃。
 const fs = require('fs');
 const { writeJsonAtomic } = require('./atomic');
+const { cleanReplyModelId } = require('./cloud-caps');
 
 const CHATS_MAX = 200;
 const ROUNDS_MAX = 20; // 内部安全保留上限（不再向用户暴露「留几轮」下拉框）
 const MSGS_CHOICES = [10, 20, 40]; // 读最近几条聊天
-const PREFS_DEFAULT = { msgs: 20 };
+const PREFS_DEFAULT = { msgs: 20, model: 'auto' };
 const PREFS_KEY = '_prefs';
 const LABEL_CHARS = 20;
 const UNSENT_CHARS = 1000;
@@ -27,10 +28,14 @@ const KEY_RE = /^[A-Za-z0-9_-]{1,80}:[0-9a-f]{16}$/;
 const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 const has = (v) => typeof v === 'string' && !!v.trim();
 
-// 顶栏「读最近几条聊天」偏好；忽略旧磁盘残留的 keep 等多余字段
+// 偏好：读最近几条聊天（msgs）+ 选用的 AI 模型（model）；忽略旧磁盘残留的 keep 等多余字段
 function cleanPrefs(p) {
   const o = p && typeof p === 'object' ? p : {};
-  return { msgs: MSGS_CHOICES.includes(o.msgs) ? o.msgs : PREFS_DEFAULT.msgs };
+  const model = cleanReplyModelId(o.model) || PREFS_DEFAULT.model;
+  return {
+    msgs: MSGS_CHOICES.includes(o.msgs) ? o.msgs : PREFS_DEFAULT.msgs,
+    model,
+  };
 }
 
 // 单条记录清洗：认得的才留，返回 null = 丢掉

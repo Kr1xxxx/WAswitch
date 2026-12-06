@@ -3,15 +3,92 @@
 // customers = 工作台「客户资料」页的来财客户卡（crm/customer-ipc.js）。
 const CAPS_MS = 30 * 60 * 1000; // 问到了 30 分钟后再问
 const CAPS_RETRY_MS = 5 * 60 * 1000; // 问不到（断网、超时）5 分钟后再问
-const NO_CAPS = Object.freeze({ at: 0, key: '', todo: false, reply: false, over: false, customers: false });
+const REPLY_MODEL_MAX = 20;
+const MODEL_ID_RE = /^(?:auto|[a-z0-9_-]{1,32}:[a-zA-Z0-9._:/-]{1,96})$/;
+const EMPTY_MODELS = Object.freeze([]);
+const NO_CAPS = Object.freeze({
+  at: 0, key: '', todo: false, reply: false, over: false, customers: false,
+  replyModels: EMPTY_MODELS, replyDefaultModel: '',
+});
+
+function cleanReplyModelId(v) {
+  if (typeof v !== 'string') return '';
+  const s = v.trim();
+  return MODEL_ID_RE.test(s) ? s : '';
+}
+
+function cleanReplyModels(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (out.length >= REPLY_MODEL_MAX) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const id = cleanReplyModelId(item.id);
+    const label = typeof item.label === 'string' ? item.label.trim().slice(0, 40) : '';
+    const hint = typeof item.hint === 'string' ? item.hint.trim().slice(0, 16) : '';
+    if (!id || !label || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, label, hint });
+  }
+  return out;
+}
+
+// 可用具体模型（不含 auto）至少 2 个时才显示模型选择器，单模型与老服务端自动隐藏
+function hasReplyModelPicker(models) {
+  if (!Array.isArray(models) || models.length <= 1) return false;
+  let concrete = 0;
+  for (const m of models) {
+    if (m && typeof m.id === 'string' && m.id && m.id !== 'auto') concrete += 1;
+  }
+  return concrete > 1;
+}
+
+// 持久化选中的模型在最新白名单下线、或退回单模型/老服务端时，平滑回落 auto
+function resolveReplyModel(prefModel, models) {
+  if (!hasReplyModelPicker(models)) return 'auto';
+  const id = cleanReplyModelId(prefModel);
+  if (id && models.some((m) => m.id === id)) return id;
+  if (models.some((m) => m.id === 'auto')) return 'auto';
+  return models[0].id;
+}
+
+// 冷启动 cloudCaps 异步到达时的默认页签决策：
+// 未手动切过页且拿到 reply 权限时自动切入 AI 回复；失去 reply 权限时平稳退回翻译页
+function nextPanelTabOnCaps({ panelTab, userPickedTab, replyReady }) {
+  if (replyReady === true && !userPickedTab && panelTab !== 'ai') return 'ai';
+  if (replyReady !== true && panelTab === 'ai') return 'translate';
+  return panelTab;
+}
 
 // prev：记着的；key：现在的团队登录；r：ai/status 的回答（问不到是 null 或 { error }）
-// 问到了：照回答记。问不到：同一个团队登录就留着上次知道的 reply / over / customers（不然断一下网「AI 回复」页、客户卡就不见了），
+// 问到了：照回答记。问不到：同一个团队登录就留着上次知道的 reply / over / customers / replyModels（不然断一下网「AI 回复」页、客户卡、模型列表就不见了），
 // todo 照旧当 false（待回复分析这次不做、排着的清掉）；换了团队登录全当 false
 function capsAfterPoll(prev, key, r, now = Date.now()) {
-  if (r && !r.error) return { at: now, key, todo: r.todo === true, reply: r.reply === true && r.ready === true, over: r.overBudget === true, customers: r.customers === true };
+  if (r && !r.error) {
+    const reply = r.reply === true && r.ready === true;
+    return {
+      at: now,
+      key,
+      todo: r.todo === true,
+      reply,
+      over: r.overBudget === true,
+      customers: r.customers === true,
+      replyModels: reply ? cleanReplyModels(r.replyModels) : [],
+      replyDefaultModel: reply ? cleanReplyModelId(r.replyDefaultModel) : '',
+    };
+  }
   const last = prev && prev.key === key ? prev : NO_CAPS;
-  return { at: now - CAPS_MS + CAPS_RETRY_MS, key, todo: false, reply: !!last.reply, over: !!last.over, customers: !!last.customers };
+  return {
+    at: now - CAPS_MS + CAPS_RETRY_MS,
+    key,
+    todo: false,
+    reply: !!last.reply,
+    over: !!last.over,
+    customers: !!last.customers,
+    replyModels: Array.isArray(last.replyModels) ? last.replyModels.map((m) => ({ ...m })) : [],
+    replyDefaultModel: typeof last.replyDefaultModel === 'string' ? last.replyDefaultModel : '',
+  };
 }
 
 // 写回复时服务器说这个月额度用完了：记下 over（同一个团队登录才记）。没变就返回原来那份
@@ -20,10 +97,18 @@ function capsOnQuota(prev, key) {
   return { ...prev, over: true };
 }
 
-// AI 回复页要不要重画：reply、over 有没有变（换了团队登录时上次的当 false）
-const capsSig = (caps, key) => (caps && caps.key === key ? `${!!caps.reply}|${!!caps.over}` : 'false|false');
+// AI 回复页要不要重画：reply、over、模型列表有没有变（换了团队登录时上次的当 false）
+const capsSig = (caps, key) => {
+  if (!caps || caps.key !== key) return 'false|false||';
+  const list = Array.isArray(caps.replyModels) ? caps.replyModels.map((m) => `${m.id}:${m.label}:${m.hint}`).join(',') : '';
+  return `${!!caps.reply}|${!!caps.over}|${caps.replyDefaultModel || ''}|${list}`;
+};
 
 // 客户卡能不能用（main.js 的 crmReady 再加上登录了团队）：记着的是这个团队登录的，而且来财说 customers: true
 const capsCustomers = (caps, key) => !!(caps && key && caps.key === key && caps.customers === true);
 
-module.exports = { CAPS_MS, CAPS_RETRY_MS, NO_CAPS, capsAfterPoll, capsOnQuota, capsSig, capsCustomers };
+module.exports = {
+  CAPS_MS, CAPS_RETRY_MS, NO_CAPS, MODEL_ID_RE, REPLY_MODEL_MAX,
+  cleanReplyModelId, cleanReplyModels, hasReplyModelPicker, resolveReplyModel, nextPanelTabOnCaps,
+  capsAfterPoll, capsOnQuota, capsSig, capsCustomers,
+};

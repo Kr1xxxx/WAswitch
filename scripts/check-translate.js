@@ -222,26 +222,39 @@ const chats=()=>cloud.calls.filter((c)=>c.route==='ai/chat');
   const pr=tr.raceFree({text:'a',mode},{signal:ac.signal}); setTimeout(()=>ac.abort(),20);
   assert.equal((await pr).kind,'cancel');
   // 设置页：来财开通了没有
-  cloud.reset(); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:false,todo:false,reply:false,customers:false});
+  cloud.reset(); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:false,todo:false,reply:false,customers:false,replyModels:[],replyDefaultModel:''});
   assert.equal(cloud.calls[0].route,'ai/status'); assert.deepEqual(cloud.calls[0].body,{v:1});
-  cloud.next({status:200,body:{ok:true,ready:false,over_budget:false}}); assert.deepEqual(await tr.cloudStatus(),{ready:false,overBudget:false,todo:false,reply:false,customers:false});
-  cloud.next({status:200,body:{ok:true,ready:true,over_budget:true}}); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:true,todo:false,reply:false,customers:false});
+  cloud.next({status:200,body:{ok:true,ready:false,over_budget:false}}); assert.deepEqual(await tr.cloudStatus(),{ready:false,overBudget:false,todo:false,reply:false,customers:false,replyModels:[],replyDefaultModel:''});
+  cloud.next({status:200,body:{ok:true,ready:true,over_budget:true}}); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:true,todo:false,reply:false,customers:false,replyModels:[],replyDefaultModel:''});
   // 来财能做待跟进分析：ai/status 带 todo: true（只认 true）
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,todo:true}}); assert.equal((await tr.cloudStatus()).todo,true);
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,todo:'yes'}}); assert.equal((await tr.cloudStatus()).todo,false);
-  // 来财能写「AI 回复」：ai/status 带 reply: true（只认 true）
-  cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,reply:true}}); assert.equal((await tr.cloudStatus()).reply,true);
+  // 来财能写「AI 回复」：ai/status 带 reply: true 与可选 reply_models / reply_default_model
+  cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,reply:true,reply_models:[{id:'auto',label:'自动',hint:'推荐'},{id:'gemini:gemini-3.8-flash',label:'Gemini 3.8 Flash',hint:'均衡'},{id:'gemini:gemini-3.8-flash',label:'dup',hint:''},{id:'bad id',label:'非法'},{id:'deepseek:deepseek-chat',label:'DeepSeek Chat',hint:'均衡'}],reply_default_model:'gemini:gemini-3.8-flash'}});
+  {
+    const st = await tr.cloudStatus();
+    assert.equal(st.reply,true);
+    assert.deepEqual(st.replyModels,[{id:'auto',label:'自动',hint:'推荐'},{id:'gemini:gemini-3.8-flash',label:'Gemini 3.8 Flash',hint:'均衡'},{id:'deepseek:deepseek-chat',label:'DeepSeek Chat',hint:'均衡'}]);
+    assert.equal(st.replyDefaultModel,'gemini:gemini-3.8-flash');
+  }
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,reply:1}}); assert.equal((await tr.cloudStatus()).reply,false);
   // 来财有客户资料卡的接口：ai/status 带 customers: true（只认 true）
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,customers:true}}); assert.equal((await tr.cloudStatus()).customers,true);
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,customers:'true'}}); assert.equal((await tr.cloudStatus()).customers,false);
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false}}); assert.equal((await tr.cloudStatus()).customers,false);
-  // AI 回复 v2：走 v: 2 + replyCtx + purpose reply + temperature 0.4 + max_tokens 900（不带 messages），回答原样交回去；不占翻译的通道；不重试；能取消；老服务端 400/无 min_version 426 给出中文更新提示且不误触发升级提醒
+  // AI 回复 v2：走 v: 2 + replyCtx + purpose reply + temperature 0.4 + max_tokens 900（不带 messages），支持可选 model 透传，回答原样交回去；不占翻译的通道；不重试；能取消；老服务端 400/无 min_version 426 给出中文更新提示且不误触发升级提醒
   cloud.reset(); cloud.next({status:200,body:{ok:true,text:'{"reply":"Hi Emma","zh":"你好 Emma"}'}});
   const replyCtx={chat:['客户：Price?'],last:['客户：Price?'],talk:[],ask:'',target:'英语',today:'2026-12-03'};
   assert.equal(await tr.reply(replyCtx),'{"reply":"Hi Emma","zh":"你好 Emma"}');
   assert.deepEqual(cloud.calls[0].body,{v:2,purpose:'reply',temperature:0.4,max_tokens:900,replyCtx});
   assert.equal('messages' in cloud.calls[0].body,false,'v2 不传客户端 messages');
+  assert.equal('model' in cloud.calls[0].body,false,'默认/auto 不传 model 字段');
+  cloud.next({status:200,body:{ok:true,text:'{"reply":"Hi Emma","zh":"你好 Emma"}'}});
+  assert.equal(await tr.reply(replyCtx,null,{model:'gemini:gemini-3.8-flash'}),'{"reply":"Hi Emma","zh":"你好 Emma"}');
+  assert.equal(cloud.calls[1].body.model,'gemini:gemini-3.8-flash','具体模型透传 model 字段');
+  cloud.next({status:200,body:{ok:true,text:'{"reply":"Hi Emma","zh":"你好 Emma"}'}});
+  await tr.reply(replyCtx,null,{model:'auto'});
+  assert.equal('model' in cloud.calls[2].body,false,'auto 省略 model 字段');
   assert.equal(tr.busy,null);
   cloud.next({status:400,error:'bad_input'}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='server'&&e.text==='云端服务正在更新，请稍后再试');
   cloud.next({status:400,error:'unsupported_v2'}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='server'&&e.text==='云端服务正在更新，请稍后再试');
@@ -252,7 +265,7 @@ const chats=()=>cloud.calls.filter((c)=>c.route==='ai/chat');
   assert.equal(upgraded,1,'真旧客户端带 min_version 的 426 仍触发升级');
   tr.deps.onUpgradeRequired=null;
   cloud.next({status:429,error:'busy'}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='overload');
-  assert.equal(cloud.calls.length,6,'AI 回复失败不重试');
+  assert.equal(cloud.calls.length,8,'AI 回复失败不重试');
   { const ac2=new AbortController(); cloud.next('hang'); const pr2=tr.reply(replyCtx,ac2.signal); setTimeout(()=>ac2.abort(),20); await assert.rejects(pr2,(e)=>e.kind==='cancel'); }
   { const ac3=new AbortController(); ac3.abort(); cloud.next('hang'); await assert.rejects(tr.reply(replyCtx,ac3.signal),(e)=>e.kind==='cancel'); }
   cloud.logout(); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='auth'); cloud.loginAgain();

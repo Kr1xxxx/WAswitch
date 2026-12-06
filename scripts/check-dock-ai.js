@@ -36,7 +36,14 @@ const helpers = () => {
     aiReply: true, aiOver: false,
     aiDraft: null,
     aiCtx: { last: window.__QUOTES, incomingSig: 'sig-init' },
-    aiPrefs: { msgs: 20 },
+    aiModels: [
+      { id: 'auto', label: '自动', hint: '推荐' },
+      { id: 'gemini:gemini-3.8-flash', label: 'Gemini 3.8 Flash', hint: '均衡' },
+      { id: 'deepseek:deepseek-chat', label: 'DeepSeek Chat', hint: '均衡' },
+      { id: 'claude:claude-sonnet-5-5', label: 'Claude Sonnet 5.5', hint: '均衡' },
+    ],
+    aiDefaultModel: 'gemini:gemini-3.8-flash',
+    aiPrefs: { msgs: 20, model: 'auto' },
     ...over,
   });
   window.__n = 0;
@@ -61,9 +68,9 @@ const helpers = () => {
     const tabs = document.querySelector('.wb-tabs');
     const panel = document.querySelector('#panel').getBoundingClientRect();
     const one = (el) => { const r = el.getBoundingClientRect(); const lh = parseFloat(getComputedStyle(el).lineHeight) || 21; return r.height < lh * 1.9 || el.classList.contains('tb-tab'); };
-    const labels = [...document.querySelectorAll('#panel .tb-tab, #panel .ar-head button, #panel .ar-head select, #panel .ar-acts button, #panel .ar-gap-note, #panel .ar-draft-cta, #panel .ar-new-btn')].filter((el) => el.offsetParent);
-    const clipped = [...document.querySelectorAll('#panel .ar-head button, #panel .ar-head select, #panel .ar-acts button, #panel .ar-draft-cta, #panel .ar-new-btn')].filter((el) => el.offsetParent && el.scrollWidth > el.clientWidth + 1);
-    const bar = document.querySelector('.ar-box');
+    const labels = [...document.querySelectorAll('#panel .tb-tab, #panel .wb-tabs button, #panel .wb-tabs select, #panel .ar-acts button, #panel .ar-gap-note, #panel .ar-draft-cta, #panel .ar-new-btn, #panel .ar-model-trig')].filter((el) => el.offsetParent);
+    const clipped = [...document.querySelectorAll('#panel .wb-tabs button, #panel .wb-tabs select, #panel .ar-acts button, #panel .ar-draft-cta, #panel .ar-new-btn')].filter((el) => el.offsetParent && el.scrollWidth > el.clientWidth + 1);
+    const bar = document.querySelector('.ar-composer');
     return {
       pw: Math.round(panel.width),
       fits: tabs.scrollWidth <= tabs.clientWidth,
@@ -80,20 +87,25 @@ const run = async () => {
   const Z1 = window.__Z1;
   const out = {};
 
-  // 1) 无权限隐藏页签
+  // 1) 无权限隐藏页签；非 AI 页签时隐藏 .ar-tab-tools
   window.__tab('translate');
   window.__push({ aiReply: false });
   await window.__wait(200);
   out.noCap = window.__tabs();
+  out.toolsOnTranslate = !!document.querySelector('.wb-tabs .ar-tab-tools');
   window.__push({ aiReply: true });
   await window.__wait(100);
   out.cap = window.__tabs();
   window.__tab('ai');
   await window.__wait(200);
 
-  // 2) 未开聊 0 轮：顶栏只有 1 个下拉（读最近 N 条）+ 新对话 disabled；无「留 N 轮」；展示最近 3 句 + 一键起草；底部框可直接打字回车开聊
-  const sels = [...document.querySelectorAll('.ar-head select')];
+  // 2) 未开聊 0 轮：无独立 .ar-head 子顶栏；10/20/40 条 + 新对话收进 .wb-tabs 末尾空槽；无「留 N 轮」；底部暖纸双层同心底盒 + 多模型触发器
+  const sels = [...document.querySelectorAll('.wb-tabs .ar-msgs-sel')];
+  const shellCs = getComputedStyle(document.querySelector('.ar-shell'));
+  const boxCs = getComputedStyle(document.querySelector('.ar-box'));
+  const barCs = getComputedStyle(document.querySelector('.ar-box-bar'));
   out.idle = {
+    hasOldHead: !!document.querySelector('.ar-head'),
     sels: sels.map((x) => ({ value: x.value, text: x.selectedOptions[0].textContent })),
     hasKeep: document.body.textContent.includes('留 5 轮') || document.querySelectorAll('.ar-foot select').length > 0,
     newBtnDisabled: window.__btn('新对话').disabled,
@@ -101,7 +113,68 @@ const run = async () => {
     cta: !!window.__btn('帮我起草一条回复'),
     placeholder: document.querySelector('.ar-ask').placeholder,
     sendDisabled: window.__btn('发给 AI').disabled,
+    shellRadius: shellCs.borderRadius,
+    boxRadius: boxCs.borderRadius,
+    barTopBorder: barCs.borderTopWidth,
+    modelTrigText: document.querySelector('.ar-model-trig') ? document.querySelector('.ar-model-trig').textContent.trim() : '',
     lay: window.__layout(),
+  };
+
+  // 2b) 多模型选择器交互：点开向上菜单 -> 外部点击关闭 -> 再打开 Esc 关闭并还焦点 -> 选中 Gemini 触发 aiPrefs -> 单模型与老服务端整块隐藏 -> 恢复多模型 + 下线回落
+  window.__aiPrefs = [];
+  const trig0 = document.querySelector('.ar-model-trig');
+  trig0.click();
+  await window.__wait(50);
+  const menuOpenItems = [...document.querySelectorAll('.ar-model-menu [role="menuitemradio"]')].map((x) => ({
+    id: x.dataset.modelId,
+    checked: x.getAttribute('aria-checked'),
+  }));
+  const menuHiddenWhenOpen = document.querySelector('.ar-model-menu').hidden;
+  document.querySelector('.ar-talk').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  await window.__wait(50);
+  const closedByOutside = document.querySelector('.ar-model-menu').hidden;
+  document.querySelector('.ar-model-trig').click();
+  await window.__wait(50);
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await window.__wait(50);
+  const closedByEsc = document.querySelector('.ar-model-menu').hidden && document.activeElement === document.querySelector('.ar-model-trig');
+  document.querySelector('.ar-model-trig').click();
+  await window.__wait(50);
+  document.querySelector('.ar-model-item[data-model-id="gemini:gemini-3.8-flash"]').click();
+  await window.__wait(80);
+  const pickedModelPrefs = window.__aiPrefs.slice();
+  const trigAfterPick = document.querySelector('.ar-model-name').textContent;
+  // 单模型与老服务端：自动整块隐藏触发器与菜单
+  window.__push({ aiModels: [{ id: 'auto', label: '自动', hint: '推荐' }, { id: 'deepseek:deepseek-chat', label: 'DeepSeek Chat', hint: '均衡' }] });
+  await window.__wait(80);
+  const hiddenOnSingle = !document.querySelector('.ar-model-trig') && !document.querySelector('.ar-model-menu');
+  window.__push({ aiModels: [] });
+  await window.__wait(80);
+  const hiddenOnLegacy = !document.querySelector('.ar-model-trig') && !document.querySelector('.ar-model-menu');
+  // 恢复多模型，并模拟下线已选模型自动回落「自动」
+  window.__push({
+    aiModels: [
+      { id: 'auto', label: '自动', hint: '推荐' },
+      { id: 'deepseek:deepseek-chat', label: 'DeepSeek Chat', hint: '均衡' },
+      { id: 'claude:claude-sonnet-5-5', label: 'Claude Sonnet 5.5', hint: '均衡' },
+    ],
+    aiPrefs: { msgs: 20, model: 'gemini:gemini-3.8-flash' },
+  });
+  await window.__wait(80);
+  const fallbackToAuto = document.querySelector('.ar-model-name').textContent;
+  // 恢复完整多模型并选中 Gemini 测透传，再切回自动
+  window.__push({
+    aiModels: [
+      { id: 'auto', label: '自动', hint: '推荐' },
+      { id: 'gemini:gemini-3.8-flash', label: 'Gemini 3.8 Flash', hint: '均衡' },
+      { id: 'deepseek:deepseek-chat', label: 'DeepSeek Chat', hint: '均衡' },
+    ],
+    aiPrefs: { msgs: 20, model: 'gemini:gemini-3.8-flash' },
+  });
+  await window.__wait(80);
+  out.modelPicker = {
+    menuOpenItems, menuHiddenWhenOpen, closedByOutside, closedByEsc,
+    pickedModelPrefs, trigAfterPick, hiddenOnSingle, hiddenOnLegacy, fallbackToAuto,
   };
 
   // 0 轮直接打字回车即可发给 AI 开聊（先测纯 say：先问后答，无白卡无放进输入框按钮）
@@ -130,13 +203,19 @@ const run = async () => {
   await window.__wait(80);
   out.ctxFoldToggle = { openCount: ctxOpenQuotes.length, closedCount: document.querySelectorAll('[data-fold="ctx"] .ar-q').length };
 
-  // 3) 第 2 轮：返回 say + reply + zh（含【交期】【运费】待填项），第 1 轮自动并入「更早 1 轮对话」折叠组
+  // 3) 第 2 轮（先切回「自动」验证 auto 省略 model）：返回 say + reply + zh（含【交期】【运费】待填项），第 1 轮自动并入「更早 1 轮对话」折叠组
+  document.querySelector('.ar-model-trig').click();
+  await window.__wait(40);
+  document.querySelector('.ar-model-item[data-model-id="auto"]').click();
+  await window.__wait(60);
   window.__type('.ar-ask', '5 美金一盒，交期运费先留空我自己填');
   window.__trReply = async () => ({ say: '已按 5 美金一盒起草，交期与运费按要求留空。', reply: R1, zh: Z1 });
   window.__btn('发给 AI').click();
   await window.__wait(200);
   window.__trReply = null;
+  const fs = (sel) => { const e = document.querySelector(sel); if (!e) return null; const cs = getComputedStyle(e); return `${cs.fontSize}/${cs.fontWeight}`; };
   out.round2Mixed = {
+    autoCallHasModel: 'model' in window.__replyCalls[1],
     earlierLabel: document.querySelector('[data-fold="earlier"] .ar-fold-left').textContent.trim(),
     sayText: document.querySelector('.ar-latest .ar-ai-say').textContent,
     replyVal: document.querySelector('.ar-latest .ar-reply').value,
@@ -146,6 +225,19 @@ const run = async () => {
     putDisabled: document.querySelector('.ar-latest .ar-put').disabled,
     gapNote: document.querySelector('.ar-latest .ar-gap-note').textContent,
     hasOldPick: !!document.querySelector('.ar-pick'),
+    typo: {
+      me: fs('.ar-latest .ar-me'),
+      say: fs('.ar-latest .ar-ai-say'),
+      reply: fs('.ar-latest .ar-reply'),
+      zh: fs('.ar-latest .ar-zh'),
+      ask: fs('.ar-ask'),
+      put: fs('.ar-latest .ar-put'),
+      copy: fs('.ar-latest .ar-copy'),
+      gapNote: fs('.ar-latest .ar-gap-note'),
+      fold: fs('[data-fold="earlier"] .ar-fold-btn'),
+      msgsSel: fs('.wb-tabs .ar-msgs-sel'),
+      newChat: fs('.wb-tabs .ar-new-chat'),
+    },
     lay: window.__layout(),
   };
 
@@ -266,9 +358,9 @@ const run = async () => {
     restoredEarlier: document.querySelector('[data-fold="earlier"] .ar-fold-left').textContent.trim(),
   };
 
-  // 10) 顶栏切换「读最近 40 条」发送 aiPrefs
+  // 10) 页签栏末尾切换「40 条」发送 aiPrefs
   window.__aiPrefs = [];
-  const msgSel = document.querySelector('.ar-head select');
+  const msgSel = document.querySelector('.wb-tabs .ar-msgs-sel');
   msgSel.value = '40';
   msgSel.dispatchEvent(new Event('change', { bubbles: true }));
   await window.__wait(100);
@@ -279,12 +371,12 @@ const run = async () => {
   await window.__wait(100);
   out.over = {
     overText: document.querySelector('.ar-over') ? document.querySelector('.ar-over').textContent : '',
-    selDisabled: document.querySelector('.ar-head select').disabled,
+    selDisabled: document.querySelector('.wb-tabs .ar-msgs-sel').disabled,
     putStillEnabled: !document.querySelector('.ar-latest .ar-put').disabled,
   };
   window.__push({ aiOver: false });
   await window.__wait(100);
-  out.overRecover = { hasAsk: !!document.querySelector('.ar-ask'), selDisabled: document.querySelector('.ar-head select').disabled };
+  out.overRecover = { hasAsk: !!document.querySelector('.ar-ask'), selDisabled: document.querySelector('.wb-tabs .ar-msgs-sel').disabled };
 
   // 12) 客户写中文时不重复渲染中文意思
   window.__push({
@@ -523,20 +615,39 @@ app.whenReady().then(async () => {
 
   assert.deepStrictEqual(errs, [], `控制台有报错：${JSON.stringify(errs)}`);
   assert(!r.noCap.includes('AI 回复') && r.cap.includes('AI 回复'));
+  assert.strictEqual(r.toolsOnTranslate, false, '非 AI 页签时不显示条数/新对话槽位');
 
-  // 0 轮空态校验
-  assert.deepStrictEqual(r.idle.sels, [{ value: '20', text: '读最近 20 条' }]);
+  // 0 轮空态 + 暖纸双层同心底盒 + 页签栏末尾槽位校验
+  assert.strictEqual(r.idle.hasOldHead, false, '彻底移除独立 36px .ar-head 子顶栏');
+  assert.deepStrictEqual(r.idle.sels, [{ value: '20', text: '20 条' }]);
   assert.strictEqual(r.idle.hasKeep, false, '彻底移除留 N 轮下拉框');
   assert.strictEqual(r.idle.newBtnDisabled, true);
   assert.strictEqual(r.idle.quotes.length, 3, '最多展示客户刚发来最近 3 句');
   assert.strictEqual(r.idle.cta, true);
   assert(r.idle.placeholder.includes('回车'), `底部框应有清晰引导 placeholder：${r.idle.placeholder}`);
   assert.strictEqual(r.idle.sendDisabled, true);
+  assert.strictEqual(r.idle.shellRadius, '14px', '外层暖纸壳圆角 14px');
+  assert.strictEqual(r.idle.boxRadius, '10px', '内层白盒同心圆角 10px');
+  assert.strictEqual(r.idle.barTopBorder, '0px', '底栏无内部水平分割线');
+  assert(r.idle.modelTrigText.includes('自动') && r.idle.modelTrigText.includes('推荐'), `左下角显示模型触发器：${r.idle.modelTrigText}`);
   assert.deepStrictEqual([r.idle.lay.pw, r.idle.lay.fits, r.idle.lay.wrapped, r.idle.lay.clipped, r.idle.lay.pinned, r.idle.lay.noXScroll], [350, true, [], [], true, true], JSON.stringify(r.idle.lay));
 
-  // 第 1 轮纯 say
+  // 多模型选择器交互、隐藏与下线回落校验
+  assert.strictEqual(r.modelPicker.menuHiddenWhenOpen, false);
+  assert.strictEqual(r.modelPicker.menuOpenItems.length, 4);
+  assert.strictEqual(r.modelPicker.menuOpenItems[0].checked, 'true');
+  assert.strictEqual(r.modelPicker.closedByOutside, true, '点击外部关闭模型菜单');
+  assert.strictEqual(r.modelPicker.closedByEsc, true, '按 Esc 关闭模型菜单并将焦点还回触发器');
+  assert.deepStrictEqual(r.modelPicker.pickedModelPrefs, [{ model: 'gemini:gemini-3.8-flash' }]);
+  assert.strictEqual(r.modelPicker.trigAfterPick, 'Gemini 3.8 Flash');
+  assert.strictEqual(r.modelPicker.hiddenOnSingle, true, '单具体模型自动隐藏模型触发器与菜单');
+  assert.strictEqual(r.modelPicker.hiddenOnLegacy, true, '老服务端无列表自动隐藏模型触发器与菜单');
+  assert.strictEqual(r.modelPicker.fallbackToAuto, '自动', '已选模型下线后自动平滑回落自动');
+
+  // 第 1 轮纯 say（带着已选具体模型 gemini:gemini-3.8-flash）
   assert.strictEqual(r.round1PureSay.sendEnabledAfterType, true);
   assert.strictEqual(r.round1PureSay.call.ask, '帮我报价，她想要 100 盒');
+  assert.strictEqual(r.round1PureSay.call.model, 'gemini:gemini-3.8-flash', '选中具体模型时 trReply 透传 model');
   assert.strictEqual(r.round1PureSay.ctxFoldText, '客户刚发来 3 句');
   assert.strictEqual(r.round1PureSay.hasEarlierFold, false);
   assert.strictEqual(r.round1PureSay.sayText, '请问这批 0.07 D 卷每盒单价和交期怎么定？');
@@ -545,7 +656,8 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.round1PureSay.newBtnDisabled, false);
   assert.deepStrictEqual(r.ctxFoldToggle, { openCount: 3, closedCount: 0 });
 
-  // 第 2 轮混合 + 折叠第 1 轮
+  // 第 2 轮混合 + 折叠第 1 轮 + 统一字号与字重校验
+  assert.strictEqual(r.round2Mixed.autoCallHasModel, false, '选回自动时 trReply 省略 model');
   assert.strictEqual(r.round2Mixed.earlierLabel, '更早 1 轮对话', '第 1 轮无建议时不显示（含 0 条建议）');
   assert.strictEqual(r.round2Mixed.sayText, '已按 5 美金一盒起草，交期与运费按要求留空。');
   assert.strictEqual(r.round2Mixed.replyVal, R1);
@@ -554,6 +666,19 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.round2Mixed.putDisabled, false);
   assert.strictEqual(r.round2Mixed.gapNote, '含待填项');
   assert.strictEqual(r.round2Mixed.hasOldPick, false, '彻底移除旧版 .ar-pick');
+  assert.deepStrictEqual(r.round2Mixed.typo, {
+    me: '14px/400',
+    say: '14px/400',
+    reply: '14px/400',
+    zh: '14px/400',
+    ask: '14px/400',
+    put: '12px/500',
+    copy: '12px/500',
+    gapNote: '12px/400',
+    fold: '12px/400',
+    msgsSel: '12px/400',
+    newChat: '12px/400',
+  }, `AI 回复对话区字号与字重必须严格统一 14px 正文 / 12px 按钮元信息：${JSON.stringify(r.round2Mixed.typo)}`);
   assert.deepStrictEqual([r.round2Mixed.lay.wrapped, r.round2Mixed.lay.clipped, r.round2Mixed.lay.pinned, r.round2Mixed.lay.noXScroll], [[], [], true, true], JSON.stringify(r.round2Mixed.lay));
 
   // 含待填项直接放进输入框，不锁死、温和黄字提醒、不清空对话

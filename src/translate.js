@@ -8,6 +8,8 @@ const fs = require('fs');
 const path = require('path');
 const { writeJsonAtomic, readJsonRetry } = require('./atomic');
 const asr = require('./asr');
+const { cleanReplyModels, cleanReplyModelId } = require('./cloud-caps');
+const { replyBody } = require('./reply-ai');
 
 const PROTOCOL = 1;
 const MAX_INPUT = 4000;
@@ -732,7 +734,16 @@ class Translator {
       // todo：来财能做「待跟进」分析（purpose: 'todo' 只走聊天大模型）。旧的来财没有这个字段
       // reply：来财能写「AI 回复」（purpose: 'reply' 只走聊天大模型）。没有这个字段就不显示按钮
       // customers：来财有客户资料卡的接口（customers/lookup、save、create），只认 true
-      return { ready: j.ready === true, overBudget: j.over_budget === true, todo: j.todo === true, reply: j.reply === true, customers: j.customers === true };
+      // reply_models / reply_default_model：可选多模型白名单与默认模型（老服务端没有时为空）
+      return {
+        ready: j.ready === true,
+        overBudget: j.over_budget === true,
+        todo: j.todo === true,
+        reply: j.reply === true,
+        customers: j.customers === true,
+        replyModels: cleanReplyModels(j.reply_models),
+        replyDefaultModel: cleanReplyModelId(j.reply_default_model),
+      };
     } catch (e) {
       return { error: (e && e.text) || '连不上来财', kind: (e && e.kind) || 'network' };
     } finally {
@@ -758,7 +769,7 @@ class Translator {
 
   // 工作台的「AI 回复」（reply-ai.js 组装的 v2 结构化上下文 replyCtx）：v: 2、purpose: 'reply'、temperature: 0.4、max_tokens: 900，不重试，最多等 45 秒。
   // 返回模型的原话（由 reply-ai.js 解析）；失败抛出 { kind, text }。不占翻译的通道（this.busy）。signal：用户点了取消
-  async reply(replyCtx, signal) {
+  async reply(replyCtx, signal, opts = {}) {
     if (!this.cloud()) throw { ...NO_LOGIN };
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort('timeout'), REPLY_TIMEOUT_MS);
@@ -767,7 +778,7 @@ class Translator {
     try {
       let res;
       try {
-        res = await this.callCloud('ai/chat', { v: 2, purpose: 'reply', temperature: 0.4, max_tokens: 900, replyCtx }, ac.signal);
+        res = await this.callCloud('ai/chat', replyBody(replyCtx, opts && opts.model), ac.signal);
       } catch (e) {
         if (e && e.kind === 'timeout') throw { kind: 'timeout', text: '超过 45 秒没有回应' };
         throw e;

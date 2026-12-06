@@ -13,9 +13,17 @@ const C = require('../src/cloud-caps');
 // ---- 1) cloud-caps ----
 const now = 1_800_000_000_000;
 const key = 'https://team.example|tok';
-const ok = { todo: true, reply: true, ready: true, overBudget: false };
+const MODELS = [
+  { id: 'auto', label: '自动', hint: '推荐' },
+  { id: 'gemini:gemini-3.8-flash', label: 'Gemini 3.8 Flash', hint: '均衡' },
+  { id: 'deepseek:deepseek-chat', label: 'DeepSeek Chat', hint: '均衡' },
+];
+const ok = { todo: true, reply: true, ready: true, overBudget: false, replyModels: MODELS, replyDefaultModel: 'gemini:gemini-3.8-flash' };
 let caps = C.capsAfterPoll(C.NO_CAPS, key, ok, now);
-assert.deepStrictEqual(caps, { at: now, key, todo: true, reply: true, over: false, customers: false });
+assert.deepStrictEqual(caps, {
+  at: now, key, todo: true, reply: true, over: false, customers: false,
+  replyModels: MODELS, replyDefaultModel: 'gemini:gemini-3.8-flash',
+});
 const q = C.capsOnQuota(caps, key);
 assert.deepStrictEqual(q, { ...caps, over: true });
 assert.strictEqual(C.capsOnQuota(q, key), q);
@@ -23,19 +31,45 @@ assert.strictEqual(C.capsOnQuota(caps, 'other|tok'), caps);
 assert.strictEqual(C.capsOnQuota(caps, ''), caps);
 for (const r of [null, { error: 'network' }]) {
   const f = C.capsAfterPoll(q, key, r, now + 1000);
-  assert.deepStrictEqual(f, { at: now + 1000 - C.CAPS_MS + C.CAPS_RETRY_MS, key, todo: false, reply: true, over: true, customers: false });
+  assert.deepStrictEqual(f, {
+    at: now + 1000 - C.CAPS_MS + C.CAPS_RETRY_MS, key, todo: false, reply: true, over: true, customers: false,
+    replyModels: MODELS, replyDefaultModel: 'gemini:gemini-3.8-flash',
+  });
 }
-assert.deepStrictEqual(C.capsAfterPoll(q, 'other|tok', null, now), { at: now - C.CAPS_MS + C.CAPS_RETRY_MS, key: 'other|tok', todo: false, reply: false, over: false, customers: false });
+assert.deepStrictEqual(C.capsAfterPoll(q, 'other|tok', null, now), {
+  at: now - C.CAPS_MS + C.CAPS_RETRY_MS, key: 'other|tok', todo: false, reply: false, over: false, customers: false,
+  replyModels: [], replyDefaultModel: '',
+});
 const cu = C.capsAfterPoll(C.NO_CAPS, key, { ...ok, customers: true }, now);
 assert.strictEqual(C.capsCustomers(cu, key), true);
 assert.strictEqual(C.capsCustomers(cu, 'other|tok'), false);
 assert.strictEqual(C.capsAfterPoll(cu, key, null, now + 1000).customers, true);
 assert.strictEqual(C.capsAfterPoll(cu, key, ok, now).customers, false);
-assert.strictEqual(C.capsSig(cu, key), 'true|false');
+assert(C.capsSig(cu, key).startsWith('true|false|gemini:gemini-3.8-flash|'));
+assert.notStrictEqual(
+  C.capsSig(cu, key),
+  C.capsSig(C.capsAfterPoll(cu, key, { ...ok, replyModels: MODELS.slice(0, 2) }, now), key),
+  '模型列表变化时 capsSig 必须变化以触发推送'
+);
 assert.strictEqual(C.capsAfterPoll(q, key, ok, now).over, false);
 assert.strictEqual(C.capsAfterPoll(q, key, { ...ok, overBudget: true }, now).over, true);
 assert.strictEqual(C.capsAfterPoll(q, key, { ...ok, ready: false }, now).reply, false);
-assert.strictEqual(C.capsSig(q, key), 'true|true');
+assert.deepStrictEqual(C.capsAfterPoll(q, key, { ...ok, ready: false }, now).replyModels, []);
+assert(C.capsSig(q, key).startsWith('true|true|'));
+
+// 多模型选择器显隐与回落、默认页签竞态状态机
+assert.strictEqual(C.hasReplyModelPicker([]), false, '老服务端无列表：隐藏');
+assert.strictEqual(C.hasReplyModelPicker([{ id: 'auto', label: '自动', hint: '推荐' }]), false, '仅 auto：隐藏');
+assert.strictEqual(C.hasReplyModelPicker([{ id: 'auto', label: '自动', hint: '推荐' }, { id: 'deepseek:deepseek-chat', label: 'DeepSeek Chat', hint: '均衡' }]), false, '单具体模型：隐藏');
+assert.strictEqual(C.hasReplyModelPicker(MODELS), true, '至少 2 个具体模型：显示');
+assert.strictEqual(C.resolveReplyModel('deepseek:deepseek-chat', MODELS), 'deepseek:deepseek-chat');
+assert.strictEqual(C.resolveReplyModel('claude:retired-model', MODELS), 'auto', '下线模型自动回落 auto');
+assert.strictEqual(C.resolveReplyModel('deepseek:deepseek-chat', MODELS.slice(0, 2)), 'auto', '退回单模型时回落 auto');
+assert.strictEqual(C.nextPanelTabOnCaps({ panelTab: 'translate', userPickedTab: false, replyReady: true }), 'ai', '冷启动未手动切页拿到 reply 权限自动切入 ai');
+assert.strictEqual(C.nextPanelTabOnCaps({ panelTab: 'customers', userPickedTab: true, replyReady: true }), 'customers', '冷启动用户先手动选页不被异步 caps 覆盖');
+assert.strictEqual(C.nextPanelTabOnCaps({ panelTab: 'translate', userPickedTab: true, replyReady: true }), 'translate', '用户手动选了翻译不被切走');
+assert.strictEqual(C.nextPanelTabOnCaps({ panelTab: 'ai', userPickedTab: false, replyReady: false }), 'translate', '失去 reply 权限平稳退回 translate');
+assert.strictEqual(C.nextPanelTabOnCaps({ panelTab: 'translate', userPickedTab: false, replyReady: false }), 'translate', '无 AI 权限保持 translate');
 
 // ---- 2) tr:reply ----
 const ud = fs.mkdtempSync(path.join(os.tmpdir(), 'reply-ipc-'));
@@ -60,9 +94,11 @@ const page = Array.from({ length: 40 }, (_, i) => m(i));
 const handlers = {};
 const ons = {};
 let sent = null;
+let sentOpts = null;
 let over = false;
 let quota = 0;
 let reads = [];
+let availModels = MODELS.slice();
 let readPage = async () => ({ ok: true, msgs: page });
 const view = { webContents: { isDestroyed: () => false, isLoading: () => false, send() {},
   executeJavaScriptInIsolatedWorld: async () => { reads.push(1); return readPage(); } } };
@@ -71,9 +107,11 @@ const ctx = {
   findAcc: (id) => (id === 'a1' ? { id: 'a1' } : null), isLite: () => false, views: new Map([['a1', view]]), problems: new Set(),
   parkedCustomer: () => false, panelShown: () => false, liteChat: () => ({}),
   activeId: 'a1', aiReplyReady: () => true, aiReplyOver: () => over, aiReplyQuota: () => { quota += 1; },
+  aiReplyModels: () => availModels.map((x) => ({ ...x })),
+  aiReplyDefaultModel: () => (availModels.length ? 'gemini:gemini-3.8-flash' : ''),
   customerStore: { list: () => [{ name: 'Lukas Becker', phone: '+49 151 12345678', note: 'Berlin salon VIP', lang: '德语', accountId: 'a1' }] },
   replyStore: { list: () => [{ id: 'r1', title: 'MOQ', text: '100 trays', updatedAt: 1 }] },
-  translator: { reply: async (replyCtx) => { sent = replyCtx; return '{"say":"已按你给的价格起草。","reply":"Hi Lukas","zh":"你好 Lukas"}'; }, publicConfig: () => ({}), setFloat() {}, cloud: () => null, raceSet: () => [] },
+  translator: { reply: async (replyCtx, _sig, opts) => { sent = replyCtx; sentOpts = opts || null; return '{"say":"已按你给的价格起草。","reply":"Hi Lukas","zh":"你好 Lukas"}'; }, publicConfig: () => ({}), setFloat() {}, cloud: () => null, raceSet: () => [] },
   modeStore: { list: () => [], get: () => null },
 };
 const api = setupTranslateIpc(ctx);
@@ -186,6 +224,30 @@ const chatMsgLines = () => sent.chat.filter((l) => /^(我|客户)：/.test(l));
     chatLang: () => null,
     publicConfig: () => ({ providers: [{ id: 'cloud', name: 'Cloud', model: 'm' }], primaryId: 'cloud', langs: [] }),
   });
+  // 多模型偏好持久化、透传 model、下线自动回落与单模型省略
+  ctx.translator.reply = async (replyCtx, _sig, opts) => { sent = replyCtx; sentOpts = opts || null; return '{"reply":"Hi Lukas","zh":"你好 Lukas"}'; };
+  ons['ai:prefs']({ model: 'deepseek:deepseek-chat' });
+  await reply({ ask: '报价' });
+  assert.deepStrictEqual(sentOpts, { model: 'deepseek:deepseek-chat' }, '持久化选中的具体模型透传给云端');
+  await reply({ ask: '报价', model: 'gemini:gemini-3.8-flash' });
+  assert.deepStrictEqual(sentOpts, { model: 'gemini:gemini-3.8-flash' }, '显式指定模型覆盖透传');
+  // 模拟后台下线 deepseek:deepseek-chat -> dock:get 自动平滑回落 auto，且发请求不带已下线 model
+  availModels = [
+    { id: 'auto', label: '自动', hint: '推荐' },
+    { id: 'gemini:gemini-3.8-flash', label: 'Gemini 3.8 Flash', hint: '均衡' },
+    { id: 'claude:claude-sonnet-5-5', label: 'Claude Sonnet 5.5', hint: '均衡' },
+  ];
+  const stAfterRetire = handlers['dock:get']();
+  assert.strictEqual(stAfterRetire.aiPrefs.model, 'auto', '模型下线后 aiPrefs.model 自动回落 auto');
+  assert.strictEqual(stAfterRetire.aiModels.length, 3);
+  await reply({ ask: '报价' });
+  assert.strictEqual(sentOpts, null, '回落 auto 后请求省略 model');
+  // 模拟老服务端不返回 reply_models -> 即使显式传入 model 也省略
+  availModels = [];
+  await reply({ ask: '报价', model: 'gemini:gemini-3.8-flash' });
+  assert.strictEqual(sentOpts, null, '老服务端未下发模型白名单时省略 model');
+  availModels = MODELS.slice();
+
   const aiCtx = () => handlers['dock:get']().aiCtx;
   const sig0 = aiCtx().incomingSig;
   assert.deepStrictEqual(aiCtx().last, [], '我最后说的：last 为空');

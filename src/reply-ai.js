@@ -126,13 +126,18 @@ function talkRounds(turns) {
   return rounds;
 }
 
-const replyBody = (replyCtx) => ({
-  v: REPLY_PROTOCOL,
-  purpose: 'reply',
-  temperature: REPLY_TEMP,
-  max_tokens: REPLY_MAX_TOKENS,
-  replyCtx,
-});
+const replyBody = (replyCtx, model) => {
+  const body = {
+    v: REPLY_PROTOCOL,
+    purpose: 'reply',
+    temperature: REPLY_TEMP,
+    max_tokens: REPLY_MAX_TOKENS,
+    replyCtx,
+  };
+  const m = typeof model === 'string' ? model.trim() : '';
+  if (m && m !== 'auto') body.model = m;
+  return body;
+};
 
 const chars = (ctx) => {
   if (!ctx || typeof ctx !== 'object') return 0;
@@ -146,7 +151,7 @@ const chars = (ctx) => {
   return total;
 };
 
-const bodyBytes = (ctx) => Buffer.byteLength(JSON.stringify(replyBody(ctx)), 'utf8');
+const bodyBytes = (ctx, model) => Buffer.byteLength(JSON.stringify(replyBody(ctx, model)), 'utf8');
 
 // { msgs, note, turns, ask, target, limit, now } -> 发给云端的 v: 2 结构化 replyCtx
 // 太长：先从最旧的一轮去掉 talk，再去掉最旧的 chat，直到合计不超过 CONTENT_MAX 且总 JSON 不超过 BODY_MAX（63 KB）

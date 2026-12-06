@@ -665,19 +665,36 @@ function renderTop() {
   fitTop();
 }
 
-// 右侧工作台顶部的切页：客户资料 / 翻译（翻译有未读数）/ AI 回复（服务器开通了才有，见 ai-reply.js）。翻译页时右边是自动翻译开关；
+// 右侧工作台顶部的切页：客户资料（未建档新客单聊时右上 6px 暖橙轻点）/ 翻译（翻译有未读数）/ AI 回复（服务器开通了才有，见 ai-reply.js）。
+// 末尾空槽：翻译页放自动翻译开关，AI 回复页放读最近条数与新对话，非对应页签时不显示。
 // 没有收起按钮了（shen 2026-10-27），收起用顶栏的“工作台”按钮或 Ctrl/Cmd + Shift + K。
 // 页签都不带图标（2026-12-04 去掉了翻译的）；话术页 2026-12-04 去掉了（存着的话术留在本机，MCP 的 list_quick_replies 还能读）
+function crmUnsavedDot() {
+  const st = crm.st;
+  if (!st || !s || st.accountId !== s.activeId || typeof CrmCard === 'undefined') return false;
+  const info = CrmCard.stripInfo(st, Date.now());
+  return !!(info && info.create);
+}
+function syncCrmDot() {
+  const lbl = $panel.querySelector('.wb-tabs .tb-tab[data-tab="customers"] .tb-lbl');
+  if (!lbl) return;
+  const want = crmUnsavedDot();
+  const old = lbl.querySelector('.crm-dot');
+  if (want && !old) lbl.append(h('span', { class: 'crm-dot', title: '当前新客尚未存到来财', 'aria-label': '未建档新客' }));
+  else if (!want && old) old.remove();
+}
 function panelHead() {
   const tab = (id, label) => {
     const on = s.panelTab === id;
     const badge = id === 'translate' && !on && dk.unread > 0 ? h('span', { class: 'tb-badge', 'aria-label': `${dk.unread} 条新消息` }, dk.unread > 99 ? '99+' : String(dk.unread)) : null;
-    return h('button', { class: `tb-tab${on ? ' on' : ''}`, role: 'tab', 'aria-selected': String(on), onclick: () => { if (!on) window.wa.panelTab(id); } }, label, badge);
+    const dot = id === 'customers' && crmUnsavedDot() ? h('span', { class: 'crm-dot', title: '当前新客尚未存到来财', 'aria-label': '未建档新客' }) : null;
+    const content = id === 'customers' ? h('span', { class: 'tb-lbl' }, label, dot) : label;
+    return h('button', { class: `tb-tab${on ? ' on' : ''}`, role: 'tab', 'data-tab': id, 'aria-selected': String(on), onclick: () => { if (!on) window.wa.panelTab(id); } }, content, badge);
   };
   return h('div', { class: 'wb-tabs', role: 'tablist', 'aria-label': '工作台' },
-    tab('customers', '客户资料'), tab('translate', '翻译'), ar.cap ? tab('ai', 'AI 回复') : null,
+    tab('customers', '客户资料'), tab('translate', '翻译'), (ar.cap || s.panelTab === 'ai') ? tab('ai', 'AI 回复') : null,
     h('span', { class: 'grow' }),
-    s.panelTab === 'translate' ? dockTabTools() : null);
+    s.panelTab === 'translate' ? dockTabTools() : s.panelTab === 'ai' && typeof arTabTools === 'function' ? arTabTools() : null);
 }
 function refreshPanelHead() {
   const old = $panel.querySelector('.wb-tabs');
@@ -1173,7 +1190,7 @@ window.wa.onPanelChanged(async () => {
 // ---------- 来财客户卡（crm-card.js 画，主进程 crm/customer-ipc.js 查和存） ----------
 // 卡只建一次，放在 crm.host 里；renderPanel 每次把 crm.host 挪进新的 .cc-scroll，表单里填的字不丢。
 // 状态带 seq：invoke 的回复可能比后面的推送晚到，只留编号最大的（testing-pitfalls）。window.wa.crm* 都先判断有没有（替身 preload 没有）
-const crm = { card: null, host: null, st: null, seq: -1, wantCreate: '', wantAt: 0 };
+const crm = { card: null, host: null, st: null, seq: -1 };
 const crmFn = (k) => (window.wa && typeof window.wa[k] === 'function' ? window.wa[k] : null);
 function crmBusy() { return !!(crm.card && crm.card.busy()); }
 function crmTake(st) {
@@ -1209,18 +1226,16 @@ async function crmFetch() {
 }
 function crmShow() {
   if (crmCard()) crm.card.update(crm.st);
+  syncCrmDot();
   crmStrip();
 }
 if (crmFn('onCrm')) window.wa.onCrm((st) => { if (crmTake(st)) crmShow(); });
-// 翻译页页签下面那一条：Salon Schneider　报价中　下次跟进 明天 ›，点了打开客户资料；查不到能新建时只有「存到来财」
+// 翻译页页签下面那一条（仅已建档老客单聊）：Salon Schneider　报价中　下次跟进 明天 ›，点了打开客户资料；未建档新客单聊不再放黑钮，改为「客户资料」页签右上 6px 轻点
 function crmStripEl() {
   const st = crm.st;
   if (!st || st.accountId !== s.activeId || typeof CrmCard === 'undefined') return null;
   const info = CrmCard.stripInfo(st, Date.now());
-  if (!info) return null;
-  if (info.create) {
-    return h('div', { class: 'cc-strip act' }, h('button', { class: 'pn-btn primary', type: 'button', onclick: () => { crm.wantCreate = st.peer; crm.wantAt = Date.now(); window.wa.panelTab('customers'); } }, '存到来财'));
-  }
+  if (!info || info.create) return null;
   const parts = segs(info.name, info.stage, info.follow ? `下次跟进 ${info.follow}` : '');
   if (parts[0] && info.name) parts[0].classList.add('cc-sname');
   return h('button', { class: 'cc-strip', type: 'button', title: '打开客户资料', onclick: () => window.wa.panelTab('customers') },
@@ -1234,7 +1249,7 @@ function crmStrip() {
   else if (old) old.remove();
   else if (el) { const tabs = $panel.querySelector(':scope > .wb-tabs'); if (tabs) tabs.after(el); }
 }
-// 客户资料页：卡放进滚动区最上面；从翻译页点了「存到来财」就接着开新建
+// 客户资料页：卡放进滚动区最上面
 function crmPlace(scroll) {
   if (!crmCard()) return;
   const at = document.activeElement;
@@ -1242,12 +1257,6 @@ function crmPlace(scroll) {
   scroll.prepend(crm.host);
   if (refocus) refocus.focus({ preventScroll: true });
   crm.card.tick();
-  const want = Date.now() - crm.wantAt < 5000 ? crm.wantCreate : '';
-  crm.wantCreate = '';
-  if (want && crm.st && want === crm.st.peer) {
-    const b = crm.host.querySelector('.lc-create');
-    if (b && !b.disabled) b.click();
-  }
 }
 
 // 导入结果：新加几条，已经有的、内容不全的各跳过几条
