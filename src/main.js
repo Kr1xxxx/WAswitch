@@ -2163,8 +2163,8 @@ async function createView(acc, loadDelay = 0) {
   setupNavigationGuards(wc);
   setupPageMenu(wc, ses, acc.id);
   selTr.watch(acc.id, wc);
-  trIpc.watchWebSuggest(acc.id, wc);
   focusGuard.watch(wc);
+  trIpc.watchWebSuggest(acc.id, wc);
   win.contentView.addChildView(view);
   views.set(acc.id, view);
   watchBlank(acc, view, ses);
