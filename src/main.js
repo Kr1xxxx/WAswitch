@@ -7,7 +7,7 @@
 // 小号可以用“轻量模式”（src/lite）：不开网页，在一个共用的后台进程里直接连 WhatsApp，省内存。
 // 主号只能用网页版。轻量小号可以走代理，也可以直连（用户自己选，有风险提示）。
 // 走代理的轻量号在带网络护栏的后台进程里，任何直连都会被拦下；直连的轻量号在另一个单独的进程里。
-const { app, BaseWindow, WebContentsView, webContents, ipcMain, session, shell, Menu, dialog, powerMonitor, safeStorage, clipboard, ClipboardItem, screen, net: electronNet } = require('electron');
+const { app, BaseWindow, WebContentsView, webContents, ipcMain, session, shell, Menu, Notification, dialog, powerMonitor, safeStorage, clipboard, ClipboardItem, screen, net: electronNet } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -28,6 +28,7 @@ const macDnd = process.platform === 'darwin' || (!app.isPackaged && process.env.
 const { pageMenuTemplate, editMenuTemplate, editActions } = require('./page-menu');
 const ports = require('./ports');
 const { Notifier } = require('./notify');
+const { PaymentNotifier } = require('./payment-notify');
 const { PopupWindow } = require('./popup');
 const waSound = require('./wa-sound');
 const { EventLog } = require('./eventlog');
@@ -620,6 +621,7 @@ const isLite = (acc) => acc && acc.mode === 'lite';
 
 // 团队模式（在 app ready 之后创建）。被后台收回、电脑被停用、或后台不允许的私人号都“停着”：不运行、不显示，数据保留
 let team = null;
+let paymentNotify = null;
 let crmIpc = null; // 客户资料卡（crm/customer-ipc.js），在 ctx 建好后设置
 const isParked = (acc) => !!(team && acc && team.isParked(acc));
 // 后台要求必须登录、而这台电脑没登录（或被停用、7 天连不上）：所有号停着，只显示登录页。自动更新不看这个
@@ -3214,6 +3216,7 @@ async function checkLoginLock() {
   loginWasLocked = now;
   if (now) {
     console.warn('团队后台要求登录：所有账号停下，显示登录页');
+    paymentNotify?.reset();
     trIpc?.clearSuggest();
     for (const acc of accounts) parkAccount(acc);
     setAiRequest(null);
@@ -3223,6 +3226,7 @@ async function checkLoginLock() {
     return;
   }
   console.log('已登录：启动账号');
+  paymentNotify?.sync();
   page = visibleAccounts().length ? 'account' : 'welcome';
   activeId = (findAcc(settings.lastAccountId) || visibleAccounts()[0])?.id ?? null;
   refresh();
@@ -3265,15 +3269,27 @@ function setupTeam() {
       // 刚解锁（登录成功、恢复）：交给 checkLoginLock 按 2.5 秒错开启动，不在这里一起启动
       unpark: (acc) => { if (loginWasLocked) return; unparkAccount(acc).then(refresh, (e) => console.warn(`恢复账号 ${acc.id} 失败：${e.message}`)); },
       createSeat: (seat) => createTeamSeat(seat),
-      // 换了人登录：上一个人解不开的旧队列文件也删（还在的队列由 crmReconcile 按 keepQueue 删）；清空 Tab 联想缓存
-      personChanged: () => { crmQueue?.dropBad(); trIpc?.clearSuggest(); },
+      // 换了人登录：上一个人解不开的旧队列文件也删（还在的队列由 crmReconcile 按 keepQueue 删）；清空 Tab 联想缓存与收款通知状态
+      personChanged: () => { crmQueue?.dropBad(); trIpc?.clearSuggest(); paymentNotify?.reset(); },
       onUpgradeRequired,
       refresh: () => {
         // 第一次问到后台是“提示登录”：用户在账号页或欢迎页时换成登录页
         if (!loginLocked() && ['account', 'welcome'].includes(page) && promptLogin()) page = 'login';
         refresh();
         checkLoginLock();
+        paymentNotify?.sync();
       },
+    },
+  });
+  paymentNotify = new PaymentNotifier({
+    fetchImpl: cloudNet.fetch,
+    Notification,
+    openExternal: (u) => shell.openExternal(u),
+    getAuth: () => {
+      if (quitting || !team || !team.enrolled() || loginLocked()) return null;
+      const token = team.tokenPlain();
+      if (!token) return null;
+      return { server: team.server, token, member: team.state.email || team.state.deviceId || '' };
     },
   });
   loginWasLocked = loginLocked();
@@ -3348,6 +3364,7 @@ app.whenReady().then(async () => {
   // Electron 这时不发 before-quit：数据在这里马上写盘，轻量模式后台进程也让它存好退出（和出错退出时一样，不等它）
   win.on('session-end', () => {
     quitting = true;
+    paymentNotify?.stop();
     flushAll();
     try { liteHost?.shutdown().catch(() => {}); } catch { /* 后台进程可能已经不在了 */ }
   });
@@ -3494,6 +3511,7 @@ app.whenReady().then(async () => {
   try { await mcpModule.init(); } catch (e) { console.warn(`MCP 没能启动：${e.message}`); }
   setupUpdater();
   team.start();
+  paymentNotify?.sync();
   notifier.refresh();
 });
 
@@ -3890,13 +3908,14 @@ handleShell('team:login', async ({ email, code } = {}) => {
   const r = await team.login({ email: typeof email === 'string' ? email : '', code: typeof code === 'string' ? code : '' });
   if (r && r.ok) {
     loginPrompted = true; loginAsked = false;
-    await checkLoginLock(); refresh(); trIpc.retryCloudErrors();
+    await checkLoginLock(); refresh(); trIpc.retryCloudErrors(); paymentNotify?.sync();
     const key = capsKey(); if (key && !capsFresh(key)) askCaps(key);
   }
   return r;
 });
 // 主动退出登录：停止采集，本机还没传的聊天留着（同一个人再登录接着传；换了人登录时 login() 清掉团队号，crmReconcile 再删）
 handleShell('team:logout', async () => {
+  paymentNotify?.reset();
   cloudCaps = { ...NO_CAPS };
   userPickedTab = false;
   const tabChanged = panelTab === 'ai';
@@ -4196,6 +4215,7 @@ function flushAll() {
 let liteFlushed = false;
 app.on('before-quit', (event) => {
   quitting = true;
+  paymentNotify?.stop();
   selTr.shutdown(); // 选中文字的按钮/译文窗先拆掉，退出时不再处理账号页面的鼠标事件
   flushAll();
   if (liteHost && liteHost.running() && !liteFlushed) {
