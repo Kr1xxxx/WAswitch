@@ -27,6 +27,7 @@ const WIN_W = CARD_W + PAD.left + PAD.right;
 const WIN_H = 600; // 3 张卡 + “还有 N 条”，透明部分点穿
 const IDLE_CLOSE_MS = 60 * 1000;
 const SOUND_GAP_MS = 2000; // 两次提示音至少隔这么久，连着来很多条不会响成一片
+const SOUND_PLAY_MS = 500; // 提示音两段正弦波共约 360ms，留余量防止播放中途销毁窗口
 const TICK_MS = 500; // 倒计时每多久走一步
 const ACTIVE_WITHIN_S = 5; // 这么多秒内有过键盘鼠标输入才算“在用电脑”，倒计时才走
 const AWAY_AFTER_S = 5 * 60; // 离开电脑超过这么久：现有的和期间来的卡片都不再自动消失，回来后要手动一张一张点掉
@@ -51,6 +52,7 @@ class PopupWindow {
     this.screen = scr;
     this.builtFor = ''; // 窗口是按哪种缩放建的
     this.screenWatched = false;
+    this.screenHandler = null;
     this.screenTimers = [];
     this.queue = new PopupQueue({ now, durationMs: this.durationMs() });
     this.win = null;
@@ -62,9 +64,32 @@ class PopupWindow {
     this.rebuilds = 0;
     this.lastSound = 0;
     this.pendingSound = false;
+    this.soundUntil = 0;
     this.lastSig = ''; // 上次发给页面的内容，没变就不重发（页面不用重画，正按着的按钮不会丢）
     this.cardRects = null; // 页面报来的卡片在窗口里的位置；还没报（或刚发了新内容）时当作整个窗口
     this.hoverTimer = null;
+  }
+
+  wcAlive(w = this.win) {
+    return !!(w && !w.isDestroyed() && w.webContents && !w.webContents.isDestroyed());
+  }
+
+  cancelIdle() {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+  }
+
+  armIdle(delayMs = this.idleCloseMs) {
+    if (!this.win || this.win.isDestroyed()) return;
+    if (this.queue.size || this.queue.hoverSince || this.pendingSound) return;
+    if (this.win.isVisible()) return;
+    if (this.idleTimer) return;
+    const waitSound = Math.max(0, this.soundUntil - this.now());
+    const wait = Math.max(delayMs, waitSound);
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      this.closeWindow();
+    }, wait);
   }
 
   durationMs() {
@@ -94,12 +119,14 @@ class PopupWindow {
   show(card) {
     const dnd = this.dnd;
     if (dnd && isMsg(card)) return false;
+    this.cancelIdle();
     this.queue.setDuration(this.durationMs());
     this.queue.push(card);
     if (this.userAway) this.queue.makeSticky(); // 人不在电脑前来的消息：留着等人回来点
     if (!dnd && this.hooks.settings().popupSound !== false && this.now() - this.lastSound >= SOUND_GAP_MS) {
       this.lastSound = this.now();
       this.pendingSound = true;
+      this.cancelIdle();
     }
     this.rebuilds = 0;
     this.ensureWindow();
@@ -125,8 +152,7 @@ class PopupWindow {
   }
 
   ensureWindow() {
-    clearTimeout(this.idleTimer);
-    this.idleTimer = null;
+    this.cancelIdle();
     if (this.win && !this.win.isDestroyed()) return;
     this.watchScreen();
     const mac = process.platform === 'darwin';
@@ -166,12 +192,15 @@ class PopupWindow {
 
   dropWindow(w, why) {
     if (this.win !== w) return;
+    this.cancelIdle();
     clearTimeout(this.readyTimer);
     this.readyTimer = null;
+    this.hoverOff();
     console.warn(`通知弹窗窗口${why}，重建`);
     this.win = null;
     this.ready = false;
-    if (!w.isDestroyed()) w.destroy();
+    this.cardRects = null;
+    if (!w.isDestroyed()) { try { w.destroy(); } catch {} }
     if (!this.queue.size) return;
     this.rebuilds += 1;
     if (this.rebuilds <= MAX_REBUILDS) { this.ensureWindow(); this.render(); } else console.warn('通知弹窗页面连续起不来，先不再重建');
@@ -194,20 +223,24 @@ class PopupWindow {
   // 摆到 spot 那里。Windows 上从另一种缩放的屏幕挪过来时，系统会按原来的缩放把大小再换算一遍，
   // 第一次常常摆不对，读回来不对就再设一次
   place(w, spot) {
+    const dead = () => !w || (typeof w.isDestroyed === 'function' && w.isDestroyed());
+    if (dead()) return;
     const want = { x: spot.x, y: spot.y, width: WIN_W, height: WIN_H };
-    w.setBounds(want);
-    if (!sameRect(w.getBounds(), want)) w.setBounds(want);
+    try {
+      w.setBounds(want);
+      if (!dead() && !sameRect(w.getBounds(), want)) w.setBounds(want);
+    } catch {}
   }
 
   // 显示器插拔、分辨率、缩放、任务栏位置变了都会来这几个事件；一次插拔会连着来好几个，等安静下来再处理
   watchScreen() {
     if (this.screenWatched) return;
     this.screenWatched = true;
-    const changed = () => {
+    this.screenHandler = () => {
       for (const t of this.screenTimers) clearTimeout(t);
       this.screenTimers = SCREEN_CHECKS_MS.map((ms) => setTimeout(() => this.screenChanged(), ms));
     };
-    for (const ev of SCREEN_EVENTS) this.screen.on(ev, changed);
+    for (const ev of SCREEN_EVENTS) this.screen.on(ev, this.screenHandler);
   }
 
   screenChanged() {
@@ -255,7 +288,9 @@ class PopupWindow {
 
   // 鼠标停在卡片上：窗口接收点击、倒计时暂停，主进程开始自己盯着鼠标
   hoverOn() {
-    this.win.setIgnoreMouseEvents(false);
+    if (!this.win || this.win.isDestroyed()) return;
+    this.cancelIdle();
+    try { this.win.setIgnoreMouseEvents(false); } catch { return; }
     this.queue.setHover(true);
     if (!this.hoverTimer) this.hoverTimer = setInterval(() => this.checkHover(), HOVER_POLL_MS);
   }
@@ -266,7 +301,7 @@ class PopupWindow {
     clearInterval(this.hoverTimer);
     this.hoverTimer = null;
     const w = this.win;
-    if (w && !w.isDestroyed()) w.setIgnoreMouseEvents(true, { forward: true });
+    if (w && !w.isDestroyed()) { try { w.setIgnoreMouseEvents(true, { forward: true }); } catch {} }
   }
 
   // 窗口不点穿期间每 0.1 秒、窗口挪动后、卡片位置变了以后：鼠标已经不在任何一张卡片上，就当作移开
@@ -308,25 +343,27 @@ class PopupWindow {
 
   send(state) {
     const w = this.win;
-    if (!w || w.isDestroyed() || !this.ready) return;
-    w.webContents.send('popup:state', state);
+    if (!this.wcAlive(w) || !this.ready) return;
+    try { w.webContents.send('popup:state', state); } catch {}
   }
 
   render() {
     const w = this.win;
     if (!this.queue.size) {
       this.stopTicker();
+      this.pendingSound = false;
       if (w && !w.isDestroyed()) {
         this.lastSig = '';
         this.send({ cards: [], more: 0, platform: process.platform });
         this.hoverOff();
-        w.hide();
+        try { w.hide(); } catch {}
         // 空闲 1 分钟就关掉窗口，不常驻
-        if (!this.idleTimer) this.idleTimer = setTimeout(() => this.closeWindow(), this.idleCloseMs);
+        this.armIdle();
       }
       return;
     }
-    if (!w || w.isDestroyed()) return;
+    this.cancelIdle();
+    if (!this.wcAlive(w)) return;
     const spot = this.spot();
     if (spot.key !== this.builtFor) { this.rebuild(); return; } // 该去的屏幕缩放和建窗时不一样了
     if (this.ready) {
@@ -334,12 +371,17 @@ class PopupWindow {
       const sig = JSON.stringify(state);
       if (sig !== this.lastSig || this.pendingSound) {
         this.lastSig = sig;
-        if (this.pendingSound) { state.sound = true; this.pendingSound = false; }
+        if (this.pendingSound) {
+          state.sound = true;
+          this.pendingSound = false;
+          this.soundUntil = this.now() + SOUND_PLAY_MS;
+          this.cancelIdle();
+        }
         this.cardRects = null; // 页面重画完会报新的卡片位置
         this.send(state);
       }
       this.place(w, spot);
-      if (!w.isVisible()) w.showInactive();
+      if (!w.isDestroyed() && !w.isVisible()) { try { w.showInactive(); } catch {} }
     }
     this.startTicker();
   }
@@ -380,19 +422,55 @@ class PopupWindow {
   }
 
   closeWindow() {
-    clearTimeout(this.idleTimer);
-    this.idleTimer = null;
-    if (this.queue.size) return;
+    this.cancelIdle();
+    // 严格销毁护栏：仍有卡片、悬停中、待播提示音或窗口仍可见时不销毁
+    if (this.queue.size || this.queue.hoverSince || this.pendingSound) return;
+    const w = this.win;
+    if (!w) return;
+    if (!w.isDestroyed() && w.isVisible()) return;
+    const soundLeft = this.soundUntil - this.now();
+    if (soundLeft > 0) {
+      this.armIdle(soundLeft);
+      return;
+    }
+    clearTimeout(this.readyTimer);
+    this.readyTimer = null;
+    this.hoverOff();
+    this.stopTicker();
+    this.win = null;
+    this.ready = false;
+    this.cardRects = null;
+    this.lastSig = '';
+    if (!w.isDestroyed()) { try { w.destroy(); } catch {} }
+  }
+
+  shutdown() {
+    this.cancelIdle();
+    clearTimeout(this.readyTimer);
+    this.readyTimer = null;
+    for (const t of this.screenTimers) clearTimeout(t);
+    this.screenTimers = [];
+    if (this.screenWatched && this.screenHandler && this.screen && typeof this.screen.removeListener === 'function') {
+      for (const ev of SCREEN_EVENTS) this.screen.removeListener(ev, this.screenHandler);
+    }
+    this.screenWatched = false;
+    this.screenHandler = null;
+    this.hoverOff();
+    this.stopTicker();
+    this.queue.clear();
+    this.pendingSound = false;
+    this.soundUntil = 0;
     const w = this.win;
     this.win = null;
     this.ready = false;
-    this.stopTicker();
-    if (w && !w.isDestroyed()) w.destroy();
+    this.cardRects = null;
+    this.lastSig = '';
+    if (w && !w.isDestroyed()) { try { w.destroy(); } catch {} }
   }
 
   // 弹窗页面发来的事件
   onReady(sender) {
-    if (!this.win || this.win.isDestroyed() || sender !== this.win.webContents) return;
+    if (!this.wcAlive(this.win) || sender !== this.win.webContents) return;
     clearTimeout(this.readyTimer);
     this.readyTimer = null;
     this.ready = true;
@@ -401,7 +479,7 @@ class PopupWindow {
   }
 
   onHover(sender, on) {
-    if (!this.win || this.win.isDestroyed() || sender !== this.win.webContents) return;
+    if (!this.wcAlive(this.win) || sender !== this.win.webContents) return;
     // 鼠标在卡片上：接收点击，暂停倒计时；离开：恢复点穿，接着倒计时
     if (!on) { this.hoverOff(); return; }
     // 鼠标其实不在卡片上（页面记的是旧位置）：不信，并让页面也忘掉，不然它以为还停在卡上，之后真停到卡上也不再报
@@ -411,13 +489,13 @@ class PopupWindow {
 
   // 页面画完（或卡片大小变了）报来每张卡片在窗口里的位置
   onLayout(sender, rects) {
-    if (!this.win || this.win.isDestroyed() || sender !== this.win.webContents) return;
+    if (!this.wcAlive(this.win) || sender !== this.win.webContents) return;
     this.cardRects = Array.isArray(rects) ? rects.filter(isRect).slice(0, 32) : null;
     this.checkHover();
   }
 
   onAction(sender, uid, action) {
-    if (!this.win || this.win.isDestroyed() || sender !== this.win.webContents) return;
+    if (!this.wcAlive(this.win) || sender !== this.win.webContents) return;
     const card = this.queue.get(uid);
     if (!card) return;
     this.queue.remove(uid);
@@ -484,4 +562,4 @@ function colorFor(name) {
   return AVATAR_COLORS[h % AVATAR_COLORS.length];
 }
 
-module.exports = { PopupWindow, initials, colorFor, pickDisplay, spotOn, IDLE_CLOSE_MS, ACTIVE_WITHIN_S, AWAY_AFTER_S, TICK_MS, WIN_W, WIN_H };
+module.exports = { PopupWindow, initials, colorFor, pickDisplay, spotOn, IDLE_CLOSE_MS, SOUND_PLAY_MS, ACTIVE_WITHIN_S, AWAY_AFTER_S, TICK_MS, WIN_W, WIN_H };
