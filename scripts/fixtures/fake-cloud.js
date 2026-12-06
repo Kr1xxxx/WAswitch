@@ -96,7 +96,37 @@ function defaultAnswer(route, body, n) {
 }
 
 function fakeCloud({ token = TOKEN, server = SERVER } = {}) {
-  const st = { loggedIn: true, calls: [], plan: [], n: { 'ai/chat': 0, 'ai/transcribe': 0, 'ai/status': 0 } };
+  const st = {
+    loggedIn: true, calls: [], plan: [], n: { 'ai/chat': 0, 'ai/transcribe': 0, 'ai/status': 0, 'payments/recent': 0 },
+    paymentsCursor: 'v1:1700000000000:init',
+    paymentsSeq: 0,
+    paymentsQueue: [],
+    coldStartPayments: [],
+  };
+  const answerPayments = async (url, opt, since) => {
+    const authHeader = (opt.headers && (opt.headers.Authorization || opt.headers.authorization)) || '';
+    if (authHeader !== `Bearer ${token}`) return json(401, { ok: false, error: 'login_required' });
+    st.n['payments/recent'] = (st.n['payments/recent'] || 0) + 1;
+    let p = st.plan.length ? st.plan.shift() : null;
+    if (typeof p === 'function') p = await p({ route: 'payments/recent', url, opt, since });
+    if (p === 'net') throw new Error('net::ERR_CONNECTION_REFUSED');
+    if (p === 'hang') return new Promise((_res, rej) => opt.signal.addEventListener('abort', () => rej(new Error('aborted'))));
+    if (p && p.delay) await new Promise((r, rej) => { const t = setTimeout(r, p.delay); opt.signal.addEventListener('abort', () => { clearTimeout(t); rej(new Error('aborted')); }); });
+    if (p && !p.ok) {
+      if (p.body !== undefined) return { status: p.status || 200, body: typeof p.body === 'string' ? p.body : JSON.stringify(p.body), headers: { 'content-type': 'application/json', ...(p.headers || {}) } };
+      return json(p.status, { ok: false, error: p.error || 'x', ...(p.extra || {}) }, p.headers);
+    }
+    if (!since) {
+      return json(200, { ok: true, cursor: st.paymentsCursor, payments: st.coldStartPayments.slice() });
+    }
+    const items = st.paymentsQueue.splice(0, st.paymentsQueue.length);
+    if (items.length) {
+      st.paymentsSeq += 1;
+      const last = items[items.length - 1];
+      st.paymentsCursor = `v1:${1700000000000 + st.paymentsSeq * 1000}:${(last && last.id) || st.paymentsSeq}`;
+    }
+    return json(200, { ok: true, cursor: st.paymentsCursor, payments: items });
+  };
   // plan 里的一项：'net'（连不上）| 'hang'（不回答，等取消）| { status, body?, error?, headers?, delay? } | (req) => 上面那些
   const answer = async (route, body, opt) => {
     const max = { 'ai/chat': 64 * 1024, 'ai/transcribe': 1.5 * 1024 * 1024, 'ai/status': 4 * 1024 }[route] || 0;
@@ -121,6 +151,17 @@ function fakeCloud({ token = TOKEN, server = SERVER } = {}) {
     async fetch(url, opt) {
       const u = new URL(url);
       const route = u.pathname.replace(/^\/api\/device\//, '');
+      if (route === 'payments/recent') {
+        const since = u.searchParams.get('since');
+        const call = { route, url, opt, body: null, since };
+        st.calls.push(call);
+        if (opt.method !== 'GET' || opt.redirect !== 'error' || u.origin !== server) {
+          throw new Error(`fake cloud: bad request ${opt.method} ${url} redirect=${opt.redirect}`);
+        }
+        const r = await answerPayments(url, opt, since);
+        const hd = Object.fromEntries(Object.entries(r.headers || {}).map(([k, v]) => [String(k).toLowerCase(), v]));
+        return { ok: r.status >= 200 && r.status < 300, status: r.status, body: null, headers: { get: (k) => hd[String(k).toLowerCase()] ?? null }, text: async () => r.body };
+      }
       let body = null;
       try { body = JSON.parse(opt.body); } catch { body = null; }
       const call = { route, url, opt, body };
@@ -136,8 +177,18 @@ function fakeCloud({ token = TOKEN, server = SERVER } = {}) {
   return {
     session,
     get calls() { return st.calls; },
-    reset() { st.calls.length = 0; st.plan.length = 0; },
+    reset() {
+      st.calls.length = 0;
+      st.plan.length = 0;
+      st.paymentsQueue.length = 0;
+      st.coldStartPayments.length = 0;
+      st.paymentsCursor = 'v1:1700000000000:init';
+      st.paymentsSeq = 0;
+    },
     next(...plan) { st.plan.push(...plan); },
+    pushPayments(...items) { st.paymentsQueue.push(...items); },
+    setColdStartPayments(items) { st.coldStartPayments = Array.isArray(items) ? items.slice() : []; },
+    setPaymentsCursor(cursor) { st.paymentsCursor = cursor; },
     logout() { st.loggedIn = false; },
     loginAgain() { st.loggedIn = true; },
     // Translator 的 deps.cloud
