@@ -27,6 +27,25 @@ function linkify(text) {
   return out;
 }
 
+// 从会话标题生成 1–2 个码点的头像缩写（支持欧美变音符，按码点安全切片避免拆断代理对）
+function liteHeadMono(name) {
+  const clean = String(name || '').replace(/^\+/, '').trim();
+  const words = clean.match(/[\p{L}\p{N}]+/gu) || [];
+  const picked = words.length
+    ? words.map((w) => [...w][0]).slice(0, 2).join('')
+    : [...clean].slice(0, 2).join('');
+  return picked.toUpperCase() || '?';
+}
+
+// 标题与 JID 号码按纯数字归一去重（避免 "+49 151 2345 6789" 与 "+4915123456789" 上下重复展示）
+function liteHeadShowSub(name, bare) {
+  if (!bare) return false;
+  const bareDigits = String(bare).replace(/\D/g, '');
+  const nameDigits = String(name || '').replace(/\D/g, '');
+  if (bareDigits && nameDigits === bareDigits) return false;
+  return bare !== name;
+}
+
 function makeLitePage(id) {
   const status = h('div', { class: 'lite-status' });
   const search = h('input', { type: 'search', placeholder: '搜索对话', 'aria-label': '搜索对话' });
@@ -234,8 +253,8 @@ function makeLitePage(id) {
     // 本机还没聊过的号码（AI 用 open_chat 打开的）没有名字，显示号码
     const bare = /@s\.whatsapp\.net$/.test(view.jid || '') ? `+${view.jid.split('@')[0]}` : '';
     const name = view.title || (chats.find((c) => c.jid === view.jid) || {}).name || bare;
-    const mono = (name.replace(/^\+/, '').trim().match(/[A-Za-z0-9\u4e00-\u9fff]+/g) || []).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || name.trim().slice(0, 2).toUpperCase() || '?';
-    const showSub = bare && bare !== name;
+    const mono = liteHeadMono(name);
+    const showSub = liteHeadShowSub(name, bare);
     title.replaceChildren(
       h('span', { class: 'lite-head-av', 'aria-hidden': 'true' }, mono),
       h('div', { class: 'lite-head-meta' },

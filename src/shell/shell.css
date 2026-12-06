@@ -392,7 +392,7 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: 700; letter-spacing: -.01e
 .lite-main { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(130px, 36%, 280px) minmax(0, 1fr); }
 .lite-side { display: flex; flex-direction: column; min-height: 0; background: var(--white); border-right: var(--hair) solid var(--line); }
 .lite-search { padding: 8px; border-bottom: var(--hair) solid var(--line); }
-.lite-search input { width: 100%; height: 30px; border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 0 10px; font-size: var(--fs-s); color: var(--text); background: var(--paper); outline: none; transition: border-color var(--fx) var(--fx-ease), background-color var(--fx) var(--fx-ease); }
+.lite-search input { width: 100%; height: 30px; border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 0 10px; font-size: var(--fs-s); color: var(--text); background: var(--paper); transition: border-color var(--fx) var(--fx-ease), background-color var(--fx) var(--fx-ease); }
 .lite-search input:focus { border-color: var(--sand-9); background: var(--white); }
 .lite-list { flex: 1; overflow-y: auto; }
 .lite-chat { width: 100%; display: flex; flex-direction: column; gap: 2px; padding: 9px 12px; border: none; background: transparent; text-align: left; border-bottom: var(--hair) solid var(--line); }

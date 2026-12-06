@@ -18,7 +18,7 @@ const accounts = [
   { id: 'a1', name: 'Lukas DE', phone: '+49 151 2345 6789', color: RADIX.ACCOUNT_COLORS[0], emoji: 'avocado', proxyLabel: 'Clash 7891', exitIp: '203.0.113.7', mode: 'web', groupId: '', unread: 3, memMB: 320 },
   { id: 'a2', name: 'Emma UK', phone: '+44 7700 900123', color: RADIX.ACCOUNT_COLORS[1], emoji: '', proxyLabel: 'Clash 7892', exitIp: '203.0.113.8', mode: 'web', groupId: 'g1', unread: 0, memMB: 280 },
   { id: 'a3', name: 'Sophie FR', phone: '+33 6 12 34 56 78', color: RADIX.ACCOUNT_COLORS[2], emoji: '', proxyLabel: 'Clash 7893', exitIp: '', mode: 'web', groupId: 'g1', problem: 'P1', problemShort: '代理连不上', memMB: 180 },
-  { id: 'a4', name: 'Marco US', phone: '+1 212 555 0147', color: RADIX.ACCOUNT_COLORS[3], emoji: 'bee', proxyLabel: 'Clash 7894', exitIp: '203.0.113.9', mode: 'lite', groupId: '', exitChange: true, muted: true, unread: 2, memMB: 45 },
+  { id: 'a4', name: 'Marco US', phone: '+1 212 555 0147', color: RADIX.ACCOUNT_COLORS[3], emoji: 'bee', proxyLabel: 'Clash 7894', exitIp: '203.0.113.9', mode: 'lite', liteStatus: 'open', groupId: '', exitChange: true, muted: true, unread: 2, memMB: 45 },
 ];
 // 多放几条账号，触发侧栏真实滚动
 for (let i = 5; i <= 18; i++) {
@@ -130,6 +130,57 @@ app.whenReady().then(async () => {
     if (id === 'a1' || id === 'a2') assert.strictEqual(theme.exitChipBg, 'rgb(255, 255, 255)', `正常线路键帽应为白底，实际 ${theme.exitChipBg}`);
     assert.strictEqual(theme.activeTopBtnBg, 'rgb(255, 255, 255)', `顶栏展开态工作台按钮应为白底键帽，实际 ${theme.activeTopBtnBg}`);
   }
+
+  // 1b) 轻量号 Micro-LED 纳入 liteStatus：仅 open 亮绿，reconnecting / connecting / 空状态亮琥珀警示灯
+  const liteCases = [
+    ['open', false, hexToRgb(RADIX.hexDark('green', 9)), '在线绿灯'],
+    ['reconnecting', true, hexToRgb(RADIX.hexDark('amber', 9)), '重连琥珀灯'],
+    ['connecting', true, hexToRgb(RADIX.hexDark('amber', 9)), '连接中琥珀灯'],
+    ['', true, hexToRgb(RADIX.hexDark('amber', 9)), '未就绪琥珀灯'],
+  ];
+  for (const [liteStatus, expectWarn, wantBg, label] of liteCases) {
+    const liteAccs = accounts.map((a) => (a.id === 'a4' ? { ...a, exitChange: false, liteStatus } : a));
+    await push({ accounts: liteAccs, activeId: 'a4', page: 'account' });
+    const led = await js(() => {
+      const row = [...document.querySelectorAll('#side .row.acc-row')].find((r) => r.querySelector('.name-text')?.textContent === 'Marco US');
+      const el = row && row.querySelector('.acc-led');
+      return el ? { warn: el.classList.contains('warn'), bad: el.classList.contains('bad'), bg: getComputedStyle(el).backgroundColor } : null;
+    });
+    assert(led && led.warn === expectWarn && !led.bad && led.bg === wantBg, `轻量号 liteStatus=${JSON.stringify(liteStatus)} 应为${label}（${wantBg}），实际 ${JSON.stringify(led)}`);
+  }
+
+  // 1c) 轻量号搜索框不压制全局 :focus-visible 焦点环（AGENTS.md §1）
+  await push({
+    activeId: 'a4',
+    page: 'account',
+    lite: {
+      id: 'a4',
+      status: 'open',
+      openJid: '4915123456789@s.whatsapp.net',
+      view: {
+        rev: 1,
+        jid: '4915123456789@s.whatsapp.net',
+        title: 'Élodie Moreau',
+        chats: [{ jid: '4915123456789@s.whatsapp.net', name: 'Élodie Moreau', ts: 1793370000, unread: 0, preview: 'Bonjour' }],
+        messages: [{ id: 'L1', me: false, text: 'Bonjour!', ts: 1793370000 }],
+      },
+    },
+  });
+  w.focus();
+  w.webContents.focus();
+  await wait(80);
+  const liteFocus = await js(() => {
+    const inp = document.querySelector('.lite-search input');
+    if (!inp) return null;
+    inp.focus();
+    const cs = getComputedStyle(inp);
+    return { active: document.activeElement === inp, outlineStyle: cs.outlineStyle, outlineWidth: cs.outlineWidth, outlineColor: cs.outlineColor };
+  });
+  assert(
+    liteFocus && liteFocus.active && liteFocus.outlineStyle === 'solid' && liteFocus.outlineWidth === '2px'
+    && liteFocus.outlineColor === hexToRgb(RADIX.hex('blue', 8)),
+    `轻量号搜索框聚焦应保留全局 2px --focus 焦点环，实际 ${JSON.stringify(liteFocus)}`,
+  );
 
   // 2) Electron user-select: none 铁律（主壳、顶栏、工作台、翻译页、设置页、关于页）
   await push({ activeId: 'a1', page: 'account', panelOpen: true, panelTab: 'translate' });
