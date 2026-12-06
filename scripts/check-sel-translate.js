@@ -83,6 +83,20 @@ app.whenReady().then(async () => {
   await select(win, 'm2');
   check((await waPage.readSelection(wc))?.text.length === 4000, '很长的选区只取前 4000 字');
 
+  // 非 selectable-text 的 [data-pre-plain-text] span[dir] 正文 + 气泡译文混选：保留原文，不吞掉
+  await pageEval(`(() => {
+    document.querySelector('[role=application]').insertAdjacentHTML('beforeend',
+      '<div data-id="false_12125550147@c.us_M9" id="msg9"><div class="copyable-text" data-pre-plain-text="[04:32, 26/10/2026] Sarah: "><span dir="ltr">Plain dir body</span><div data-wasw-tr="" dir="auto">纯译文</div></div></div>');
+    const m = document.getElementById('msg9');
+    const r = document.createRange();
+    r.setStart(m.querySelector('span[dir]'), 0);
+    r.setEnd(m.querySelector('[data-wasw-tr]'), 1);
+    const g = getSelection(); g.removeAllRanges(); g.addRange(r);
+    return 1;
+  })()`);
+  const mixDir = await waPage.readSelection(wc);
+  check(!!mixDir && mixDir.text === 'Plain dir body\n纯译文' && mixDir.src === 'Plain dir body' && mixDir.copyOnly === false, `span[dir] 正文与译文混选不丢原文（${JSON.stringify(mixDir)}）`);
+
   // 源码里不能有往页面里放东西、挂监听的写法（只读）
   const src = waPage.SELECTION_CODE;
   check(!/addEventListener|appendChild|append\(|insert|innerHTML|setAttribute|removeAllRanges|addRange|\.focus\(|\.click\(/.test(src), '读选区的代码里没有改页面、挂监听、改选区的写法');

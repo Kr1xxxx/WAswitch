@@ -21,7 +21,7 @@
     create: (req) => answer('create', req),
     refresh: (force) => { window.__calls.push(['refresh', force]); return Promise.resolve(window.__refreshTo || null); },
     openLink: (url) => window.__calls.push(['open', url]),
-    copy: (text) => window.__calls.push(['copy', text]),
+    copy: (text) => { window.__calls.push(['copy', text]); return window.__copyOk !== false; },
     now: () => window.__now,
   };
   window.mk = (state) => {

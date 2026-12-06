@@ -597,7 +597,7 @@ async function waitChatChange(wc, ms = 2000) {
 // emoji 是带 alt 的 img，有的换行是 br：都要算进去。pre = true：选到不止一条消息时，每条前面加上 WhatsApp 自己复制时加的「[时间] 发送人: 」（data-pre-plain-text）。
 // 返回 { text, src: 只有正文的那部分（点「翻译」时只翻原文）, body: 选到了正文, tr: 选到了译文 }
 const SEL_TEXT_FN = `function wsSelText(r, pre) {
-  const BODY = 'span.selectable-text, [data-testid*="selectable-text"]';
+  const BODY = 'span.selectable-text, [data-testid*="selectable-text"], [data-pre-plain-text] span[dir]';
   let rootNode = r.commonAncestorContainer;
   if (rootNode.nodeType !== 1) rootNode = rootNode.parentElement;
   const out = { text: '', src: '', body: false, tr: false };
@@ -612,6 +612,7 @@ const SEL_TEXT_FN = `function wsSelText(r, pre) {
     if (!el) continue;
     const tr = el.closest('[data-wasw-tr]');
     if (tr && el.closest('button, [data-wasw-pad]')) continue;
+    if (!tr && el.closest('[role="button"], .quoted-mention')) continue;
     const unit = tr || el.closest(BODY);
     if (!unit) continue;
     let t;
@@ -1118,11 +1119,12 @@ const COMPOSE_CODE = (probe) => `(() => {
   const focus = el && el.isContentEditable && S.some((s) => el.closest(s)) ? 'compose' : 'other';
   let box = null;
   for (const s of S) { box = document.querySelector(s); if (box) break; }
-  if (!box) return { chat, focus, box: false, empty: true, has: false };
+  if (!box) return { chat, focus, box: false, empty: true, has: false, len: 0 };
   const norm = (x) => String(x || '').replace(/\\s+/g, ' ').trim();
   const t = norm(box.innerText || box.textContent);
+  const emojis = box.querySelectorAll('img[alt]').length;
   const probe = ${JSON.stringify(String(probe || ''))};
-  return { chat, focus, box: true, empty: !t, has: !!probe && t.includes(probe) };
+  return { chat, focus, box: true, empty: !t && !emojis, has: !!probe && t.includes(probe), len: t.length + emojis };
 })()`;
 
 async function composeState(wc, probe = '') {
@@ -1130,7 +1132,7 @@ async function composeState(wc, probe = '') {
   try {
     const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: COMPOSE_CODE(probe) }]);
     if (!r || typeof r !== 'object') return null;
-    return { chat: typeof r.chat === 'string' ? r.chat.slice(0, 100) : '', focus: r.focus === 'compose' ? 'compose' : 'other', box: r.box === true, empty: r.empty === true, has: r.has === true };
+    return { chat: typeof r.chat === 'string' ? r.chat.slice(0, 100) : '', focus: r.focus === 'compose' ? 'compose' : 'other', box: r.box === true, empty: r.empty === true, has: r.has === true, len: Number.isFinite(r.len) ? r.len : 0 };
   } catch {
     return null;
   }

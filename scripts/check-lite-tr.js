@@ -218,6 +218,29 @@ app.whenReady().then(async () => {
     check((await trs())[0] === '你好！这款假发有 24 英寸的吗？', '别的号的消息不影响这个号');
     await page("window.__liteTr({ accountId: '', list: [] })");
     check(JSON.stringify(await trs()) === JSON.stringify([null, null, null, null, null]), '换成右侧工作台（空列表）后全部拿掉');
+    // 用户选着第 1 条的原文时，同对话新发来一条消息：不立刻重建整列把选区冲掉；选区没了立刻补画新消息
+    {
+      check((await page(sel)).startsWith('Hallo!'), '准备：选中第 1 条原文');
+      await page(`(() => {
+        const jid = ${JSON.stringify(jid)};
+        const acc = { id: 'l1', proxyLabel: 'DE 7891', direct: false };
+        const view = { rev: 2, jid, title: 'Anna Müller', chats: [{ jid, name: 'Anna Müller', ts: 0, unread: 0, preview: 'New' }],
+          messages: [
+            { id: 'M1', me: false, text: 'Hallo! Gibt es die Perücke auch in 24 Zoll?', ts: 1793370000 },
+            { id: 'M2', me: true, text: 'Yes, 24 inch is available.', ts: 1793370060 },
+            { id: 'M3', me: false, text: 'Wie lange dauert der Versand nach München?', ts: 1793370120 },
+            { id: 'M4', me: false, text: 'Kann ich mit PayPal bezahlen?', ts: 1793370180 },
+            { id: 'M5', me: false, text: 'Bitte schicken Sie mir den Katalog.', ts: 1793370240 },
+            { id: 'M6', me: false, text: 'One more question about DHL.', ts: 1793370300 },
+          ] };
+        litePage(acc, { id: 'l1', status: 'open', openJid: jid, view });
+        return true;
+      })()`);
+      check((await page('getSelection().toString()')).startsWith('Hallo!') && (await page("document.querySelectorAll('.lite-msg').length")) === 5, '选着字时同对话新来消息：选区还在、暂不重建整列');
+      await page('getSelection().removeAllRanges()');
+      await new Promise((r) => setTimeout(r, 80));
+      check((await page("document.querySelectorAll('.lite-msg').length")) === 6 && (await page("document.querySelectorAll('.lite-msg')[5].querySelector('.text').textContent")) === 'One more question about DHL.', '选区没了以后立刻补画出新消息');
+    }
     // 对话满 200 条后补进来一条更早的消息（条数和最后一条都没变）：也要重画出来
     const cap = await page(`(() => {
       const jid = 'cap@s.whatsapp.net';

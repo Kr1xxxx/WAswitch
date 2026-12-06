@@ -189,6 +189,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const ICONS = {
   pin: 'M9 4h6M10 4v6l-3 4h10l-3-4V4M12 14v6',
   copy: 'M9 9h11v11H9zM5 15V5a1 1 0 0 1 1-1h9',
+  check: 'M5 12.5l4.5 4.5L19 7.5',
   clock: 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z',
   mail: 'M3 6h18v12H3zM3 7l9 6 9-6',
   phone: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A16 16 0 0 1 4 5a1 1 0 0 1 1-1',
@@ -352,7 +353,23 @@ function create(api) {
     return dd;
   }
   function copyBtn(text) {
-    return el('button', { class: 'lc-copy', type: 'button', 'aria-label': '复制', title: '复制', onclick: () => api.copy && api.copy(text) }, icon('copy', 12));
+    const b = el('button', { class: 'lc-copy', type: 'button', 'aria-label': '复制', title: '复制' }, icon('copy', 12));
+    let timer = 0;
+    b.addEventListener('click', async () => {
+      if (!api.copy) return;
+      let ok = false;
+      try { ok = (await api.copy(text)) === true; } catch { ok = false; }
+      if (!ok || !b.isConnected) return;
+      b.classList.add('ok');
+      b.replaceChildren(icon('check', 12));
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!b.isConnected) return;
+        b.classList.remove('ok');
+        b.replaceChildren(icon('copy', 12));
+      }, 1500);
+    });
+    return b;
   }
   function copyRow(text) { return el('span', { class: 'lc-copyrow' }, el('span', null, text), copyBtn(text)); }
   function tagsRow(row) {
@@ -890,8 +907,31 @@ function create(api) {
     }
     return out;
   }
-  function render() {
+  let pendingRender = false;
+  let selHoldTimer = null;
+  let selBound = false;
+  const SEL_HOLD_MS = 15000;
+  function cardSelected() {
+    if (!rootEl || typeof document === 'undefined' || !document.getSelection) return false;
+    const sel = document.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+    return rootEl.contains(sel.anchorNode) || rootEl.contains(sel.focusNode);
+  }
+  function onSelChange() {
+    if (!pendingRender || !rootEl || !rootEl.isConnected) return;
+    if (!cardSelected()) render(true);
+  }
+  function render(force = true) {
     if (!rootEl) return;
+    if (!force && !form && cardSelected()) {
+      pendingRender = true;
+      if (!selHoldTimer && typeof setTimeout === 'function') {
+        selHoldTimer = setTimeout(() => { selHoldTimer = null; if (pendingRender) render(true); }, SEL_HOLD_MS);
+      }
+      return;
+    }
+    pendingRender = false;
+    if (selHoldTimer) { clearTimeout(selHoldTimer); selHoldTimer = null; }
     timeNodes = [];
     countNodes = [];
     rootEl.textContent = '';
@@ -911,7 +951,7 @@ function create(api) {
       n.dot.classList.toggle('night', !c.day);
     }
     if (countNodes.length) {
-      if (countNodes.some((c) => c.until - at <= 0)) { if (!form || !form.saving) render(); return; }
+      if (countNodes.some((c) => c.until - at <= 0)) { if (!form || !form.saving) render(false); return; }
       for (const { n, until } of countNodes) { const v = mmss(until - at); if (n.textContent !== v) n.textContent = v; }
     }
   }
@@ -942,7 +982,7 @@ function create(api) {
     }
     // 表单开着时不换掉它（换对话也不丢他填的）；保存或取消后再画最新的
     if (form) return;
-    render();
+    render(peer !== prevPeer);
   }
 
   return {
@@ -950,7 +990,11 @@ function create(api) {
       host = h;
       rootEl = el('div', { class: 'cc-wrap cc-card' });
       host.append(rootEl);
-      render();
+      if (!selBound && typeof document !== 'undefined' && document.addEventListener) {
+        selBound = true;
+        document.addEventListener('selectionchange', onSelChange);
+      }
+      render(true);
     },
     update,
     busy() { return !!form; },

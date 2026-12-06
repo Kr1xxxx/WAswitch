@@ -37,11 +37,13 @@ body {
 /* Electron 选区纪律：全壳 UI 默认禁选，仅真实输入控件与明确可复制内容区放行 text */
 input, textarea,
 .about-ver, .kv span:nth-child(even),
-.err-raw code, .pdetails code, pre,
+.err-raw code, .pdetails code, .pdetails summary, pre,
+.center .panel h2, .center .panel p,
+.dk-msg, .pn-msg, .ar-note, .lite-err, .tp-err, .login-err, .note.bad,
 .lite-msg .text, .lite-tr,
-.ur-bub, .ur-what,
-.oh-num,
-.pn-item .x,
+.ur-name, .ur-bub, .ur-what,
+.oh-name, .oh-num,
+.pn-item .t, .pn-item .x,
 .dk-orig, .dk-tr, .dk-in, .dk-out,
 .tp-text,
 div.ov-logrow .ov-name, div.ov-logrow .ov-time { user-select: text; }

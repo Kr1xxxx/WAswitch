@@ -393,6 +393,26 @@ app.whenReady().then(async () => {
     await click('.lc-switch');
     check((await texts('.lc-field[data-key=name] dd')).join() === 'Schneider Haarstudio', '点了换到另一位');
 
+    // 复制按钮反馈：失败不打勾，成功变绿勾（.ok）
+    await mk(`${F}.state()`);
+    await page('window.__copyOk = false; 1');
+    await click('.lc-field[data-key=customerCode] .lc-copy');
+    await wait(50);
+    check(!(await page("document.querySelector('.lc-field[data-key=customerCode] .lc-copy').classList.contains('ok')")), '客户卡复制失败：按钮不变绿勾');
+    await page('window.__copyOk = true; 1');
+    await click('.lc-field[data-key=customerCode] .lc-copy');
+    await wait(50);
+    check(await page("document.querySelector('.lc-field[data-key=customerCode] .lc-copy').classList.contains('ok')"), '客户卡复制成功：按钮变绿勾');
+
+    // 选区保护：拖选客户卡文字时同客户状态更新不冲掉选区，选区清掉后补画最新状态
+    await page("(() => { const el = document.querySelector('.lc-field[data-key=name] dd span'); const r = document.createRange(); r.setStart(el.firstChild, 0); r.setEnd(el.firstChild, 5); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return 1; })()");
+    await page(`(() => { const s = ${F}.state(); s.customers[0].card.facts[0].text = 'Salon Updated'; card.update(s); return 1; })()`);
+    await wait(50);
+    check((await page('getSelection().toString()')) === 'Salon' && (await texts('.lc-field[data-key=name] dd'))[0] === 'Salon Schneider', '客户卡选着字时状态更新不冲掉选区');
+    await page('getSelection().removeAllRanges(); 1');
+    await wait(80);
+    check((await texts('.lc-field[data-key=name] dd'))[0] === 'Salon Updated', '客户卡选区清掉后自动补画最新资料');
+
     if (process.env.SHOT_DIR) fs.writeFileSync(path.join(process.env.SHOT_DIR, 'crm-card.png'), (await wc.capturePage()).toPNG());
   } catch (e) {
     failures += 1;

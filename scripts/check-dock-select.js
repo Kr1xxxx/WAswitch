@@ -47,6 +47,69 @@ const scenario = async () => {
   out.failFlash = copyBtn().classList.contains('copy-ok');
   window.__copyOk = true; copyBtn().click(); await wait(300);
   out.okFlash = copyBtn().classList.contains('copy-ok');
+  // 选区单端略微越出 .dk-listbox 边缘（一端在列表内、一端在回复区标题）：仍压重画保住选区
+  {
+    const node2 = document.querySelector('.dk-listbox .dk-tr');
+    const head = document.querySelector('.dk-compose .dk-label');
+    const r2 = document.createRange();
+    r2.setStart(node2.firstChild, 0);
+    r2.setEnd(head.firstChild, 1);
+    const sel2 = document.getSelection(); sel2.removeAllRanges(); sel2.addRange(r2);
+    const picked2 = sel2.toString();
+    push(mk(9)); await wait(100);
+    out.edgeSel = { items: texts(), kept: document.getSelection().toString() === picked2 };
+    document.getSelection().removeAllRanges();
+    await wait(200);
+    out.edgeAfter = texts();
+  }
+  // AI 回复页：在对话区拖选客户刚说的（.ar-q）期间推来新状态，选区不被重画冲掉；选区没了以后补画
+  {
+    const aiState = (last) => ({ ...base(mk(3)), inline: true, aiReply: true, aiOver: false, aiDraft: null, aiPrefs: { msgs: 20, keep: 5 }, aiCtx: { last } });
+    const firstAi = aiState(['How much for 100 trays?']);
+    window.__dock = firstAi;
+    window.__cbs.dock(JSON.parse(JSON.stringify(firstAi)));
+    window.__cbs.state({ accounts: [{ id: 'a1', name: 'Shop', color: '#3b82f6' }], groups: [], activeId: 'a1', page: 'account', panelOpen: true, panelTab: 'ai', platform: 'linux', collapsed: false });
+    await wait(200);
+    const q = document.querySelector('.ar-talk .ar-q');
+    const rq = document.createRange(); rq.setStart(q.firstChild, 0); rq.setEnd(q.firstChild, 8);
+    const sq = document.getSelection(); sq.removeAllRanges(); sq.addRange(rq);
+    const pickedQ = sq.toString();
+    const nextAi = aiState(['How much for 100 trays?', 'Need DHL quote to Berlin.']);
+    window.__dock = nextAi;
+    window.__cbs.dock(JSON.parse(JSON.stringify(nextAi)));
+    await wait(150);
+    out.aiDuring = { n: document.querySelectorAll('.ar-talk .ar-q').length, sel: document.getSelection().toString(), want: pickedQ };
+    document.getSelection().removeAllRanges();
+    await wait(150);
+    out.aiAfter = document.querySelectorAll('.ar-talk .ar-q').length;
+  }
+  // 待回复页 <button class="ur-open"> 内拖选 .ur-bub 松手 click：有选区时不触发打开，清掉选区后正常打开
+  {
+    let opened = 0;
+    const origWa = window.wa;
+    window.wa = new Proxy(origWa, {
+      get(t, k) {
+        if (k === 'unrepliedOpen') return async () => { opened += 1; return { result: 'opened' }; };
+        return t[k];
+      },
+    });
+    window.__cbs.state({
+      accounts: [{ id: 'a1', name: 'Shop', color: '#3b82f6' }], groups: [], activeId: 'a1', page: 'unreplied', panelOpen: false, platform: 'linux', collapsed: false,
+      unreplied: { list: [{ accountId: 'a1', key: 'k1', name: 'Emma Wilson', last: 'Please send invoice #4471', since: Date.now() - 3600000 }], done: [] },
+    });
+    await wait(150);
+    const bub = document.querySelector('.ur-open .ur-bub');
+    const rb = document.createRange(); rb.setStart(bub.firstChild, 0); rb.setEnd(bub.firstChild, 10);
+    const sb = document.getSelection(); sb.removeAllRanges(); sb.addRange(rb);
+    document.querySelector('.ur-open').click();
+    await wait(80);
+    const blockedCount = opened;
+    document.getSelection().removeAllRanges();
+    document.querySelector('.ur-open').click();
+    await wait(80);
+    window.wa = origWa;
+    out.urBtn = { blocked: blockedCount, opened };
+  }
   return out;
 };
 
@@ -64,6 +127,12 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.outside, 8, '选的不是列表里的字，不压重画');
   assert.strictEqual(r.failFlash, false, '没复制上：复制按钮不打对勾');
   assert.strictEqual(r.okFlash, true, '复制上了：复制按钮打对勾');
+  assert.deepStrictEqual(r.edgeSel, { items: 8, kept: true }, `选区单端越界 .dk-listbox 仍保住选区 ${JSON.stringify(r.edgeSel)}`);
+  assert.strictEqual(r.edgeAfter, 9, `选区清掉后补画新消息 ${r.edgeAfter}`);
+  assert.strictEqual(r.aiDuring.n, 1, `AI 回复页选着字时不重画 ${JSON.stringify(r.aiDuring)}`);
+  assert.strictEqual(r.aiDuring.sel, r.aiDuring.want, `AI 回复页选区完好 ${JSON.stringify(r.aiDuring)}`);
+  assert.strictEqual(r.aiAfter, 2, `AI 回复页选区清掉后补画最新消息 ${r.aiAfter}`);
+  assert.deepStrictEqual(r.urBtn, { blocked: 0, opened: 1 }, `待回复按钮内拖选不跳页、清选区后正常打开 ${JSON.stringify(r.urBtn)}`);
   assert.deepStrictEqual(errs, [], '页面没有报错');
   console.log('工作台选字自检通过（选着译文时列表不重画、选区没了补画、没选字照常画、复制没成功不打对勾）');
   app.exit(0);

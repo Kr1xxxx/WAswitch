@@ -39,6 +39,7 @@ app.whenReady().then(async () => {
   const guard = createFocusGuard({
     hidden: (w) => hiddenSet.has(w),
     windowFocused: () => winFocused,
+    focused: () => webContents.getFocusedWebContents(),
     fallback: () => { fallbacks += 1; acc.webContents.focus(); },
   });
   for (const v of [shell, acc]) guard.watch(v.webContents);
@@ -122,16 +123,34 @@ app.whenReady().then(async () => {
     check(focused() === acc.webContents, '新建的藏着的账号页面加载后，焦点还在账号页面');
   }
 
-  // 5 窗口不在前台：不动
+  // 5 窗口不在前台：不动；窗口切回前台（onWindowFocus）后自动从藏着的号还给原来的可见页面，Ctrl+C 恢复可用
   acc.webContents.focus(); await wait(200);
+  const tBg = await select();
   winFocused = false;
   const before = fallbacks;
   await reloadBg();
   check(bg.webContents.isFocused() && fallbacks === before, '窗口不在前台时不还焦点（不把窗口拉到前面）');
   winFocused = true;
+  guard.onWindowFocus();
+  await wait(250);
+  check(focused() === acc.webContents && !bg.webContents.isFocused(), '窗口切回前台后：焦点从藏着的号自动还回可见账号页面');
+  check(await copyNow() === tBg, '窗口切回前台后：Ctrl+C 立刻能复制到选中的字');
+
+  // 5b 窗口失焦期间后台号抢了焦点，用户直接鼠标点进工作台激活窗口：onWindowFocus 不误抢工作台焦点
+  acc.webContents.focus(); await wait(150);
+  winFocused = false;
+  await reloadBg();
+  check(bg.webContents.isFocused(), '准备：后台号在失焦期间拿到焦点');
+  winFocused = true;
+  shell.webContents.focus();
+  guard.onWindowFocus();
+  await wait(200);
+  check(focused() === shell.webContents, '用户切回时已点进工作台：onWindowFocus 不误抢焦点');
 
   // 6 原来没有页面有焦点（比如切号时没给焦点）：交给 fallback
-  bg.webContents.focus(); await wait(200); // 藏着的页面有焦点（上一步留下的），这时没有页面刚失去焦点
+  winFocused = false;
+  bg.webContents.focus(); await wait(200); // 藏着的页面有焦点（失焦期间留下的），等超过 BLUR_MS 后没有页面刚失去焦点
+  winFocused = true;
   await wait(600);
   const fb = fallbacks;
   await reloadBg();
@@ -147,10 +166,18 @@ app.whenReady().then(async () => {
   {
     const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
     const sel = fs.readFileSync(path.join(__dirname, '..', 'src', 'sel-translate.js'), 'utf8');
+    const notify = fs.readFileSync(path.join(__dirname, '..', 'src', 'notify.js'), 'utf8');
     check(/selTr\.watch\(acc\.id, wc\);\s*focusGuard\.watch\(wc\);/.test(main), 'main.js：每个账号页面都装上');
     check(/focusGuard\.watch\(shellView\.webContents\)/.test(main), 'main.js：界面装上（工作台输入框被抢时能还回去）');
     check(/watchFocus: \(wc\) => focusGuard\.watch\(wc\)/.test(main) && /deps\.watchFocus\(own\)/.test(sel), '选字小窗装上');
     check(/hidden: \(wc\) => \{[\s\S]{0,120}return !viewShown\(id\)/.test(main) && /view\.setVisible\(viewShown\(id\)\)/.test(main), '「藏着」和 layout() 显示页面用同一个判断');
+    check(/win\.on\('focus'[\s\S]{0,260}focusGuard\.onWindowFocus\(\)/.test(main)
+      && /win\.on\('show'[\s\S]{0,120}focusGuard\.onWindowFocus\(\)/.test(main)
+      && /win\.on\('restore'[\s\S]{0,120}focusGuard\.onWindowFocus\(\)/.test(main), 'main.js：窗口 focus / show / restore 都调用 focusGuard.onWindowFocus()');
+    check(/function showPage\([\s\S]{0,260}focusActive\(\)/.test(main)
+      && /function openEditor\([\s\S]{0,420}focusActive\(\)/.test(main)
+      && /function togglePanel\([\s\S]{0,300}focusActive\(\)/.test(main), 'main.js：showPage / openEditor / togglePanel 补齐 focusActive()');
+    check(/else if \(this\.hooks\.focusActive\) this\.hooks\.focusActive\(\)/.test(notify), 'notify.js：非 Mac showWindow 补齐 focusActive()');
   }
 
   console.log(failures ? `\n${failures} 项失败` : '\n全部通过');

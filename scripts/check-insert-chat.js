@@ -13,17 +13,27 @@ const ANNA = { chatKey: 'a1b2c3d4e5f60718', title: 'Anna Schmidt' };
 const JEAN = { chatKey: '9f8e7d6c5b4a3921', title: 'Jean Dupont' };
 
 // 一个号的 WhatsApp 页面：openChat 是页面上现在打开的对话；mainKey 是主进程记的当前对话（读不出来时停在上一个）
-function setup({ open, mainKey, blocked = '', titles = null }) {
-  const st = { open, mainKey, clip: 'ORIGINAL', boxes: {}, reads: 0 };
-  const page = { focus() {}, paste() { const k = st.open ? st.open.title : '?'; st.boxes[k] = (st.boxes[k] || '') + st.clip; } };
+function setup({ open, mainKey, blocked = '', titles = null, composeState = null, copyDelay = 0, dropPaste = false }) {
+  const st = { open, mainKey, clip: 'ORIGINAL', boxes: {}, reads: 0, pastes: 0 };
+  const page = {
+    focus() {},
+    paste() {
+      st.pastes += 1;
+      if (dropPaste) return;
+      const k = st.open ? st.open.title : '?';
+      st.boxes[k] = (st.boxes[k] || '') + st.clip;
+    },
+  };
   const insert = makeInsert({
     blocked: () => blocked,
     chatKeyOf: () => st.mainKey,
     // titles：按读的次数给标题（模拟读的中途换了对话）；open 为 null = 没打开对话（''）；busy = 读不出来（null）
     readTitle: async () => { const i = st.reads++; if (titles) return titles[Math.min(i, titles.length - 1)]; if (st.busy) return null; return st.open ? st.open.title : ''; },
     wc: () => page,
-    copyText: async (t) => { st.clip = t; return true; },
+    copyText: async (t) => { if (copyDelay) await new Promise((r) => setTimeout(r, copyDelay)); st.clip = t; return true; },
     focusCompose: async () => 'compose',
+    composeState: composeState || undefined,
+    wait: () => Promise.resolve(),
   });
   return { st, insert };
 }
@@ -46,15 +56,33 @@ function setup({ open, mainKey, blocked = '', titles = null }) {
   r = await t.insert('1', replyForAnna, ANNA);
   check(r === 'ok' && t.st.boxes['Anna Schmidt'] === replyForAnna, `同一个对话：放进输入框（${r}）`);
 
-  // 4. 写剪贴板的时候用户点了另一个对话：放之前再查一次，不放
-  t = setup({ open: ANNA, mainKey: ANNA.chatKey, titles: ['Anna Schmidt', 'Anna Schmidt', 'Jean Dupont'] });
+  // 4. 写剪贴板的时候用户点了另一个对话：贴之前第 2 次查就拦截，不放（全流程合并为 2 次读标题，减少超时误报）
+  t = setup({ open: ANNA, mainKey: ANNA.chatKey, titles: ['Anna Schmidt', 'Jean Dupont'] });
   r = await t.insert('1', replyForAnna, ANNA);
-  check(r === 'chat_changed' && Object.keys(t.st.boxes).length === 0, `写剪贴板期间换了对话：不贴（${r}）`);
+  check(r === 'chat_changed' && t.st.reads === 2 && Object.keys(t.st.boxes).length === 0, `写剪贴板期间换了对话：贴前第 2 次查拦截，不贴（${r}，查了 ${t.st.reads} 次）`);
 
-  // 4b. 只在贴之前最后那一次查的时候换了对话：也不贴
-  t = setup({ open: ANNA, mainKey: ANNA.chatKey, titles: ['Anna Schmidt', 'Anna Schmidt', 'Anna Schmidt', 'Jean Dupont'] });
+  // 4b. 正常流程只读 2 次标题（进门 1 次 + 贴前 1 次），不重复 4 次 IPC
+  t = setup({ open: ANNA, mainKey: ANNA.chatKey });
   r = await t.insert('1', replyForAnna, ANNA);
-  check(r === 'chat_changed' && t.st.reads === 4 && Object.keys(t.st.boxes).length === 0, `贴之前最后一次查时换了对话：不贴（${r}，查了 ${t.st.reads} 次）`);
+  check(r === 'ok' && t.st.reads === 2 && t.st.boxes['Anna Schmidt'] === replyForAnna, `正常插入只查 2 次标题（${r}，查了 ${t.st.reads} 次）`);
+
+  // 4c. 防连点并发锁：上一次还没完成时第二次直接返回 busy，不贴两遍
+  t = setup({ open: ANNA, mainKey: ANNA.chatKey, copyDelay: 40 });
+  const [rFirst, rSecond] = await Promise.all([t.insert('1', replyForAnna, ANNA), t.insert('1', replyForAnna, ANNA)]);
+  check(rFirst === 'ok' && rSecond === 'busy' && t.st.pastes === 1 && t.st.boxes['Anna Schmidt'] === replyForAnna, `快速连点两次：第二次返回 busy，只贴一次（${rFirst} / ${rSecond}，paste ${t.st.pastes} 次）`);
+
+  // 4d. 轻量落地确认：粘贴被页面吞掉时不假报 ok，返回 focus
+  t = setup({
+    open: ANNA,
+    mainKey: ANNA.chatKey,
+    dropPaste: true,
+    composeState: async (_p, probe) => {
+      const box = t.st.boxes['Anna Schmidt'] || '';
+      return { chat: '', focus: 'compose', box: true, empty: !box, has: box.includes(probe), len: box.length };
+    },
+  });
+  r = await t.insert('1', replyForAnna, ANNA);
+  check(r === 'focus' && t.st.pastes === 1 && !t.st.boxes['Anna Schmidt'], `粘贴没进输入框时不假报成功，返回 focus（${r}）`);
 
   // 5. 页面没响应（在加载、读超时）：不放，返回 busy
   t = setup({ open: ANNA, mainKey: ANNA.chatKey });
