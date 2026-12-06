@@ -247,4 +247,4 @@ function createDraftPlacer(deps) {
   return { place, answer };
 }
 
-module.exports = { createDraftPlacer, chatMatches, jidNumber, looksLikePhone, probeOf, saveClipboard, restoreClipboard, DRAFT_ASK_MS };
+module.exports = { createDraftPlacer, chatMatches, jidNumber, looksLikePhone, probeOf, DRAFT_ASK_MS };

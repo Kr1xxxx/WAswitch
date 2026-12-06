@@ -16,7 +16,7 @@ function loadLiteHelpers() {
     Set,
     CSS: { escape: (s) => String(s) },
     window: {
-      wa: { onLiteTr() {}, onState() {}, onSuggest() {}, onLiteFill() {} },
+      wa: { onLiteTr() {}, onState() {}, onLiteFill() {} },
       addEventListener() {},
     },
     document: {

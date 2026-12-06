@@ -53,13 +53,9 @@ function makeLitePage(id) {
   const title = h('div', { class: 'lite-head' });
   const msgs = h('div', { class: 'lite-msgs', role: 'log' });
   const input = h('textarea', { rows: '1', maxlength: '4000', placeholder: '输入消息', 'aria-label': '输入消息', 'aria-description': 'Enter 发送，Shift + Enter 换行' });
-  const ghostText = h('span', { class: 'lite-ghost-text' });
-  const ghostKbd = h('kbd', { class: 'lite-ghost-kbd' }, 'Tab');
-  const ghost = h('div', { class: 'lite-ghost', 'aria-hidden': 'true', hidden: true }, ghostText, ghostKbd);
-  const inputWrap = h('div', { class: 'lite-input-wrap' }, input, ghost);
   const sendBtn = h('button', { class: 'btn primary lite-send', type: 'button' }, '发送');
   const err = h('div', { class: 'lite-err', role: 'alert' });
-  const conv = h('div', { class: 'lite-conv' }, title, msgs, err, h('div', { class: 'lite-compose' }, inputWrap, sendBtn));
+  const conv = h('div', { class: 'lite-conv' }, title, msgs, err, h('div', { class: 'lite-compose' }, input, sendBtn));
   const empty = h('div', { class: 'lite-empty' }, '在左边选一个对话。');
   const main = h('div', { class: 'lite-main' }, h('div', { class: 'lite-side' }, h('div', { class: 'lite-search' }, search), list), conv, empty);
   const el = h('div', { class: 'lite' }, status, main);
@@ -70,8 +66,6 @@ function makeLitePage(id) {
   let lastMsgKey = '';
   let statusKey = '';
   let sending = false;
-  let composing = false;
-  let suggest = null; // { chatKey, lastIncomingSig, text }
   const drafts = new Map();
   // 收到的消息下面显示的译文（主进程 lite:tr 发来，按消息编号）；设置里选了「右侧工作台」时是空的
   let trs = new Map();
@@ -100,36 +94,13 @@ function makeLitePage(id) {
     pendingView = null;
   }
 
-  function renderGhost() {
-    const show = !!(suggest && suggest.text && suggest.jid === openJid && !sending && !composing && !input.value.trim() && openJid && !conv.hidden && !main.hidden);
-    ghost.hidden = !show;
-    ghostText.textContent = show ? suggest.text.replace(/\s+/g, ' ') : '';
-    input.classList.toggle('has-ghost', show);
-  }
-
-  function reportComposer() {
-    if (window.wa && window.wa.suggestComposer) {
-      window.wa.suggestComposer({
-        accountId: id,
-        jid: openJid || '',
-        empty: !input.value.trim(),
-        composing,
-        focused: document.activeElement === input,
-      });
-    }
-  }
-
   function switchChat(jid) {
     if (jid === openJid) return;
     openJid = jid;
     clearMsgHold();
-    suggest = null;
-    composing = false;
     input.value = drafts.get(jid)?.text || '';
     input.style.height = '';
     err.textContent = '';
-    renderGhost();
-    reportComposer();
   }
 
   function drawList() {
@@ -285,24 +256,16 @@ function makeLitePage(id) {
     const jid = openJid;
     // 提交就清空输入框（和 WhatsApp 一样），发送期间接着打的字不会和已发出的话混在一起
     drafts.delete(jid);
-    suggest = null;
     input.value = '';
     input.style.height = '';
     sending = true;
-    renderGhost();
-    reportComposer();
     sendBtn.disabled = true;
     err.textContent = '';
     // 没发出去：原文放回去。用户这期间在这个对话里又写了别的就不覆盖
     const restore = () => {
       if (drafts.get(jid)?.text) return;
       drafts.set(jid, { text });
-      if (openJid === jid) {
-        input.value = text;
-        input.style.height = `${Math.min(input.scrollHeight, 140)}px`;
-        renderGhost();
-        reportComposer();
-      }
+      if (openJid === jid) { input.value = text; input.style.height = `${Math.min(input.scrollHeight, 140)}px`; }
     };
     try {
       const res = await window.wa.liteSend(id, jid, text);
@@ -318,41 +281,13 @@ function makeLitePage(id) {
     } finally {
       sending = false;
       sendBtn.disabled = false;
-      renderGhost();
     }
   }
   sendBtn.onclick = send;
-  input.addEventListener('compositionstart', () => { composing = true; renderGhost(); reportComposer(); });
-  input.addEventListener('compositionend', () => { composing = false; renderGhost(); reportComposer(); });
-  input.addEventListener('paste', () => { ghost.hidden = true; input.classList.remove('has-ghost'); });
-  input.addEventListener('focus', reportComposer);
-  input.addEventListener('blur', reportComposer);
   input.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
-        && document.activeElement === input && !composing && !input.value.trim() && suggest && suggest.text && suggest.jid === openJid && !ghost.hidden) {
-      e.preventDefault();
-      const prev = suggest;
-      const text = prev.text;
-      suggest = null;
-      renderGhost();
-      input.value = text.slice(0, 4000);
-      input.selectionStart = input.selectionEnd = input.value.length;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      if (window.wa && window.wa.suggestAccept) window.wa.suggestAccept({ accountId: id, chatKey: prev.chatKey, lastIncomingSig: prev.lastIncomingSig, target: prev.target });
-      return;
-    }
-    if (e.key === 'Escape' && suggest && suggest.text && !ghost.hidden) {
-      e.preventDefault();
-      const prev = suggest;
-      suggest = null;
-      renderGhost();
-      if (window.wa && window.wa.suggestDismiss) window.wa.suggestDismiss({ accountId: id, chatKey: prev.chatKey, lastIncomingSig: prev.lastIncomingSig, target: prev.target });
-      return;
-    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
   });
-  input.addEventListener('input', () => { rememberDraft(); input.style.height = ''; input.style.height = `${Math.min(input.scrollHeight, 140)}px`; renderGhost(); reportComposer(); });
+  input.addEventListener('input', () => { rememberDraft(); input.style.height = ''; input.style.height = `${Math.min(input.scrollHeight, 140)}px`; });
   search.addEventListener('input', drawList);
   // 选中消息里的文字：旁边出现「复制」「翻译」小按钮，点「翻译」弹译文窗（和网页号一样，见 sel-translate.js）
   msgs.addEventListener('mouseup', (e) => { if (e.button === 0) setTimeout(() => liteSelCheck(id, msgs), 0); });
@@ -411,14 +346,6 @@ function makeLitePage(id) {
     conv.hidden = !showConv;
     empty.hidden = showConv;
     if (showConv && view && view.jid === openJid) drawMessages(view);
-    renderGhost();
-  }
-
-  function setSuggest(next) {
-    suggest = next && typeof next.text === 'string' && next.text && typeof next.jid === 'string' && next.jid && next.jid === openJid
-      ? { jid: next.jid, chatKey: next.chatKey || '', lastIncomingSig: next.lastIncomingSig || '', target: next.target || '', text: next.text }
-      : null;
-    renderGhost();
   }
 
   // MCP 起草回复：把草稿填进输入框，不发送。jid 必须是正开着的对话。
@@ -444,18 +371,13 @@ function makeLitePage(id) {
     patchTrs(true);
   }
 
-  return { el, msgs, update, fill, setTr, setSuggest, trFlush };
+  return { el, msgs, update, fill, setTr, trFlush };
 }
 
 window.wa.onLiteTr(({ accountId, list } = {}) => {
   for (const [id, p] of litePages) if (!accountId || id === accountId) p.setTr(accountId ? list : []);
   liteTrRefresh(accountId);
 });
-if (window.wa && window.wa.onSuggest) {
-  window.wa.onSuggest(({ accountId, jid, chatKey, lastIncomingSig, target, text } = {}) => {
-    for (const [id, p] of litePages) p.setSuggest(accountId && id === accountId && jid && text ? { jid, chatKey, lastIncomingSig, target, text } : null);
-  });
-}
 
 // ---- 气泡译文的编辑小窗（点译文末尾的小铅笔；样子和网页号的一样，共用 seltr/trcard.js）----
 // 放在这条译文下面，左边对齐；下面放不下就放到这条消息上面。改了没保存就收起：不弹确认，改的字记着（每条一份，最多 50 条），下次打开还在

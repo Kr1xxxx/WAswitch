@@ -136,6 +136,16 @@ app.whenReady().then(async () => {
   check(await waPage.focusCompose(cw) === 'compose' && await inCompose(), '焦点在输入框旁边的按钮：光标移进输入框');
   check(await waPage.focusCompose(cw) === 'compose' && await inCompose(), '光标已经在输入框里：不动');
   check(await cw.executeJavaScript('document.documentElement.outerHTML') === html, '放光标前后页面 HTML 完全相同');
+  // 撤除输入框 Tab 联想注入回归：不再导出 syncSuggest/SUGGEST_CSS，页面无幽灵浮层且空框按 Tab 不被劫持
+  check(waPage.syncSuggest === undefined && waPage.SUGGEST_CSS === undefined, 'wa-page.js 不再导出 syncSuggest / SUGGEST_CSS');
+  const tabNoHijack = await cw.executeJavaScript(`(() => {
+    const box = document.querySelector('#main footer [contenteditable]');
+    box.focus();
+    const ev = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    box.dispatchEvent(ev);
+    return { prevented: ev.defaultPrevented, hasOverlay: !!document.querySelector('[data-wasw-suggest]') };
+  })()`);
+  check(!tabNoHijack.prevented && !tabNoHijack.hasOverlay, `网页号空框按 Tab 不劫持且无幽灵浮层（${JSON.stringify(tabNoHijack)}）`);
   await cw.executeJavaScript("document.querySelector('#main footer').remove(); void 0");
   check(await waPage.focusCompose(cw) === 'none', '没有输入框（没打开对话）：返回 none');
   chat.destroy();

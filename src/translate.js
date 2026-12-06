@@ -18,7 +18,6 @@ const TIMEOUT_MS = 30000;
 // 检查翻译服务：来财那边每家最多试 8 秒，整个回答 10 秒内回来
 const CHECK_TIMEOUT_MS = 15000;
 const REPLY_TIMEOUT_MS = 45000; // 「AI 回复」：要写一整条，比翻译慢
-const SUGGEST_TIMEOUT_MS = 12000; // 空输入框 Tab 联想：后台轻量请求，静默超时
 // 来财说太忙（429）：给了 retry_after_s（或 Retry-After）就按它等，没给就 1.5、3、6 秒（各自加减 15% 随机，
 // 几个号同时撞上限流时不会一起再撞一次）。最多重试 3 次；要等超过 20 秒的不等，直接报太忙
 const RETRY_MS = 1500;
@@ -786,31 +785,6 @@ class Translator {
       const j = res.json;
       if (!res.ok) throw replyCloudError(res.status, j, res.retryAfter);
       return j && j.ok === true && typeof j.text === 'string' ? j.text.slice(0, 20000) : '';
-    } finally {
-      clearTimeout(timer);
-      if (signal) signal.removeEventListener('abort', stop);
-    }
-  }
-
-  // 空输入框「Tab 联想」（v: 2, purpose: 'suggest', temperature: 0.3, max_tokens: 120, suggestCtx）：
-  // 严格静默隔离：不占 this.busy、不计 stats、不触发全局 426 强升弹窗、任何错误（400/426/429/超时/断网）一律返回空串。
-  async suggest(suggestCtx, signal) {
-    if (!this.cloud() || (signal && signal.aborted)) return '';
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort('timeout'), SUGGEST_TIMEOUT_MS);
-    const stop = () => ac.abort('cancel');
-    if (signal) { if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true }); }
-    try {
-      const res = await this.callCloud(
-        'ai/chat',
-        { v: 2, purpose: 'suggest', temperature: 0.3, max_tokens: 120, suggestCtx },
-        ac.signal,
-        { silentUpgrade: true },
-      );
-      if (!res || !res.ok || !res.json || res.json.ok !== true || typeof res.json.text !== 'string') return '';
-      return res.json.text.slice(0, 2000);
-    } catch {
-      return '';
     } finally {
       clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', stop);
