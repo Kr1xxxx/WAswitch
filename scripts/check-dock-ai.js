@@ -295,6 +295,215 @@ const run = async () => {
   await window.__wait(150);
   out.zhHidden = !document.querySelector('.ar-latest .ar-zh');
 
+  // 13) R1 回归：请求失败（arFail）红字报错 + 详情展开 + 手写内容回填 .ar-ask
+  window.__push({ title: 'Emma Wilson', chatKey: '1111111111111111', aiDraft: null, aiCtx: { last: ['Price?'], incomingSig: 'sig-fail' } });
+  await window.__wait(100);
+  window.__type('.ar-ask', '帮我降价到 4.8');
+  window.__trReply = async () => ({ error: '连不上来财', kind: 'network', detail: 'ECONNRESET' });
+  window.__btn('发给 AI').click();
+  await window.__wait(150);
+  window.__trReply = null;
+  out.failRecover = {
+    noteText: document.querySelector('.ar-note span').textContent,
+    noteBad: document.querySelector('.ar-note').classList.contains('bad'),
+    detailCode: document.querySelector('.ar-note .err-raw code').textContent,
+    askRestored: document.querySelector('.ar-ask').value,
+  };
+
+  // 14) R1 回归：请求中点停止按钮（.ar-send.stop）取消并恢复输入状态
+  window.__clear('.ar-ask');
+  window.__type('.ar-ask', '取消测试输入');
+  let resolveStop;
+  window.__trReply = () => new Promise((res) => { resolveStop = res; });
+  const cancelsBeforeStop = window.__replyCancels || 0;
+  window.__btn('发给 AI').click();
+  await window.__wait(100);
+  const hasStopBtn = !!document.querySelector('.ar-send.stop');
+  document.querySelector('.ar-send.stop').click();
+  resolveStop({ error: '已取消', kind: 'cancel' });
+  await window.__wait(150);
+  window.__trReply = null;
+  out.stopCancel = {
+    hasStopBtn,
+    cancelsAdded: (window.__replyCancels || 0) - cancelsBeforeStop,
+    stopGone: !document.querySelector('.ar-send.stop'),
+    hasNote: !!document.querySelector('.ar-note'),
+    askRestored: document.querySelector('.ar-ask').value,
+  };
+
+  // 15) R1 回归：请求进行中切换对话的跨聊隔离（触发取消、晚到结果丢弃不污染新对话、手写草稿保留、切回原对话恢复）
+  window.__clear('.ar-ask');
+  window.__type('.ar-ask', '原对话未发草稿');
+  let resolveCross;
+  window.__trReply = () => new Promise((res) => { resolveCross = res; });
+  window.__aiDrafts = [];
+  const cancelsBeforeCross = window.__replyCancels || 0;
+  window.__btn('发给 AI').click();
+  await window.__wait(100);
+  window.__push({ title: 'Hannah Klein', chatKey: '2222222222222222', aiDraft: null, aiCtx: { last: ['Hello from Berlin'], incomingSig: 'sig-chat-b' } });
+  await window.__wait(100);
+  const savedOnLeave = (window.__aiDrafts || []).find((x) => x.chat === '1111111111111111' && x.d && x.d.ask === '原对话未发草稿');
+  resolveCross({ say: '晚到的旧结果', reply: 'Stale reply for chat A', zh: '旧对话回复' });
+  await window.__wait(150);
+  window.__trReply = null;
+  const chatBAfterStale = {
+    isEmpty: !!document.querySelector('.ar-empty'),
+    hasStaleText: document.body.textContent.includes('Stale reply for chat A'),
+  };
+  window.__push({ title: 'Emma Wilson', chatKey: '1111111111111111', aiDraft: savedOnLeave ? savedOnLeave.d : null, aiCtx: { last: ['Price?'], incomingSig: 'sig-fail' } });
+  await window.__wait(100);
+  out.crossChat = {
+    cancelsAdded: (window.__replyCancels || 0) - cancelsBeforeCross,
+    savedAsk: savedOnLeave ? savedOnLeave.d.ask : '',
+    chatBAfterStale,
+    restoredAskOnBack: document.querySelector('.ar-ask').value,
+  };
+
+  // 16) R1 回归：停留在 AI 页时 aiReply 变 false 自动切回翻译页
+  window.__panelTabs = [];
+  window.__push({ aiReply: false });
+  await window.__wait(100);
+  const switchedTab = window.__asked();
+  window.__push({ aiReply: true });
+  await window.__wait(100);
+  window.__tab('ai');
+  await window.__wait(100);
+  out.capLost = { switchedTab };
+
+  // 17) R1 回归：空对话（chatKey: ''）同人识别归属 / 换人丢弃，以及光标落入【交期】编辑后同步更新 .ar-zh
+  window.__push({ title: 'Sophie Martin', chatKey: '', aiDraft: null, aiCtx: { last: ['Bonjour'], incomingSig: 'sig-empty-1' } });
+  await window.__wait(100);
+  window.__type('.ar-ask', '先记一句要点');
+  window.__push({ title: 'Sophie Martin', chatKey: '3333333333333333', aiDraft: null, aiCtx: { last: ['Bonjour'], incomingSig: 'sig-empty-1' } });
+  await window.__wait(100);
+  const samePersonKept = document.querySelector('.ar-ask').value;
+  window.__push({ title: 'Sophie Martin', chatKey: '', aiDraft: null, aiCtx: { last: ['Bonjour'], incomingSig: 'sig-empty-1' } });
+  await window.__wait(100);
+  window.__type('.ar-ask', '换人该丢掉');
+  window.__push({ title: 'Clara Weber', chatKey: '', aiDraft: null, aiCtx: { last: ['Hallo'], incomingSig: 'sig-empty-2' } });
+  await window.__wait(100);
+  const diffPersonAsk = document.querySelector('.ar-ask').value;
+
+  window.__push({
+    title: 'Emma Wilson',
+    chatKey: '4444444444444444',
+    aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: R1, zh: Z1, edited: false }], ask: '', seenIncoming: 'sig-gap-1' },
+    aiCtx: { last: ['Price?'], incomingSig: 'sig-gap-1' },
+  });
+  await window.__wait(120);
+  const replyBox = document.querySelector('.ar-latest .ar-reply');
+  const gapPos = replyBox.value.indexOf('【交期】');
+  replyBox.focus();
+  replyBox.setSelectionRange(gapPos + 1, gapPos + 1);
+  replyBox.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+  const gapSelected = replyBox.value.slice(replyBox.selectionStart, replyBox.selectionEnd);
+  replyBox.value = replyBox.value.slice(0, gapPos) + '5 days' + replyBox.value.slice(gapPos + '【交期】'.length);
+  replyBox.dispatchEvent(new Event('input', { bubbles: true }));
+  replyBox.dispatchEvent(new Event('blur', { bubbles: true }));
+  await window.__wait(100);
+  out.emptyAndGapSync = {
+    samePersonKept,
+    diffPersonAsk,
+    gapSelected,
+    zhSynced: document.querySelector('.ar-latest .ar-zh').textContent,
+  };
+
+  // 18) R1 回归 I-1 + N-2：AI 生成期间客户发来新消息不吞提示条；点新消息条起草失败后提示条自动恢复
+  window.__push({
+    title: 'Emma Wilson',
+    chatKey: '5555555555555555',
+    aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '起草' }, { who: 'ai', kind: 'draft', reply: 'Hi Emma, 5 USD.', zh: '你好 Emma，5 美金。', edited: false }], ask: '', seenIncoming: 'sig-i1-old' },
+    aiCtx: { last: ['Price?'], incomingSig: 'sig-i1-old' },
+  });
+  await window.__wait(120);
+  let resolveI1;
+  window.__trReply = () => new Promise((res) => { resolveI1 = res; });
+  window.__type('.ar-ask', '语气更自然一点');
+  window.__btn('发给 AI').click();
+  await window.__wait(100);
+  // 生成期间客户发来新消息
+  window.__push({ aiCtx: { last: ['Wait, make it 200 trays instead!'], incomingSig: 'sig-i1-during' } });
+  await window.__wait(80);
+  resolveI1({ say: '已按原条件润色。', reply: 'Hi Emma, it is 5 USD per tray.', zh: '你好 Emma，每盒 5 美金。' });
+  await window.__wait(150);
+  window.__trReply = null;
+  const i1BarAfterReturn = !!document.querySelector('.ar-new-bar');
+  // N-2：点新消息提示条「起草回复」但请求失败 -> 提示条必须恢复
+  window.__trReply = async () => ({ error: '来财那边超时了', kind: 'timeout' });
+  document.querySelector('.ar-new-btn').click();
+  await window.__wait(150);
+  window.__trReply = null;
+  const n2BarRestoredAfterFail = !!document.querySelector('.ar-new-bar');
+  out.i1AndN2 = { i1BarAfterReturn, n2BarRestoredAfterFail };
+
+  // 19) R1 回归 I-2：焦点停留在 .ar-ask 时，客户新消息到来非强制重绘仍即时渲染 .ar-new-bar（不破坏光标与草稿），且 aiOver 翻转即时切换额度提示
+  window.__push({
+    title: 'Emma Wilson',
+    chatKey: '6666666666666666',
+    aiOver: false,
+    aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '起草' }, { who: 'ai', kind: 'draft', reply: 'Hi Emma, 5 USD.', zh: '你好 Emma，5 美金。', edited: false }], ask: '', seenIncoming: 'sig-i2-1' },
+    aiCtx: { last: ['Price?'], incomingSig: 'sig-i2-1' },
+  });
+  await window.__wait(120);
+  const askEl = document.querySelector('.ar-ask');
+  window.__type('.ar-ask', '正在打字别打断');
+  askEl.focus();
+  askEl.setSelectionRange(3, 3);
+  window.__push({ aiCtx: { last: ['Can we customize the box?'], incomingSig: 'sig-i2-2' } });
+  await window.__wait(150);
+  const i2DuringTyping = {
+    barVisible: !!document.querySelector('.ar-new-bar'),
+    sameInput: document.activeElement === askEl,
+    valKept: askEl.value,
+    caretAt: askEl.selectionStart,
+  };
+  // 焦点仍在 .ar-ask 时 aiOver 翻转 -> 立即切换额度用完提示，不被 typing 守卫吞掉
+  window.__push({ aiOver: true });
+  await window.__wait(150);
+  const i2OverFlipped = {
+    hasOver: !!document.querySelector('.ar-over'),
+    hasAsk: !!document.querySelector('.ar-ask'),
+  };
+  window.__push({ aiOver: false });
+  await window.__wait(100);
+  out.i2 = { i2DuringTyping, i2OverFlipped };
+
+  // 20) R1 回归 N-3（arInsert 跨对话隔离）与 PR #445 兼容（AR_SEL_STALE_MS 超时兜底）
+  let resolveInsert;
+  window.__insertResult = new Promise((res) => { resolveInsert = res; });
+  document.querySelector('.ar-latest .ar-put').click();
+  await window.__wait(50);
+  window.__push({
+    title: 'Lukas Becker',
+    chatKey: '7777777777777777',
+    aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '起草' }, { who: 'ai', kind: 'draft', reply: 'Hallo Lukas', zh: '你好 Lukas', edited: false }], ask: '', seenIncoming: 'sig-n3' },
+    aiCtx: { last: ['Hallo'], incomingSig: 'sig-n3' },
+  });
+  await window.__wait(80);
+  resolveInsert('ok');
+  await window.__wait(100);
+  window.__insertResult = 'ok';
+  const n3NoCrossNote = !document.querySelector('.ar-note') && !document.querySelector('.ar-put.done');
+
+  // 选区超时兜底：选区持续超过 AR_SEL_STALE_MS 后放行补画，避免永久卡死
+  const meNode = document.querySelector('.ar-latest .ar-me');
+  const rng2 = document.createRange();
+  rng2.setStart(meNode.firstChild, 0);
+  rng2.setEnd(meNode.firstChild, 2);
+  const sel2 = document.getSelection();
+  sel2.removeAllRanges();
+  sel2.addRange(rng2);
+  const host2 = document.querySelector('.ar-host');
+  window.__push({ autoTarget: '法语' });
+  await window.__wait(80);
+  const deferredInWindow = ar.selStale === true && !host2.dataset.sig.includes('法语');
+  ar.selGuardAt = Date.now() - AR_SEL_STALE_MS - 10;
+  window.__push({ autoTarget: '西班牙语' });
+  await window.__wait(100);
+  const flushedAfterStaleMs = ar.selStale === false && host2.dataset.sig.includes('西班牙语');
+  sel2.removeAllRanges();
+  out.n3AndSelTimeout = { n3NoCrossNote, staleMs: AR_SEL_STALE_MS, deferredInWindow, flushedAfterStaleMs };
+
   return out;
 };
 
@@ -396,6 +605,23 @@ app.whenReady().then(async () => {
 
   // 中文回复不重复列中文意思
   assert.strictEqual(r.zhHidden, true);
+
+  // R1 回归 13~20 断言
+  assert.deepStrictEqual(r.failRecover, { noteText: '连不上来财', noteBad: true, detailCode: 'ECONNRESET', askRestored: '帮我降价到 4.8' });
+  assert.deepStrictEqual(r.stopCancel, { hasStopBtn: true, cancelsAdded: 1, stopGone: true, hasNote: false, askRestored: '取消测试输入' });
+  assert.strictEqual(r.crossChat.cancelsAdded, 1, '请求进行中切换对话必须取消旧请求');
+  assert.strictEqual(r.crossChat.savedAsk, '原对话未发草稿', '切走时手写草稿应持久保存');
+  assert.deepStrictEqual(r.crossChat.chatBAfterStale, { isEmpty: true, hasStaleText: false }, '晚到结果必须丢弃不污染新对话');
+  assert.strictEqual(r.crossChat.restoredAskOnBack, '原对话未发草稿', '切回原对话后草稿恢复');
+  assert.strictEqual(r.capLost.switchedTab, 'translate', 'aiReply 变 false 时自动切回翻译页');
+  assert.strictEqual(r.emptyAndGapSync.samePersonKept, '先记一句要点', '空对话同人识别出 chatKey 后归属保留');
+  assert.strictEqual(r.emptyAndGapSync.diffPersonAsk, '', '空对话换人后丢弃旧草稿');
+  assert.strictEqual(r.emptyAndGapSync.gapSelected, '【交期】');
+  assert(r.emptyAndGapSync.zhSynced.includes('5 days') && !r.emptyAndGapSync.zhSynced.includes('【交期】'), `编辑【交期】后应同步更新中文：${r.emptyAndGapSync.zhSynced}`);
+  assert.deepStrictEqual(r.i1AndN2, { i1BarAfterReturn: true, n2BarRestoredAfterFail: true }, 'I-1 生成期间新消息不吞 + N-2 失败恢复提示条');
+  assert.deepStrictEqual(r.i2.i2DuringTyping, { barVisible: true, sameInput: true, valKept: '正在打字别打断', caretAt: 3 }, 'I-2 聚焦输入时新消息条即时同步且不破坏光标草稿');
+  assert.deepStrictEqual(r.i2.i2OverFlipped, { hasOver: true, hasAsk: false }, 'I-2 聚焦输入时 aiOver 翻转即时切换额度提示');
+  assert.deepStrictEqual(r.n3AndSelTimeout, { n3NoCrossNote: true, staleMs: 15000, deferredInWindow: true, flushedAfterStaleMs: true }, 'N-3 跨对话隔离 + AR_SEL_STALE_MS 选区超时兜底');
 
   console.log('AI 回复 v2 折叠真对话版 Electron 自检：全部通过');
   app.exit(0);

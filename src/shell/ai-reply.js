@@ -10,6 +10,7 @@
 
 const AR_GAP = /【[^】\n]{1,20}】/g; // AI 留的待填项（价格、交期等）
 const AR_KEEP_MAX = 20; // 与 ai-replies.js 的 ROUNDS_MAX 保持一致
+const AR_SEL_STALE_MS = 15000; // 活跃选区重绘保护超时兜底，避免长期选中卡死状态更新
 
 const ar = {
   cap: false, // 服务器开通了 AI 回复：显示这一页
@@ -22,6 +23,7 @@ const ar = {
   busy: false,
   pend: null, // 正在等待 AI 的这一轮：{ text, label }
   pendTyped: false, // 本轮是业务员自己打的字：出错或换对话时放回输入框
+  pendPrevSeen: '', // 发本轮前的 seenIncoming：失败/取消时恢复，避免新消息提示条丢失
   run: 0, // 请求序号：换对话或取消后丢弃晚到结果
   msg: '',
   bad: false,
@@ -38,6 +40,8 @@ const ar = {
   initSeen: false, // 刚加载旧盘（未记录 seenIncoming）时首次同步基准，不误弹新消息条
   hasNewIncoming: false, // 客户刚发了新消息的提示条
   selStale: false, // 活跃选区保护期间跳过了非强制重绘
+  selGuardAt: 0, // 活跃选区保护首次延后重绘的时间戳
+  selGuardTimer: null, // 超时兜底定时器（AR_SEL_STALE_MS）
   putDoneIdx: -1, // 刚刚点「放进输入框」成功的白卡索引，用于短暂反馈
   putDoneTimer: null,
   bottom: false, // 下次重绘滚动到底部
@@ -115,19 +119,19 @@ function arLoad(d) {
   d = d || {};
   clearTimeout(ar.putDoneTimer);
   ar.putDoneTimer = null;
+  arClearSelGuard();
   const turns = Array.isArray(d.turns) ? d.turns.map((t) => ({ ...t })) : [];
   const seen = typeof d.seenIncoming === 'string' ? d.seenIncoming : '';
   Object.assign(ar, {
     turns,
     ask: d.ask || '',
-    busy: false, pend: null, pendTyped: false,
+    busy: false, pend: null, pendTyped: false, pendPrevSeen: '',
     msg: '', bad: false, warn: false, ok: false, detail: '',
     recall: -1, gap: null,
     ctxOpen: false, earlierOpen: false,
     seenIncoming: seen,
     initSeen: turns.length > 0 && !seen,
     hasNewIncoming: false,
-    selStale: false,
     putDoneIdx: -1,
     bottom: true, scrollTop: false,
   });
@@ -190,8 +194,13 @@ function arStop() {
 
 // ---- 发送一轮 ----
 function arFail(r, back) {
-  ar.busy = false; ar.pend = null; ar.pendTyped = false;
+  const prevSeen = ar.pendPrevSeen;
+  ar.busy = false; ar.pend = null; ar.pendTyped = false; ar.pendPrevSeen = '';
   if (back && !ar.ask.trim()) ar.ask = back;
+  if (typeof prevSeen === 'string') {
+    ar.seenIncoming = prevSeen;
+    arSyncIncoming(dk.st);
+  }
   if (r && r.kind === 'cancel') { ar.msg = ''; ar.bad = false; ar.warn = false; ar.ok = false; return arRender(true); }
   ar.msg = (r && r.error) || '没写出来，再试一次';
   ar.bad = !(r && r.kind === 'quota');
@@ -213,11 +222,13 @@ async function arSend(text, label = '') {
   const target = arTarget(st);
   const p = { run: ++ar.run };
   const turns = ar.turns.map((t) => ({ ...t }));
+  const prevSeen = ar.seenIncoming;
   const curSig = arIncomingSig(st);
   Object.assign(ar, {
     busy: true,
     pend: { text, label },
     pendTyped: typed && !!text,
+    pendPrevSeen: prevSeen,
     msg: '', bad: false, warn: false, ok: false, detail: '',
     recall: -1,
     ctxOpen: false,
@@ -251,12 +262,12 @@ async function arSend(text, label = '') {
   }
   arTrim();
   Object.assign(ar, {
-    busy: false, pend: null, pendTyped: false,
+    busy: false, pend: null, pendTyped: false, pendPrevSeen: '',
     msg: '', bad: false, warn: false, ok: false, detail: '',
-    seenIncoming: arIncomingSig(dk.st) || curSig,
-    hasNewIncoming: false,
+    seenIncoming: curSig,
     bottom: true,
   });
+  arSyncIncoming(dk.st);
   arSave();
   arRender(true);
 }
@@ -329,25 +340,29 @@ async function arInsert(turnIdx) {
   const hasGaps = arGaps(v.reply).length > 0;
   await panelInsert(v.reply, { chatKey: key.split('|')[1] || '', title: dk.st ? dk.st.title || '' : '' });
   const ok = !pn.bad && !!pn.msg;
+  const msg = pn.msg;
+  const bad = pn.bad;
+  pn.msg = '';
+  if (key !== ar.key) return;
   if (ok && hasGaps) {
     ar.msg = '已放进输入框，含待填项，发送前记得补一下';
     ar.bad = false;
     ar.warn = true;
     ar.ok = false;
   } else {
-    ar.msg = pn.msg;
-    ar.bad = pn.bad;
+    ar.msg = msg;
+    ar.bad = bad;
     ar.warn = false;
     ar.ok = ok;
   }
   ar.detail = '';
-  pn.msg = '';
-  if (ok && key === ar.key) {
+  if (ok) {
     ar.putDoneIdx = turnIdx;
     clearTimeout(ar.putDoneTimer);
     ar.putDoneTimer = setTimeout(() => {
       ar.putDoneIdx = -1;
       ar.putDoneTimer = null;
+      if (key !== ar.key) return;
       const btn = $panel && $panel.querySelector(`.ar-card[data-turn-idx="${turnIdx}"] .ar-put`);
       if (btn) { btn.classList.remove('done'); btn.textContent = '放进输入框'; }
     }, 1200);
@@ -708,7 +723,36 @@ function arBox() {
     send);
 }
 
-// 活跃选区重绘保护：在 .ar-host 内拖选文字时暂缓非强制的 2 秒轮询重绘，选区清除后自动补画
+// 原地同步底部新消息提示条：在输入区聚焦或选区保护暂缓全量重绘时，仍可即时增删 .ar-banners 且不碰 textarea
+function arSyncBanners(host) {
+  const wrap = host && host.querySelector('.ar');
+  if (!wrap) return;
+  const want = !!(ar.hasNewIncoming && ar.turns.length && !arOver());
+  const old = wrap.querySelector('.ar-banners');
+  if (!want) {
+    if (old) old.remove();
+    return;
+  }
+  if (old && old.querySelector('.ar-new-bar')) {
+    const btn = old.querySelector('.ar-new-btn');
+    if (btn) btn.disabled = ar.busy;
+    return;
+  }
+  const next = arBanners();
+  if (!next) return;
+  const box = wrap.querySelector('.ar-box');
+  if (old) old.replaceWith(next);
+  else if (box) wrap.insertBefore(next, box);
+  else wrap.append(next);
+}
+
+// 活跃选区重绘保护：在 .ar-host 内拖选文字时暂缓非强制的 2 秒轮询重绘，选区清除或超 AR_SEL_STALE_MS 后自动补画
+function arClearSelGuard() {
+  ar.selStale = false;
+  ar.selGuardAt = 0;
+  clearTimeout(ar.selGuardTimer);
+  ar.selGuardTimer = null;
+}
 function arSelected() {
   const sel = document.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
@@ -717,7 +761,7 @@ function arSelected() {
 }
 document.addEventListener('selectionchange', () => {
   if (ar.selStale && !arSelected()) {
-    ar.selStale = false;
+    arClearSelGuard();
     arRender(false);
   }
 });
@@ -742,18 +786,35 @@ function arRender(force = false) {
   arSyncIncoming(st);
   const hint = arHint(st);
   const base = JSON.stringify([st.accountId, st.chatKey, hint]);
+  const overFlag = st.aiOver ? '1' : '0';
+  const overChanged = host.dataset.over !== undefined && overFlag !== host.dataset.over;
   const sig = JSON.stringify([base, !!st.aiOver, st.aiCtx ? st.aiCtx.last : null, arIncomingSig(st), ar.hasNewIncoming, ar.prefs, arTarget(st)]);
   if (!force && sig === host.dataset.sig && host.firstChild) return;
-  if (!force && arSelected() && base === host.dataset.base) {
-    ar.selStale = true;
-    return;
+  if (!force && arSelected() && base === host.dataset.base && !overChanged) {
+    const now = Date.now();
+    if (!ar.selGuardAt) ar.selGuardAt = now;
+    if (now - ar.selGuardAt < AR_SEL_STALE_MS) {
+      ar.selStale = true;
+      if (!ar.selGuardTimer) {
+        ar.selGuardTimer = setTimeout(() => {
+          ar.selGuardTimer = null;
+          if (ar.selStale) arRender(false);
+        }, Math.max(0, AR_SEL_STALE_MS - (now - ar.selGuardAt)));
+      }
+      arSyncBanners(host);
+      return;
+    }
   }
+  arClearSelGuard();
   const ae = document.activeElement;
   const typing = ae && host.contains(ae) && ['TEXTAREA', 'SELECT'].includes(ae.tagName);
-  if (!force && typing && base === host.dataset.base) return;
-  ar.selStale = false;
+  if (!force && typing && base === host.dataset.base && !overChanged) {
+    arSyncBanners(host);
+    return;
+  }
   host.dataset.sig = sig;
   host.dataset.base = base;
+  host.dataset.over = overFlag;
   const focusK = ae && host.contains(ae) && ae.dataset ? ae.dataset.k : '';
   const sel = focusK && 'selectionStart' in ae ? [ae.selectionStart, ae.selectionEnd] : null;
   const oldTalk = host.querySelector('.ar-talk');

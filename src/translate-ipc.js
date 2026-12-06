@@ -14,7 +14,7 @@ const { detectLang } = require('./langdetect');
 const { makeOutTranslate } = require('./outcache');
 const { DraftStore } = require('./drafts');
 const { AiReplyStore, cleanTurn } = require('./ai-replies');
-const REPLY_TURNS = 40; // tr:reply 收的以前几轮，最多几句（留 10 轮 = 20 句）
+const REPLY_TURNS = 40; // tr:reply 收的以前几轮，最多几句（最多 20 轮 = 40 句）
 const { shortName } = require('./undo');
 const ReplyLang = require('./shell/reply-lang');
 const { friendly } = require('./errtext');
