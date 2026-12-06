@@ -1190,7 +1190,7 @@ const SYNC_SUGGEST_CODE = (state, look) => `(() => {
   const ST = ${JSON.stringify(state)};
   const CSS_BY_TONE = ${JSON.stringify({ light: SUGGEST_CSS((look && look.light) || {}), dark: SUGGEST_CSS((look && look.dark) || {}) })};
   const S = ${JSON.stringify({ composeBox: SELECTORS.composeBox })};
-  const w = window.__wsSuggest || (window.__wsSuggest = { key: '', text: '', visible: false, dismissedKey: '', pending: null, composing: false, ph: [], listeners: false });
+  const w = window.__wsSuggest || (window.__wsSuggest = { key: '', text: '', visible: false, dismissedKey: '', pending: null, composing: false, ph: [], listeners: false, box: null, ro: null });
   const hit = () => { if (window.__wsChatWatch) window.__wsChatWatch.hit(); };
   const findBox = () => {
     for (const s of S.composeBox) {
@@ -1200,6 +1200,9 @@ const SYNC_SUGGEST_CODE = (state, look) => `(() => {
       }
     }
     return null;
+  };
+  const detachRo = () => {
+    if (w.ro) { try { w.ro.disconnect(); } catch {} w.ro = null; }
   };
   const isFocused = (box) => { const a = document.activeElement; return !!box && !!a && (a === box || box.contains(a)); };
   const isEmpty = (box) => {
@@ -1249,6 +1252,7 @@ const SYNC_SUGGEST_CODE = (state, look) => `(() => {
   };
   const hideOverlay = () => {
     w.visible = false;
+    detachRo();
     restorePh();
     const ov = document.querySelector('[data-wasw-suggest]');
     if (ov) ov.hidden = true;
@@ -1310,8 +1314,29 @@ const SYNC_SUGGEST_CODE = (state, look) => `(() => {
     if (textEl) textEl.textContent = String(w.text || '').replace(/\\s+/g, ' ');
     ov.hidden = false;
     w.visible = true;
+    w.box = box;
     restorePh();
     hidePh(box);
+    if (!w.ro && typeof ResizeObserver === 'function') {
+      w.ro = new ResizeObserver(() => {
+        if (!w.visible) return;
+        const b = findBox();
+        if (!b || b !== w.box || !isEmpty(b) || w.composing) { hideOverlay(); return; }
+        const rr = b.getBoundingClientRect();
+        if (!rr || rr.width < 20 || rr.height < 10) { hideOverlay(); return; }
+        const curOv = document.querySelector('[data-wasw-suggest]');
+        if (!curOv) return;
+        curOv.style.left = Math.round(rr.left) + 'px';
+        curOv.style.top = Math.round(rr.top) + 'px';
+        curOv.style.width = Math.round(rr.width) + 'px';
+        curOv.style.height = Math.round(rr.height) + 'px';
+      });
+      try {
+        w.ro.observe(box);
+        const ft = box.closest('footer');
+        if (ft && ft !== box) w.ro.observe(ft);
+      } catch {}
+    }
     return true;
   };
   if (!w.listeners) {
@@ -1323,10 +1348,15 @@ const SYNC_SUGGEST_CODE = (state, look) => `(() => {
       hit();
     }, true);
     document.addEventListener('compositionend', (e) => {
-      if (!inCompose(e.target)) return;
+      if (!w.composing && !inCompose(e.target)) return;
       w.composing = false;
       const b = findBox();
       if (!b || !isEmpty(b)) hideOverlay();
+      hit();
+    }, true);
+    document.addEventListener('blur', () => {
+      if (!w.composing) return;
+      w.composing = false;
       hit();
     }, true);
     document.addEventListener('beforeinput', (e) => {
@@ -1378,13 +1408,23 @@ const SYNC_SUGGEST_CODE = (state, look) => `(() => {
     window.addEventListener('resize', () => {
       if (!w.visible) return;
       const b = findBox();
-      if (b && isEmpty(b) && !w.composing) placeOverlay(b);
+      if (b && b === w.box && isEmpty(b) && !w.composing) placeOverlay(b);
       else hideOverlay();
     }, { passive: true });
   }
   const pending = w.pending;
   w.pending = null;
   const box = findBox();
+  if (box !== w.box) {
+    // 切聊或重建输入框节点：立即清掉旧幽灵字与旧 composing 状态，防止 A 聊天建议画到 B 聊天空框或 IME 状态锁死
+    if (w.box !== null) {
+      w.key = '';
+      w.text = '';
+      hideOverlay();
+    }
+    if (w.composing) w.composing = false;
+    w.box = box;
+  }
   const empty = box ? isEmpty(box) : false;
   const focused = box ? isFocused(box) : false;
   if (ST && typeof ST === 'object') {
@@ -1402,7 +1442,7 @@ const SYNC_SUGGEST_CODE = (state, look) => `(() => {
       }
     }
   } else if (w.visible) {
-    if (!box || !empty || w.composing) hideOverlay();
+    if (!box || box !== w.box || !empty || w.composing) hideOverlay();
     else placeOverlay(box);
   }
   return { pending, composer: { box: !!box, empty, focused, composing: !!w.composing }, visible: !!w.visible };

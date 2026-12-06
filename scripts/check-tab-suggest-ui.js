@@ -129,7 +129,7 @@ app.whenReady().then(async () => {
 
     const baseHeight = await page("document.querySelector('.lite-compose textarea').getBoundingClientRect().height");
     const longSuggest = 'Yes, DHL Express to Munich normally takes 3 to 5 business days and we can pack your 200 lash trays right after confirmation.';
-    await page(`window.__onSuggest({ accountId: 'l1', chatKey: 'ck1', lastIncomingSig: 'sig1', text: ${JSON.stringify(longSuggest)} }); true`);
+    await page(`window.__onSuggest({ accountId: 'l1', jid: ${JSON.stringify(jid)}, chatKey: 'ck1', lastIncomingSig: 'sig1', target: '英语', text: ${JSON.stringify(longSuggest)} }); true`);
 
     const liteLook = await page(`(() => {
       const ta = document.querySelector('.lite-compose textarea');
@@ -192,12 +192,40 @@ app.whenReady().then(async () => {
       '轻量号：聚焦空框按 Tab 干净上屏、光标移至末尾、清除幽灵字且绝不自动发送',
     );
 
+    // B-1 回归：Tab 上屏后发送清空立即上报 empty:true，且发送失败 restore 后同步上报 empty:false
+    const sendCycle = await page(`(async () => {
+      window.__suggestEvents.composer.length = 0;
+      document.querySelector('.lite-compose button').click();
+      await new Promise((r) => setTimeout(r, 20));
+      const afterSend = window.__suggestEvents.composer.slice();
+      // 模拟发送失败触发 restore()：写回原文并上报 empty:false
+      const ta = document.querySelector('.lite-compose textarea');
+      ta.value = 'Retry draft';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      window.__suggestEvents.composer.length = 0;
+      const origSend = window.wa.liteSend;
+      window.wa.liteSend = async () => ({ error: '发送失败' });
+      document.querySelector('.lite-compose button').click();
+      await new Promise((r) => setTimeout(r, 20));
+      const afterFail = window.__suggestEvents.composer.slice();
+      const restoredVal = ta.value;
+      window.wa.liteSend = origSend;
+      return { afterSend, afterFail, restoredVal };
+    })()`);
+    check(
+      sendCycle.afterSend.some((e) => e.empty === true)
+      && sendCycle.restoredVal === 'Retry draft'
+      && sendCycle.afterFail.length >= 2
+      && sendCycle.afterFail[sendCycle.afterFail.length - 1].empty === false,
+      '轻量号 B-1：send() 清空后立即上报 empty:true，发送失败 restore() 写回并上报 empty:false',
+    );
+
     // 清空后重新给出幽灵字 -> 按 Esc 立即隐藏并上报 suggestDismiss
     const escRes = await page(`(() => {
       const ta = document.querySelector('.lite-compose textarea');
       ta.value = '';
       ta.dispatchEvent(new Event('input', { bubbles: true }));
-      window.__onSuggest({ accountId: 'l1', chatKey: 'ck1', lastIncomingSig: 'sig1', text: 'Short reply.' });
+      window.__onSuggest({ accountId: 'l1', jid: ${JSON.stringify(jid)}, chatKey: 'ck1', lastIncomingSig: 'sig1', target: '英语', text: 'Short reply.' });
       const shownBefore = !document.querySelector('.lite-ghost').hidden;
       ta.focus();
       const e = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
@@ -211,6 +239,34 @@ app.whenReady().then(async () => {
     check(
       escRes.shownBefore && escRes.hiddenAfter && escRes.dismiss.length === 1 && escRes.dismiss[0].lastIncomingSig === 'sig1',
       '轻量号：按 Esc 立即隐藏幽灵字并上报本轮忽略',
+    );
+
+    // B-2 回归：切到聊天 B（空框）时，若收到聊天 A 的过期 suggest:state（jid 不匹配），绝不显示也不上屏
+    const crossChat = await page(`(() => {
+      const jidA = ${JSON.stringify(jid)};
+      const jidB = '4915199999999@s.whatsapp.net';
+      const acc = { id: 'l1', proxyLabel: 'DE 7891', direct: false };
+      const viewB = {
+        rev: 2,
+        jid: jidB,
+        title: 'Lukas Becker',
+        chats: [
+          { jid: jidA, name: 'Anna Müller', ts: 0, unread: 0, preview: 'Hi' },
+          { jid: jidB, name: 'Lukas Becker', ts: 0, unread: 0, preview: 'Hallo' },
+        ],
+        messages: [{ id: 'MB1', me: false, text: 'Guten Tag!', ts: 1793370100 }],
+      };
+      litePage(acc, { id: 'l1', status: 'open', openJid: jidB, view: viewB });
+      window.__onSuggest({ accountId: 'l1', jid: jidA, chatKey: 'ckA', lastIncomingSig: 'sigA', target: '英语', text: 'STALE_FOR_ANNA' });
+      const ta = document.querySelector('.lite-compose textarea');
+      ta.focus();
+      const e = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+      ta.dispatchEvent(e);
+      return { hidden: document.querySelector('.lite-ghost').hidden, val: ta.value, prevented: e.defaultPrevented };
+    })()`);
+    check(
+      crossChat.hidden && crossChat.val === '' && !crossChat.prevented,
+      '轻量号 B-2：聊天 B 空框收到聊天 A 过期 jid 建议时严格拦截，绝不跨聊串台',
     );
 
     // ================= Part B: 网页号（src/wa-page.js syncSuggest + pasteToCompose） =================
@@ -352,6 +408,79 @@ app.whenReady().then(async () => {
       pasteRes === 'ok' && finalWeb.text === webSuggestText && finalWeb.sendEnabled
       && finalWeb.ev.enter === 0 && finalWeb.ev.sent === 0 && clipAfter === 'KEEP_MY_CLIPBOARD_123',
       '网页号：pasteToCompose 干净填入建议文本、激活发送按钮、恢复原剪贴板且绝不自动发送',
+    );
+    // I-1 回归：旧框正显示着 A 聊天幽灵字，切聊替换新空 #compose 节点时，probe 立即清旧幽灵字不把 A 建议画到 B 空框；footer 撑高时 ResizeObserver 自动重定位
+    await page("document.getElementById('compose').innerHTML = '<p><br></p>'; true");
+    const preSwitch = await waPage.syncSuggest(wc, { key: 'a1\0ckWebOld\0sigOld\0英语', text: 'OLD_CHAT_GHOST' }, LOOK);
+    const i1Res = await page(`(() => {
+      const oldBox = document.getElementById('compose');
+      const newBox = document.createElement('div');
+      newBox.id = 'compose';
+      newBox.setAttribute('contenteditable', 'true');
+      newBox.setAttribute('role', 'textbox');
+      newBox.setAttribute('aria-placeholder', 'Type a message');
+      newBox.innerHTML = '<p><br></p>';
+      oldBox.replaceWith(newBox);
+      return true;
+    })()`);
+    const probeSwitched = await waPage.syncSuggest(wc, null, LOOK);
+    const ovHiddenOnSwitch = await page("document.querySelector('[data-wasw-suggest]').hidden");
+    check(
+      preSwitch.visible && i1Res && !probeSwitched.visible && ovHiddenOnSwitch,
+      '网页号 I-1：旧框有幽灵字时切聊换新空输入框节点立即清旧，不把 A 建议画到 B 空框',
+    );
+
+    const keyRo = 'a1\0ckWeb2\0sigWebRo\0英语';
+    await waPage.syncSuggest(wc, { key: keyRo, text: webSuggestText }, LOOK);
+    const beforeTop = await page("document.querySelector('[data-wasw-suggest]').getBoundingClientRect().top");
+    await page(`(() => {
+      const ft = document.querySelector('#main footer');
+      ft.style.flexWrap = 'wrap';
+      const panel = document.createElement('div');
+      panel.id = 'emoji-drawer';
+      panel.style.cssText = 'width:100%;height:48px;';
+      ft.append(panel);
+      return true;
+    })()`);
+    await wait(80);
+    const roPos = await page(`(() => {
+      const br = document.getElementById('compose').getBoundingClientRect();
+      const or = document.querySelector('[data-wasw-suggest]').getBoundingClientRect();
+      return { brTop: br.top, orTop: or.top };
+    })()`);
+    check(
+      Math.abs(roPos.brTop - beforeTop) >= 20 && Math.abs(roPos.orTop - roPos.brTop) <= 1,
+      `网页号 I-1：footer 展开表情栏撑高后 ResizeObserver 自动重定位浮层（before=${Math.round(beforeTop)}, boxTop=${Math.round(roPos.brTop)}, ovTop=${Math.round(roPos.orTop)}）`,
+    );
+
+    // I-2 回归：IME 组合态下失焦 / 换输入框节点均立即复位 w.composing = false，不永久锁死
+    await page(`(() => {
+      const box = document.getElementById('compose');
+      box.focus();
+      box.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      box.blur();
+      return true;
+    })()`);
+    const afterBlur = await waPage.syncSuggest(wc, null, LOOK);
+    await page(`(() => {
+      const box = document.getElementById('compose');
+      box.focus();
+      box.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      const nextBox = document.createElement('div');
+      nextBox.id = 'compose';
+      nextBox.setAttribute('contenteditable', 'true');
+      nextBox.setAttribute('role', 'textbox');
+      nextBox.innerHTML = '<p><br></p>';
+      box.replaceWith(nextBox);
+      return true;
+    })()`);
+    const afterBoxSwap = await waPage.syncSuggest(wc, null, LOOK);
+    const reShown = await waPage.syncSuggest(wc, { key: 'a1\0ckWeb3\0sigWeb3\0英语', text: webSuggestText }, LOOK);
+    check(
+      afterBlur.composer && afterBlur.composer.composing === false
+      && afterBoxSwap.composer && afterBoxSwap.composer.composing === false
+      && reShown.visible,
+      '网页号 I-2：IME 组合态下失焦或切聊换框均立即复位 composing=false，后续联想不锁死',
     );
   } finally {
     win.destroy();

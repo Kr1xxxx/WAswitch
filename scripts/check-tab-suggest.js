@@ -18,7 +18,9 @@ const {
   SUGGEST_CACHE_MAX,
 } = require('../src/tab-suggest');
 const { Translator } = require('../src/translate');
+const { makeWebSuggestPaste } = require('../src/compose-insert');
 const { fakeCloud } = require('./fixtures/fake-cloud');
+const { EventEmitter } = require('events');
 
 let failures = 0;
 const check = (ok, msg) => {
@@ -367,7 +369,7 @@ function fakeClock(start = new Date(2026, 11, 6, 10, 0).getTime()) {
     }
   }
 
-  // 8) translate-ipc 接线测试：suggest:composer / suggest:dismiss / suggest:accept 与轻量号推送
+  // 8) translate-ipc 接线测试：B-1/B-2（jid 防串台与 resetSuggest）、I-3（clearAll/clearSuggest）、I-4（target 进键 + dock:lang/tr:lang 刷新）
   {
     const ud = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-suggest-ipc-'));
     const origLoad = Module._load;
@@ -386,11 +388,15 @@ function fakeClock(start = new Date(2026, 11, 6, 10, 0).getTime()) {
     const { setupTranslateIpc } = require('../src/translate-ipc');
     Module._load = origLoad;
     try {
+      const handlers = {};
       const ons = {};
       const sent = [];
-      let suggestCalls = 0;
+      const fetchedTargets = [];
+      let curJid = '4915111111111@s.whatsapp.net';
+      let chatLangs = {};
+      let accLangs = {};
       const ctx = {
-        handleShell: () => {},
+        handleShell: (n, f) => { handlers[n] = f; },
         onShell: (n, f) => { ons[n] = f; },
         findAcc: (id) => (id === 'l1' ? { id: 'l1', mode: 'lite' } : null),
         isLite: (a) => a.mode === 'lite',
@@ -398,7 +404,7 @@ function fakeClock(start = new Date(2026, 11, 6, 10, 0).getTime()) {
         problems: new Set(),
         parkedCustomer: () => false,
         panelShown: () => false,
-        liteChat: () => ({ status: 'open', jid: '4915111111111@s.whatsapp.net', view: null }),
+        liteChat: () => ({ status: 'open', jid: curJid, view: null }),
         activeId: 'l1',
         page: 'account',
         locked: false,
@@ -409,21 +415,29 @@ function fakeClock(start = new Date(2026, 11, 6, 10, 0).getTime()) {
         customerStore: { list: () => [] },
         modeStore: { list: () => [], get: () => null },
         translator: {
-          load: () => ({ dailyCap: 500, accountLang: {}, accountAuto: {}, trPlace: 'inline' }),
-          chatLang: () => null,
-          publicConfig: () => ({ providers: [{ id: 'cloud', name: '来财', model: '' }], primaryId: 'cloud', langs: [] }),
+          load: () => ({ dailyCap: 500, accountLang: accLangs, accountAuto: {}, trPlace: 'inline' }),
+          chatLang: (k) => chatLangs[k] || null,
+          setChatLang: (k, lang, src) => { if (lang) chatLangs[k] = { lang, src }; else delete chatLangs[k]; return true; },
+          setAccountLang: (id, lang) => { if (lang) accLangs[id] = lang; else delete accLangs[id]; },
+          publicConfig: () => ({ providers: [{ id: 'cloud', name: '来财', model: '' }], primaryId: 'cloud', langs: ['英语', '德语', '法语'] }),
           setFloat() {},
           cloud: () => ({ server: 'https://cloud.example', token: 'tok' }),
           raceSet: () => [],
-          suggest: async () => { suggestCalls += 1; return 'Sure, we can ship tomorrow.'; },
+          suggest: async (suggestCtx) => {
+            fetchedTargets.push(suggestCtx.target);
+            return `Reply(${suggestCtx.target}) #${fetchedTargets.length}`;
+          },
         },
       };
       const api = setupTranslateIpc(ctx);
       api.setupFloatCore();
       const fc = api.floatCore;
+      const jidA = '4915111111111@s.whatsapp.net';
+      const jidB = '4915122222222@s.whatsapp.net';
+      curJid = jidA;
       fc.ingest('l1', {
         title: 'Anna Müller',
-        msgs: [{ id: 'false_4915111111111@s.whatsapp.net_M1', out: false, text: 'Can you ship tomorrow?' }],
+        msgs: [{ id: `false_${jidA}_M1`, out: false, text: 'Can you ship tomorrow?' }],
       }, { auto: false, dailyCap: 500 });
       const ck = fc.viewOf('l1').chatKey;
       const sig = fc.lastIncomingHash('l1');
@@ -435,23 +449,177 @@ function fakeClock(start = new Date(2026, 11, 6, 10, 0).getTime()) {
         lastWho: 'in',
         msgs: fc.recentOf('l1'),
         target: '英语',
+        jid: jidA,
       });
       await new Promise((r) => setTimeout(r, 40));
-      const lastPush = sent.filter(([ch]) => ch === 'suggest:state').pop();
-      assert(lastPush && lastPush[1].text === 'Sure, we can ship tomorrow.' && lastPush[1].accountId === 'l1');
-      ons['suggest:dismiss']({ accountId: 'l1', chatKey: ck, lastIncomingSig: sig });
-      const cleared = sent.filter(([ch]) => ch === 'suggest:state').pop();
-      assert(cleared && cleared[1].text === '');
-      ons['suggest:composer']({ accountId: 'l1', empty: false, composing: false, focused: true });
-      ons['suggest:composer']({ accountId: 'l1', empty: true, composing: false, focused: true });
+      let lastPush = sent.filter(([ch]) => ch === 'suggest:state').pop();
+      assert(lastPush && lastPush[1].text === 'Reply(英语) #1' && lastPush[1].jid === jidA, 'B-2: suggest:state 携带匹配 jid');
+
+      // I-4: 切换客户语言（dock:lang）立即以新目标语种重算，不复用英语旧缓存
+      handlers['dock:lang']({ accountId: 'l1', title: 'Anna Müller', lang: '德语' });
+      await new Promise((r) => setTimeout(r, 40));
+      lastPush = sent.filter(([ch]) => ch === 'suggest:state').pop();
+      assert(lastPush && lastPush[1].text === 'Reply(德语) #2' && fetchedTargets[1] === '德语', 'I-4: dock:lang 切语言后立即刷新德语联想');
+      // 切回英语命中原英语缓存，零重复请求
+      handlers['dock:lang']({ accountId: 'l1', title: 'Anna Müller', lang: '英语' });
+      lastPush = sent.filter(([ch]) => ch === 'suggest:state').pop();
+      assert(lastPush && lastPush[1].text === 'Reply(英语) #1' && fetchedTargets.length === 2, 'I-4: 不同 target 各自独立缓存');
+      // 清除对话手动语言后，tr:lang 修改账号默认语言同样立即刷新
+      handlers['dock:lang']({ accountId: 'l1', title: 'Anna Müller', lang: '' });
+      handlers['tr:lang']({ accountId: 'l1', lang: '法语' });
+      await new Promise((r) => setTimeout(r, 40));
+      lastPush = sent.filter(([ch]) => ch === 'suggest:state').pop();
+      assert(lastPush && lastPush[1].text === 'Reply(法语) #3' && fetchedTargets[2] === '法语', 'I-4: tr:lang 切账号默认语言后立即刷新联想');
+
+      // B-2: A 有缓存 + 切聊过程中收到 B 的 suggest:composer（此时 liteChat.jid 还是 A）：reset 不得把 A 建议推给 B
+      ons['suggest:composer']({ accountId: 'l1', jid: jidA, empty: false, composing: false, focused: true });
+      const beforeMismatch = sent.filter(([ch]) => ch === 'suggest:state').length;
+      ons['suggest:composer']({ accountId: 'l1', jid: jidB, empty: true, composing: false, focused: true });
       await new Promise((r) => setTimeout(r, 30));
-      assert.strictEqual(suggestCalls, 1, 'Esc 忽略后 ipc 不重复触发请求');
-      api.forgetDrafts('l1');
-      assert.strictEqual(api.tabSuggest.cache.size, 0, '删号清理 Tab 联想缓存');
-      check(true, 'translate-ipc 接线：轻量号推送、suggest:dismiss/composer IPC 与删号清理');
+      const afterMismatch = sent.filter(([ch]) => ch === 'suggest:state').slice(beforeMismatch);
+      assert(afterMismatch.every(([, d]) => !d.text), 'B-2: jid 不匹配时 suggest:composer 直接 reset，绝不把 A 建议串台到 B');
+
+      // B-1: Tab 上屏 -> 发送清空上报 empty:true -> 客户发新消息 M2 -> 再次成功触发联想
+      curJid = jidA;
+      api.tabSuggest.updateChat({
+        accountId: 'l1', chatKey: ck, lastIncomingSig: sig, lastWho: 'in', msgs: fc.recentOf('l1'), target: '英语', jid: jidA, empty: true,
+      });
+      ons['suggest:accept']({ accountId: 'l1', chatKey: ck, lastIncomingSig: sig, target: '英语' });
+      ons['suggest:composer']({ accountId: 'l1', jid: jidA, empty: false, composing: false, focused: true });
+      // 发送清空后 lite.js 调用 reportComposer({ empty: true })，随后客户发来 M2
+      ons['suggest:composer']({ accountId: 'l1', jid: jidA, empty: true, composing: false, focused: true });
+      fc.ingest('l1', {
+        title: 'Anna Müller',
+        msgs: [
+          { id: `false_${jidA}_M1`, out: false, text: 'Can you ship tomorrow?' },
+          { id: `true_${jidA}_S1`, out: true, text: 'Reply(英语) #1' },
+          { id: `false_${jidA}_M2`, out: false, text: 'Great, what is the DHL tracking fee?' },
+        ],
+      }, { auto: false, dailyCap: 500 });
+      const sig2 = fc.lastIncomingHash('l1');
+      api.tabSuggest.updateChat({
+        accountId: 'l1', chatKey: ck, lastIncomingSig: sig2, lastWho: 'in', msgs: fc.recentOf('l1'), target: '英语', jid: jidA,
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      lastPush = sent.filter(([ch]) => ch === 'suggest:state').pop();
+      assert(lastPush && lastPush[1].lastIncomingSig === sig2 && lastPush[1].text.startsWith('Reply(英语)'), 'B-1: 发送清空上报 empty:true 后，客户新消息 M2 再次触发联想');
+
+      // Esc 忽略 + I-3 clearSuggest() 彻底清空 30 条 LRU、dismissed 并撤下所有幽灵字
+      ons['suggest:dismiss']({ accountId: 'l1', chatKey: ck, lastIncomingSig: sig2, target: '英语' });
+      assert(api.tabSuggest.cache.size > 0 && api.tabSuggest.dismissed.size > 0);
+      api.clearSuggest();
+      assert.strictEqual(api.tabSuggest.cache.size, 0, 'I-3: clearSuggest 清空 LRU 缓存');
+      assert.strictEqual(api.tabSuggest.dismissed.size, 0, 'I-3: clearSuggest 清空 dismissed');
+      lastPush = sent.filter(([ch]) => ch === 'suggest:state').pop();
+      assert(lastPush && lastPush[1].text === '', 'I-3: clearSuggest 立即撤下界面幽灵字');
+
+      // 核验 main.js 在 team:logout、personChanged、lite:open 均有接线
+      const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+      assert(/handleShell\('team:logout'[\s\S]{0,300}trIpc\?\.clearSuggest\(\)/.test(mainSrc), 'I-3: main.js team:logout 调用 clearSuggest');
+      assert(/personChanged:\s*\(\)\s*=>\s*\{[\s\S]{0,120}trIpc\?\.clearSuggest\(\)/.test(mainSrc), 'I-3: main.js personChanged 调用 clearSuggest');
+      assert(/onShell\('lite:open'[\s\S]{0,250}trIpc\.resetSuggest\(\)/.test(mainSrc), 'B-2: main.js lite:open 同步调用 resetSuggest');
+
+      check(true, 'translate-ipc 回归：B-1 发送复原、B-2 jid 防串台、I-3 clearAll/退出清理、I-4 target 进键与切换语言刷新');
     } finally {
       fs.rmSync(ud, { recursive: true, force: true });
     }
+  }
+
+  // 9) B-3 回归：makeWebSuggestPaste 异步输入/导航中止、二次判空、监听清理与剪贴板防覆写
+  {
+    const makeEnv = ({ copyHook, secondNotEmpty = false, userChangesClip = false } = {}) => {
+      const page = new EventEmitter();
+      let pasted = 0;
+      let clip = 'ORIGINAL_CLIP';
+      let restores = 0;
+      let composeChecks = 0;
+      page.isDestroyed = () => false;
+      page.focus = () => {};
+      page.paste = () => {
+        pasted += 1;
+        if (userChangesClip) clip = 'USER_NEW_CLIP';
+      };
+      const clipboard = {
+        readText: async () => clip,
+        writeText: async (t) => { clip = t; },
+      };
+      const paste = makeWebSuggestPaste({
+        blocked: () => '',
+        chatKeyOf: () => 'ck1',
+        readTitle: async () => 'Anna Schmidt',
+        wc: () => page,
+        clipboard,
+        ClipboardItem: class {},
+        copyText: async (t) => {
+          clip = t;
+          if (copyHook) await copyHook(page);
+          return true;
+        },
+        focusCompose: async () => 'compose',
+        composeState: async (_wc, probe) => {
+          composeChecks += 1;
+          if (probe) return { box: true, empty: false, has: pasted > 0, len: pasted > 0 ? 10 : 0 };
+          const isEmpty = !(secondNotEmpty && composeChecks >= 2);
+          return { box: true, empty: isEmpty, has: false, len: isEmpty ? 0 : 3 };
+        },
+        saveClipboard: async () => [{ 'text/plain': 'ORIGINAL_CLIP' }],
+        restoreClipboard: async () => { restores += 1; clip = 'ORIGINAL_CLIP'; },
+        wait: async () => {},
+      });
+      return { page, paste, getState: () => ({ pasted, clip, restores, listeners: page.listenerCount('before-input-event') + page.listenerCount('did-start-navigation') + page.listenerCount('destroyed') }) };
+    };
+
+    // B-3a: 写剪贴板期间用户敲键 -> 中止粘贴、零泄漏监听、恢复原剪贴板
+    {
+      const env = makeEnv({ copyHook: (p) => p.emit('before-input-event', {}, { type: 'keyDown', key: 'a' }) });
+      const r = await env.paste('a1', 'Suggested reply', { chatKey: 'ck1', title: 'Anna Schmidt' });
+      const s = env.getState();
+      assert.strictEqual(r, 'changed');
+      assert.strictEqual(s.pasted, 0);
+      assert.strictEqual(s.listeners, 0);
+      assert.strictEqual(s.clip, 'ORIGINAL_CLIP');
+    }
+    // B-3b: 写剪贴板期间发生导航 -> 中止粘贴、零泄漏监听
+    {
+      const env = makeEnv({ copyHook: (p) => p.emit('did-start-navigation') });
+      const r = await env.paste('a1', 'Suggested reply', { chatKey: 'ck1', title: 'Anna Schmidt' });
+      const s = env.getState();
+      assert.strictEqual(r, 'changed');
+      assert.strictEqual(s.pasted, 0);
+      assert.strictEqual(s.listeners, 0);
+    }
+    // B-3c: 粘贴前二次判空发现非空 -> 中止粘贴、零泄漏监听
+    {
+      const env = makeEnv({ secondNotEmpty: true });
+      const r = await env.paste('a1', 'Suggested reply', { chatKey: 'ck1', title: 'Anna Schmidt' });
+      const s = env.getState();
+      assert.strictEqual(r, 'not_empty');
+      assert.strictEqual(s.pasted, 0);
+      assert.strictEqual(s.listeners, 0);
+    }
+    // B-3d: 粘贴期间用户复制了新内容 -> finally 绝不覆写用户新剪贴板
+    {
+      const env = makeEnv({ userChangesClip: true });
+      const r = await env.paste('a1', 'Suggested reply', { chatKey: 'ck1', title: 'Anna Schmidt' });
+      const s = env.getState();
+      assert.strictEqual(r, 'ok');
+      assert.strictEqual(s.pasted, 1);
+      assert.strictEqual(s.restores, 0);
+      assert.strictEqual(s.clip, 'USER_NEW_CLIP');
+      assert.strictEqual(s.listeners, 0);
+    }
+    // B-3e: 正常粘贴且剪贴板未被改动 -> 恢复原剪贴板且清零监听
+    {
+      const env = makeEnv();
+      const r = await env.paste('a1', 'Suggested reply', { chatKey: 'ck1', title: 'Anna Schmidt' });
+      const s = env.getState();
+      assert.strictEqual(r, 'ok');
+      assert.strictEqual(s.pasted, 1);
+      assert.strictEqual(s.restores, 1);
+      assert.strictEqual(s.clip, 'ORIGINAL_CLIP');
+      assert.strictEqual(s.listeners, 0);
+    }
+    check(true, 'B-3 回归：makeWebSuggestPaste 异步输入/导航中止、二次判空、监听零泄漏与剪贴板防覆写');
   }
 
   if (failures) process.exit(1);

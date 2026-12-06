@@ -198,7 +198,13 @@ function setupTranslateIpc(ctx) {
     const c = chatCustomer(acc.id, r.title);
     return { title: r.title, lang: c ? c.lang : '', name: c ? c.name : '' };
   });
-  handleShell('tr:lang', ({ accountId, lang } = {}) => { if (findAcc(accountId)) ctx.translator.setAccountLang(accountId, lang); return trState(); });
+  handleShell('tr:lang', ({ accountId, lang } = {}) => {
+    if (findAcc(accountId)) {
+      ctx.translator.setAccountLang(accountId, lang);
+      if (accountId === ctx.activeId) feedSuggestFromCore(accountId);
+    }
+    return trState();
+  });
   handleShell('tmode:save', (data) => {
     if (!data || typeof data !== 'object') return { error: '数据不对' };
     const rec = ctx.modeStore.upsert({ id: data.id, name: data.name, direction: data.direction, prompt: data.prompt, temperature: data.temperature });
@@ -506,7 +512,9 @@ function setupTranslateIpc(ctx) {
   let webAccepting = 0; // 网页号 Tab 粘贴进行中的竞争保护时间戳
   function parseSuggestKey(k) {
     const parts = typeof k === 'string' ? k.split('\0') : [];
-    return parts.length === 3 ? { accountId: parts[0], chatKey: parts[1], lastIncomingSig: parts[2] } : { accountId: '', chatKey: '', lastIncomingSig: '' };
+    return parts.length >= 3
+      ? { accountId: parts[0], chatKey: parts[1], lastIncomingSig: parts[2], target: parts[3] || '' }
+      : { accountId: '', chatKey: '', lastIncomingSig: '', target: '' };
   }
   async function syncWebSuggest(accId, wc, state = null) {
     if (!wc || wc.isDestroyed() || wc.isLoading()) return null;
@@ -550,10 +558,11 @@ function setupTranslateIpc(ctx) {
     const acc = findAcc(ctx.activeId);
     const wcShell = ctx.shellView && ctx.shellView.webContents;
     if (wcShell && !wcShell.isDestroyed()) {
-      const forLite = !!(acc && isLite(acc) && st.accountId === acc.id && st.text);
+      const curJid = acc && isLite(acc) ? (liteChat(acc.id)?.jid || '') : '';
+      const forLite = !!(acc && isLite(acc) && st.accountId === acc.id && st.text && st.jid && st.jid === curJid);
       wcShell.send('suggest:state', forLite
-        ? { accountId: st.accountId, chatKey: st.chatKey, lastIncomingSig: st.lastIncomingSig, text: st.text }
-        : { accountId: '', chatKey: '', lastIncomingSig: '', text: '' });
+        ? { accountId: st.accountId, jid: st.jid, chatKey: st.chatKey, lastIncomingSig: st.lastIncomingSig, target: st.target || '', text: st.text }
+        : { accountId: '', jid: '', chatKey: '', lastIncomingSig: '', target: '', text: '' });
     }
     const curWebView = acc && !isLite(acc) ? views.get(acc.id) : null;
     const curWc = curWebView && !curWebView.webContents.isDestroyed() ? curWebView.webContents : null;
@@ -565,7 +574,7 @@ function setupTranslateIpc(ctx) {
       const has = st.accountId === acc.id && !!st.text;
       if (has) lastWebSuggestWc = curWc;
       if (has || lastWebSuggestWc === curWc) {
-        const key = has ? suggestKey(st.accountId, st.chatKey, st.lastIncomingSig) : '';
+        const key = has ? suggestKey(st.accountId, st.chatKey, st.lastIncomingSig, st.target) : '';
         syncWebSuggest(acc.id, curWc, { key, text: has ? st.text : '', clear: !suggestEnabled() });
         if (!has && !suggestEnabled()) lastWebSuggestWc = null;
       }
@@ -587,6 +596,7 @@ function setupTranslateIpc(ctx) {
     const lastWho = last ? (last.out ? 'out' : 'in') : '';
     const lastIncomingSig = floatCore.lastIncomingHash(acc.id);
     const out = outTarget(acc, v);
+    const jid = isLite(acc) ? (liteChat(acc.id)?.jid || '') : '';
     tabSuggest.updateChat({
       accountId: acc.id,
       chatKey: v.chatKey || '',
@@ -594,8 +604,24 @@ function setupTranslateIpc(ctx) {
       lastWho,
       msgs: recent,
       target: out.lang,
+      jid,
       ...(composer ? { empty: composer.empty, composing: composer.composing, focused: composer.focused } : {}),
     });
+  }
+  function clearSuggest() {
+    tabSuggest.clearAll();
+    const wcShell = ctx.shellView && ctx.shellView.webContents;
+    if (wcShell && !wcShell.isDestroyed()) {
+      wcShell.send('suggest:state', { accountId: '', jid: '', chatKey: '', lastIncomingSig: '', target: '', text: '' });
+    }
+    if (lastWebSuggestWc && !lastWebSuggestWc.isDestroyed()) {
+      waPage.syncSuggest(lastWebSuggestWc, { key: '', text: '', clear: true }, inlineLook());
+      lastWebSuggestWc = null;
+    }
+    for (const view of views.values()) {
+      const wc = view && view.webContents;
+      if (wc && !wc.isDestroyed()) waPage.syncSuggest(wc, { key: '', text: '', clear: true }, inlineLook());
+    }
   }
   function webSuggestNudge(accId, wc, delay = 60) {
     if (accId !== ctx.activeId || !suggestEnabled() || !wc || wc.isDestroyed()) return;
@@ -619,15 +645,26 @@ function setupTranslateIpc(ctx) {
       if (ev.type === 'mouseUp') webSuggestNudge(accId, wc, 60);
     });
   }
-  onShell('suggest:composer', ({ accountId, empty, composing, focused } = {}) => {
+  onShell('suggest:composer', ({ accountId, jid, empty, composing, focused } = {}) => {
     if (typeof accountId !== 'string' || accountId !== ctx.activeId) return;
+    const acc = findAcc(accountId);
+    if (acc && isLite(acc)) {
+      const curJid = liteChat(accountId)?.jid || '';
+      if (!jid || jid !== curJid) {
+        tabSuggest.reset();
+        return;
+      }
+      if (tabSuggest.ctx.jid && tabSuggest.ctx.jid !== jid) {
+        tabSuggest.reset();
+      }
+    }
     tabSuggest.updateComposer({ accountId, empty: empty === true, composing: composing === true, focused: focused === true });
   });
-  onShell('suggest:dismiss', ({ accountId, chatKey, lastIncomingSig } = {}) => {
-    tabSuggest.dismiss({ accountId, chatKey, lastIncomingSig });
+  onShell('suggest:dismiss', ({ accountId, chatKey, lastIncomingSig, target } = {}) => {
+    tabSuggest.dismiss({ accountId, chatKey, lastIncomingSig, target });
   });
-  onShell('suggest:accept', ({ accountId, chatKey, lastIncomingSig } = {}) => {
-    tabSuggest.accept({ accountId, chatKey, lastIncomingSig });
+  onShell('suggest:accept', ({ accountId, chatKey, lastIncomingSig, target } = {}) => {
+    tabSuggest.accept({ accountId, chatKey, lastIncomingSig, target });
   });
 
   function inlineSoon() {
@@ -898,6 +935,7 @@ function setupTranslateIpc(ctx) {
     if (v.chatKey && v.title === title) ctx.translator.setChatLang(`${acc.id}:${v.chatKey}`, lang || '', 'manual');
     else if (!v.chatKey) ctx.translator.setAccountLang(acc.id, lang || ''); // 读不到对话：改这个号的默认语言，空 = 回到自动
     pushFloat();
+    feedSuggestFromCore(acc.id);
     return floatState();
   });
   // 回复框的草稿：写了、翻了、改了就存；清空就删。对话可能已经切走了（切走时才把上一个对话的写下来），所以按 chatKey 存，不看当前对话
@@ -949,6 +987,8 @@ function setupTranslateIpc(ctx) {
     // 当前网页号松开鼠标（可能刚点了铅笔）：马上放一次译文，不等读页面那一轮
     inlineNudge() { if (inlineOn() && inlineRead && !inlineRead.lite && inlineRead.accId === ctx.activeId) inlineSoon(); },
     watchWebSuggest,
+    resetSuggest() { tabSuggest.reset(); },
+    clearSuggest,
     get tabSuggest() { return tabSuggest; },
     get trStore() { return trStore; },
     get drafts() { return drafts; },

@@ -82,7 +82,7 @@ function makeLitePage(id) {
   }
 
   function renderGhost() {
-    const show = !!(suggest && suggest.text && !composing && !input.value.trim() && openJid && !conv.hidden && !main.hidden);
+    const show = !!(suggest && suggest.text && suggest.jid === openJid && !sending && !composing && !input.value.trim() && openJid && !conv.hidden && !main.hidden);
     ghost.hidden = !show;
     ghostText.textContent = show ? suggest.text.replace(/\s+/g, ' ') : '';
     input.classList.toggle('has-ghost', show);
@@ -119,7 +119,7 @@ function makeLitePage(id) {
     const top = list.scrollTop;
     list.replaceChildren(...shown.map((c) => h('button', {
       class: `lite-chat${c.jid === openJid ? ' on' : ''}`, role: 'listitem', title: c.name,
-      onclick: () => { switchChat(c.jid); drawList(); window.wa.liteOpen(id, c.jid); },
+      onclick: () => { window.wa.liteOpen(id, c.jid); switchChat(c.jid); drawList(); },
     },
     h('span', { class: 'lite-chat-top' }, h('b', null, c.name), h('small', null, liteTime(c.ts))),
     h('span', { class: 'lite-chat-bottom' }, h('span', { class: 'lite-preview' }, c.preview || ''), c.unread ? h('span', { class: 'pill' }, c.unread > 99 ? '99+' : c.unread) : null))));
@@ -263,15 +263,21 @@ function makeLitePage(id) {
     suggest = null;
     input.value = '';
     input.style.height = '';
-    renderGhost();
     sending = true;
+    renderGhost();
+    reportComposer();
     sendBtn.disabled = true;
     err.textContent = '';
     // 没发出去：原文放回去。用户这期间在这个对话里又写了别的就不覆盖
     const restore = () => {
       if (drafts.get(jid)?.text) return;
       drafts.set(jid, { text });
-      if (openJid === jid) { input.value = text; input.style.height = `${Math.min(input.scrollHeight, 140)}px`; }
+      if (openJid === jid) {
+        input.value = text;
+        input.style.height = `${Math.min(input.scrollHeight, 140)}px`;
+        renderGhost();
+        reportComposer();
+      }
     };
     try {
       const res = await window.wa.liteSend(id, jid, text);
@@ -287,6 +293,7 @@ function makeLitePage(id) {
     } finally {
       sending = false;
       sendBtn.disabled = false;
+      renderGhost();
     }
   }
   sendBtn.onclick = send;
@@ -298,7 +305,7 @@ function makeLitePage(id) {
   input.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
-        && document.activeElement === input && !composing && !input.value.trim() && suggest && suggest.text && !ghost.hidden) {
+        && document.activeElement === input && !composing && !input.value.trim() && suggest && suggest.text && suggest.jid === openJid && !ghost.hidden) {
       e.preventDefault();
       const prev = suggest;
       const text = prev.text;
@@ -307,7 +314,7 @@ function makeLitePage(id) {
       input.value = text.slice(0, 4000);
       input.selectionStart = input.selectionEnd = input.value.length;
       input.dispatchEvent(new Event('input', { bubbles: true }));
-      if (window.wa && window.wa.suggestAccept) window.wa.suggestAccept({ accountId: id, chatKey: prev.chatKey, lastIncomingSig: prev.lastIncomingSig });
+      if (window.wa && window.wa.suggestAccept) window.wa.suggestAccept({ accountId: id, chatKey: prev.chatKey, lastIncomingSig: prev.lastIncomingSig, target: prev.target });
       return;
     }
     if (e.key === 'Escape' && suggest && suggest.text && !ghost.hidden) {
@@ -315,7 +322,7 @@ function makeLitePage(id) {
       const prev = suggest;
       suggest = null;
       renderGhost();
-      if (window.wa && window.wa.suggestDismiss) window.wa.suggestDismiss({ accountId: id, chatKey: prev.chatKey, lastIncomingSig: prev.lastIncomingSig });
+      if (window.wa && window.wa.suggestDismiss) window.wa.suggestDismiss({ accountId: id, chatKey: prev.chatKey, lastIncomingSig: prev.lastIncomingSig, target: prev.target });
       return;
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
@@ -383,8 +390,8 @@ function makeLitePage(id) {
   }
 
   function setSuggest(next) {
-    suggest = next && typeof next.text === 'string' && next.text
-      ? { chatKey: next.chatKey || '', lastIncomingSig: next.lastIncomingSig || '', text: next.text }
+    suggest = next && typeof next.text === 'string' && next.text && typeof next.jid === 'string' && next.jid && next.jid === openJid
+      ? { jid: next.jid, chatKey: next.chatKey || '', lastIncomingSig: next.lastIncomingSig || '', target: next.target || '', text: next.text }
       : null;
     renderGhost();
   }
@@ -420,8 +427,8 @@ window.wa.onLiteTr(({ accountId, list } = {}) => {
   liteTrRefresh(accountId);
 });
 if (window.wa && window.wa.onSuggest) {
-  window.wa.onSuggest(({ accountId, chatKey, lastIncomingSig, text } = {}) => {
-    for (const [id, p] of litePages) p.setSuggest(accountId && id === accountId && text ? { chatKey, lastIncomingSig, text } : null);
+  window.wa.onSuggest(({ accountId, jid, chatKey, lastIncomingSig, target, text } = {}) => {
+    for (const [id, p] of litePages) p.setSuggest(accountId && id === accountId && jid && text ? { jid, chatKey, lastIncomingSig, target, text } : null);
   });
 }
 

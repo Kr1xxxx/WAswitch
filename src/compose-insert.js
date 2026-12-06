@@ -103,4 +103,92 @@ function makeInsert({ blocked, chatKeyOf, readTitle, wc, copyText, focusCompose,
   };
 }
 
-module.exports = { pasteToCompose, chatMoved, makeInsert };
+// 网页号空输入框 Tab 联想安全粘贴：
+// 1. 异步写剪贴板期间监听 before-input-event / did-start-navigation / destroyed，有新用户输入或导航立即中止；
+// 2. 进门与 paste 前两次校验 blocked + chatMoved + composeState.empty === true，绝不向非空框或已切聊的输入框粘贴；
+// 3. finally 必清监听；仅在当前剪贴板仍是本次写入的 text 时恢复原剪贴板，绝不覆写用户期间新复制的内容。
+const normClip = (s) => String(s || '').replace(/\r\n/g, '\n');
+
+function makeWebSuggestPaste({
+  blocked, chatKeyOf, readTitle, wc, clipboard, ClipboardItem,
+  copyText, focusCompose, composeState, saveClipboard, restoreClipboard, wait,
+}) {
+  let inFlight = false;
+  return async (accountId, text, chat) => {
+    if (inFlight || typeof accountId !== 'string' || typeof text !== 'string' || !text) return 'busy';
+    inFlight = true;
+    let saved = null;
+    let wroteClip = false;
+    let aborted = false;
+    const page = wc(accountId);
+    const onInput = (_e, input) => {
+      if (!input || input.type === 'keyDown' || input.type === 'char') aborted = true;
+    };
+    const onAbort = () => { aborted = true; };
+    const events = [
+      ['before-input-event', onInput],
+      ['did-start-navigation', onAbort],
+      ['destroyed', onAbort],
+    ];
+    let attached = false;
+    try {
+      if (!page || (typeof page.isDestroyed === 'function' && page.isDestroyed())) return 'changed';
+      if (typeof page.on === 'function') {
+        for (const [ev, fn] of events) page.on(ev, fn);
+        attached = true;
+      }
+      const checkBlocked = async () => {
+        if (aborted) return 'changed';
+        const b = blocked(accountId);
+        if (b) return b;
+        const moved = await chatMoved(chat, () => chatKeyOf(accountId), () => readTitle(accountId));
+        if (moved) return moved;
+        const cur = wc(accountId);
+        if (!cur || cur !== page || (typeof cur.isDestroyed === 'function' && cur.isDestroyed())) return 'changed';
+        const st = await composeState(cur);
+        if (!st || !st.box) return 'no_chat';
+        if (!st.empty) return 'not_empty';
+        return aborted ? 'changed' : '';
+      };
+      const firstErr = await checkBlocked();
+      if (firstErr) return firstErr;
+      saved = await saveClipboard(clipboard);
+      return await pasteToCompose(text, {
+        blocked: checkBlocked,
+        wc: () => {
+          if (aborted || blocked(accountId)) return null;
+          const cur = wc(accountId);
+          return cur === page ? cur : null;
+        },
+        copyText: async (t) => {
+          if (aborted) return false;
+          wroteClip = true;
+          return copyText(t);
+        },
+        focusCompose,
+        composeState,
+        wait,
+      });
+    } finally {
+      if (attached) {
+        for (const [ev, fn] of events) {
+          try {
+            if (typeof page.removeListener === 'function') page.removeListener(ev, fn);
+            else if (typeof page.off === 'function') page.off(ev, fn);
+          } catch {}
+        }
+      }
+      if (saved !== null && wroteClip) {
+        try {
+          const curClip = await clipboard.readText();
+          if (normClip(curClip) === normClip(text)) {
+            await restoreClipboard(clipboard, saved, ClipboardItem);
+          }
+        } catch {}
+      }
+      inFlight = false;
+    }
+  };
+}
+
+module.exports = { pasteToCompose, chatMoved, makeInsert, makeWebSuggestPaste };

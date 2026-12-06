@@ -22,13 +22,14 @@ const oneLine = (t) => String(t || '').replace(/\s+/g, ' ').trim();
 const pad = (n) => String(n).padStart(2, '0');
 const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
-const EMPTY_SHOWN = Object.freeze({ accountId: '', chatKey: '', lastIncomingSig: '', text: '' });
+const EMPTY_SHOWN = Object.freeze({ accountId: '', chatKey: '', lastIncomingSig: '', target: '', jid: '', text: '' });
 
-function suggestKey(accountId, chatKey, lastIncomingSig) {
+function suggestKey(accountId, chatKey, lastIncomingSig, target = '') {
   if (typeof accountId !== 'string' || !accountId) return '';
   if (typeof chatKey !== 'string' || !chatKey) return '';
   if (typeof lastIncomingSig !== 'string' || !lastIncomingSig) return '';
-  return `${accountId}\0${chatKey}\0${lastIncomingSig}`;
+  const lang = typeof target === 'string' && target.trim() ? target.trim() : '英语';
+  return `${accountId}\0${chatKey}\0${lastIncomingSig}\0${lang}`;
 }
 
 function suggestBody(suggestCtx) {
@@ -116,7 +117,7 @@ class TabSuggest {
     };
     this.cache = new Map(); // key -> text (LRU)
     this.dismissed = new Set(); // key (Esc 本轮忽略)
-    this.ctx = { accountId: '', chatKey: '', lastIncomingSig: '', lastWho: '', msgs: [], target: '英语' };
+    this.ctx = { accountId: '', chatKey: '', lastIncomingSig: '', lastWho: '', msgs: [], target: '英语', jid: '' };
     this.composer = { accountId: '', empty: true, composing: false, focused: false };
     this.shown = { ...EMPTY_SHOWN };
     this.timer = null;
@@ -153,7 +154,7 @@ class TabSuggest {
 
   currentKey() {
     if (this.ctx.lastWho !== 'in') return '';
-    return suggestKey(this.ctx.accountId, this.ctx.chatKey, this.ctx.lastIncomingSig);
+    return suggestKey(this.ctx.accountId, this.ctx.chatKey, this.ctx.lastIncomingSig, this.ctx.target);
   }
 
   current() {
@@ -162,12 +163,21 @@ class TabSuggest {
 
   emitShown(next) {
     const n = next && next.text
-      ? { accountId: next.accountId || '', chatKey: next.chatKey || '', lastIncomingSig: next.lastIncomingSig || '', text: next.text }
+      ? {
+        accountId: next.accountId || '',
+        chatKey: next.chatKey || '',
+        lastIncomingSig: next.lastIncomingSig || '',
+        target: next.target || '',
+        jid: next.jid || '',
+        text: next.text,
+      }
       : { ...EMPTY_SHOWN };
     if (
       n.accountId === this.shown.accountId
       && n.chatKey === this.shown.chatKey
       && n.lastIncomingSig === this.shown.lastIncomingSig
+      && n.target === this.shown.target
+      && n.jid === this.shown.jid
       && n.text === this.shown.text
     ) return;
     this.shown = n;
@@ -212,11 +222,13 @@ class TabSuggest {
         accountId: this.ctx.accountId,
         chatKey: this.ctx.chatKey,
         lastIncomingSig: this.ctx.lastIncomingSig,
+        target: this.ctx.target,
+        jid: this.ctx.jid,
         text: cached,
       });
       return;
     }
-    const shownKey = suggestKey(this.shown.accountId, this.shown.chatKey, this.shown.lastIncomingSig);
+    const shownKey = suggestKey(this.shown.accountId, this.shown.chatKey, this.shown.lastIncomingSig, this.shown.target);
     if (shownKey !== key) this.emitShown(EMPTY_SHOWN);
     if (this.inFlight && this.inFlight.key === key) return;
     if (this.timer && this.pendingKey === key) return;
@@ -226,6 +238,8 @@ class TabSuggest {
       accountId: this.ctx.accountId,
       chatKey: this.ctx.chatKey,
       lastIncomingSig: this.ctx.lastIncomingSig,
+      target: this.ctx.target,
+      jid: this.ctx.jid,
     };
     this.timer = this.deps.setTimer(() => {
       this.timer = null;
@@ -264,7 +278,7 @@ class TabSuggest {
     this.emitShown({ ...snap, text });
   }
 
-  updateChat({ accountId = '', chatKey = '', lastIncomingSig = '', lastWho = '', msgs = [], target = '英语', empty, composing, focused } = {}) {
+  updateChat({ accountId = '', chatKey = '', lastIncomingSig = '', lastWho = '', msgs = [], target = '英语', jid = '', empty, composing, focused } = {}) {
     const acc = typeof accountId === 'string' ? accountId : '';
     const ck = typeof chatKey === 'string' ? chatKey : '';
     const sig = typeof lastIncomingSig === 'string' ? lastIncomingSig : '';
@@ -276,7 +290,8 @@ class TabSuggest {
       lastIncomingSig: sig,
       lastWho: who,
       msgs: Array.isArray(msgs) ? msgs : [],
-      target: typeof target === 'string' && target.trim() ? target : '英语',
+      target: typeof target === 'string' && target.trim() ? target.trim() : '英语',
+      jid: typeof jid === 'string' ? jid : '',
     };
     if (accChanged) {
       this.composer = {
@@ -305,26 +320,28 @@ class TabSuggest {
     this.evaluate();
   }
 
-  dismiss({ accountId, chatKey, lastIncomingSig } = {}) {
+  dismiss({ accountId, chatKey, lastIncomingSig, target } = {}) {
     const key = suggestKey(
       accountId || this.shown.accountId || this.ctx.accountId,
       chatKey || this.shown.chatKey || this.ctx.chatKey,
       lastIncomingSig || this.shown.lastIncomingSig || this.ctx.lastIncomingSig,
+      target || this.shown.target || this.ctx.target,
     );
     if (key) this.markDismissed(key);
     const active = this.currentKey();
-    if (!key || key === active || key === suggestKey(this.shown.accountId, this.shown.chatKey, this.shown.lastIncomingSig)) {
+    if (!key || key === active || key === suggestKey(this.shown.accountId, this.shown.chatKey, this.shown.lastIncomingSig, this.shown.target)) {
       this.cancelPending();
       this.emitShown(EMPTY_SHOWN);
     }
   }
 
-  accept({ accountId, chatKey, lastIncomingSig } = {}) {
+  accept({ accountId, chatKey, lastIncomingSig, target } = {}) {
     if (!this.shown.text) return '';
-    const shownKey = suggestKey(this.shown.accountId, this.shown.chatKey, this.shown.lastIncomingSig);
+    const shownKey = suggestKey(this.shown.accountId, this.shown.chatKey, this.shown.lastIncomingSig, this.shown.target);
     if (accountId && accountId !== this.shown.accountId) return '';
     if (chatKey && chatKey !== this.shown.chatKey) return '';
     if (lastIncomingSig && lastIncomingSig !== this.shown.lastIncomingSig) return '';
+    if (target && target !== this.shown.target) return '';
     if (shownKey !== this.currentKey() || !this.composerEligible() || this.dismissed.has(shownKey)) return '';
     const text = this.shown.text;
     this.emitShown(EMPTY_SHOWN);
@@ -343,9 +360,15 @@ class TabSuggest {
     if (this.ctx.accountId === accountId) this.reset();
   }
 
+  clearAll() {
+    this.cache.clear();
+    this.dismissed.clear();
+    this.reset();
+  }
+
   reset() {
     this.cancelPending();
-    this.ctx = { accountId: '', chatKey: '', lastIncomingSig: '', lastWho: '', msgs: [], target: '英语' };
+    this.ctx = { accountId: '', chatKey: '', lastIncomingSig: '', lastWho: '', msgs: [], target: '英语', jid: '' };
     this.composer = { accountId: '', empty: true, composing: false, focused: false };
     this.emitShown(EMPTY_SHOWN);
   }
