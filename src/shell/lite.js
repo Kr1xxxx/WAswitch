@@ -60,14 +60,25 @@ function makeLitePage(id) {
   let trHold = 0;
   let trHoldTimer = null;
   let trMain = false; // 压着的这段时间里主进程来过信（点过的灰按钮要换回能点的）
+  let msgHold = 0; // 用户选着字时，同对话新消息重画先压着，选区没了马上补上
+  let msgHoldTimer = null;
+  let pendingView = null;
 
   function rememberDraft() {
     if (openJid) drafts.set(openJid, { text: input.value });
   }
 
+  function clearMsgHold() {
+    msgHold = 0;
+    clearTimeout(msgHoldTimer);
+    msgHoldTimer = null;
+    pendingView = null;
+  }
+
   function switchChat(jid) {
     if (jid === openJid) return;
     openJid = jid;
+    clearMsgHold();
     input.value = drafts.get(jid)?.text || '';
     input.style.height = '';
     err.textContent = '';
@@ -105,7 +116,7 @@ function makeLitePage(id) {
   // 用户在消息里选着字：重画会把选区弄没（Ctrl+C 复制不到），这次先不画；选区没了（selectionchange）再补
   function msgsSelected() {
     const sel = document.getSelection();
-    return !!sel && !sel.isCollapsed && sel.rangeCount > 0 && msgs.contains(sel.anchorNode) && msgs.contains(sel.focusNode);
+    return !!sel && !sel.isCollapsed && sel.rangeCount > 0 && (msgs.contains(sel.anchorNode) || msgs.contains(sel.focusNode));
   }
 
   // 只换变了的译文：消息没变时不重建整列，原文、选区、滚动位置都不动
@@ -142,15 +153,53 @@ function makeLitePage(id) {
     if (nearBottom) msgs.scrollTop = msgs.scrollHeight;
     liteTrPlace(id); // 编辑小窗开着：译文块换了，重新找位置（这条不在了就收起）
   }
-  const trFlush = () => { if (trHold && !msgsSelected()) patchTrs(); };
+  const trFlush = () => {
+    if (msgHold && !msgsSelected()) {
+      if (!pendingView || openJid !== pendingView.jid || conv.hidden || main.hidden) {
+        clearMsgHold();
+      } else {
+        const v = pendingView;
+        drawMessages(v, true);
+        return;
+      }
+    }
+    if (trHold && !msgsSelected()) patchTrs();
+  };
 
-  function drawMessages(view) {
+  function drawMessages(view, force = false) {
     lastView = view;
     const items = view.messages || [];
     // 每条的编号都算进去：满 200 条后中间补进一条旧消息时，条数和最后一条都不变
     const key = `${view.jid}:${items.map((m) => m.id).join(',')}`;
-    if (key === lastMsgKey) { patchTrs(); return; } // 消息没变，最多是译文变了
+    if (key === lastMsgKey) {
+      msgHold = 0;
+      clearTimeout(msgHoldTimer);
+      msgHoldTimer = null;
+      pendingView = null;
+      patchTrs();
+      return;
+    } // 消息没变，最多是译文变了
     const switched = !lastMsgKey.startsWith(`${view.jid}:`);
+    // 同一个对话里用户正选着字：先压着重画，选区消失（或到 15 秒）再补齐新消息，不冲掉选区
+    if (!force && !switched && msgsSelected()) {
+      pendingView = view;
+      if (!msgHold) {
+        msgHold = Date.now();
+        msgHoldTimer = setTimeout(() => {
+          msgHoldTimer = null;
+          if (!pendingView || openJid !== pendingView.jid || conv.hidden || main.hidden) {
+            clearMsgHold();
+            return;
+          }
+          drawMessages(pendingView, true);
+        }, LITE_TR_HOLD_MS);
+      }
+      if (Date.now() - msgHold < LITE_TR_HOLD_MS) return;
+    }
+    msgHold = 0;
+    clearTimeout(msgHoldTimer);
+    msgHoldTimer = null;
+    pendingView = null;
     lastMsgKey = key;
     const nearBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 60;
     // 本机还没聊过的号码（AI 用 open_chat 打开的）没有名字，显示号码

@@ -135,7 +135,7 @@ app.whenReady().then(async () => {
     return { search: u('.pn-tools input[type=search]'), title: u('.pn-item .t'), text: u('.pn-item .x') };
   });
   assert.strictEqual(pnSel.search, 'text', `工作台搜索框必须为 user-select: text，实际 ${pnSel.search}`);
-  assert.strictEqual(pnSel.title, 'none', `客户名字应为 user-select: none，实际 ${pnSel.title}`);
+  assert.strictEqual(pnSel.title, 'text', `客户名字与纯号码标题应可复制（user-select: text），实际 ${pnSel.title}`);
   assert.strictEqual(pnSel.text, 'text', `客户电话应为 user-select: text，实际 ${pnSel.text}`);
 
   await push({ page: 'translate', panelOpen: false });
@@ -228,6 +228,7 @@ app.whenReady().then(async () => {
       cardBg: card ? getComputedStyle(card).backgroundColor : '',
       h1Sel: h1 ? getComputedStyle(h1).userSelect : '',
       inputSel: input ? getComputedStyle(input).userSelect : '',
+      errSel: card && card.querySelector('.login-err') ? getComputedStyle(card.querySelector('.login-err')).userSelect : '',
       sideCardBg: sideCard ? getComputedStyle(sideCard).backgroundColor : '',
       sideCardOk: !!sideCard && sideCard.innerText.includes('这个版本太旧'),
     };
@@ -235,6 +236,7 @@ app.whenReady().then(async () => {
   assert(auth.hasCard && auth.cardBg === 'rgb(255, 255, 255)', `登录锁页应为纯白卡片：${JSON.stringify(auth)}`);
   assert.strictEqual(auth.h1Sel, 'none', '登录页标题不可选中');
   assert.strictEqual(auth.inputSel, 'text', '登录页输入框可选中');
+  assert.strictEqual(auth.errSel, 'text', '登录页报错文案应可选中复制');
   assert(auth.sideCardOk && auth.sideCardBg === hexToRgb(RADIX.hexDark('sand', 2)), `深炭侧栏 426 自救卡底色应为 charcoal-2：${JSON.stringify(auth)}`);
 
   // 5) MCP 独立设置窗：body user-select: none，pre user-select: text，暖纸底

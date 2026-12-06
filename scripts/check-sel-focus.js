@@ -78,9 +78,24 @@ app.whenReady().then(async () => {
   // 2 小视图空闲关掉后再选字，重建
   selTr.close(); await wait(100); wc.focus(); await wait(100);
   const t2 = await pick('m2');
+  for (let i = 0; i < 20 && !selTr.shown; i += 1) await wait(100);
   check(!!selTr.shown, '小视图重建后又出现翻译按钮');
   check(wc.isFocused(), '小视图重建后，键盘焦点还在账号页面');
   check(await copyNow() === t2, '重建后第一次 Ctrl+C 也复制得到');
+
+  // 2a 冷建/重建浮窗短窗口立即复制（90ms）：模拟手快选完字马上按 Cmd/Ctrl+C，不被新建加载期抢走焦点
+  {
+    selTr.close(); await wait(80); wc.focus(); await wait(80);
+    const n = await downs();
+    click(wc, 'mouseDown');
+    for (let i = 0; i < 100 && await downs() === n; i += 1) await wait(10);
+    const tFast = await select('m2');
+    click(wc, 'mouseUp');
+    await wait(90); // 恰好落在过去 40ms + 加载 + 50ms 抢焦点空窗期
+    check(wc.isFocused(), '冷建浮窗后 90ms：焦点仍在账号页面（未被加载期抢走）');
+    check(await copyNow() === tFast, '冷建浮窗后 90ms 立即 Ctrl+C：复制到选中的聊天文字');
+    for (let i = 0; i < 30 && !selTr.shown; i += 1) await wait(100);
+  }
 
   // 2b 按钮旁边的「复制」：复制选中的原文，复制上了才变成绿色对勾「已复制」，点完焦点回到账号页面
   {

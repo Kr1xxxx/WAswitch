@@ -2,9 +2,10 @@
 // 这部分代码不在安装包里：发版时打成单独下载的文件（见 src/mcp-module.js 和 scripts/build-mcp.js），
 // 主程序下载、校验后调用 setupMcp(...)。设置窗口的页面（settings.html / settings.js / preload.js）留在安装包里，路径由 uiDir 传进来。
 // 卸载时调用 dispose()：关服务、关窗口、注销 IPC，之后可以再次 setupMcp。
-const { app, BrowserWindow, ipcMain, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, clipboard, Menu } = require('electron');
 const path = require('path');
 const { McpController } = require('./server');
+const { editMenuTemplate, editActions } = require('../page-menu');
 
 // bridgeArgs：Claude Desktop 配置里用 WAswitch 自带的 Electron 运行 stdio 桥接时的参数
 // onStatus：状态变了（开关、运行、出错）时通知主程序刷新设置页
@@ -81,6 +82,11 @@ function setupMcp({ hooks, lockLocalPage, uiDir = __dirname, bridgeArgs, onStatu
     });
     win.setMenu(null);
     lockLocalPage(win.webContents);
+    const edit = editActions(win.webContents);
+    win.webContents.on('context-menu', (_e, p) => {
+      const items = editMenuTemplate(p, edit);
+      if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+    });
     win.loadFile(path.join(uiDir, 'settings.html'));
     win.on('closed', () => { win = null; });
   }

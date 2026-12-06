@@ -10,7 +10,8 @@
 // 轻量号的聊天页本来就是软件自己的界面，按钮和译文窗直接画在 shell 里（lite.js，共用 seltr/card.js）。
 const path = require('path');
 const RADIX = require('./colors/radix');
-const { WebContentsView, ipcMain } = require('electron');
+const { WebContentsView, ipcMain, Menu } = require('electron');
+const { editMenuTemplate, editActions } = require('./page-menu');
 
 const PAD = 6; // 视图四周留给阴影的透明边
 const BTN = { width: 76 * 2 + 2 + PAD * 2, height: 28 + 2 + PAD * 2 }; // card.css：两格各 76 宽 28 高，外加上下左右的细边框
@@ -61,6 +62,7 @@ const wcOk = (v) => !!v && !!v.webContents && !v.webContents.isDestroyed();
 function createSelTranslate(deps) {
   let view = null;
   let ready = false;
+  let visible = false; // 小视图现在是不是看得见（藏着加载期间绝不该抢焦点）
   // 正显示着的：{ id, text, at（账号页面位置，变了就收起）, sel, zoom, mode: 'button' | 'card' | 'tr', st（译文窗 / 编辑小窗的状态）, h（视图高度）, mh（tr：哪条消息） }
   let shown = null;
   let seq = 0; // 每次按下/滚动/新的松开 +1：读选区、翻译期间又动了就作废
@@ -76,21 +78,40 @@ function createSelTranslate(deps) {
       webPreferences: { preload: path.join(__dirname, 'seltr', 'preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false },
     });
     view.setBackgroundColor(RADIX.TRANSPARENT);
+    visible = false;
     view.setVisible(false);
     deps.lockLocalPage(view.webContents);
     // 键盘焦点只在用户点这个小视图时才留在它上面。新建的视图一开始加载（以及有时重新显示）时 Chromium 会把焦点给它，
-    // 这时按 Ctrl+C 复制的是小视图，聊天里选中的字复制不到：不是点出来的焦点，马上还给账号页面
+    // 这时按 Ctrl+C 复制的是小视图，聊天里选中的字复制不到：还没显示出来时立即还给账号页面（消除冷建空窗），
+    // 已显示但不是点出来的焦点也立刻在极短确认后还回
     const own = view.webContents;
+    const edit = editActions(own);
+    own.on('context-menu', (_e, p) => {
+      const items = editMenuTemplate(p, edit);
+      if (items.length) Menu.buildFromTemplate(items).popup({ window: deps.win() });
+    });
     let giveBackTimer = null;
     let lastDown = 0; // 用户在小视图上按下鼠标的时间；点击时焦点事件和按下事件同一毫秒到，先后不定
+    const giveFocusBack = () => {
+      const w = deps.win();
+      if (w && !w.isDestroyed() && w.isFocused()) deps.focus();
+    };
     own.on('focus', () => {
       const focusAt = Date.now();
       clearTimeout(giveBackTimer);
+      if (!visible) {
+        giveFocusBack();
+        giveBackTimer = setTimeout(() => {
+          giveBackTimer = null;
+          if (!own.isDestroyed() && own.isFocused() && !visible) giveFocusBack();
+        }, 0);
+        return;
+      }
       giveBackTimer = setTimeout(() => {
         giveBackTimer = null;
         // 编辑小窗要的就是焦点在小窗里（打字），不还
-        if (!own.isDestroyed() && own.isFocused() && lastDown < focusAt - 100 && !(shown && shown.mode === 'tr')) deps.focus();
-      }, 50);
+        if (!own.isDestroyed() && own.isFocused() && lastDown < focusAt - 100 && !(shown && shown.mode === 'tr')) giveFocusBack();
+      }, 10);
     });
     own.on('before-mouse-event', (_e, ev) => { if (ev.type === 'mouseDown') lastDown = Date.now(); });
     if (deps.watchFocus) deps.watchFocus(own);
@@ -105,6 +126,7 @@ function createSelTranslate(deps) {
     const v = view;
     view = null;
     ready = false;
+    visible = false;
     shown = null;
     try { deps.win().contentView.removeChildView(v); } catch {}
     if (wcOk(v)) v.webContents.close();
@@ -122,6 +144,7 @@ function createSelTranslate(deps) {
     if (wcOk(view)) {
       // 焦点在按钮/译文窗上（点过它）：还给聊天页，不然收起后打字没反应
       const hadFocus = view.webContents.isFocused();
+      visible = false;
       view.setVisible(false);
       if (hadFocus) deps.focus();
     }
@@ -171,6 +194,7 @@ function createSelTranslate(deps) {
     // 账号页面重建时会被加到最上面：保证按钮在最上层
     const kids = deps.win().contentView.children;
     if (kids[kids.length - 1] !== v) deps.win().contentView.addChildView(v);
+    visible = true;
     v.setVisible(true);
     return true;
   }

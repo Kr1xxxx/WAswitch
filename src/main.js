@@ -7,7 +7,7 @@
 // 小号可以用“轻量模式”（src/lite）：不开网页，在一个共用的后台进程里直接连 WhatsApp，省内存。
 // 主号只能用网页版。轻量小号可以走代理，也可以直连（用户自己选，有风险提示）。
 // 走代理的轻量号在带网络护栏的后台进程里，任何直连都会被拦下；直连的轻量号在另一个单独的进程里。
-const { app, BaseWindow, WebContentsView, ipcMain, session, shell, Menu, dialog, powerMonitor, safeStorage, clipboard, ClipboardItem, screen, net: electronNet } = require('electron');
+const { app, BaseWindow, WebContentsView, webContents, ipcMain, session, shell, Menu, dialog, powerMonitor, safeStorage, clipboard, ClipboardItem, screen, net: electronNet } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -25,7 +25,7 @@ const dnd = require('./dnd');
 const { dndMenuItem } = dnd;
 // 勿扰选时长只在 Mac 上有（shen 2026-11-26「仅限 MAC」）。开发版设 WASWITCH_TEST_MAC_DND=1 时在别的系统上也给，自检用
 const macDnd = process.platform === 'darwin' || (!app.isPackaged && process.env.WASWITCH_TEST_MAC_DND === '1');
-const { pageMenuTemplate } = require('./page-menu');
+const { pageMenuTemplate, editMenuTemplate, editActions } = require('./page-menu');
 const ports = require('./ports');
 const { Notifier } = require('./notify');
 const { PopupWindow } = require('./popup');
@@ -973,6 +973,7 @@ const draftPlacer = createDraftPlacer({
   waPage,
   clipboard,
   ClipboardItem,
+  copyText,
   liteOpenChat: (id) => {
     const jid = liteOpen.get(id);
     if (!jid) return null;
@@ -1304,9 +1305,12 @@ let translator = null;
 const panelWanted = () => panelOpen && (!narrowPanel() || narrowOpen.panel);
 const panelShown = () => panelWanted() && page === 'account' && !locked && visibleAccounts().length > 0;
 function togglePanel(on = !panelWanted()) {
+  const was = panelWanted();
   panelOpen = !!on;
   if (narrowPanel()) narrowOpen.panel = panelOpen;
   refresh();
+  // 收起右侧工作台：把键盘焦点还给当前账号页面，直接能打字、粘贴
+  if (was && !panelWanted() && page === 'account' && !locked) focusActive();
 }
 // 停着的号（团队收回等）名下的客户也不显示、不提醒，数据保留
 const parkedCustomer = (c) => !!c.accountId && accounts.some((a) => a.id === c.accountId && isParked(a));
@@ -2107,14 +2111,23 @@ function setSpellcheck(id, on) {
 }
 // 账号页面里的右键菜单（原生菜单，不往页面里加东西）：拼写建议、加入词典、右键图片有复制图片、剪切/复制/粘贴，选中聊天文字时还有「翻译」。不提供“检查元素”。菜单内容见 page-menu.js
 function setupPageMenu(wc, ses, id) {
+  const edit = editActions(wc);
   wc.on('context-menu', (_e, p) => {
     const items = pageMenuTemplate(p, {
+      ...edit,
       replaceMisspelling: (word) => wc.replaceMisspelling(word),
       addWord: (word) => ses.addWordToSpellCheckerDictionary(word),
       copyImage: () => wc.copyImageAt(p.x, p.y),
       translate: () => selTr.fromMenu(id, wc, p.selectionText, { x: p.x, y: p.y }),
     });
     if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+  });
+}
+function setupEditMenu(wc, getWin) {
+  const edit = editActions(wc);
+  wc.on('context-menu', (_e, p) => {
+    const items = editMenuTemplate(p, edit);
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: getWin() });
   });
 }
 
@@ -2576,6 +2589,7 @@ const focusGuard = createFocusGuard({
     return false;
   },
   windowFocused: () => !!win && !win.isDestroyed() && win.isFocused(),
+  focused: () => webContents.getFocusedWebContents(),
   fallback: () => focusActive(),
 });
 
@@ -2628,7 +2642,7 @@ function runAiRequest(req, byUser) {
     page = 'account';
     activate(req.id, { focus: false });
   } else {
-    openEditor(null, { name: req.name });
+    openEditor(null, { name: req.name }, { focus: byUser });
   }
 }
 
@@ -2658,11 +2672,12 @@ function showPage(next) {
   loginAsked = false;
   page = next === 'account' && !visibleAccounts().length ? 'welcome' : next;
   refresh();
+  focusActive();
 }
 
 // prefill：新建账号时预填的名称（MCP 的 add_account 用）
 let editorPrefill = null;
-function openEditor(id, prefill = null) {
+function openEditor(id, prefill = null, { focus = true } = {}) {
   if (loginLocked()) return;
   loginPrompted = true;
   loginAsked = false;
@@ -2676,6 +2691,7 @@ function openEditor(id, prefill = null) {
   editorDirty = false;
   page = 'editor';
   refresh();
+  if (focus && win && !win.isDestroyed() && win.isFocused()) focusActive();
 }
 
 // 返回 'removed' | 'cancelled' | 'busy' | 'not_found'。timeoutMs：超时没人点就当取消（MCP 调用用）
@@ -3303,14 +3319,15 @@ app.whenReady().then(async () => {
   refreshDockMenu();
   // 窗口隐藏到托盘时，当前账号也算后台
   win.on('hide', layout);
-  win.on('show', () => { layout(); armQrWatch(); });
-  win.on('restore', armQrWatch); // 窗口回来时，等扫码的号重新开始快检查
+  win.on('show', () => { layout(); armQrWatch(); focusGuard.onWindowFocus(); });
+  win.on('restore', () => { armQrWatch(); focusGuard.onWindowFocus(); }); // 窗口回来时，等扫码的号重新开始快检查并检查焦点
   // 回到窗口时，如果正开着某个轻量账号的对话，把它标成已读
   win.on('blur', () => { unfocusedSince = Date.now(); syncWaSound(); });
   win.on('focus', () => {
     syncWaSound();
     // 锁着时切回窗口：焦点放回锁屏卡片，也不把轻量号的消息标成已读
     if (locked) { if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.focus(); return; }
+    focusGuard.onWindowFocus();
     const jid = liteOpen.get(activeId);
     if (jid && page === 'account' && isLite(findAcc(activeId))) liteHost.read(activeId, jid);
   });
@@ -3339,6 +3356,7 @@ app.whenReady().then(async () => {
   });
   win.contentView.addChildView(shellView);
   lockLocalPage(shellView.webContents);
+  setupEditMenu(shellView.webContents, () => win);
   focusGuard.watch(shellView.webContents);
   // 界面还没加载出来时主进程卡住十几秒以上（Mac 换了 Electron 版本的更新后，系统会弹「访问钥匙串」，
   // 没回答之前主进程一直等着），Chromium 的网络进程会被收掉，这次加载就永远停在空白页，也不报错：
@@ -3625,9 +3643,10 @@ const insertText = makeInsert({
   blocked: insertBlocked,
   chatKeyOf: (id) => (trIpc.floatCore ? trIpc.floatCore.viewOf(id).chatKey || '' : ''),
   readTitle: openChatTitle,
-  wc: (id) => views.get(id).webContents,
+  wc: (id) => views.get(id)?.webContents || null,
   copyText,
   focusCompose: waPage.focusCompose,
+  composeState: waPage.composeState,
 });
 handleShell('panel:insert', ({ accountId, text, chat } = {}) => insertText(accountId, text, chat));
 // 侧栏工具「开聊」：用户选一个网页号、粘贴号码（可填名字），切到这个号并打开和这个号码的对话（做法见 chat-open.js），

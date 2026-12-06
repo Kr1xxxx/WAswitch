@@ -178,6 +178,36 @@ async function partB(win) {
   win.contentView.removeChildView(side);
   side.webContents.close();
   st.request = null;
+
+  // 剪贴板写失败（别的程序占着）：绝不把剪贴板里的旧内容错贴进客户聊天框
+  {
+    await page("document.getElementById('compose').textContent = ''; true");
+    await focusCompose();
+    await clipboard.writeText('OLD SECRET CLIPBOARD');
+    const { st: stFail, placer: pFail } = fakeDeps({ webContents: () => wc, copyText: async () => false });
+    const rFail = await pFail.place({ accountId: 'w1', chat: 'Anna Müller', text: 'New draft text', client: 'test' });
+    check(rFail.result === 'pending' && /剪贴板/.test(rFail.why) && (await compose()) === '' && (await clipboard.readText()) === 'OLD SECRET CLIPBOARD' && !!stFail.request,
+      `网页版：剪贴板写不进去时不粘贴、不贴旧内容（${rFail.result} ${rFail.why}）`);
+  }
+
+  // Windows 剪贴板换行（\n → \r\n）：多行草稿粘贴确认后仍能正确恢复原来的剪贴板
+  {
+    await page("document.getElementById('compose').textContent = ''; true");
+    await focusCompose();
+    let restored = null;
+    let cur = 'ORIGINAL WIN';
+    const fakeCb = {
+      read: async () => [{ types: ['text/plain'], getType: async () => new Blob([cur], { type: 'text/plain' }) }],
+      write: async (items) => { restored = items; cur = 'ORIGINAL WIN'; },
+      clear: () => { cur = ''; },
+      writeText: async (t) => { cur = t.replace(/\n/g, '\r\n'); await clipboard.writeText(t); },
+      readText: async () => cur,
+    };
+    const { placer: pWin } = fakeDeps({ webContents: () => wc, clipboard: fakeCb });
+    const rWin = await pWin.place({ accountId: 'w1', chat: 'Anna Müller', text: 'Line 1\nLine 2', client: 'test' });
+    check(rWin.result === 'placed' && !rWin.unconfirmed && Array.isArray(restored) && restored.length === 1 && cur === 'ORIGINAL WIN',
+      `网页版：Windows \\r\\n 换行剪贴板下多行草稿放完后正确恢复原剪贴板（${rWin.result}）`);
+  }
 }
 
 // 翻译页的「放进输入框」、话术的「插入」（compose-insert.js + wa-page.js 的 focusCompose）：
@@ -280,10 +310,29 @@ async function partD() {
   // 9. 写剪贴板期间换了号：不贴
   let calls = 0;
   r = await pasteToCompose('switched', {
-    blocked: () => (calls++ >= 2 ? 'changed' : ''), wc: () => wc, focusCompose: waPage.focusCompose, copyText: realCopy,
+    blocked: () => (calls++ >= 1 ? 'changed' : ''), wc: () => wc, focusCompose: waPage.focusCompose, copyText: realCopy,
   });
   await settle();
   check(r === 'changed' && (await compose()) === '', `写剪贴板期间换了号：不贴（${r}）`);
+
+  // 9b. 带 composeState 落地确认：粘贴生效返回 ok；页面吞掉粘贴导致框里没字时返回 focus 不假报成功
+  await reset();
+  await userAt("document.querySelector('[data-id]').focus()");
+  r = await pasteToCompose('Confirmed paste', {
+    blocked: () => '', wc: () => wc, focusCompose: waPage.focusCompose, copyText: realCopy, composeState: waPage.composeState,
+  });
+  check(r === 'ok' && (await compose()) === 'Confirmed paste', `带落地确认：真粘贴成功返回 ok（${r}）`);
+  await reset();
+  await userAt("document.querySelector('[data-id]').focus()");
+  r = await pasteToCompose('Dropped paste', {
+    blocked: () => '',
+    wc: () => ({ focus: () => wc.focus(), paste: () => {}, isDestroyed: () => wc.isDestroyed() }),
+    focusCompose: () => waPage.focusCompose(wc),
+    copyText: realCopy,
+    composeState: (_p, probe) => waPage.composeState(wc, probe),
+    wait: () => wait(10),
+  });
+  check(r === 'focus' && (await compose()) === '', `带落地确认：粘贴被页面吞掉时不假报 ok，返回 focus（${r}）`);
 
   // 10. 输入框不在 footer 里（以防 WhatsApp 再改）：按 data-testid 也认
   await page("const f = document.querySelector('footer'); f.replaceWith(...f.childNodes); true");

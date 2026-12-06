@@ -37,6 +37,7 @@ const ar = {
   gap: null, // 正在填的空位：{ i, label, before, after }（i 是那一版在 turns 里的位置）
   bottom: false, // 下次画完滚到最下面（看新的一轮）
   showSel: false, // 下次画完把选中的那一版滚到看得见（点了旧的一版）
+  selStale: 0, // 用户在对话区选着字时，状态推送先压着不重画
 };
 
 const arVisible = () => !!(s && s.panelOpen && s.panelTab === 'ai' && !s.locked && s.page === 'account');
@@ -468,6 +469,19 @@ document.addEventListener('focusout', (e) => {
   setTimeout(() => arRender(false), 0);
 });
 
+const AR_SEL_STALE_MS = 15000;
+function arSelected(host) {
+  const sel = document.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+  const talk = host && host.querySelector('.ar-talk');
+  return !!talk && (talk.contains(sel.anchorNode) || talk.contains(sel.focusNode));
+}
+document.addEventListener('selectionchange', () => {
+  if (!ar.selStale) return;
+  const host = $panel && $panel.querySelector('.ar-host');
+  if (!host || !arSelected(host)) arRender(false);
+});
+
 function arRender(force = false) {
   if (!arVisible()) return;
   const host = $panel.querySelector('.ar-host');
@@ -486,6 +500,12 @@ function arRender(force = false) {
   const ae = document.activeElement;
   const typing = ae && host.contains(ae) && ['TEXTAREA', 'SELECT'].includes(ae.tagName);
   if (!force && typing && base === host.dataset.base) return;
+  // 用户在对话区选着字（客户刚说的、中文意思、AI 回答）：同对话先压着，选区没了再补画
+  if (!force && base === host.dataset.base && arSelected(host)) {
+    if (!ar.selStale) ar.selStale = Date.now();
+    if (Date.now() - ar.selStale < AR_SEL_STALE_MS) return;
+  }
+  ar.selStale = 0;
   host.dataset.sig = sig;
   host.dataset.base = base;
   // 重画前记下焦点在哪个框、选到哪，画完放回去

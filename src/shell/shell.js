@@ -924,6 +924,14 @@ async function urOpen(e, force = false) {
 // 一行：圆圈（已完成里是绿勾）、客户名、号、时间，第二行是客户最后一句（放在「收到的消息」气泡里）
 // 或者我们欠的那件事（不加气泡）。等了一天以上的时间用琥珀色。输入框有字时下面多一行问要不要仍然打开
 const UR_LATE = 24 * 60 * 60 * 1000;
+// 正在拖选按钮内文字松开鼠标时，外层按钮的 click 不触发跳页或重绘；键盘触发（detail === 0）或选区落在别处时正常放行
+function hasSelection(el, ev) {
+  if (ev && ev.detail === 0) return false;
+  const sel = window.getSelection && window.getSelection();
+  if (!sel || sel.isCollapsed || !String(sel.toString() || '').trim()) return false;
+  return !el || el.contains(sel.anchorNode) || el.contains(sel.focusNode);
+}
+
 function urRows(e, a, done) {
   const id = urId(e);
   const said = !done && e.kind !== 'todo' && e.last ? e.last : '';
@@ -937,7 +945,7 @@ function urRows(e, a, done) {
       'aria-label': done ? `${back}「${e.name}」` : `完成「${e.name}」`,
       onclick: () => (done ? window.wa.unrepliedRestore(e.accountId, e.key, e.kind === 'todo' ? 'todo' : 'reply') : window.wa.unrepliedDismiss(e.accountId, e.key)),
     }, h('span', { class: 'ur-circle' }, icon('check', 12))),
-    h('button', { class: 'ur-open', disabled: ur.busy === id, onclick: () => urOpen(e) },
+    h('button', { class: 'ur-open', disabled: ur.busy === id, onclick: (ev) => { if (!hasSelection(ev.currentTarget, ev)) urOpen(e); } },
       h('span', { class: 'ur-main' },
         h('span', { class: 'ur-l1' }, h('span', { class: 'ur-name' }, e.name), h('span', { class: 'ur-acc' }, mini(a), a.name),
           h('span', { class: `ur-wait${late ? ' late' : ''}` }, done ? doneText(e.doneAt) : waitText(e.since))),
@@ -1098,7 +1106,7 @@ function opHistory() {
   return h('div', { class: 'oh' }, h('h2', { class: 'oh-t' }, '开聊历史'),
     list.map((e) => {
       const a = s.accounts.find((x) => x.id === e.accountId);
-      return h('button', { type: 'button', class: 'oh-row', disabled: op.busy, onclick: () => opRefill(e) },
+      return h('button', { type: 'button', class: 'oh-row', disabled: op.busy, onclick: (ev) => { if (!hasSelection(ev.currentTarget, ev)) opRefill(e); } },
         h('span', { class: 'oh-who' }, e.name ? [h('span', { class: 'oh-name' }, e.name), h('span', { class: 'oh-num' }, e.phone)] : h('span', { class: 'oh-name' }, e.phone)),
         h('span', { class: 'oh-acc', title: a.name }, emojiImg(a, 16) || mini(a), h('span', { class: 'oh-acc-name' }, a.name)),
         h('span', { class: 'oh-at' }, opWhen(e.at)));
