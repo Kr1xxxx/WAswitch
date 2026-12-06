@@ -4,12 +4,12 @@
 //    在后台刷新一次。刷新只要几秒，期间收到的消息会从手机同步过来，不会丢。
 // 2. 后台降级：不在看的账号设为“隐藏”，Chromium 会降低它的优先级、节流定时器、释放画面缓存。
 //    WhatsApp 的消息是服务器推送的，节流不会耽误收消息。
-// 1b. 总上限：所有账号加起来超过上限（默认 4 GB）时，从占用最大的后台账号开始刷新，直到降回上限以内。
+// 1b. 总上限：所有账号加起来超过上限（默认 2 GB）时，从占用最大的后台账号开始刷新，直到降回上限以内。
 //     同样不碰正在看的账号、有未读的账号和正在加载的账号。
-//     每个账号打开或刷新 5 分钟后记一个“底数”，只有比底数涨了 400 MB 以上才刷新；
+//     每个账号打开或刷新 5 分钟后记一个“底数”，只有比底数涨了 200 MB 以上才刷新；
 //     所有账号底数加起来就超过上限时（账号太多），不再为上限刷新，只在内存页提示调高上限。
 //     要在后台待满 30 分钟，同一个号至少隔 60 分钟，全部加起来每小时最多 3 次，不会反复重连。
-// 默认值故意放宽（2026-10 起）：宁可多占一点内存，也不要频繁刷新带来意想不到的问题。
+// 默认值在 2026-12 收紧为 800 MB / 2 GB / 涨幅 200 MB，所有防误刷护栏保持不变。
 // 1c. 立即清理：用户手动点，把所有没有未读的后台账号刷新一遍，不退出登录、不丢消息。
 // 3. 省内存模式：关闭显卡加速，整体再省一些内存，代价是动画没那么顺滑。需要重启生效。
 // 4. 统计每个账号占用的内存，显示在托盘菜单里。只统计主页面进程，是近似值，略低于实际。
@@ -22,15 +22,15 @@ const { writeJsonQuiet } = require('./atomic');
 const DEFAULTS = {
   lowMemoryMode: false, // 关闭显卡加速
   autoRecycle: true, // 总开关：自动回收后台账号。关掉后下面两条线都不起作用
-  recycleMB: 1024, // 后台账号超过这个值就自动刷新，0 表示不限（聊天多的号常态 400–700 MB）
+  recycleMB: 800, // 后台账号超过这个值就自动刷新，0 表示不限（聊天多的号常态 400–700 MB）
   closeToTray: true, // 关闭窗口时缩到托盘
   openAtLogin: false, // 开机自动启动（启动后缩在托盘）
   sidebarCollapsed: false, // 侧栏只显示图标
   showUpdateButton: false, // 侧栏底部显示“检查更新”按钮
-  recycleLastMB: 1024, // 关掉自动回收后再打开时，用上次选的值
+  recycleLastMB: 800, // 关掉自动回收后再打开时，用上次选的值
   lastAccountId: '', // 上次在看的账号，启动时打开它
-  capMB: 4096, // 所有账号加起来的总上限，超过就回收后台账号，0 表示不限
-  memDefaults: 3, // 第几版默认值；老设置里这个数比现在小时，把还停在旧默认值的项改成新默认值（每版只改一次）
+  capMB: 2048, // 所有账号加起来的总上限，超过就回收后台账号，0 表示不限
+  memDefaults: 4, // 第几版默认值；老设置里这个数比现在小时，把还停在旧默认值的项改成新默认值（每版只改一次）
   lockMinutes: 15, // 聊天锁：电脑这么多分钟没有键盘鼠标操作就遮住聊天区，0 表示关闭
   popupSeconds: 6, // 通知弹窗多少秒后自动收走，0 表示不自动收
   popupSound: true, // 弹窗时放提示音
@@ -52,7 +52,7 @@ const CAP_MAX_PER_CHECK = 1; // 每分钟最多刷新 1 个，免得一下子全
 const CAP_MAX_PER_HOUR = 3; // 因为总上限刷新的，全部账号加起来每小时最多 3 次
 const FRESH_PAGE_MB = 300; // 还没量到时，假定刚打开的 WhatsApp 网页占这么多
 const BASELINE_AFTER_MS = 5 * 60 * 1000; // 打开或刷新 5 分钟后量一次，作为这个账号的“底数”
-const GROWTH_MB = 400; // 比底数多出这么多才值得刷新，否则刷了也省不下来
+const GROWTH_MB = 200; // 比底数多出这么多才值得刷新，否则刷了也省不下来
 const MANUAL_GROWTH_MB = 100; // 手动清理时，比底数多出这么多才刷新
 const MANUAL_BACKGROUND_MS = 30 * 1000; // 手动清理时，刚切走 30 秒内的账号不动（可能有没打完的字或正在上传）
 const MANUAL_GAP_MS = 2500; // 手动清理时，账号之间隔一会儿再刷新，避免卡顿
@@ -73,14 +73,20 @@ function loadSettings() {
     // 老版本的默认值（800 MB 回收线、2 GB 总上限）压得太紧：还停在旧默认值的改成新默认值，用户自己选过别的值不动
     const ver = Number(raw.memDefaults) || 0;
     if (ver < 2) {
-      if (raw.recycleMB === 800) raw.recycleMB = DEFAULTS.recycleMB;
-      if (raw.recycleLastMB === 800) raw.recycleLastMB = DEFAULTS.recycleLastMB;
-      if (raw.capMB === 2048) raw.capMB = DEFAULTS.capMB;
+      if (raw.recycleMB === 800) raw.recycleMB = 1024;
+      if (raw.recycleLastMB === 800) raw.recycleLastMB = 1024;
+      if (raw.capMB === 2048) raw.capMB = 4096;
     }
     // 老版本没有总开关：两条线都关着的，就当总开关是关的
     const autoRecycle = typeof raw.autoRecycle === 'boolean' ? raw.autoRecycle : !(raw.recycleMB === 0 && raw.capMB === 0);
     // 第 3 版：聊天锁默认从 5 分钟改成 15 分钟（5 分钟太短，回个电话就锁了），还停在 5 分钟的改成 15
     if (ver < 3 && raw.lockMinutes === 5) raw.lockMinutes = DEFAULTS.lockMinutes;
+    // 第 4 版：收紧后台自动回收默认线（1024 -> 800 MB、4096 -> 2048 MB），只迁移仍停在旧默认值的项，用户自选值不动
+    if (ver < 4) {
+      if (raw.recycleMB === 1024) raw.recycleMB = DEFAULTS.recycleMB;
+      if (raw.recycleLastMB === 1024) raw.recycleLastMB = DEFAULTS.recycleLastMB;
+      if (raw.capMB === 4096) raw.capMB = DEFAULTS.capMB;
+    }
     return {
       lowMemoryMode: bool('lowMemoryMode'),
       autoRecycle,
@@ -111,6 +117,8 @@ function saveSettings(settings) {
   writeJsonQuiet(settingsFile(), settings, 2);
 }
 
+// 全平台：关掉 Chromium 空闲备用渲染进程（常白占 50–80 MB）
+const COMMON_DISABLED_FEATURES = ['SpareRendererForSitePerProcess'];
 // Windows：窗口被别的软件整个盖住时，Chromium 会当成看不见、停止绘制；从任务栏缩略图点回来时它判断错，
 // 窗口要空白一阵才画出来（客户反馈 2026-10-29）。关掉这个判断：被盖住时照常绘制，
 // 最小化和缩到托盘还是照样停止绘制，其他账号也照样在后台，收消息和通知不受影响。
@@ -119,11 +127,27 @@ const WIN_DISABLED_FEATURES = ['CalculateNativeWinOcclusion'];
 // 必须在 app ready 之前调用
 function applyStartupSwitches(settings, platform = process.platform) {
   if (settings.lowMemoryMode) app.disableHardwareAcceleration();
-  if (platform === 'win32') {
-    // 同名开关再 append 一次会把原来的值换掉，所以要合并已有的
-    const cur = app.commandLine.getSwitchValue('disable-features');
-    const list = [...new Set([...cur.split(',').filter(Boolean), ...WIN_DISABLED_FEATURES])];
-    app.commandLine.appendSwitch('disable-features', list.join(','));
+  const features = platform === 'win32'
+    ? [...COMMON_DISABLED_FEATURES, ...WIN_DISABLED_FEATURES]
+    : COMMON_DISABLED_FEATURES;
+  // 同名开关再 append 一次会把原来的值换掉，所以要合并已有的
+  const cur = String(app.commandLine.getSwitchValue('disable-features') || '');
+  const list = [...new Set([...cur.split(',').map((s) => s.trim()).filter(Boolean), ...features])];
+  app.commandLine.appendSwitch('disable-features', list.join(','));
+}
+
+// 多网页号后台降级：对所有非当前可见网页号开启 setBackgroundThrottling(true)，当前可见网页号恢复前台不节流。
+// 仅节流后台定时器与渲染帧，不中断 WhatsApp 服务器长连接推送与标题未读数更新。
+function syncBackgroundThrottling(views, { isVisible, throttled } = {}) {
+  const cache = throttled || new WeakMap();
+  for (const [id, view] of views) {
+    const wc = view && view.webContents;
+    if (!wc || wc.isDestroyed()) continue;
+    const allow = !(isVisible && isVisible(id));
+    if (cache.get(view) !== allow) {
+      wc.setBackgroundThrottling(allow);
+      cache.set(view, allow);
+    }
   }
 }
 
@@ -310,4 +334,8 @@ class MemoryManager {
   }
 }
 
-module.exports = { DEFAULTS, PANEL_TABS, POPUP_SECONDS, RECYCLE_CHOICES, CAP_CHOICES, MemoryManager, loadSettings, saveSettings, applyStartupSwitches, LOCK_CHOICES };
+module.exports = {
+  DEFAULTS, PANEL_TABS, POPUP_SECONDS, RECYCLE_CHOICES, CAP_CHOICES, GROWTH_MB,
+  COMMON_DISABLED_FEATURES, WIN_DISABLED_FEATURES,
+  MemoryManager, loadSettings, saveSettings, applyStartupSwitches, syncBackgroundThrottling, LOCK_CHOICES,
+};
