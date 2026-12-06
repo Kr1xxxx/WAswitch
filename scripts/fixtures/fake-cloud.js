@@ -13,6 +13,7 @@ function checkReplyV2(b) {
   if (b.messages !== undefined || b.mt_messages !== undefined || b.deepl !== undefined) return 'reply_v2_extra';
   if (b.temperature !== undefined && !(Number.isFinite(b.temperature) && b.temperature >= 0 && b.temperature <= 1.5)) return 'temperature';
   if (b.max_tokens !== undefined && !(Number.isInteger(b.max_tokens) && b.max_tokens >= 16 && b.max_tokens <= 8192)) return 'max_tokens';
+  if (b.model !== undefined && (typeof b.model !== 'string' || b.model.length > 120)) return 'model';
   const c = b.replyCtx;
   if (!c || typeof c !== 'object' || Array.isArray(c)) return 'replyCtx';
   for (const k of ['chat', 'last', 'talk']) {

@@ -19,6 +19,7 @@ const { shortName } = require('./undo');
 const ReplyLang = require('./shell/reply-lang');
 const { friendly } = require('./errtext');
 const { buildReplyContext, parseReply, replyChat, lastTexts } = require('./reply-ai');
+const { hasReplyModelPicker, resolveReplyModel } = require('./cloud-caps');
 const { TabSuggest, suggestKey } = require('./tab-suggest');
 
 function setupTranslateIpc(ctx) {
@@ -98,7 +99,7 @@ function setupTranslateIpc(ctx) {
   let replyRun = null; // { ac }
   // 「AI 回复」一轮（v2 折叠真对话版）：turns 是此前对话轮次，ask 是本轮业务员输入（第一轮可空）。
   // 回 { say } | { reply, zh } | { say, reply, zh }，出错回 { error, kind }
-  handleShell('tr:reply', async ({ accountId, chatKey, target, turns, ask } = {}) => {
+  handleShell('tr:reply', async ({ accountId, chatKey, target, turns, ask, model } = {}) => {
     if (typeof target !== 'string' || target.length > 20) target = '';
     if (!ctx.aiReplyReady()) return { error: '来财还没开通 AI 回复', kind: 'config' };
     if (ctx.aiReplyOver()) return { error: '本月额度用完了，请找管理员', kind: 'quota' };
@@ -115,7 +116,14 @@ function setupTranslateIpc(ctx) {
     replyRun = run;
     try {
       // 选了 40 条的网页号：另外读一次页面（翻译那边只读最后 20 条）；读不到、读到别的对话就用已经读到的
-      const limit = aiStore().prefs().msgs;
+      const prefs = aiStore().prefs();
+      const limit = prefs.msgs;
+      const models = typeof ctx.aiReplyModels === 'function' ? ctx.aiReplyModels() : [];
+      const chosen = typeof model === 'string' && model.trim() ? model.trim() : prefs.model;
+      const effectiveModel = resolveReplyModel(chosen, models);
+      if (hasReplyModelPicker(models) && prefs.model !== 'auto' && !models.some((m) => m.id === prefs.model)) {
+        aiStore().setPrefs({ model: 'auto' });
+      }
       const view = views.get(acc.id);
       const chatMsgs = await replyChat({
         limit, lite: isLite(acc) || !view || view.webContents.isDestroyed(),
@@ -126,7 +134,10 @@ function setupTranslateIpc(ctx) {
       if (run.ac.signal.aborted) return { error: '已取消', kind: 'cancel' };
       const c = replyCustomer(acc.id, v.title);
       const replyCtx = buildReplyContext({ msgs: chatMsgs, note: c ? c.note : '', turns: talk, ask: a, target, limit });
-      const r = parseReply(await ctx.translator.reply(replyCtx, run.ac.signal));
+      const raw = effectiveModel !== 'auto'
+        ? await ctx.translator.reply(replyCtx, run.ac.signal, { model: effectiveModel })
+        : await ctx.translator.reply(replyCtx, run.ac.signal);
+      const r = parseReply(raw);
       return r || { error: '没写出来，再试一次', kind: 'other' };
     } catch (e) {
       // 这个月额度用完（不是某家服务余额不足）：记下，AI 回复页马上变黄；再问一次服务器，补上额度后会自己恢复
@@ -837,6 +848,14 @@ function setupTranslateIpc(ctx) {
     const pub = ctx.translator.publicConfig();
     const inMode = floatInMode();
     const out = outTarget(acc, v);
+    const aiReady = !!acc && ctx.aiReplyReady();
+    const aiModels = aiReady && typeof ctx.aiReplyModels === 'function' ? ctx.aiReplyModels() : [];
+    const aiDefaultModel = aiReady && typeof ctx.aiReplyDefaultModel === 'function' ? ctx.aiReplyDefaultModel() : '';
+    let aiPrefs = aiStore().prefs();
+    // 之前记住的模型如果已从最新白名单下线，自动平滑回落 auto
+    if (hasReplyModelPicker(aiModels) && aiPrefs.model !== 'auto' && !aiModels.some((m) => m.id === aiPrefs.model)) {
+      aiPrefs = aiStore().setPrefs({ model: 'auto' });
+    }
     return {
       seq: ++floatSeq,
       accountId: acc ? acc.id : '',
@@ -870,11 +889,13 @@ function setupTranslateIpc(ctx) {
       canRemember: !!v.chatKey, // 认得出是哪个对话，才能把语言记在对话上
       chatKey: v.chatKey || '', // 回复框的草稿按它存（对话的 hash，不含号码）
       draft: acc && v.chatKey ? draftStore().get(acc.id, v.chatKey) : null, // 这个对话上次没发的草稿
-      aiReply: !!acc && ctx.aiReplyReady(), // 服务器能写「AI 回复」：工作台显示「AI 回复」页
+      aiReply: aiReady, // 服务器能写「AI 回复」：工作台显示「AI 回复」页
       aiOver: !!acc && ctx.aiReplyOver(), // 这个月额度用完了：AI 回复页不能再写，已有的照样能放
       aiDraft: acc && v.chatKey ? aiStore().get(acc.id, v.chatKey) : null, // 这个对话和 AI 的几轮对话（见 ai-replies.js）
-      aiCtx: acc && ctx.aiReplyReady() ? aiCtxOf(acc) : null, // AI 回复页空着时列出客户刚说的几句
-      aiPrefs: aiStore().prefs(), // AI 回复页偏好：{ msgs: 读最近几条 }
+      aiCtx: aiReady ? aiCtxOf(acc) : null, // AI 回复页空着时列出客户刚说的几句
+      aiModels, // 可选模型白名单（老服务端或单模型时为空或仅 1 项，前端自动隐藏选择器）
+      aiDefaultModel,
+      aiPrefs, // AI 回复页偏好：{ msgs, model }
     };
   }
   function pushFloat() {

@@ -170,10 +170,12 @@ const ANSWER = { 1: '你好，1 号还有货吗？', 2: '太好了，2 号有自
       const body = m.querySelector('.copyable-text[data-pre-plain-text]');
       const n = m.querySelector('[data-wasw-tr]');
       const text = m.querySelector('span.selectable-text');
-      return { inBody: !!n && n.parentElement === body, below: !!n && n.getBoundingClientRect().top >= text.getBoundingClientRect().bottom - 1, style: !!document.querySelector('style[data-wasw-style]') };
+      const cs = n ? getComputedStyle(n) : null;
+      return { inBody: !!n && n.parentElement === body, below: !!n && n.getBoundingClientRect().top >= text.getBoundingClientRect().bottom - 1, style: !!document.querySelector('style[data-wasw-style]'), fontSize: cs ? cs.fontSize : '', fontWeight: cs ? cs.fontWeight : '' };
     })()`);
     check(place.inBody && place.below, '译文在气泡的正文块里、原文的下面');
     check(place.style, '页面里加了译文的样式');
+    check(place.fontSize === '14px' && place.fontWeight === '400', `网页号内联译文统一 14px 常规字重（${place.fontSize}/${place.fontWeight}）`);
     check((await trOf('OUT1')) === null, '自己发的消息下面没有译文');
     check((await trOf('NUM')) === null, '只有数字的消息下面没有译文');
     const t3 = await waitFor(async () => /重试/.test((await trOf('IN3')) || ''), 15000);

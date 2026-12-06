@@ -193,15 +193,13 @@
 .lc-num { font-size: var(--fs-s); color: var(--lai-text-2); font-variant-numeric: tabular-nums; }
 .lc-stack { display: flex; flex-direction: column; gap: 8px; }
 
-/* ---------- 翻译页：页签下面一条（WAswitch 自己的样子） ---------- */
+/* ---------- 翻译页：页签下面一条（仅已建档老客单聊跳转） ---------- */
 .cc-strip { flex: none; display: flex; align-items: center; width: 100%; min-width: 0; height: 36px; padding: 0 6px 0 12px; border: 0; border-bottom: var(--hair) solid var(--line); background: var(--white); font: inherit; font-size: var(--fs-s); color: var(--soft); text-align: left; white-space: nowrap; cursor: pointer; }
 .cc-strip:hover { background: var(--well); }
 .cc-strip .seg { flex: none; }
 .cc-strip .cc-sname { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-m); font-weight: 600; color: var(--text); }
 .cc-strip .grow { flex: 1; }
 .cc-strip > span:last-child { color: var(--sand-11); }
-.cc-strip.act { cursor: default; padding: 0 12px; }
-.cc-strip.act .pn-btn { height: 26px; padding: 0 10px; }
 
 /* ---------- WAswitch 加的 ---------- */
 .cc-card { flex: none; }

@@ -83,13 +83,13 @@ try {
     [`a1:${K2}`]: { turns: rounds(6), sel: 5, ask: '', at: t },
   }));
   s = new A.AiReplyStore(file, clock);
-  assert.deepStrictEqual(s.prefs(), { msgs: 40 }, '旧盘里的 keep 安全忽略，保留 msgs');
+  assert.deepStrictEqual(s.prefs(), { msgs: 40, model: 'auto' }, '旧盘里的 keep 安全忽略，保留 msgs 并补齐默认 model');
   g = s.get('a1', K1);
   assert.deepStrictEqual(g, { turns: [me('报价 5 美金'), draft(1), me('短一点'), draft(2, { edited: true }), me('短一点'), draft(3)], ask: '正式点' });
   assert.strictEqual(s.get('a1', K2).turns.length, 12, '不再被旧 keep=3 截断');
   s.flush();
   const savedJson = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.deepStrictEqual(savedJson._prefs, { msgs: 40 });
+  assert.deepStrictEqual(savedJson._prefs, { msgs: 40, model: 'auto' });
   assert(savedJson[`a1:${K1}`].turns && !('sel' in savedJson[`a1:${K2}`]));
 
   // 4) 7 天过期
@@ -106,7 +106,7 @@ try {
   s = new A.AiReplyStore(file, clock);
   assert.strictEqual(s.load().size, 0);
   s.flush();
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { _prefs: { msgs: 20 } });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { _prefs: { msgs: 20, model: 'auto' } });
 
   // 5) 最多 200 对话 LRU
   s = new A.AiReplyStore(file, clock);
@@ -136,15 +136,18 @@ try {
   assert.strictEqual(s.broken, true);
   assert.strictEqual(fs.readFileSync(`${file}.bad`, 'utf8'), '{ not json');
 
-  // 8) 偏好设置：仅 msgs（10/20/40），传入废弃 keep 不报错
+  // 8) 偏好设置：msgs（10/20/40）+ model（auto 或 provider:model），传入废弃 keep 或非法 model 不报错
   fs.rmSync(file, { force: true });
   s = new A.AiReplyStore(file, clock);
-  assert.deepStrictEqual(s.prefs(), { msgs: 20 });
-  assert.deepStrictEqual(s.setPrefs({ msgs: 30, keep: 3 }), { msgs: 20 });
-  assert.deepStrictEqual(s.setPrefs({ msgs: 40 }), { msgs: 40 });
+  assert.deepStrictEqual(s.prefs(), { msgs: 20, model: 'auto' });
+  assert.deepStrictEqual(s.setPrefs({ msgs: 30, keep: 3, model: 'bad model!!' }), { msgs: 20, model: 'auto' });
+  assert.deepStrictEqual(s.setPrefs({ msgs: 40 }), { msgs: 40, model: 'auto' });
+  assert.deepStrictEqual(s.setPrefs({ model: 'gemini:gemini-3.8-flash' }), { msgs: 40, model: 'gemini:gemini-3.8-flash' });
+  assert.deepStrictEqual(s.setPrefs({ msgs: 10 }), { msgs: 10, model: 'gemini:gemini-3.8-flash' });
   s.flush();
   s = new A.AiReplyStore(file, clock);
-  assert.deepStrictEqual(s.prefs(), { msgs: 40 });
+  assert.deepStrictEqual(s.prefs(), { msgs: 10, model: 'gemini:gemini-3.8-flash' });
+  assert.deepStrictEqual(s.setPrefs({ model: 'auto' }), { msgs: 10, model: 'auto' });
   assert.strictEqual(A.clean({ turns: rounds(25) }).turns.length, A.ROUNDS_MAX * 2);
   console.log('AI 回复 v2 本机存储：通过');
 } finally {

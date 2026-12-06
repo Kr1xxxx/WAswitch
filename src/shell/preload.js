@@ -26,7 +26,7 @@ contextBridge.exposeInMainWorld('wa', {
   netLog: () => ipcRenderer.invoke('netlog:get'),
   netLogClear: () => ipcRenderer.invoke('netlog:clear'),
   panelToggle: (on) => ipcRenderer.send('panel:toggle', typeof on === 'boolean' ? on : null),
-  panelTab: (tab) => ipcRenderer.send('panel:tab', tab),
+  panelTab: (tab, opts) => ipcRenderer.send('panel:tab', tab, opts && opts.passive === true ? { passive: true } : null),
   panelData: () => ipcRenderer.invoke('panel:data'),
   onPanelChanged: (cb) => ipcRenderer.on('panel:changed', () => cb()),
   // 客户资料卡（来财的客户）：主进程推来的状态（带 seq，只留最大的）、查、刷新、保存、新建

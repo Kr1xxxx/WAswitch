@@ -15,7 +15,7 @@ const EMAIL = 'emma@example.com';
 const CODE = '135790';
 const CLOUD_MAIN = path.join(__dirname, 'login-lock-main.js');
 
-function startCloud({ chat, transcribe, status } = {}) {
+function startCloud({ chat, transcribe, status, policy = 'off' } = {}) {
   const st = { calls: [], loggedIn: true };
   const server = http.createServer((req, res) => {
     let raw = '';
@@ -25,16 +25,16 @@ function startCloud({ chat, transcribe, status } = {}) {
       let body = null;
       try { body = JSON.parse(raw || 'null'); } catch { body = null; }
       const route = String(req.url).replace(/^\/api\/device\//, '');
-      if (route === 'policy') return json(200, { v: 1, login: 'off' });
+      if (route === 'policy') return json(200, { v: 1, login: policy });
       if (route === 'code') return json(200, { ok: true, resend_after_s: 60 });
       if (route === 'login') {
         if (!body || body.email !== EMAIL || body.code !== CODE) return json(400, { error: '验证码不对或已过期' });
         st.loggedIn = true;
-        return json(200, { device_id: DEVICE, token: TOKEN, user: { name: 'Emma Schneider' }, allow_private: true, login: 'off' });
+        return json(200, { device_id: DEVICE, token: TOKEN, user: { name: 'Emma Schneider' }, allow_private: true, login: policy });
       }
       if (req.headers.authorization !== `Bearer ${TOKEN}` || !st.loggedIn) return json(401, { ok: false, error: 'login_required' });
       if (route === 'logout') { st.loggedIn = false; return json(200, { ok: true }); }
-      if (route === 'sync') return json(200, { ok: true, seats: [], cursor: 0, next_sync_s: 120, allow_private: true, login: 'off', user: { name: 'Emma Schneider' } });
+      if (route === 'sync') return json(200, { ok: true, seats: [], cursor: 0, next_sync_s: 120, allow_private: true, login: policy, user: { name: 'Emma Schneider' } });
       if (!route.startsWith('ai/')) return json(404, { ok: false, error: 'not_found' });
       const okVer = body && (body.v === 1 || (route === 'ai/chat' && body.v === 2 && (body.purpose === 'reply' || body.purpose === 'suggest')));
       if (!okVer) return json(426, { ok: false, error: 'old_version' });
@@ -58,11 +58,11 @@ function startCloud({ chat, transcribe, status } = {}) {
   }));
 }
 
-// profileDir = 软件的 userData 文件夹。写成已登录（假钥匙串加密的令牌）、团队策略「不用登录」。返回启动软件要加的环境变量
-function teamOn(profileDir, server) {
+// profileDir = 软件的 userData 文件夹。写成已登录（假钥匙串加密的令牌）、团队策略默认「不用登录」。返回启动软件要加的环境变量
+function teamOn(profileDir, server, { policy = 'off' } = {}) {
   fs.mkdirSync(profileDir, { recursive: true });
   fs.writeFileSync(path.join(profileDir, 'team.json'), JSON.stringify({
-    server, policy: 'off', deviceId: DEVICE, email: EMAIL, userName: 'Emma Schneider',
+    server, policy, deviceId: DEVICE, email: EMAIL, userName: 'Emma Schneider',
     devices: { [EMAIL]: DEVICE }, token: Buffer.from(`fake:${TOKEN}`).toString('base64'), lastOkAt: Date.now(),
   }));
   return { WASWITCH_TEST_TEAM_SERVER: server, WASWITCH_TEST_PROFILE: profileDir };

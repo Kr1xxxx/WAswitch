@@ -185,48 +185,49 @@ const part3 = async () => {
   return out;
 };
 
-// 工作台回到“翻译”（shen 2026-10-29）：换号、从一个认得出的对话换到另一个，并且停在客户资料时，调 panelTab('translate')；
-// 同一个对话不跳；还没认出对话不跳；正在填表单（pn.edit）不跳
+// 工作台页签稳定保持：换号、换联系人对话（无论停在客户资料还是 AI 回复页、无论是否填表单）都不再强行调 panelTab('translate') 踢回翻译页
 const part4 = async () => {
   const A = 'aaaaaaaaaaaaaaaa'; const B = 'bbbbbbbbbbbbbbbb';
   const accounts = [{ id: 'a1', name: 'Shop', color: '#3b82f6' }, { id: 'a2', name: 'New', color: '#10b981' }];
   const state = (tab, activeId = 'a1') => window.__cbs.state({ accounts, groups: [], activeId, page: 'account', panelOpen: true, panelTab: tab, platform: 'linux', collapsed: false });
   const calls = () => (window.__panelTabs || []).splice(0);
   const out = {};
-  state('translate');
-  window.__push({ chatKey: A });
+  state('ai');
+  window.__push({ chatKey: A, aiReply: true });
   await window.__wait(100);
-  out.first = calls(); // 第一次推送（刚启动）
-  state('customers');
-  window.__push({ chatKey: A }); // 同一个对话再推一次（来了新消息等）
-  window.__push({ chatKey: A, items: [] });
+  out.first = calls(); // 第一次推送
+  window.__push({ title: 'Lukas Becker', chatKey: B, aiReply: true });
+  await window.__wait(50);
+  out.aiChat = calls(); // AI 页换对话不回跳
+  window.__push({ accountId: 'a2', chatKey: '', title: '', items: [], readable: 'loading', aiReply: true });
+  await window.__wait(50);
+  out.aiAcc = calls(); // AI 页换号不回跳
+  state('customers', 'a1');
+  window.__push({ accountId: 'a1', chatKey: A });
   await window.__wait(50);
   out.same = calls();
-  window.__push({ chatKey: '', title: '', items: [] }); // 还没认出对话
+  window.__push({ accountId: 'a1', chatKey: '', title: '', items: [] }); // 还没认出对话
   await window.__wait(50);
   out.unknown = calls();
-  window.__push({ chatKey: A });
+  window.__push({ accountId: 'a1', chatKey: A });
   await window.__wait(50);
-  out.recognized = calls(); // 认出来的还是刚才那个对话
-  window.__push({ title: 'Lukas Becker', chatKey: B });
+  out.recognized = calls();
+  window.__push({ accountId: 'a1', title: 'Lukas Becker', chatKey: B });
   await window.__wait(50);
   out.chat = calls();
-  // 换对话中间有一阵读不出对话（刚点开、还没读到）：B → 读不出 → A 照样算换了对话
-  state('customers');
-  window.__push({ chatKey: '', title: '', items: [] });
+  window.__push({ accountId: 'a1', chatKey: '', title: '', items: [] });
   await window.__wait(50);
-  window.__push({ chatKey: A });
+  window.__push({ accountId: 'a1', chatKey: A });
   await window.__wait(50);
   out.viaUnknown = calls();
-  state('translate');
-  window.__push({ chatKey: A });
+  state('translate', 'a1');
+  window.__push({ accountId: 'a1', chatKey: A });
   await window.__wait(50);
-  out.alreadyTr = calls(); // 已经在翻译页：不用再切
-  state('customers');
+  out.alreadyTr = calls();
+  state('customers', 'a1');
   window.__push({ accountId: 'a2', chatKey: '', title: '', items: [], readable: 'loading' });
   await window.__wait(50);
   out.acc = calls();
-  // 填着表单：换对话、换号都不跳
   state('customers', 'a2');
   pn.edit = { accountId: 'a2', tags: [] };
   window.__push({ accountId: 'a2', title: 'Sophie Martin', chatKey: A });
@@ -370,15 +371,17 @@ app.whenReady().then(async () => {
   await w.webContents.executeJavaScript(`(${helpers})()`);
   const r4 = await w.webContents.executeJavaScript(`(${part4})()`);
   assert.deepStrictEqual(r4.first, [], '刚启动第一次推送不用切');
+  assert.deepStrictEqual(r4.aiChat, [], `AI 页换客户对话稳停 AI 页不回跳 ${JSON.stringify(r4.aiChat)}`);
+  assert.deepStrictEqual(r4.aiAcc, [], `AI 页换号稳停 AI 页不回跳 ${JSON.stringify(r4.aiAcc)}`);
   assert.deepStrictEqual(r4.same, [], '同一个对话不切页');
   assert.deepStrictEqual(r4.unknown, [], '还没认出对话不切页');
   assert.deepStrictEqual(r4.recognized, [], '认出来还是刚才那个对话不切页');
-  assert.deepStrictEqual(r4.chat, ['translate'], `换了客户对话，客户资料页回到翻译 ${JSON.stringify(r4.chat)}`);
-  assert.deepStrictEqual(r4.viaUnknown, ['translate'], `换对话中间读不出对话也要回到翻译 ${JSON.stringify(r4.viaUnknown)}`);
+  assert.deepStrictEqual(r4.chat, [], `换客户对话保持当前页签不踢回翻译 ${JSON.stringify(r4.chat)}`);
+  assert.deepStrictEqual(r4.viaUnknown, [], `经由未知对话切换也不踢回翻译 ${JSON.stringify(r4.viaUnknown)}`);
   assert.deepStrictEqual(r4.alreadyTr, [], '已经在翻译页不用再切');
-  assert.deepStrictEqual(r4.acc, ['translate'], `换号，客户资料页回到翻译 ${JSON.stringify(r4.acc)}`);
+  assert.deepStrictEqual(r4.acc, [], `换号保持当前页签不踢回翻译 ${JSON.stringify(r4.acc)}`);
   assert.deepStrictEqual(r4.editing, [], `填着表单时换对话、换号都不切 ${JSON.stringify(r4.editing)}`);
-  assert.deepStrictEqual(r4.afterEdit, ['translate'], `表单关了以后换对话照样切 ${JSON.stringify(r4.afterEdit)}`);
+  assert.deepStrictEqual(r4.afterEdit, [], `表单关了以后换对话仍保持当前页签 ${JSON.stringify(r4.afterEdit)}`);
   await w.loadFile(path.join(__dirname, '..', 'src', 'shell', 'index.html'));
   await w.webContents.executeJavaScript(`(${helpers})()`);
   const r5 = await w.webContents.executeJavaScript(`(${part5})()`);

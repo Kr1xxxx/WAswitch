@@ -49,8 +49,9 @@ app.whenReady().then(async () => {
     check(got[4] === '翻译', '没翻的显示「翻译」按钮');
     const order = await page("(() => { const m = document.querySelectorAll('.lite-msg')[0]; return [...m.children].map((c) => c.className); })()");
     check(JSON.stringify(order) === JSON.stringify(['text', 'lite-tr', 'time']), `译文在原文和时间中间（${order.join(' / ')}）`);
-    const look = await page("(() => { const t = document.querySelector('.lite-tr'); const cs = getComputedStyle(t); return { color: cs.color, border: cs.borderTopStyle }; })()");
+    const look = await page("(() => { const t = document.querySelector('.lite-tr'); const cs = getComputedStyle(t); return { color: cs.color, border: cs.borderTopStyle, fontSize: cs.fontSize, fontWeight: cs.fontWeight }; })()");
     check(look.border === 'solid', '原文和译文中间有一条细线');
+    check(look.fontSize === '14px' && look.fontWeight === '400', `轻量号内联译文统一 14px 常规字重（${look.fontSize}/${look.fontWeight}）`);
     if (process.env.SHOT_DIR) fs.writeFileSync(path.join(process.env.SHOT_DIR, 'lite-tr.png'), (await wc.capturePage()).toPNG());
     await page("document.querySelectorAll('.lite-msg')[3].querySelector('.lite-tr-btn').click()");
     await page("document.querySelectorAll('.lite-msg')[4].querySelector('.lite-tr-btn').click()");
