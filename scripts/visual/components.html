@@ -213,31 +213,20 @@
         </span>
       </div>
       <div class="ar-talk" role="log" aria-label="和 AI 的对话" style="overflow: visible">
-        <div class="ar-fold-stack">
-          <div class="ar-fold-group" data-fold="ctx">
-            <button class="ar-fold-btn" type="button" aria-expanded="false">
-              <span class="ar-fold-left"><span class="ar-fold-arrow"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>客户刚发来 2 句</span>
-              <span class="ar-fold-action">展开</span>
-            </button>
-          </div>
-          <div class="ar-fold-group" data-fold="earlier">
-            <button class="ar-fold-btn" type="button" aria-expanded="false" data-force="hover">
-              <span class="ar-fold-left"><span class="ar-fold-arrow"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>更早 3 轮对话（含 2 条建议）</span>
-              <span class="ar-fold-action">展开</span>
-            </button>
+        <div class="ar-round-block">
+          <div class="ar-b ar-me">帮我报价，她想要 100 盒</div>
+          <div class="ar-b ar-ai">
+            <div class="ar-ai-say">请先确认这批 0.07 D 卷的单价和交期。</div>
           </div>
         </div>
-        <div class="ar-spacer"></div>
-        <div class="ar-latest">
-          <div class="ar-round-block">
-            <div class="ar-b ar-me">按 5 美金一盒起订 100 盒写，交期和运费先留空我核完补</div>
-            <div class="ar-b ar-ai">
-              <div class="ar-ai-say">已按 100 盒单价 5 美金起草，交期与运费按你的要求保留空位。</div>
-              <div class="ar-card">
-                <div class="ar-edit"><div class="ar-mirror" aria-hidden="true">Hi Emma, 5 USD per tray for 100 trays MOQ. Production takes 【交期】 and freight is 【运费】.</div><div class="ar-marks" aria-hidden="true"></div><textarea class="ar-reply" aria-label="回复">Hi Emma, 5 USD per tray for 100 trays MOQ. Production takes 【交期】 and freight is 【运费】.</textarea></div>
-                <div class="ar-zh">你好 Emma，起订 100 盒每盒 5 美金。生产需要 <span class="ar-tok">【交期】</span>，运费为 <span class="ar-tok">【运费】</span>。</div>
-                <div class="ar-acts"><button class="btn primary ar-put" type="button">放进输入框</button><button class="ar-regen" type="button">换一版</button><button class="ar-copy" type="button">复制</button><span class="ar-gap-note">含待填项</span></div>
-              </div>
+        <div class="ar-round-block ar-latest">
+          <div class="ar-b ar-me">按 5 美金一盒起订 100 盒写，交期和运费先留空我核完补</div>
+          <div class="ar-b ar-ai">
+            <div class="ar-ai-say">已按 100 盒单价 5 美金起草，交期与运费按你的要求保留空位。</div>
+            <div class="ar-card">
+              <div class="ar-edit"><div class="ar-mirror" aria-hidden="true">Hi Emma, 5 USD per tray for 100 trays MOQ. Production takes 【交期】 and freight is 【运费】.</div><div class="ar-marks" aria-hidden="true"></div><textarea class="ar-reply" aria-label="回复">Hi Emma, 5 USD per tray for 100 trays MOQ. Production takes 【交期】 and freight is 【运费】.</textarea></div>
+              <div class="ar-zh">你好 Emma，起订 100 盒每盒 5 美金。生产需要 <span class="ar-tok">【交期】</span>，运费为 <span class="ar-tok">【运费】</span>。</div>
+              <div class="ar-acts"><button class="btn primary ar-put" type="button">放进输入框</button><button class="ar-regen" type="button">换一版</button><button class="ar-copy" type="button">复制</button><span class="ar-gap-note">含待填项</span></div>
             </div>
           </div>
         </div>
@@ -274,10 +263,9 @@
           <div class="ar-empty">
             <div class="ar-ctx-head"><span>客户刚发来（最近 1 句）</span></div>
             <div class="ar-quotes"><div class="ar-q">How long does shipping take?</div></div>
-            <button class="btn primary ar-draft-cta" type="button">帮我起草一条回复</button>
           </div>
         </div>
-        <div class="ar-banners"><div class="ar-new-bar"><span class="ar-new-dot" aria-hidden="true"></span><span class="ar-new-text">客户刚发了新消息，下一轮将对准最新内容</span><button class="ar-new-btn" type="button">起草回复</button></div></div>
+        <div class="ar-banners"><div class="ar-new-bar"><span class="ar-new-dot" aria-hidden="true"></span><span class="ar-new-text">客户发了新消息，下一轮按最新内容回复</span></div></div>
         <div class="ar-composer">
           <div class="ar-shell">
             <div class="ar-box">
