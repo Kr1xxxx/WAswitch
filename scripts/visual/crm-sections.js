@@ -79,7 +79,7 @@
     mount(at('offline'), s, false);
     mount(at('rate'), F.state({ customers: [], error: { kind: 'rate', text: '操作太频繁，3 分钟后再试', until: F.NOW + 179000 } }), false);
     mount(at('taken'), F.state({ customers: [], taken: { text: '这个号码是 Mia 的客户，请找管理员' } }), false);
-    mount(at('unlinked'), F.state({ customers: [], clues: { name: 'Atelier Nord', country: '德国', email: 'clara@ateliernord.example', product_type: '睫毛' } }), false);
+    mount(at('unlinked'), F.state({ customers: [], clues: { name: 'Atelier Nord', country: '德国', email: 'clara@ateliernord.example', product_type: '密排' } }), false);
     mount(at('unknown'), F.state({ chat: 'unknown', peer: '', jid: '98765@lid', chatKey: 'jid:98765@lid', customers: [] }), false);
   }
 })();

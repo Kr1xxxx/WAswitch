@@ -46,6 +46,8 @@ function setupCustomerIpc(ctx, opts = {}) {
   const searchPool = new Map(); // 成员|customerId -> customer：本成员已查证的在库客户池
   let lastCan = null;
   let lastPaymentMethods = [];
+  let lastProductTypes = null;
+  let lastProductLine = null;
   let searchUnsupported = false;
   let until = Object.fromEntries(ROUTES.map((r) => [r, 0])); // 429：每个接口到什么时候为止不再发
   let extractEpoch = 0;
@@ -118,6 +120,8 @@ function setupCustomerIpc(ctx, opts = {}) {
     searchPool.clear();
     lastCan = null;
     lastPaymentMethods = [];
+    lastProductTypes = null;
+    lastProductLine = null;
     searchUnsupported = false;
     until = Object.fromEntries(ROUTES.map((r) => [r, 0]));
     relook();
@@ -144,10 +148,20 @@ function setupCustomerIpc(ctx, opts = {}) {
     searchPool.set(k, cleaned);
     return cleaned;
   }
+  function cloneCan(can) {
+    if (!can) return null;
+    const nextCan = { save: can.save === true, create: can.create === true, editable: [...(can.editable || [])] };
+    if (Array.isArray(can.product_types)) nextCan.product_types = [...can.product_types];
+    if (can.productLine) nextCan.productLine = { ...can.productLine };
+    if (typeof can.wig === 'boolean') nextCan.wig = can.wig;
+    return nextCan;
+  }
   function rememberEntry(entry) {
     if (!entry) return;
-    if (entry.can) lastCan = { save: entry.can.save === true, create: entry.can.create === true, editable: [...(entry.can.editable || [])] };
+    if (entry.can) lastCan = cloneCan(entry.can);
     if (Array.isArray(entry.payment_methods) && entry.payment_methods.length) lastPaymentMethods = [...entry.payment_methods];
+    lastProductTypes = Array.isArray(entry.product_types) && entry.product_types.length ? [...entry.product_types] : null;
+    lastProductLine = entry.productLine ? { ...entry.productLine } : null;
     for (const c of entry.customers || []) rememberCustomer(c);
   }
   function setManualBind(accId, chatKey, customer) {
@@ -242,11 +256,13 @@ function setupCustomerIpc(ctx, opts = {}) {
     if (v.chat === 'group' || v.chat === 'unknown') {
       const bound = getManualBind(accId, v.chatKey);
       const fallbackCan = lastCan
-        ? { save: lastCan.save, create: lastCan.create, editable: [...lastCan.editable] }
+        ? cloneCan(lastCan)
         : { save: false, create: true, editable: [...DEFAULT_CREATE_EDITABLE] };
       Object.assign(s, {
         can: fallbackCan,
         payment_methods: [...lastPaymentMethods],
+        ...(Array.isArray(lastProductTypes) ? { product_types: [...lastProductTypes] } : {}),
+        ...(lastProductLine ? { productLine: { ...lastProductLine } } : {}),
       });
       if (bound) {
         Object.assign(s, { customers: [bound], manualBound: true });
@@ -258,7 +274,14 @@ function setupCustomerIpc(ctx, opts = {}) {
     Object.assign(s, { peer: v.peer, jid: v.jid, peerShown: p.formatted || `+${v.peer}`, region: p.region || '', phase: v.phase, error: v.error });
     const entry = shownOf(v.peer);
     if (entry) {
-      Object.assign(s, { customers: entry.customers, can: entry.can, payment_methods: entry.payment_methods, cached: v.phase !== 'ready' || !entryOf(v.peer) });
+      Object.assign(s, {
+        customers: entry.customers,
+        can: entry.can,
+        payment_methods: entry.payment_methods,
+        ...(Array.isArray(entry.product_types) ? { product_types: [...entry.product_types] } : {}),
+        ...(entry.productLine ? { productLine: { ...entry.productLine } } : {}),
+        cached: v.phase !== 'ready' || !entryOf(v.peer),
+      });
       if (!ctx.locked && entry.customers.length) {
         const targetCust = (watch.active && entry.customers.find((c) => c.id === watch.active.customerId)) || entry.customers[0];
         s.watch = watch.forState({ accountId: accId, peer: v.peer, jid: v.jid, customer: targetCust, can: entry.can });
@@ -592,10 +615,16 @@ function setupCustomerIpc(ctx, opts = {}) {
         else if (res && res.status >= 200 && res.status < 300 && isObj(res.json) && res.json.ok === true && Array.isArray(res.json.customers)) {
           const hasCan = isObj(res.json.can);
           const hasMethods = Array.isArray(res.json.payment_methods) && res.json.payment_methods.length > 0;
-          if (hasCan || hasMethods) {
+          const hasProductTypes = Array.isArray(res.json.product_types) && res.json.product_types.length > 0;
+          const hasProductLine = isObj(res.json.productLine) || isObj(res.json.product_line);
+          if (hasCan || hasMethods || hasProductTypes || hasProductLine) {
             const parsed = readLookup(res.json);
-            if (hasCan) lastCan = { save: parsed.can.save === true, create: parsed.can.create === true, editable: [...(parsed.can.editable || [])] };
-            if (hasMethods && parsed.payment_methods.length) lastPaymentMethods = [...parsed.payment_methods];
+            if (parsed) {
+              if (hasCan) lastCan = cloneCan(parsed.can);
+              if (hasMethods && parsed.payment_methods.length) lastPaymentMethods = [...parsed.payment_methods];
+              if (hasProductTypes && Array.isArray(parsed.product_types) && parsed.product_types.length) lastProductTypes = [...parsed.product_types];
+              if (hasProductLine && parsed.productLine) lastProductLine = { ...parsed.productLine };
+            }
           }
           for (const c of res.json.customers) addHit(c);
         }
@@ -868,7 +897,12 @@ function setupCustomerIpc(ctx, opts = {}) {
           return { ok: false, stale: true, fields: {} };
         }
       }
-      const fields = cleanExtractFields(res.fields, { paymentMethods: latestEntry.payment_methods });
+      const fields = cleanExtractFields(res.fields, {
+        paymentMethods: latestEntry.payment_methods,
+        productTypes: latestEntry.product_types,
+        productLine: latestEntry.productLine || latestEntry.product_line,
+        can: latestEntry.can,
+      });
       return {
         ok: true,
         source: res.source,
@@ -917,6 +951,8 @@ function setupCustomerIpc(ctx, opts = {}) {
     searchPool.clear();
     lastCan = null;
     lastPaymentMethods = [];
+    lastProductTypes = null;
+    lastProductLine = null;
     searchUnsupported = false;
     until = Object.fromEntries(ROUTES.map((r) => [r, 0]));
     relook();

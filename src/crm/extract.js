@@ -5,7 +5,42 @@ const crypto = require('crypto');
 const EXTRACT_MODES = ['create', 'fill', 'watch'];
 const EXTRACT_FIELDS = ['name', 'contact', 'email', 'payment_email', 'country', 'address', 'payment_method', 'product_type', 'note'];
 const WATCH_FIELDS = ['email', 'payment_email', 'address'];
-const PRODUCT_TYPES = ['假发', '睫毛'];
+const PRODUCT_TYPES = ['密排', '假发', '对毛'];
+const DEFAULT_PRODUCT_TYPE = '密排';
+const PRODUCT_TYPE_ALIASES = { 睫毛: '密排' };
+
+function normalizeProductType(raw, allowed) {
+  if (typeof raw !== 'string') return '';
+  let v = raw.trim();
+  if (!v) return '';
+  if (Object.prototype.hasOwnProperty.call(PRODUCT_TYPE_ALIASES, v)) v = PRODUCT_TYPE_ALIASES[v];
+  const list = Array.isArray(allowed) && allowed.length ? allowed : PRODUCT_TYPES;
+  return list.includes(v) ? v : '';
+}
+
+function resolveProductTypes(opts = {}) {
+  if (!opts || typeof opts !== 'object') return PRODUCT_TYPES.slice();
+  const can = opts.can && typeof opts.can === 'object' ? opts.can : null;
+  const noWig = [opts.productLine, opts.product_line, can && can.productLine, can && can.product_line]
+    .some((l) => l && typeof l === 'object' && l.wig === false)
+    || Boolean(can && can.wig === false);
+  const rawList = Array.isArray(opts.productTypes) && opts.productTypes.length
+    ? opts.productTypes
+    : Array.isArray(opts.product_types) && opts.product_types.length
+      ? opts.product_types
+      : (can && Array.isArray(can.product_types) && can.product_types.length ? can.product_types : null);
+  let base = PRODUCT_TYPES.slice();
+  if (rawList) {
+    const seen = new Set();
+    for (const item of rawList) {
+      const n = normalizeProductType(item);
+      if (n) seen.add(n);
+    }
+    const ordered = PRODUCT_TYPES.filter((t) => seen.has(t));
+    if (ordered.length) base = ordered;
+  }
+  return noWig ? base.filter((t) => t !== '假发') : base;
+}
 const DEFAULT_PAYMENT_METHODS = ['阿里信保', 'PayPal', '电汇', 'Stripe', '现金'];
 
 const FIELD_LABELS = {
@@ -202,7 +237,8 @@ function lastIncomingFingerprint(msgs) {
 }
 
 // 校验并规整单个提取字段，不合法或为空返回 ''
-function normalizeFieldValue(key, raw, { paymentMethods = DEFAULT_PAYMENT_METHODS, countryName } = {}) {
+function normalizeFieldValue(key, raw, opts = {}) {
+  const { paymentMethods = DEFAULT_PAYMENT_METHODS, countryName } = opts || {};
   if (typeof raw !== 'string') return '';
   const v = raw.trim();
   if (!v) return '';
@@ -219,7 +255,7 @@ function normalizeFieldValue(key, raw, { paymentMethods = DEFAULT_PAYMENT_METHOD
     return EMAIL_RE.test(v) ? v : '';
   }
   if (key === 'product_type') {
-    return PRODUCT_TYPES.includes(v) ? v : '';
+    return normalizeProductType(v, resolveProductTypes(opts));
   }
   if (key === 'payment_method') {
     const allowed = Array.isArray(paymentMethods) && paymentMethods.length ? paymentMethods : DEFAULT_PAYMENT_METHODS;
@@ -247,14 +283,16 @@ function normalizeCompare(key, val) {
   const s = trimText(val);
   if (!s) return '';
   if (key === 'email' || key === 'payment_email') return s.toLowerCase();
-  if (key === 'product_type' || key === 'payment_method') return s;
+  if (key === 'product_type') return normalizeProductType(s) || s;
+  if (key === 'payment_method') return s;
   return s.replace(/\s+/g, ' ');
 }
 
 // 老客「从聊天补全」：仅返回允许编辑且与当前档案不同（新增或变化）的字段
-function diffFillFields(customer, extractedFields, { editable, paymentMethods } = {}) {
+function diffFillFields(customer, extractedFields, opts = {}) {
   if (!isObj(customer) || !isObj(extractedFields)) return [];
-  const cleaned = cleanExtractFields(extractedFields, { paymentMethods });
+  const { editable } = opts || {};
+  const cleaned = cleanExtractFields(extractedFields, opts);
   const allow = Array.isArray(editable) ? new Set(editable) : null;
   const out = [];
   for (const key of EXTRACT_FIELDS) {
@@ -346,10 +384,10 @@ function diffWatchFields(customer, extractedFields, { editable, dismissed, jid }
 const CREATE_MORE_KEYS = new Set(['email', 'product_type', 'tags', 'note', 'address', 'payment_method', 'payment_email']);
 
 // 新客建档自动预填：严格保护用户手改过的 dirtyFields，绝不覆盖
-function applyCreatePrefill(formState, extractedFields, dirtyFields, { paymentMethods, countryName } = {}) {
+function applyCreatePrefill(formState, extractedFields, dirtyFields, opts = {}) {
   if (!isObj(formState) || !isObj(extractedFields)) return { appliedKeys: [], expandedMore: false };
   const dirty = dirtyFields instanceof Set ? dirtyFields : new Set(Array.isArray(dirtyFields) ? dirtyFields : []);
-  const cleaned = cleanExtractFields(extractedFields, { paymentMethods, countryName });
+  const cleaned = cleanExtractFields(extractedFields, opts);
   const keys = Array.isArray(formState.keys) ? formState.keys : [];
   const appliedKeys = [];
   let expandedMore = false;
@@ -587,6 +625,9 @@ module.exports = {
   EXTRACT_FIELDS,
   WATCH_FIELDS,
   PRODUCT_TYPES,
+  DEFAULT_PRODUCT_TYPE,
+  normalizeProductType,
+  resolveProductTypes,
   DEFAULT_PAYMENT_METHODS,
   FIELD_LABELS,
   WATCH_HINTS,

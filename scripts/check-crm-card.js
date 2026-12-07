@@ -284,9 +284,9 @@ app.whenReady().then(async () => {
     check(!(await has('.lc-clue')), '无提取线索时不强行画空线索卡');
     await click('.lc-unlinked-phone .lc-copy');
     check(JSON.stringify(await calls('copy')) === JSON.stringify(['+49 151 2345 6789']), '状态 B 号码支持一键复制');
-    // 带聊天线索卡
+    // 带聊天线索卡（旧值睫毛自动平滑归一为密排）
     await mk(`${F}.state({ customers: [], clues: { name: 'Atelier Nord', country: '德国', email: 'clara@ateliernord.example', product_type: '睫毛' } })`);
-    check(await has('.lc-clue') && (await texts('.lc-clue .lc-field[data-key=name] dd')).join() === 'Atelier Nord', '状态 B 有线索时自然融合「聊天识别到线索」白卡');
+    check(await has('.lc-clue') && (await texts('.lc-clue .lc-field[data-key=name] dd')).join() === 'Atelier Nord' && (await texts('.lc-clue .lc-field[data-key=product_type] dd')).join() === '密排', '状态 B 有线索时自然融合「聊天识别到线索」白卡，旧值睫毛归一为密排');
     // 关联已有客户轻搜索面板 -> 把当前号码安全补入已有客户 additional_phones
     await mk(`${F}.state({ customers: [] })`);
     await page(`window.__searchReplies.push({ ok: true, customers: [${F}.customer({ id: 'c-9', version: 4, name: 'Nordic Beauty Lab', contact: 'Eva Lindholm', country: '德国', phone: '+49 30 999888', additional_phones: [] })] }); 1`);

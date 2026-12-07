@@ -102,13 +102,14 @@ app.whenReady().then(async () => {
     await sleep(80);
     check(!(await page(`!!document.querySelector('.lc-extract-stat')`)), '提取完成后状态行自然消失');
     check(await page(`document.querySelector('.lc-creating .lc-in[aria-label="品牌名"]').value === 'My Own Salon'`), 'dirtyFields 保护生效：用户手改的品牌名不被迟到提取覆盖');
-    check(await page(`document.querySelector('.lc-creating .lc-in[aria-label="客户名"]').value === 'Anna Weber' && document.querySelector('.lc-creating .lc-in[aria-label="邮箱"]').value === 'anna@weber-studio.example' && document.querySelector('.lc-creating .lc-in[aria-label="付款邮箱"]').value === 'billing@weber-studio.example' && document.querySelector('.lc-creating .lc-pill.on')?.textContent.trim() === '睫毛'`), '未触碰字段自动预填并展开「更多」展示邮箱/产品类型/付款邮箱');
+    check(await page(`document.querySelector('.lc-creating .lc-in[aria-label="客户名"]').value === 'Anna Weber' && document.querySelector('.lc-creating .lc-in[aria-label="邮箱"]').value === 'anna@weber-studio.example' && document.querySelector('.lc-creating .lc-in[aria-label="付款邮箱"]').value === 'billing@weber-studio.example' && document.querySelector('.lc-creating .lc-pill.on')?.textContent.trim() === '密排'`), '未触碰字段自动预填并展开「更多」，旧值睫毛平滑归一为密排');
+    check(await page(`JSON.stringify([...document.querySelectorAll('.lc-creating .lc-ce[data-key="product_type"] .lc-pill')].map((b) => b.textContent.trim())) === JSON.stringify(['密排', '假发', '对毛'])`), '产品类型选项顺序为「密排、假发、对毛」');
     check(await page(`window.__crmCalls.length === 0`), '仅预填，绝不自动保存');
     // 手动点击「存到来财」透传 email / payment_email / product_type
     await page(`window.__crmReplies = [{ ok: true, created: true, customer: CrmFake.customer({ id: 'c-new', name: 'My Own Salon', peer: '447700900999' }) }]; document.querySelector('.lc-creating .lc-save').click(); 1`);
     await sleep(80);
     const createdReq = await page(`window.__crmCalls.find((x) => x[0] === 'crmCreate')?.[1] || null`);
-    check(!!createdReq && createdReq.name === 'My Own Salon' && createdReq.fields.email === 'anna@weber-studio.example' && createdReq.fields.payment_email === 'billing@weber-studio.example' && createdReq.fields.product_type === '睫毛', '手动保存时完整透传 email / payment_email / product_type');
+    check(!!createdReq && createdReq.name === 'My Own Salon' && createdReq.fields.email === 'anna@weber-studio.example' && createdReq.fields.payment_email === 'billing@weber-studio.example' && createdReq.fields.product_type === '密排', '手动保存时完整透传 email / payment_email / 归一后的 product_type');
 
     // ---------- 2. 老客「从聊天补全」：差分确认、逐项勾选采纳、无新资料提示 ----------
     await page(`__pushCrm({ customers: [CrmFake.customer({ email: 'emma@salon-schneider.example', product_type: '' })] }); 1`);
@@ -259,6 +260,43 @@ app.whenReady().then(async () => {
     await sleep(30);
     const latestHidden = !(await page(`!!document.querySelector('.lc-watch')`));
     check(evictedShown && latestHidden, '[I-3] localDismissed 严格限 500 条 FIFO 淘汰');
+
+    // ---------- 8. 产品类型默认值、假发权限过滤与历史值回填不丢值 ----------
+    // 8.1 无假发权限（productLine.wig = false）新建：默认选中密排，仅见 ['密排', '对毛']；打开后切到 chat:'none' 再展开「更多」仍不露出假发
+    await page(`__pushCrm({ peer: '447700900888', jid: '447700900888@c.us', peerShown: '+44 7700 900888', title: 'No Wig Salon', customers: [], productLine: { wig: false } }); 1`);
+    await sleep(60);
+    await page(`window.__extReplies.push({ ok: true, source: 'ai', fields: { product_type: '假发' } }); document.querySelector('#panel .lc-create').click(); 1`);
+    await sleep(80);
+    // 模拟表单打开期间切到 chat: 'none'（state 上不再带 productLine）后再展开「更多」
+    await page(`__pushCrm({ chat: 'none', peer: '', jid: '', customers: [] }); 1`);
+    await sleep(40);
+    await page(`const fb = document.querySelector('.lc-creating .lc-foldbtn'); if (fb && fb.getAttribute('aria-expanded') === 'false') fb.click(); 1`);
+    await sleep(40);
+    check(await page(`JSON.stringify([...document.querySelectorAll('.lc-creating .lc-ce[data-key="product_type"] .lc-pill')].map((b) => b.textContent.trim())) === JSON.stringify(['密排', '对毛'])`), '无假发权限仅见「密排、对毛」（切到 chat:none 后展开更多仍不露出假发）');
+    check(await page(`document.querySelector('.lc-creating .lc-ce[data-key="product_type"] .lc-pill.on')?.textContent.trim() === '密排'`), '新建默认选中「密排」，无假发权限时 AI 返回假发不覆盖');
+    await page(`document.querySelector('.lc-creating .lc-cancel').click(); 1`);
+    await sleep(40);
+
+    // 8.2 老客带历史值「睫毛」打开编辑：自动高亮「密排」，只改备注保存时不丢值不发 product_type
+    await page(`__pushCrm({ peer: '4915123456789', jid: '4915123456789@c.us', customers: [CrmFake.customer({ version: 8, product_type: '睫毛', note: 'old note' })] }); 1`);
+    await sleep(60);
+    await page(`document.querySelector('#panel .lc-edit').click(); 1`);
+    await sleep(60);
+    check(await page(`document.querySelector('.lc-editing .lc-ce[data-key="product_type"] .lc-pill.on')?.textContent.trim() === '密排'`), '老客历史值「睫毛」编辑态平滑高亮「密排」');
+    check(await page(`document.querySelector('.lc-editing .lc-save').disabled === true`), '未做任何修改时保存按钮保持禁用');
+    await page(`window.__crmCalls = []; window.__crmReplies = [{ ok: true, customer: CrmFake.customer({ version: 9, product_type: '睫毛', note: 'updated note' }) }]; const ta = document.querySelector('.lc-editing .lc-ta'); ta.value = 'updated note'; ta.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('.lc-editing .lc-save').click(); 1`);
+    await sleep(80);
+    const editLegacySave = await page(`window.__crmCalls.find((x) => x[0] === 'crmSave')?.[1] || null`);
+    check(!!editLegacySave && JSON.stringify(editLegacySave.fields) === JSON.stringify({ note: 'updated note' }), '只改备注保存时不误清空或覆盖历史产品类型');
+
+    // 8.3 无假发权限但老客已存「假发」：编辑态保留已存老值选项且高亮，不丢值
+    await page(`__pushCrm({ peer: '4915123456789', jid: '4915123456789@c.us', productLine: { wig: false }, customers: [CrmFake.customer({ version: 9, product_type: '假发' })] }); 1`);
+    await sleep(60);
+    await page(`document.querySelector('#panel .lc-edit').click(); 1`);
+    await sleep(60);
+    check(await page(`JSON.stringify([...document.querySelectorAll('.lc-editing .lc-ce[data-key="product_type"] .lc-pill')].map((b) => b.textContent.trim())) === JSON.stringify(['密排', '对毛', '假发']) && document.querySelector('.lc-editing .lc-ce[data-key="product_type"] .lc-pill.on')?.textContent.trim() === '假发'`), '无假发权限但老客已存假发时，编辑态保留该值不丢值');
+    await page(`document.querySelector('.lc-editing .lc-cancel').click(); 1`);
+    await sleep(40);
 
     check(!errs.length, `页面零报错（${errs.join(' | ')}）`);
   } catch (e) {
