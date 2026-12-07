@@ -23,8 +23,17 @@ test('peerOf：只认来财要的号码，不按名字猜', () => {
   assert.deepEqual(C.peerOf({ chat: '98765432101234@lid', title: 'Oliver', digits: '447700900123', why: 'lid:contact' }), { chat: 'peer', peer: '447700900123' });
   assert.deepEqual(C.peerOf({ chat: '22233344455566@lid', title: '', digits: '33612345678', why: 'lid:lite' }), { chat: 'peer', peer: '33612345678' });
   assert.deepEqual(C.peerOf({ chat: '22233344455566@lid', digits: '33612345678', why: 'lite' }), { chat: 'unknown', peer: '' });
-  // 同名联系人（why:'name'）不用
+  // 消息 ID 反查（msg:）与已校验联系人详情面板（drawer:）查到的号码也信任
+  assert.deepEqual(C.peerOf({ chat: '', title: 'US Jane Doe 备注', digits: '13125550100', why: 'msg:message' }), { chat: 'peer', peer: '13125550100' });
+  assert.deepEqual(C.peerOf({ chat: '', title: 'US Jane Doe 备注', digits: '13125550142', why: 'drawer:contact' }), { chat: 'peer', peer: '13125550142' });
+  assert.deepEqual(C.peerOf({ chat: '', title: 'US Jane Doe 备注', digits: '13125550100', why: 'lid:pair' }), { chat: 'peer', peer: '13125550100' });
+  // 群聊即使带了 digits/why 也绝不当单聊
+  assert.deepEqual(C.peerOf({ chat: '120363012345678901@g.us', title: 'US Jane Doe 备注', digits: '13125550100', why: 'msg:message' }), { chat: 'group', peer: '' });
+  assert.deepEqual(C.peerOf({ chat: '', title: 'US Jane Doe 备注', digits: '', why: 'group' }), { chat: 'unknown', peer: '' });
+  // 同名联系人（why:'name'）及未校验原因（mismatch/samename/空）仍不用
   assert.deepEqual(C.peerOf({ chat: '98765432101234@lid', title: 'Oliver', digits: '447700900123', why: 'name' }), { chat: 'unknown', peer: '' });
+  assert.deepEqual(C.peerOf({ chat: '', title: 'US Jane Doe 备注', digits: '13125550100', why: 'name' }), { chat: 'unknown', peer: '' });
+  assert.deepEqual(C.peerOf({ chat: '', title: 'US Jane Doe 备注', digits: '13125550100', why: 'mismatch' }), { chat: 'unknown', peer: '' });
   assert.deepEqual(C.peerOf({ chat: '98765432101234@lid', title: 'Oliver', digits: '447700900123' }), { chat: 'unknown', peer: '' });
   // 0 开头、太短、太长
   assert.deepEqual(C.peerOf({ chat: '', title: 'Oliver', digits: '0447700900123', why: 'lid:x' }), { chat: 'unknown', peer: '' });

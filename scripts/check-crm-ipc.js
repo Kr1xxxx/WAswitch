@@ -465,6 +465,84 @@ test('peer-clock：每次读到对话都报给 ctx.onPeer（带 why；轻量号�
   await h.flush();
 });
 
+test('peer-clock：新版无前缀对话弱缓存（why:name）在新线索出现后升级为已校验号码，群聊透传 @g.us', async () => {
+  let calls = 0;
+  const fakeWaPage = {
+    readChatPeer: async (wc) => wc.page,
+    lookupPeerPhone: async (_wc, r) => {
+      calls += 1;
+      if (Array.isArray(r.msgIds) && r.msgIds.includes('3EB0GROUP0000001')) {
+        return { digits: '', chat: '120363012345678901@g.us', why: 'group', stores: [] };
+      }
+      if (Array.isArray(r.msgIds) && r.msgIds.includes('3EB0USA000000001')) {
+        return { digits: '13125550100', chat: '13125550100@c.us', why: 'msg:message', stores: [] };
+      }
+      if (r.drawerPhone === '13125550142') {
+        return { digits: '13125550142', chat: '', why: 'drawer:contact', stores: [] };
+      }
+      return { digits: '13125550100', chat: '', why: 'name', stores: [] };
+    },
+  };
+  const orig = Module._load;
+  Module._load = function (req, parent, ...rest) {
+    if (req === './wa-page' && parent && /peer-clock\.js$/.test(parent.filename)) return fakeWaPage;
+    return orig.call(this, req, parent, ...rest);
+  };
+  delete require.cache[require.resolve('../src/peer-clock')];
+  const { setupPeerClock } = require('../src/peer-clock');
+  Module._load = orig;
+
+  const zones = [];
+  const h = harness();
+  const wc = { isDestroyed: () => false, page: { chat: '', title: 'US Jane Doe 备注', msgIds: [], pair: null, drawerPhone: '' } };
+  const ctx = {
+    page: 'account', locked: false, activeId: 'a', win: { isVisible: () => true, isMinimized: () => false },
+    shellView: { webContents: { isDestroyed: () => false, send: (_ch, msg) => zones.push(msg) } },
+    customerStore: { list: () => [] }, findAcc: () => ({ id: 'a' }), isLite: () => false,
+    views: new Map([['a', { webContents: wc }]]), problems: new Set(), parkedCustomer: () => false,
+    liteChat: () => ({ jid: null, view: null }), liteHost: null,
+    onPeer: (acc, info) => h.ipc.onPeer(acc, info),
+  };
+  const pc = setupPeerClock(ctx);
+  pc.stop();
+
+  // 第 1 拍：消息尚未渲染（msgIds 为空），按名字回退 why:'name' -> 顶栏 Chicago，但客户卡保持 unknown
+  await pc.tick();
+  assert.equal(zones.at(-1).zone.place, 'Chicago');
+  assert.equal(h.last().chat, 'unknown');
+  assert.equal(calls, 1);
+  // 同一状态下不重复查库
+  await pc.tick();
+  assert.equal(calls, 1);
+
+  // 第 2 拍：消息渲染完成（带 msgIds）-> 绕过弱缓存重新校验，升级为 msg:message，客户卡立即认出号码
+  wc.page = { chat: '', title: 'US Jane Doe 备注', msgIds: ['3EB0USA000000001'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(calls, 2);
+  assert.equal(h.last().chat, 'peer');
+  assert.equal(h.last().peer, '13125550100');
+  assert.equal(h.last().jid, '13125550100@c.us');
+  // 已校验结果进入长缓存，不再重复查库
+  await pc.tick();
+  assert.equal(calls, 2);
+
+  // 空对话：先未开抽屉（why:'name' -> unknown），再打开「聯絡人資料」抽屉（带 drawerPhone）-> 立即升级为 drawer:contact
+  wc.page = { chat: '', title: 'US Mary Roe 备注', msgIds: [], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(h.last().chat, 'unknown');
+  wc.page = { chat: '', title: 'US Mary Roe 备注', msgIds: [], pair: null, drawerPhone: '13125550142' };
+  await pc.tick();
+  assert.equal(h.last().chat, 'peer');
+  assert.equal(h.last().peer, '13125550142');
+
+  // 新版无前缀群聊：反查出 @g.us 后透传为群聊，客户卡进入 group，顶栏回退 null
+  wc.page = { chat: '', title: 'US Team Group', msgIds: ['3EB0GROUP0000001'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(h.last().chat, 'group');
+  assert.equal(zones.at(-1).zone, null);
+  await h.flush();
+});
+
 test('crm:refresh force：查完才回答（查不到时回 ready + 空，界面才开新建表单）', async () => {
   const h = harness();
   await h.open(`${UK}@c.us`, '+44 7700 900999');
