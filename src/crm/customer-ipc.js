@@ -148,18 +148,20 @@ function setupCustomerIpc(ctx, opts = {}) {
     searchPool.set(k, cleaned);
     return cleaned;
   }
+  function cloneCan(can) {
+    if (!can) return null;
+    const nextCan = { save: can.save === true, create: can.create === true, editable: [...(can.editable || [])] };
+    if (Array.isArray(can.product_types)) nextCan.product_types = [...can.product_types];
+    if (can.productLine) nextCan.productLine = { ...can.productLine };
+    if (typeof can.wig === 'boolean') nextCan.wig = can.wig;
+    return nextCan;
+  }
   function rememberEntry(entry) {
     if (!entry) return;
-    if (entry.can) {
-      const nextCan = { save: entry.can.save === true, create: entry.can.create === true, editable: [...(entry.can.editable || [])] };
-      if (Array.isArray(entry.can.product_types)) nextCan.product_types = [...entry.can.product_types];
-      if (entry.can.productLine) nextCan.productLine = { ...entry.can.productLine };
-      if (typeof entry.can.wig === 'boolean') nextCan.wig = entry.can.wig;
-      lastCan = nextCan;
-    }
+    if (entry.can) lastCan = cloneCan(entry.can);
     if (Array.isArray(entry.payment_methods) && entry.payment_methods.length) lastPaymentMethods = [...entry.payment_methods];
-    if (Array.isArray(entry.product_types) && entry.product_types.length) lastProductTypes = [...entry.product_types];
-    if (entry.productLine) lastProductLine = { ...entry.productLine };
+    lastProductTypes = Array.isArray(entry.product_types) && entry.product_types.length ? [...entry.product_types] : null;
+    lastProductLine = entry.productLine ? { ...entry.productLine } : null;
     for (const c of entry.customers || []) rememberCustomer(c);
   }
   function setManualBind(accId, chatKey, customer) {
@@ -254,14 +256,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     if (v.chat === 'group' || v.chat === 'unknown') {
       const bound = getManualBind(accId, v.chatKey);
       const fallbackCan = lastCan
-        ? {
-          save: lastCan.save,
-          create: lastCan.create,
-          editable: [...lastCan.editable],
-          ...(Array.isArray(lastCan.product_types) ? { product_types: [...lastCan.product_types] } : {}),
-          ...(lastCan.productLine ? { productLine: { ...lastCan.productLine } } : {}),
-          ...(typeof lastCan.wig === 'boolean' ? { wig: lastCan.wig } : {}),
-        }
+        ? cloneCan(lastCan)
         : { save: false, create: true, editable: [...DEFAULT_CREATE_EDITABLE] };
       Object.assign(s, {
         can: fallbackCan,
@@ -620,10 +615,16 @@ function setupCustomerIpc(ctx, opts = {}) {
         else if (res && res.status >= 200 && res.status < 300 && isObj(res.json) && res.json.ok === true && Array.isArray(res.json.customers)) {
           const hasCan = isObj(res.json.can);
           const hasMethods = Array.isArray(res.json.payment_methods) && res.json.payment_methods.length > 0;
-          if (hasCan || hasMethods) {
+          const hasProductTypes = Array.isArray(res.json.product_types) && res.json.product_types.length > 0;
+          const hasProductLine = isObj(res.json.productLine) || isObj(res.json.product_line);
+          if (hasCan || hasMethods || hasProductTypes || hasProductLine) {
             const parsed = readLookup(res.json);
-            if (hasCan) lastCan = { save: parsed.can.save === true, create: parsed.can.create === true, editable: [...(parsed.can.editable || [])] };
-            if (hasMethods && parsed.payment_methods.length) lastPaymentMethods = [...parsed.payment_methods];
+            if (parsed) {
+              if (hasCan) lastCan = cloneCan(parsed.can);
+              if (hasMethods && parsed.payment_methods.length) lastPaymentMethods = [...parsed.payment_methods];
+              if (hasProductTypes && Array.isArray(parsed.product_types) && parsed.product_types.length) lastProductTypes = [...parsed.product_types];
+              if (hasProductLine && parsed.productLine) lastProductLine = { ...parsed.productLine };
+            }
           }
           for (const c of res.json.customers) addHit(c);
         }

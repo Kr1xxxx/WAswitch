@@ -1084,3 +1084,55 @@ test('状态 C 无号码/群聊：手动关联绝不改来财电话、切聊/切
   h.ipc.onLock(true);
   assert.equal(h.ipc.stateFor('a').manualBound, false);
 });
+
+test('R1 [B1/I2]：searchCustomers 保留 productLine/product_types/wig；后续 lookup 缺失顶层字段时清空旧缓存', async () => {
+  const h = harness();
+  const origCallCloud = h.ctx.translator.callCloud;
+  // 1. [B1] 先经 lookup 拿到无假发权限，再触发 customers/search 返回带 productLine/product_types/wig 的响应，不得丢弃
+  h.ctx.translator.callCloud = async (path, body, signal, opts) => {
+    if (path === 'customers/search') {
+      return {
+        status: 200,
+        json: {
+          ok: true,
+          customers: [h.fake.out(h.fake.customers[0], DE)],
+          can: { save: true, create: true, editable: ['note', 'product_type'], product_types: ['密排', '对毛'], productLine: { wig: false }, wig: false },
+          product_types: ['密排', '对毛'],
+          productLine: { wig: false },
+        },
+      };
+    }
+    return origCallCloud(path, body, signal, opts);
+  };
+  await h.open(`${DE}@c.us`, 'Lena');
+  await h.open('120363012345678901@g.us', 'Group Wig Guard');
+  const sr = await h.handlers['crm:search']({ query: 'Schneider', accountId: 'a' });
+  assert.equal(sr.ok, true);
+  let st = h.ipc.stateFor('a');
+  assert.deepEqual(st.can.product_types, ['密排', '对毛'], 'B1: searchCustomers 不得丢弃 can.product_types');
+  assert.deepEqual(st.can.productLine, { wig: false }, 'B1: searchCustomers 不得丢弃 can.productLine');
+  assert.equal(st.can.wig, false, 'B1: searchCustomers 不得丢弃 can.wig');
+  assert.deepEqual(st.product_types, ['密排', '对毛'], 'B1: searchCustomers 不得丢弃顶层 product_types');
+  assert.deepEqual(st.productLine, { wig: false }, 'B1: searchCustomers 不得丢弃顶层 productLine');
+
+  // 2. [I2] 后续完整 lookup 返回不再携带顶层 product_types / productLine 时，必须清空旧缓存，防止权限漂移
+  h.ctx.translator.callCloud = async (path, body, signal, opts) => {
+    if (path === 'customers/lookup') {
+      return {
+        status: 200,
+        json: {
+          ok: true,
+          customers: [h.fake.out(h.fake.customers[1], FR)],
+          can: { save: true, create: true, editable: ['note', 'product_type'] },
+          payment_methods: h.fake.PAYMENT_METHODS,
+        },
+      };
+    }
+    return origCallCloud(path, body, signal, opts);
+  };
+  await h.open(`${FR}@c.us`, 'Claire');
+  await h.open('120363012345678901@g.us', 'Group After Downgrade');
+  st = h.ipc.stateFor('a');
+  assert.equal('product_types' in st, false, 'I2: 完整 lookup 缺失顶层 product_types 时必须清空旧缓存');
+  assert.equal('productLine' in st, false, 'I2: 完整 lookup 缺失顶层 productLine 时必须清空旧缓存');
+});

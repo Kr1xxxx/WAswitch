@@ -175,6 +175,15 @@ test('产品类型选项顺序、假发权限过滤、旧值睫毛归一与编�
   assert.deepStrictEqual(C.productTypesFor({ productLine: { wig: false } }), ['密排', '对毛']);
   assert.deepStrictEqual(C.productTypesFor({ can: { productLine: { wig: false } } }), ['密排', '对毛']);
   assert.deepStrictEqual(C.productTypesFor({ product_types: ['对毛', '睫毛'] }), ['密排', '对毛']);
+  // [B2] product_types 全量列表与 wig:false 同现时仍剔除假发；空对象 productLine:{} 不得短路掩盖 can.productLine.wig:false
+  assert.deepStrictEqual(C.productTypesFor({ product_types: ['密排', '假发', '对毛'], productLine: { wig: false } }), ['密排', '对毛']);
+  assert.deepStrictEqual(C.productTypesFor({ product_types: ['密排', '假发', '对毛'], can: { wig: false } }), ['密排', '对毛']);
+  assert.deepStrictEqual(C.productTypesFor({ productLine: {}, can: { productLine: { wig: false } } }), ['密排', '对毛']);
+  assert.deepStrictEqual(C.productTypesFor({ product_line: {}, can: { product_line: { wig: false } } }), ['密排', '对毛']);
+  // [I1] validate 受白名单 productTypes 约束，无假发权限禁止提交假发
+  assert.deepStrictEqual(C.validate({ product_type: '假发' }, { productTypes: ['密排', '对毛'] }), { product_type: '格式不对' });
+  assert.deepStrictEqual(C.validate({ product_type: '密排' }, { productTypes: ['密排', '对毛'] }), {});
+  assert.deepStrictEqual(C.validate({ product_type: '睫毛' }, { productTypes: ['密排', '对毛'] }), {});
   assert.strictEqual(C.normalizeProductType('睫毛'), '密排');
   assert.strictEqual(C.normalizeProductType('对毛'), '对毛');
   assert.strictEqual(C.normalizeProductType(''), '');

@@ -21,11 +21,15 @@ function normalizeProductType(raw, allowed) {
 function resolveProductTypes(opts = {}) {
   if (!opts || typeof opts !== 'object') return PRODUCT_TYPES.slice();
   const can = opts.can && typeof opts.can === 'object' ? opts.can : null;
+  const noWig = [opts.productLine, opts.product_line, can && can.productLine, can && can.product_line]
+    .some((l) => l && typeof l === 'object' && l.wig === false)
+    || Boolean(can && can.wig === false);
   const rawList = Array.isArray(opts.productTypes) && opts.productTypes.length
     ? opts.productTypes
     : Array.isArray(opts.product_types) && opts.product_types.length
       ? opts.product_types
       : (can && Array.isArray(can.product_types) && can.product_types.length ? can.product_types : null);
+  let base = PRODUCT_TYPES.slice();
   if (rawList) {
     const seen = new Set();
     for (const item of rawList) {
@@ -33,14 +37,9 @@ function resolveProductTypes(opts = {}) {
       if (n) seen.add(n);
     }
     const ordered = PRODUCT_TYPES.filter((t) => seen.has(t));
-    if (ordered.length) return ordered;
+    if (ordered.length) base = ordered;
   }
-  const line = (opts.productLine && typeof opts.productLine === 'object' ? opts.productLine : null)
-    || (opts.product_line && typeof opts.product_line === 'object' ? opts.product_line : null)
-    || (can && can.productLine && typeof can.productLine === 'object' ? can.productLine : null)
-    || (can && can.product_line && typeof can.product_line === 'object' ? can.product_line : null);
-  const noWig = (line && line.wig === false) || (can && can.wig === false);
-  return noWig ? PRODUCT_TYPES.filter((t) => t !== '假发') : PRODUCT_TYPES.slice();
+  return noWig ? base.filter((t) => t !== '假发') : base;
 }
 const DEFAULT_PAYMENT_METHODS = ['阿里信保', 'PayPal', '电汇', 'Stripe', '现金'];
 

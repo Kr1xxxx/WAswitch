@@ -187,11 +187,15 @@ function normalizeProductType(raw, allowed) {
 function productTypesFor(src) {
   if (!src || typeof src !== 'object') return PRODUCT_TYPES.slice();
   const can = src.can && typeof src.can === 'object' ? src.can : null;
+  const noWig = [src.productLine, src.product_line, can && can.productLine, can && can.product_line]
+    .some((l) => l && typeof l === 'object' && l.wig === false)
+    || Boolean(can && can.wig === false);
   const rawList = Array.isArray(src.productTypes) && src.productTypes.length
     ? src.productTypes
     : Array.isArray(src.product_types) && src.product_types.length
       ? src.product_types
       : (can && Array.isArray(can.product_types) && can.product_types.length ? can.product_types : null);
+  let base = PRODUCT_TYPES.slice();
   if (rawList) {
     const seen = new Set();
     for (const item of rawList) {
@@ -199,14 +203,9 @@ function productTypesFor(src) {
       if (n) seen.add(n);
     }
     const ordered = PRODUCT_TYPES.filter((t) => seen.has(t));
-    if (ordered.length) return ordered;
+    if (ordered.length) base = ordered;
   }
-  const line = (src.productLine && typeof src.productLine === 'object' ? src.productLine : null)
-    || (src.product_line && typeof src.product_line === 'object' ? src.product_line : null)
-    || (can && can.productLine && typeof can.productLine === 'object' ? can.productLine : null)
-    || (can && can.product_line && typeof can.product_line === 'object' ? can.product_line : null);
-  const noWig = (line && line.wig === false) || (can && can.wig === false);
-  return noWig ? PRODUCT_TYPES.filter((t) => t !== '假发') : PRODUCT_TYPES.slice();
+  return noWig ? base.filter((t) => t !== '假发') : base;
 }
 const PHONE = /^[0-9 +().-]*$/;
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
@@ -227,7 +226,10 @@ function validate(fields, opts = {}) {
   for (const [key, v] of Object.entries(fields || {})) {
     let ok = true;
     if (key === 'contact' || key === 'country' || key === 'address' || key === 'note' || key === 'payment_method') ok = txt(v, LIMITS[key]);
-    else if (key === 'product_type') ok = typeof v === 'string' && (v.trim() === '' || Boolean(normalizeProductType(v)));
+    else if (key === 'product_type') {
+      const allowed = Array.isArray(opts.productTypes) && opts.productTypes.length ? opts.productTypes : PRODUCT_TYPES;
+      ok = typeof v === 'string' && (v.trim() === '' || Boolean(normalizeProductType(v, allowed)));
+    }
     else if (key === 'phone') ok = phoneOk(v);
     else if (key === 'additional_phones') ok = Array.isArray(v) && v.length <= LIMITS.phones && v.every(phoneOk);
     else if (key === 'email' || key === 'payment_email') ok = txt(v, LIMITS.email) && (!v.trim() || EMAIL.test(v.trim()));
@@ -1036,7 +1038,7 @@ function create(api) {
     return box;
   }
   function productPills(f) {
-    const list = productTypesFor(state);
+    const list = Array.isArray(f.productTypes) && f.productTypes.length ? f.productTypes : productTypesFor(state);
     const legacy = normalizeProductType(f.base.product_type) || textOf(f.base.product_type);
     const box = el('div', { class: 'lc-pills', role: 'group', 'aria-label': '产品类型' });
     const draw = () => {
@@ -1181,7 +1183,7 @@ function create(api) {
     if (Object.prototype.hasOwnProperty.call(val, 'product_type')) {
       val.product_type = normalizeProductType(val.product_type) || val.product_type;
     }
-    form = { kind: 'edit', id: c.id, version: c.version, name: textOf(c.name), keys, base, val, errs: {}, conflicts: {}, saving: false, note: '', accountId: accOf(state), peer: state && state.peer, chatKey: chatIdOf(state) };
+    form = { kind: 'edit', id: c.id, version: c.version, name: textOf(c.name), keys, base, val, productTypes: productTypesFor(state), errs: {}, conflicts: {}, saving: false, note: '', accountId: accOf(state), peer: state && state.peer, chatKey: chatIdOf(state) };
     render();
   }
   function editForm() {
@@ -1228,7 +1230,7 @@ function create(api) {
     const fields = diff(f.base, f.val, f.keys);
     const keys = Object.keys(fields);
     if (!keys.length) return;
-    f.errs = validate(fields);
+    f.errs = validate(fields, { productTypes: f.productTypes });
     f.note = '';
     if (Object.keys(f.errs).length) { render(); return; }
     const base = {};
@@ -1328,7 +1330,9 @@ function create(api) {
     const allow = editable();
     const baseKeys = ['contact', 'country', 'next_follow', 'email', 'product_type', 'tags', 'note', 'address', 'payment_method', 'payment_email'];
     const keys = allow.length ? baseKeys.filter((k) => allow.includes(k)) : (manualPeer ? baseKeys.slice() : []);
-    const val = { contact: prefill, country: !manualPeer && s.region ? countryName(s.region) : '', next_follow: '', email: '', product_type: DEFAULT_PRODUCT_TYPE, tags: [], note: '', address: '', payment_method: '', payment_email: '' };
+    const allowedProductTypes = productTypesFor(s);
+    const defaultProductType = allowedProductTypes.includes(DEFAULT_PRODUCT_TYPE) ? DEFAULT_PRODUCT_TYPE : (allowedProductTypes[0] || '');
+    const val = { contact: prefill, country: !manualPeer && s.region ? countryName(s.region) : '', next_follow: '', email: '', product_type: defaultProductType, tags: [], note: '', address: '', payment_method: '', payment_email: '' };
     const f = {
       kind: 'create',
       manualPeer,
@@ -1343,6 +1347,7 @@ function create(api) {
       keys,
       base: {},
       val,
+      productTypes: allowedProductTypes,
       dirty: new Set(),
       errs: {},
       conflicts: {},
@@ -1356,7 +1361,7 @@ function create(api) {
     };
     const cachedClues = !manualPeer ? activeClues() : null;
     if (cachedClues) {
-      const applied = applyPrefill(f, cachedClues, f.dirty, s.payment_methods, productTypesFor(s));
+      const applied = applyPrefill(f, cachedClues, f.dirty, s.payment_methods, f.productTypes);
       if (applied.expandedMore) f.more = true;
     }
     form = f;
@@ -1377,7 +1382,7 @@ function create(api) {
         if (r && r.ok && r.fields && typeof r.fields === 'object') {
           const prevFields = (clueCache && clueCache.accountId === myAcc && clueCache.peer === myPeer && clueCache.jid === myJid && clueCache.fields) || {};
           clueCache = { accountId: myAcc, peer: myPeer, jid: myJid, fields: { ...prevFields, ...r.fields } };
-          const applied = applyPrefill(f, r.fields, f.dirty, state.payment_methods, productTypesFor(state));
+          const applied = applyPrefill(f, r.fields, f.dirty, state.payment_methods, f.productTypes);
           if (applied.expandedMore) f.more = true;
         }
         renderPreserveFocus();
@@ -1471,7 +1476,7 @@ function create(api) {
       const v = norm(k, f.val[k]);
       if (Array.isArray(v) ? v.length : v) fields[k] = v;
     }
-    f.errs = validate(fields, { create: true, name: f.name });
+    f.errs = validate(fields, { create: true, name: f.name, productTypes: f.productTypes });
     const peer = f.manualPeer ? parseManualPeer(f.peerInput) : f.peer;
     if (!peer) f.errs.peer = BAD;
     f.note = '';

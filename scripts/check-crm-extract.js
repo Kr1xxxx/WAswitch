@@ -118,6 +118,8 @@ test('字段校验与差分：product_type / payment_method 枚举校验、归�
   assert.equal(E.DEFAULT_PRODUCT_TYPE, '密排');
   assert.equal(C.DEFAULT_PRODUCT_TYPE, '密排');
   assert.deepEqual(E.resolveProductTypes({ productLine: { wig: false } }), ['密排', '对毛']);
+  assert.deepEqual(E.resolveProductTypes({ product_types: ['密排', '假发', '对毛'], productLine: { wig: false } }), ['密排', '对毛']);
+  assert.deepEqual(E.resolveProductTypes({ productLine: {}, can: { productLine: { wig: false } } }), ['密排', '对毛']);
   assert.deepEqual(C.productTypesFor({ productLine: { wig: false } }), ['密排', '对毛']);
   assert.deepEqual(C.productTypesFor({ can: { productLine: { wig: false } } }), ['密排', '对毛']);
   assert.deepEqual(C.validate({ product_type: '密排', email: 'anna@weber-studio.example' }), {});

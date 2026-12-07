@@ -262,14 +262,17 @@ app.whenReady().then(async () => {
     check(evictedShown && latestHidden, '[I-3] localDismissed 严格限 500 条 FIFO 淘汰');
 
     // ---------- 8. 产品类型默认值、假发权限过滤与历史值回填不丢值 ----------
-    // 8.1 无假发权限（productLine.wig = false）新建：默认选中密排，仅见 ['密排', '对毛']
+    // 8.1 无假发权限（productLine.wig = false）新建：默认选中密排，仅见 ['密排', '对毛']；打开后切到 chat:'none' 再展开「更多」仍不露出假发
     await page(`__pushCrm({ peer: '447700900888', jid: '447700900888@c.us', peerShown: '+44 7700 900888', title: 'No Wig Salon', customers: [], productLine: { wig: false } }); 1`);
     await sleep(60);
     await page(`window.__extReplies.push({ ok: true, source: 'ai', fields: { product_type: '假发' } }); document.querySelector('#panel .lc-create').click(); 1`);
     await sleep(80);
+    // 模拟表单打开期间切到 chat: 'none'（state 上不再带 productLine）后再展开「更多」
+    await page(`__pushCrm({ chat: 'none', peer: '', jid: '', customers: [] }); 1`);
+    await sleep(40);
     await page(`const fb = document.querySelector('.lc-creating .lc-foldbtn'); if (fb && fb.getAttribute('aria-expanded') === 'false') fb.click(); 1`);
     await sleep(40);
-    check(await page(`JSON.stringify([...document.querySelectorAll('.lc-creating .lc-ce[data-key="product_type"] .lc-pill')].map((b) => b.textContent.trim())) === JSON.stringify(['密排', '对毛'])`), '无假发权限仅见「密排、对毛」');
+    check(await page(`JSON.stringify([...document.querySelectorAll('.lc-creating .lc-ce[data-key="product_type"] .lc-pill')].map((b) => b.textContent.trim())) === JSON.stringify(['密排', '对毛'])`), '无假发权限仅见「密排、对毛」（切到 chat:none 后展开更多仍不露出假发）');
     check(await page(`document.querySelector('.lc-creating .lc-ce[data-key="product_type"] .lc-pill.on')?.textContent.trim() === '密排'`), '新建默认选中「密排」，无假发权限时 AI 返回假发不覆盖');
     await page(`document.querySelector('.lc-creating .lc-cancel').click(); 1`);
     await sleep(40);
