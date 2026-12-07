@@ -125,6 +125,173 @@ app.whenReady().then(async () => {
   const up = await cw.executeJavaScript(`new Promise((ok) => { const r = indexedDB.open('model-storage', 811); r.onblocked = () => ok('blocked'); r.onsuccess = () => { r.result.close(); ok('ok'); }; r.onerror = () => ok('error'); setTimeout(() => ok('timeout'), 3000); })`);
   check(up === 'ok', `查完以后页面自己升级数据库不被挡住（${up}）`);
 
+  // 回归（事项 329）：新版无前缀 data-id、反向/纯数字 lid-mapping、老客 @c.us+@lid 混存与切换防串客、繁体「聯絡人資料」抽屉与防群/旧抽屉误读
+  await cw.executeJavaScript(`new Promise((ok, bad) => {
+    const del = indexedDB.deleteDatabase('model-storage');
+    del.onsuccess = del.onerror = del.onblocked = () => {
+      const r = indexedDB.open('model-storage', 900);
+      r.onupgradeneeded = () => {
+        const db = r.result;
+        const c = db.createObjectStore('contact', { keyPath: 'id' });
+        c.put({ id: '13125550100@c.us', name: 'US Jane Doe 備註', lid: '88811122233344@lid' });
+        c.put({ id: '88811122233344@lid', name: 'US Jane Doe 備註' });
+        c.put({ id: '13125550111@c.us', name: 'Alex Smith' });
+        c.put({ id: '14155550122@c.us', name: 'Alex Smith' });
+        c.put({ id: '13125550188@c.us', name: 'ACME Lash' });
+        const lm = db.createObjectStore('lid-mapping', { keyPath: 'lid' });
+        lm.put({ lid: '77711122233344', pn: '13125550199' });
+        const ch = db.createObjectStore('chat', { keyPath: 'id' });
+        ch.put({ id: '120363012345678901@g.us', name: 'ACME Lash' });
+        ch.put({ id: '120363099988877766@g.us', name: 'Ops Group', subjectOwner: '13125550177@c.us', lastSender: '66611122233344@lid' });
+        const m = db.createObjectStore('message', { keyPath: 'id' });
+        m.put({ id: 'false_13125550100@c.us_3EB0NEWCHAT000001', from: '13125550100@c.us' });
+        m.put({ id: 'true_13125550100@c.us_3EB0NEWCHAT000002', to: '13125550100@c.us' });
+        m.put({ id: 'false_77711122233344@lid_3EB0LIDMSG0000001' });
+        m.put({ id: 'false_14155550122@c.us_3EB0TWIN000000002' });
+        m.put({ id: 'false_120363012345678901@g.us_3EB0GRPMSG0000001_13125550188@c.us' });
+      };
+      r.onsuccess = () => { r.result.close(); ok(); };
+      r.onerror = () => bad(r.error);
+    };
+  })`);
+
+  // 1) contact 表按 @c.us 存记录且无 lid 索引（反向映射）+ 带设备号 :0@lid
+  const revLid = await waPage.lookupPeerPhone(cw, { chat: '88811122233344@lid', title: 'US Jane Doe 備註' });
+  check(revLid.digits === '13125550100' && revLid.why === 'lid:contact', `contact 反向 lid 字段（无索引）命中 lid:contact（${JSON.stringify(revLid)}）`);
+  const devLid = await waPage.lookupPeerPhone(cw, { chat: '88811122233344:0@lid', title: 'US Jane Doe 備註' });
+  check(devLid.digits === '13125550100' && devLid.why === 'lid:contact', `带设备号 :0@lid 规范化后命中（${JSON.stringify(devLid)}）`);
+  // 2) lid-mapping 裸数字键 + 纯数字 pn 值（不带 @lid / @c.us）
+  const bareMap = await waPage.lookupPeerPhone(cw, { chat: '77711122233344@lid', title: 'Unknown Name' });
+  check(bareMap.digits === '13125550199' && bareMap.why === 'lid:lid-mapping', `lid-mapping 裸数字键与纯数字 pn 命中（${JSON.stringify(bareMap)}）`);
+
+  // 3) 新版 WhatsApp Web 纯 32 位十六进制 data-id（无 true_/false_ 前缀），含引用块与正文内假号码
+  await cw.executeJavaScript(`(() => {
+    document.body.innerHTML = '<div id="app"><div id="side"></div><div id="main">'
+      + '<header><span dir="auto" title="US Jane Doe 備註">US Jane Doe 備註</span></header>'
+      + '<div role="application">'
+      + '<div role="row"><div data-id="3EB0NEWCHAT000001" class="message-in"><div data-pre-plain-text="[00:40, 2026/12/07] US Jane Doe 備註: "><div class="quoted-mention" data-id="false_447700900999@c.us_QUOTED1">quoted</div><span class="selectable-text">Please call +44 7700 900999</span></div></div></div>'
+      + '<div role="row"><div data-id="3EB0NEWCHAT000002" class="message-out"><div data-pre-plain-text="[00:41, 2026/12/07] Me: "><span class="selectable-text">Sure</span></div></div></div>'
+      + '</div><footer><div contenteditable="true"></div><button>Send</button></footer></div></div>';
+  })()`);
+  const newPeer = await waPage.readChatPeer(cw);
+  check(newPeer && newPeer.chat === '' && Array.isArray(newPeer.msgIds) && newPeer.msgIds.includes('3EB0NEWCHAT000001'), `新版纯十六进制 data-id 收集 msgIds 且忽略引用块（${JSON.stringify(newPeer)}）`);
+  const newLook = await waPage.lookupPeerPhone(cw, newPeer);
+  check(newLook.digits === '13125550100' && newLook.chat === '13125550100@c.us' && newLook.why === 'msg:message', `新版无前缀单聊经 message 表反查出真实号码而非 why:name（${JSON.stringify(newLook)}）`);
+
+  // 4) 新版无前缀 + message 表里是 @lid 键 -> 反查 @lid 再走 lid-mapping 解析真实号码
+  const lidMsgLook = await waPage.lookupPeerPhone(cw, { chat: '', title: 'Unsaved Alias', msgIds: ['3EB0LIDMSG0000001'] });
+  check(lidMsgLook.digits === '13125550199' && lidMsgLook.chat === '77711122233344@lid' && lidMsgLook.why === 'lid:lid-mapping', `新版无前缀 + @lid 消息键串联解析出号码（${JSON.stringify(lidMsgLook)}）`);
+
+  // 5) 两个同名联系人（Alex Smith）：按 msgIds 精确锁定第二位，不串客也不报 samename
+  const twinLook = await waPage.lookupPeerPhone(cw, { chat: '', title: 'Alex Smith', msgIds: ['3EB0TWIN000000002'] });
+  check(twinLook.digits === '14155550122' && twinLook.why === 'msg:message', `同名联系人按 msgIds 精确锁定本人（${JSON.stringify(twinLook)}）`);
+
+  // 6) 防串客：新版无前缀群聊，群名恰与通讯录联系人同名（ACME Lash）-> 必须识别为 group，绝不误用同名联系人号码
+  const grpLook = await waPage.lookupPeerPhone(cw, { chat: '', title: 'ACME Lash', msgIds: ['3EB0GRPMSG0000001'] });
+  check(grpLook.digits === '' && grpLook.chat === '120363012345678901@g.us' && grpLook.why === 'group', `同名群聊按 msgIds 判为 group，不串到同名联系人（${JSON.stringify(grpLook)}）`);
+
+  // 7) 老客对话混存旧 @c.us + 新 @lid：同一人校验通过，切换过渡态异人拒绝
+  await cw.executeJavaScript(`(() => {
+    document.querySelector('#main [role="application"]').innerHTML = ''
+      + '<div role="row"><div data-id="false_13125550100@c.us_OLD1" class="message-in"></div></div>'
+      + '<div role="row"><div data-id="false_88811122233344@lid_NEW1" class="message-in"></div></div>';
+  })()`);
+  const mixSame = await waPage.readChatPeer(cw);
+  check(mixSame.chat === '' && mixSame.pair && mixSame.pair.pn === '13125550100' && mixSame.pair.lid === '88811122233344@lid', `同客 @c.us+@lid 混存读出 pair（${JSON.stringify(mixSame)}）`);
+  const mixSameLook = await waPage.lookupPeerPhone(cw, mixSame);
+  check(mixSameLook.digits === '13125550100' && mixSameLook.why === 'lid:pair', `同客 @c.us+@lid 经 model-storage 核对一致放行（${JSON.stringify(mixSameLook)}）`);
+  await cw.executeJavaScript(`(() => {
+    document.querySelector('#main [role="application"]').innerHTML = ''
+      + '<div role="row"><div data-id="false_13125550100@c.us_OLD1" class="message-in"></div></div>'
+      + '<div role="row"><div data-id="false_77711122233344@lid_OTHER1" class="message-in"></div></div>';
+  })()`);
+  const mixDiff = await waPage.readChatPeer(cw);
+  const mixDiffLook = await waPage.lookupPeerPhone(cw, mixDiff);
+  check(mixDiffLook.digits === '' && mixDiffLook.why === 'mismatch', `异人 @c.us+@lid 切换过渡态严格拒绝（${JSON.stringify(mixDiffLook)}）`);
+
+  // 8) 繁体「聯絡人資料」抽屉兜底（无消息或未映射 @lid 时）+ 群組資料/旧抽屉/多号码防护
+  await cw.executeJavaScript(`(() => {
+    document.body.innerHTML = '<div id="app"><div id="side"></div><div id="main">'
+      + '<header><span dir="auto" title="US Jane Doe 備註">US Jane Doe 備註</span></header>'
+      + '<div role="application"></div>'
+      + '<footer><div contenteditable="true"></div><button>Send</button></footer></div>'
+      + '<section id="drawer"><header><div>聯絡人資料</div></header>'
+      + '<div><h2 dir="auto">US Jane Doe 備註</h2><span dir="auto">+1 (312) 555-0142</span><p>Office note: call +44 7700 900111 for shipping</p></div>'
+      + '</section></div>';
+  })()`);
+  const drPeer = await waPage.readChatPeer(cw);
+  check(drPeer.drawerPhone === '13125550142', `繁体「聯絡人資料」抽屉匹配当前标题提取唯一独立号码并忽略句子内号码（${JSON.stringify(drPeer)}）`);
+  const drLook = await waPage.lookupPeerPhone(cw, { ...drPeer, title: 'US Unmapped Drawer Only' });
+  check(drLook.digits === '13125550142' && drLook.why === 'drawer:contact', `抽屉号码以 drawer:contact 返回（${JSON.stringify(drLook)}）`);
+  // 群組資料抽屉：必须拒绝
+  await cw.executeJavaScript(`document.querySelector('#drawer header div').textContent = '群組資料'; true`);
+  check((await waPage.readChatPeer(cw)).drawerPhone === '', '「群組資料」抽屉严格拒绝');
+  // 抽屉停留在上一个客户（标题对不上）：必须拒绝
+  await cw.executeJavaScript(`document.querySelector('#drawer header div').textContent = '聯絡人資料'; document.querySelector('#drawer h2').textContent = 'Previous Customer'; true`);
+  check((await waPage.readChatPeer(cw)).drawerPhone === '', '与当前对话标题不符的旧抽屉严格拒绝');
+  // 抽屉出现两个独立号码：不猜
+  await cw.executeJavaScript(`document.querySelector('#drawer h2').textContent = 'US Jane Doe 備註'; document.querySelector('#drawer > div').insertAdjacentHTML('beforeend', '<span id="extra-num">+44 7700 900111</span>'); true`);
+  check((await waPage.readChatPeer(cw)).drawerPhone === '', '抽屉含多个独立号码时不猜');
+  // 新版无 .message-in/.message-out 双向单聊（自己发的消息靠 msg-dblcheck 勾识别）：仍放行聯絡人資料抽屉；若有两个收到的不同发送人（群）则拒绝
+  await cw.executeJavaScript(`(() => {
+    const ex = document.querySelector('#extra-num'); if (ex) ex.remove();
+    document.querySelector('#main [role="application"]').innerHTML = ''
+      + '<div role="row"><div data-id="3EB0NOMOUT0000001"><div data-testid="msg-container"><div data-pre-plain-text="[00:40, 2026/12/07] US Jane Doe 備註: "><span class="selectable-text">Hi</span></div></div></div></div>'
+      + '<div role="row"><div data-id="3EB0NOMOUT0000002"><div data-testid="msg-container"><div data-pre-plain-text="[00:41, 2026/12/07] Me: "><span class="selectable-text">Hello</span></div><span data-icon="msg-dblcheck"></span></div></div></div>';
+  })()`);
+  check((await waPage.readChatPeer(cw)).drawerPhone === '13125550142', '新版无 .message-out 双向单聊仍允许讀取聯絡人資料抽屉');
+  await cw.executeJavaScript(`(() => {
+    document.querySelector('#main [role="application"]').innerHTML = ''
+      + '<div role="row"><div data-id="3EB0GRP0000000001"><div data-testid="msg-container"><div data-pre-plain-text="[00:40, 2026/12/07] Member A: "><span class="selectable-text">Hi</span></div></div></div></div>'
+      + '<div role="row"><div data-id="3EB0GRP0000000002"><div data-testid="msg-container"><div data-pre-plain-text="[00:41, 2026/12/07] Member B: "><span class="selectable-text">Hi</span></div></div></div></div>';
+  })()`);
+  check((await waPage.readChatPeer(cw)).drawerPhone === '', '新版无前缀群聊（两位不同接收发送人）严格拒绝读取抽屉');
+
+  // R1 审计回归 [B3]：chat 表 @g.us 群记录同时含 subjectOwner(@c.us) 与 lastSender(@lid) 时，resolveLid 绝不误返回 lid:chat
+  const b3GrpLid = await waPage.lookupPeerPhone(cw, { chat: '66611122233344@lid', title: 'Unmapped Member' });
+  check(b3GrpLid.digits === '' && b3GrpLid.why !== 'lid:chat', `[B3] @g.us 群记录含 subjectOwner+lastSender 绝不返回 lid:chat（${JSON.stringify(b3GrpLid)}）`);
+
+  // R1 审计回归 [B1-Step3]：切对话过渡态残留旧客户 msgId 但标题已切换为新客户，Step 3 交叉印证拒绝并报 title_mismatch
+  const b1Trans = await waPage.lookupPeerPhone(cw, { chat: '', title: 'Brand New Prospect', msgIds: ['3EB0NEWCHAT000001'] });
+  check(b1Trans.digits === '' && b1Trans.why === 'title_mismatch', `[B1] 过渡态残留旧客户 msgId 与新标题冲突时拒绝并报 title_mismatch（${JSON.stringify(b1Trans)}）`);
+
+  // R1 审计回归 [B2-2A]：打开联系人 A 抽屉且「共同群组」含 Project Alpha，切到仅 1 人发言的群 Project Alpha 时绝不返回 A 的号码
+  await cw.executeJavaScript(`(() => {
+    document.body.innerHTML = '<div id="app"><div id="side"></div><div id="main">'
+      + '<header><span dir="auto" title="Project Alpha">Project Alpha</span></header>'
+      + '<div role="application">'
+      + '<div role="row"><div data-id="3EB0ALPHA00000001"><div data-testid="msg-container"><div data-pre-plain-text="[10:00, 2026/12/07] Bob Member: "><span class="selectable-text">Anyone here?</span></div></div></div></div>'
+      + '</div><footer><div contenteditable="true"></div><button>Send</button></footer></div>'
+      + '<section id="drawer"><header><div>聯絡人資料</div></header>'
+      + '<div><h2 dir="auto">Contact A</h2><span dir="auto">+1 (312) 555-0142</span>'
+      + '<section><div>共同群組</div><div role="listitem"><span dir="auto" title="Project Alpha">Project Alpha</span></div></section>'
+      + '</div></section></div>';
+  })()`);
+  check((await waPage.readChatPeer(cw)).drawerPhone === '', '[B2-2A] 仅 1 人发言的群 Project Alpha 绝不命中联系人 A 抽屉共同群组里的同名条目');
+  // 即使群里暂时 0 条消息，共同群组里的 Project Alpha 也不得当作抽屉顶部联系人名匹配
+  await cw.executeJavaScript(`document.querySelector('#main [role="application"]').innerHTML = ''; true`);
+  check((await waPage.readChatPeer(cw)).drawerPhone === '', '[B2-2A] 空群 Project Alpha 绝不把共同群组区块内的群名当成联系人主标题');
+
+  // R1 审计回归 [B2-2B]：隐私 @lid 联系人无自身号码、仅 About 区块含 <a href="tel:..."> 链接时，绝不误抓 Bio 链接电话
+  await cw.executeJavaScript(`(() => {
+    document.body.innerHTML = '<div id="app"><div id="side"></div><div id="main">'
+      + '<header><span dir="auto" title="Privacy Contact">Privacy Contact</span></header>'
+      + '<div role="application"><div role="row"><div data-id="false_99988877766655@lid_MSG1" class="message-in"></div></div></div>'
+      + '<footer><div contenteditable="true"></div><button>Send</button></footer></div>'
+      + '<section id="drawer"><header><div>Contact info</div></header>'
+      + '<div><h2 dir="auto">Privacy Contact</h2>'
+      + '<div><div>About</div><div><a href="tel:+13125550199">+1 (312) 555-0199</a></div></div>'
+      + '</div></section></div>';
+  })()`);
+  check((await waPage.readChatPeer(cw)).drawerPhone === '', '[B2-2B] 隐私 @lid 联系人无自身号码时绝不误抓 About 区块 tel 链接号码');
+  // 即使没有 About 标题包裹，单独的 <a href="tel:..."> 也不得被当成联系人主号码
+  await cw.executeJavaScript(`document.querySelector('#drawer').innerHTML = '<header><div>Contact info</div></header><div><h2 dir="auto">Privacy Contact</h2><a href="tel:+13125550199">+1 (312) 555-0199</a></div>'; true`);
+  check((await waPage.readChatPeer(cw)).drawerPhone === '', '[B2-2B] 抽屉内 <a href="tel:..."> 链接号码严格排除');
+
+  // 恢复原测试页供下方 focusCompose 检查使用
+  await cw.loadFile(path.join(__dirname, 'fixtures', 'wa-chat.html'));
+  while (cw.isLoading()) await new Promise((r) => setTimeout(r, 20));
+
   // 「放进输入框」前把光标放进对话下方的输入框（focusCompose）：焦点在别处时移进来；只动焦点，不改页面
   const focusOn = (sel) => cw.executeJavaScript(`document.querySelector(${JSON.stringify(sel)}).focus(); void 0`);
   const inCompose = () => cw.executeJavaScript('document.activeElement === document.querySelector("#main footer [contenteditable]")');
