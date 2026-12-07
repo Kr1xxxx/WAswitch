@@ -46,6 +46,8 @@ function setupCustomerIpc(ctx, opts = {}) {
   const searchPool = new Map(); // 成员|customerId -> customer：本成员已查证的在库客户池
   let lastCan = null;
   let lastPaymentMethods = [];
+  let lastProductTypes = null;
+  let lastProductLine = null;
   let searchUnsupported = false;
   let until = Object.fromEntries(ROUTES.map((r) => [r, 0])); // 429：每个接口到什么时候为止不再发
   let extractEpoch = 0;
@@ -118,6 +120,8 @@ function setupCustomerIpc(ctx, opts = {}) {
     searchPool.clear();
     lastCan = null;
     lastPaymentMethods = [];
+    lastProductTypes = null;
+    lastProductLine = null;
     searchUnsupported = false;
     until = Object.fromEntries(ROUTES.map((r) => [r, 0]));
     relook();
@@ -146,8 +150,16 @@ function setupCustomerIpc(ctx, opts = {}) {
   }
   function rememberEntry(entry) {
     if (!entry) return;
-    if (entry.can) lastCan = { save: entry.can.save === true, create: entry.can.create === true, editable: [...(entry.can.editable || [])] };
+    if (entry.can) {
+      const nextCan = { save: entry.can.save === true, create: entry.can.create === true, editable: [...(entry.can.editable || [])] };
+      if (Array.isArray(entry.can.product_types)) nextCan.product_types = [...entry.can.product_types];
+      if (entry.can.productLine) nextCan.productLine = { ...entry.can.productLine };
+      if (typeof entry.can.wig === 'boolean') nextCan.wig = entry.can.wig;
+      lastCan = nextCan;
+    }
     if (Array.isArray(entry.payment_methods) && entry.payment_methods.length) lastPaymentMethods = [...entry.payment_methods];
+    if (Array.isArray(entry.product_types) && entry.product_types.length) lastProductTypes = [...entry.product_types];
+    if (entry.productLine) lastProductLine = { ...entry.productLine };
     for (const c of entry.customers || []) rememberCustomer(c);
   }
   function setManualBind(accId, chatKey, customer) {
@@ -242,11 +254,20 @@ function setupCustomerIpc(ctx, opts = {}) {
     if (v.chat === 'group' || v.chat === 'unknown') {
       const bound = getManualBind(accId, v.chatKey);
       const fallbackCan = lastCan
-        ? { save: lastCan.save, create: lastCan.create, editable: [...lastCan.editable] }
+        ? {
+          save: lastCan.save,
+          create: lastCan.create,
+          editable: [...lastCan.editable],
+          ...(Array.isArray(lastCan.product_types) ? { product_types: [...lastCan.product_types] } : {}),
+          ...(lastCan.productLine ? { productLine: { ...lastCan.productLine } } : {}),
+          ...(typeof lastCan.wig === 'boolean' ? { wig: lastCan.wig } : {}),
+        }
         : { save: false, create: true, editable: [...DEFAULT_CREATE_EDITABLE] };
       Object.assign(s, {
         can: fallbackCan,
         payment_methods: [...lastPaymentMethods],
+        ...(Array.isArray(lastProductTypes) ? { product_types: [...lastProductTypes] } : {}),
+        ...(lastProductLine ? { productLine: { ...lastProductLine } } : {}),
       });
       if (bound) {
         Object.assign(s, { customers: [bound], manualBound: true });
@@ -258,7 +279,14 @@ function setupCustomerIpc(ctx, opts = {}) {
     Object.assign(s, { peer: v.peer, jid: v.jid, peerShown: p.formatted || `+${v.peer}`, region: p.region || '', phase: v.phase, error: v.error });
     const entry = shownOf(v.peer);
     if (entry) {
-      Object.assign(s, { customers: entry.customers, can: entry.can, payment_methods: entry.payment_methods, cached: v.phase !== 'ready' || !entryOf(v.peer) });
+      Object.assign(s, {
+        customers: entry.customers,
+        can: entry.can,
+        payment_methods: entry.payment_methods,
+        ...(Array.isArray(entry.product_types) ? { product_types: [...entry.product_types] } : {}),
+        ...(entry.productLine ? { productLine: { ...entry.productLine } } : {}),
+        cached: v.phase !== 'ready' || !entryOf(v.peer),
+      });
       if (!ctx.locked && entry.customers.length) {
         const targetCust = (watch.active && entry.customers.find((c) => c.id === watch.active.customerId)) || entry.customers[0];
         s.watch = watch.forState({ accountId: accId, peer: v.peer, jid: v.jid, customer: targetCust, can: entry.can });
@@ -868,7 +896,12 @@ function setupCustomerIpc(ctx, opts = {}) {
           return { ok: false, stale: true, fields: {} };
         }
       }
-      const fields = cleanExtractFields(res.fields, { paymentMethods: latestEntry.payment_methods });
+      const fields = cleanExtractFields(res.fields, {
+        paymentMethods: latestEntry.payment_methods,
+        productTypes: latestEntry.product_types,
+        productLine: latestEntry.productLine || latestEntry.product_line,
+        can: latestEntry.can,
+      });
       return {
         ok: true,
         source: res.source,
@@ -917,6 +950,8 @@ function setupCustomerIpc(ctx, opts = {}) {
     searchPool.clear();
     lastCan = null;
     lastPaymentMethods = [];
+    lastProductTypes = null;
+    lastProductLine = null;
     searchUnsupported = false;
     until = Object.fromEntries(ROUTES.map((r) => [r, 0]));
     relook();

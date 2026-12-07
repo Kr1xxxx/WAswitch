@@ -167,3 +167,21 @@ test('翻译页那一条：客户名、阶段、下次跟进；查不到能新�
   assert.strictEqual(C.stripInfo({ ...s, customers: [], phase: 'loading' }, now), null);
   assert.strictEqual(C.stripInfo({ ...s, chat: 'group' }, now), null);
 });
+
+test('产品类型选项顺序、假发权限过滤、旧值睫毛归一与编辑不丢值', () => {
+  assert.deepStrictEqual(C.PRODUCT_TYPES, ['密排', '假发', '对毛']);
+  assert.strictEqual(C.DEFAULT_PRODUCT_TYPE, '密排');
+  assert.deepStrictEqual(C.productTypesFor({}), ['密排', '假发', '对毛']);
+  assert.deepStrictEqual(C.productTypesFor({ productLine: { wig: false } }), ['密排', '对毛']);
+  assert.deepStrictEqual(C.productTypesFor({ can: { productLine: { wig: false } } }), ['密排', '对毛']);
+  assert.deepStrictEqual(C.productTypesFor({ product_types: ['对毛', '睫毛'] }), ['密排', '对毛']);
+  assert.strictEqual(C.normalizeProductType('睫毛'), '密排');
+  assert.strictEqual(C.normalizeProductType('对毛'), '对毛');
+  assert.strictEqual(C.normalizeProductType(''), '');
+  assert.strictEqual(C.normalizeProductType('未知'), '');
+  // 历史值睫毛与归一后的密排在 diff 里视为未修改，不误发也不丢值
+  assert.deepStrictEqual(C.diff({ product_type: '睫毛', note: 'a' }, { product_type: '密排', note: 'a' }, ['product_type', 'note']), {});
+  assert.deepStrictEqual(C.diff({ product_type: '睫毛', note: 'a' }, { product_type: '密排', note: 'b' }, ['product_type', 'note']), { note: 'b' });
+  assert.deepStrictEqual(C.diff({ product_type: '睫毛' }, { product_type: '对毛' }, ['product_type']), { product_type: '对毛' });
+  assert.deepStrictEqual(C.diff({ product_type: '睫毛' }, { product_type: '' }, ['product_type']), { product_type: '' });
+});

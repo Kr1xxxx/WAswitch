@@ -173,7 +173,41 @@ function countryList(stored) {
 
 // 和来财 readFields 一样的检查（服务器 device-customers.mjs）。返回 { 键: '格式不对' }，空对象就是都对。
 const LIMITS = { contact: 200, country: 100, address: 500, note: 5000, payment_method: 200, product_type: 20, phone: 40, phones: 10, email: 254, payment_email: 254, tags: 20, tag: 40, name: 200 };
-const PRODUCT_TYPES = ['假发', '睫毛'];
+const PRODUCT_TYPES = ['密排', '假发', '对毛'];
+const DEFAULT_PRODUCT_TYPE = '密排';
+const PRODUCT_TYPE_ALIASES = { 睫毛: '密排' };
+function normalizeProductType(raw, allowed) {
+  if (typeof raw !== 'string') return '';
+  let v = raw.trim();
+  if (!v) return '';
+  if (Object.prototype.hasOwnProperty.call(PRODUCT_TYPE_ALIASES, v)) v = PRODUCT_TYPE_ALIASES[v];
+  const list = Array.isArray(allowed) && allowed.length ? allowed : PRODUCT_TYPES;
+  return list.includes(v) ? v : '';
+}
+function productTypesFor(src) {
+  if (!src || typeof src !== 'object') return PRODUCT_TYPES.slice();
+  const can = src.can && typeof src.can === 'object' ? src.can : null;
+  const rawList = Array.isArray(src.productTypes) && src.productTypes.length
+    ? src.productTypes
+    : Array.isArray(src.product_types) && src.product_types.length
+      ? src.product_types
+      : (can && Array.isArray(can.product_types) && can.product_types.length ? can.product_types : null);
+  if (rawList) {
+    const seen = new Set();
+    for (const item of rawList) {
+      const n = normalizeProductType(item);
+      if (n) seen.add(n);
+    }
+    const ordered = PRODUCT_TYPES.filter((t) => seen.has(t));
+    if (ordered.length) return ordered;
+  }
+  const line = (src.productLine && typeof src.productLine === 'object' ? src.productLine : null)
+    || (src.product_line && typeof src.product_line === 'object' ? src.product_line : null)
+    || (can && can.productLine && typeof can.productLine === 'object' ? can.productLine : null)
+    || (can && can.product_line && typeof can.product_line === 'object' ? can.product_line : null);
+  const noWig = (line && line.wig === false) || (can && can.wig === false);
+  return noWig ? PRODUCT_TYPES.filter((t) => t !== '假发') : PRODUCT_TYPES.slice();
+}
 const PHONE = /^[0-9 +().-]*$/;
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
 // eslint-disable-next-line no-control-regex
@@ -193,7 +227,7 @@ function validate(fields, opts = {}) {
   for (const [key, v] of Object.entries(fields || {})) {
     let ok = true;
     if (key === 'contact' || key === 'country' || key === 'address' || key === 'note' || key === 'payment_method') ok = txt(v, LIMITS[key]);
-    else if (key === 'product_type') ok = typeof v === 'string' && (v.trim() === '' || PRODUCT_TYPES.includes(v.trim()));
+    else if (key === 'product_type') ok = typeof v === 'string' && (v.trim() === '' || Boolean(normalizeProductType(v)));
     else if (key === 'phone') ok = phoneOk(v);
     else if (key === 'additional_phones') ok = Array.isArray(v) && v.length <= LIMITS.phones && v.every(phoneOk);
     else if (key === 'email' || key === 'payment_email') ok = txt(v, LIMITS.email) && (!v.trim() || EMAIL.test(v.trim()));
@@ -219,6 +253,10 @@ const listOf = (v) => (Array.isArray(v) ? v : []).map((x) => String(x).trim()).f
 function norm(key, v) {
   if (key === 'tags') return tagList(v);
   if (key === 'additional_phones') return listOf(v);
+  if (key === 'product_type') {
+    const s = textOf(v);
+    return normalizeProductType(s) || s;
+  }
   return textOf(v);
 }
 // 只留改过的键：{ 键: 新值 }。base 是打开表单时看到的值，form 是现在框里的值，keys 是能改的键
@@ -265,7 +303,7 @@ const VALID_PAY = ['阿里信保', 'PayPal', '电汇', 'Stripe', '现金'];
 // eslint-disable-next-line no-control-regex
 const NOTE_CTRL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 
-function cleanExtractVal(key, raw, paymentMethods) {
+function cleanExtractVal(key, raw, paymentMethods, productTypes) {
   if (typeof raw !== 'string') return '';
   let v = raw.trim();
   if (!v) return '';
@@ -275,7 +313,7 @@ function cleanExtractVal(key, raw, paymentMethods) {
   if (CONTROL.test(v)) return '';
   if (key === 'name' && v === '__proto__') return '';
   if (key === 'email' || key === 'payment_email') return EMAIL.test(v) ? v : '';
-  if (key === 'product_type') return PRODUCT_TYPES.includes(v) ? v : '';
+  if (key === 'product_type') return normalizeProductType(v, productTypes);
   if (key === 'payment_method') {
     const list = Array.isArray(paymentMethods) && paymentMethods.length ? paymentMethods : VALID_PAY;
     return list.includes(v) ? v : '';
@@ -287,17 +325,18 @@ function normCompare(key, v) {
   const s = textOf(v);
   if (!s) return '';
   if (key === 'email' || key === 'payment_email') return s.toLowerCase();
-  if (key === 'product_type' || key === 'payment_method') return s;
+  if (key === 'product_type') return normalizeProductType(s) || s;
+  if (key === 'payment_method') return s;
   return s.replace(/\s+/g, ' ');
 }
-function diffFill(customer, extractedFields, editableKeys, paymentMethods) {
+function diffFill(customer, extractedFields, editableKeys, paymentMethods, productTypes) {
   if (!customer || !extractedFields || typeof extractedFields !== 'object') return [];
   const allow = Array.isArray(editableKeys) ? new Set(editableKeys) : null;
   const out = [];
   for (const key of EXTRACT_ORDER) {
     if (key === 'name') continue;
     if (allow && !allow.has(key)) continue;
-    const val = cleanExtractVal(key, extractedFields[key], paymentMethods);
+    const val = cleanExtractVal(key, extractedFields[key], paymentMethods, productTypes);
     if (!val) continue;
     const cur = textOf(customer[key]);
     if (normCompare(key, cur) === normCompare(key, val)) continue;
@@ -305,20 +344,20 @@ function diffFill(customer, extractedFields, editableKeys, paymentMethods) {
   }
   return out;
 }
-function applyPrefill(formState, extractedFields, dirtyFields, paymentMethods) {
+function applyPrefill(formState, extractedFields, dirtyFields, paymentMethods, productTypes) {
   if (!formState || !extractedFields || typeof extractedFields !== 'object') return { appliedKeys: [], expandedMore: false };
   const dirty = dirtyFields instanceof Set ? dirtyFields : new Set(Array.isArray(dirtyFields) ? dirtyFields : []);
   const keys = Array.isArray(formState.keys) ? formState.keys : [];
   const appliedKeys = [];
   let expandedMore = false;
-  const nameVal = cleanExtractVal('name', extractedFields.name, paymentMethods);
+  const nameVal = cleanExtractVal('name', extractedFields.name, paymentMethods, productTypes);
   if (nameVal && !dirty.has('name')) {
     formState.name = nameVal;
     appliedKeys.push('name');
   }
   for (const key of EXTRACT_ORDER) {
     if (key === 'name' || !keys.includes(key) || dirty.has(key)) continue;
-    const val = cleanExtractVal(key, extractedFields[key], paymentMethods);
+    const val = cleanExtractVal(key, extractedFields[key], paymentMethods, productTypes);
     if (!val) continue;
     formState.val[key] = val;
     appliedKeys.push(key);
@@ -327,7 +366,7 @@ function applyPrefill(formState, extractedFields, dirtyFields, paymentMethods) {
   return { appliedKeys, expandedMore };
 }
 
-const helpers = { clock, scheduleTag, daysFromToday, shortDay, followOptions, levelStyle, countryName, countryGroups, countryList, normalizeCountry, validate, diff, tagList, stripInfo, diffFill, applyPrefill, PRODUCT_TYPES };
+const helpers = { clock, scheduleTag, daysFromToday, shortDay, followOptions, levelStyle, countryName, countryGroups, countryList, normalizeCountry, validate, diff, tagList, stripInfo, diffFill, applyPrefill, PRODUCT_TYPES, DEFAULT_PRODUCT_TYPE, normalizeProductType, productTypesFor };
 
 // ---------- 画 ----------
 
@@ -734,7 +773,7 @@ function create(api) {
       render();
       return;
     }
-    const items = r && r.ok && r.fields ? diffFill(cur, r.fields, editable(), state.payment_methods) : [];
+    const items = r && r.ok && r.fields ? diffFill(cur, r.fields, editable(), state.payment_methods, productTypesFor(state)) : [];
     if (!items.length) {
       flash = { accountId: snap.accountId, peer: snap.peer, chatKey: '', text: '聊天里暂未发现新资料', bad: false };
       render();
@@ -997,11 +1036,17 @@ function create(api) {
     return box;
   }
   function productPills(f) {
+    const list = productTypesFor(state);
+    const legacy = normalizeProductType(f.base.product_type) || textOf(f.base.product_type);
     const box = el('div', { class: 'lc-pills', role: 'group', 'aria-label': '产品类型' });
     const draw = () => {
       box.textContent = '';
-      for (const m of PRODUCT_TYPES) {
-        const on = textOf(f.val.product_type) === m;
+      const cur = normalizeProductType(f.val.product_type) || textOf(f.val.product_type);
+      const all = list.slice();
+      if (legacy && !all.includes(legacy)) all.push(legacy);
+      if (cur && !all.includes(cur)) all.push(cur);
+      for (const m of all) {
+        const on = cur === m;
         box.append(el('button', { type: 'button', class: `lc-pill lc-pill-plain${on ? ' on' : ''}`, 'aria-pressed': on ? 'true' : 'false',
           onclick: () => { f.val.product_type = on ? '' : m; if (f.dirty) f.dirty.add('product_type'); draw(); changed(); } }, m));
       }
@@ -1131,7 +1176,12 @@ function create(api) {
     cancelFillState();
     cancelLinkPanel();
     const keys = [...EDIT_TOP, ...EDIT_CONTACT].filter((k) => editable().includes(k) && Object.prototype.hasOwnProperty.call(c, k));
-    form = { kind: 'edit', id: c.id, version: c.version, name: textOf(c.name), keys, base: valuesOf(c, keys), val: valuesOf(c, keys), errs: {}, conflicts: {}, saving: false, note: '', accountId: accOf(state), peer: state && state.peer, chatKey: chatIdOf(state) };
+    const base = valuesOf(c, keys);
+    const val = valuesOf(c, keys);
+    if (Object.prototype.hasOwnProperty.call(val, 'product_type')) {
+      val.product_type = normalizeProductType(val.product_type) || val.product_type;
+    }
+    form = { kind: 'edit', id: c.id, version: c.version, name: textOf(c.name), keys, base, val, errs: {}, conflicts: {}, saving: false, note: '', accountId: accOf(state), peer: state && state.peer, chatKey: chatIdOf(state) };
     render();
   }
   function editForm() {
@@ -1198,7 +1248,11 @@ function create(api) {
       for (const k of ckeys) f.conflicts[k] = c[k];
       const latest = valuesOf(c, f.keys);
       // 他没改的项换成最新的；他改了的留在框里；下次保存用最新的版本号
-      for (const k of f.keys) if (!Object.prototype.hasOwnProperty.call(fields, k)) f.val[k] = latest[k];
+      for (const k of f.keys) {
+        if (!Object.prototype.hasOwnProperty.call(fields, k)) {
+          f.val[k] = k === 'product_type' ? (normalizeProductType(latest[k]) || latest[k]) : latest[k];
+        }
+      }
       f.base = latest;
       f.version = c.version;
       replaceCustomer(c, f.peer, f.chatKey, f.accountId);
@@ -1251,8 +1305,9 @@ function create(api) {
       : (clueCache && clueCache.accountId === (s.accountId || '') && clueCache.peer === s.peer && clueCache.jid === (s.jid || '') ? clueCache.fields : null);
     if (!raw) return null;
     const cleaned = {};
+    const pTypes = productTypesFor(s);
     for (const key of EXTRACT_ORDER) {
-      const v = cleanExtractVal(key, raw[key], s.payment_methods);
+      const v = cleanExtractVal(key, raw[key], s.payment_methods, pTypes);
       if (v) cleaned[key] = v;
     }
     return Object.keys(cleaned).length ? cleaned : null;
@@ -1273,7 +1328,7 @@ function create(api) {
     const allow = editable();
     const baseKeys = ['contact', 'country', 'next_follow', 'email', 'product_type', 'tags', 'note', 'address', 'payment_method', 'payment_email'];
     const keys = allow.length ? baseKeys.filter((k) => allow.includes(k)) : (manualPeer ? baseKeys.slice() : []);
-    const val = { contact: prefill, country: !manualPeer && s.region ? countryName(s.region) : '', next_follow: '', email: '', product_type: '', tags: [], note: '', address: '', payment_method: '', payment_email: '' };
+    const val = { contact: prefill, country: !manualPeer && s.region ? countryName(s.region) : '', next_follow: '', email: '', product_type: DEFAULT_PRODUCT_TYPE, tags: [], note: '', address: '', payment_method: '', payment_email: '' };
     const f = {
       kind: 'create',
       manualPeer,
@@ -1301,7 +1356,7 @@ function create(api) {
     };
     const cachedClues = !manualPeer ? activeClues() : null;
     if (cachedClues) {
-      const applied = applyPrefill(f, cachedClues, f.dirty, s.payment_methods);
+      const applied = applyPrefill(f, cachedClues, f.dirty, s.payment_methods, productTypesFor(s));
       if (applied.expandedMore) f.more = true;
     }
     form = f;
@@ -1322,7 +1377,7 @@ function create(api) {
         if (r && r.ok && r.fields && typeof r.fields === 'object') {
           const prevFields = (clueCache && clueCache.accountId === myAcc && clueCache.peer === myPeer && clueCache.jid === myJid && clueCache.fields) || {};
           clueCache = { accountId: myAcc, peer: myPeer, jid: myJid, fields: { ...prevFields, ...r.fields } };
-          const applied = applyPrefill(f, r.fields, f.dirty, state.payment_methods);
+          const applied = applyPrefill(f, r.fields, f.dirty, state.payment_methods, productTypesFor(state));
           if (applied.expandedMore) f.more = true;
         }
         renderPreserveFocus();

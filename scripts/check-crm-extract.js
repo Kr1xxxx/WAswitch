@@ -112,11 +112,32 @@ test('消息载荷与指纹：最多 40 条、兼容网页号/轻量号、空聊
 });
 
 test('字段校验与差分：product_type / payment_method 枚举校验、归一化同值过滤、不覆盖 dirtyFields', () => {
-  // crm-card.js 与 extract.js 同步校验 product_type
-  assert.deepEqual(C.validate({ product_type: '假发', email: 'anna@weber-studio.example' }), {});
+  // crm-card.js 与 extract.js 同步校验 product_type（顺序、默认密排、旧值睫毛平滑归一）
+  assert.deepEqual(E.PRODUCT_TYPES, ['密排', '假发', '对毛']);
+  assert.deepEqual(C.PRODUCT_TYPES, ['密排', '假发', '对毛']);
+  assert.equal(E.DEFAULT_PRODUCT_TYPE, '密排');
+  assert.equal(C.DEFAULT_PRODUCT_TYPE, '密排');
+  assert.deepEqual(E.resolveProductTypes({ productLine: { wig: false } }), ['密排', '对毛']);
+  assert.deepEqual(C.productTypesFor({ productLine: { wig: false } }), ['密排', '对毛']);
+  assert.deepEqual(C.productTypesFor({ can: { productLine: { wig: false } } }), ['密排', '对毛']);
+  assert.deepEqual(C.validate({ product_type: '密排', email: 'anna@weber-studio.example' }), {});
+  assert.deepEqual(C.validate({ product_type: '假发' }), {});
+  assert.deepEqual(C.validate({ product_type: '对毛' }), {});
   assert.deepEqual(C.validate({ product_type: '睫毛' }), {});
   assert.deepEqual(C.validate({ product_type: '' }), {});
   assert.deepEqual(C.validate({ product_type: '指甲' }), { product_type: '格式不对' });
+
+  // 旧值睫毛自动归一为密排；无假发权限时过滤假发；空值与非法值过滤
+  assert.equal(E.normalizeProductType('睫毛'), '密排');
+  assert.equal(E.normalizeProductType('  睫毛  '), '密排');
+  assert.equal(E.normalizeProductType('对毛'), '对毛');
+  assert.equal(E.normalizeProductType('假发', ['密排', '对毛']), '');
+  assert.equal(E.normalizeProductType(''), '');
+  assert.equal(E.normalizeProductType(null), '');
+  assert.equal(E.normalizeProductType('未知产品'), '');
+  assert.deepEqual(E.cleanExtractFields({ product_type: '睫毛' }), { product_type: '密排' });
+  assert.deepEqual(E.cleanExtractFields({ product_type: '假发' }, { productLine: { wig: false } }), {});
+  assert.deepEqual(E.cleanExtractFields({ product_type: '睫毛' }, { productLine: { wig: false } }), { product_type: '密排' });
 
   const cleaned = E.cleanExtractFields({
     name: 'Weber Studio',
@@ -128,11 +149,11 @@ test('字段校验与差分：product_type / payment_method 枚举校验、归�
   });
   assert.deepEqual(cleaned, { name: 'Weber Studio', payment_email: 'billing@weber-studio.example', address: 'Berliner Str. 8' });
 
-  // create 预填：不覆盖用户已手改的 dirtyFields
+  // create 预填：不覆盖用户已手改的 dirtyFields，且旧值睫毛平滑归一为密排
   const form = {
     name: 'My Custom Brand',
     keys: ['contact', 'country', 'email', 'payment_email', 'address', 'payment_method', 'product_type', 'note'],
-    val: { contact: 'Manual Contact', country: '', email: '', payment_email: '', address: '', payment_method: '', product_type: '', note: '' },
+    val: { contact: 'Manual Contact', country: '', email: '', payment_email: '', address: '', payment_method: '', product_type: '密排', note: '' },
   };
   const dirty = new Set(['name', 'contact']);
   const extracted = {
@@ -150,9 +171,18 @@ test('字段校验与差分：product_type / payment_method 枚举校验、归�
   assert.equal(form.val.country, '德国', '国家代码自动映射中文名');
   assert.equal(form.val.email, 'anna@weber-studio.example');
   assert.equal(form.val.payment_email, 'billing@weber-studio.example');
-  assert.equal(form.val.product_type, '睫毛');
+  assert.equal(form.val.product_type, '密排', '旧值睫毛自动平滑归一为密排');
   assert.equal(form.val.payment_method, 'PayPal');
   assert.equal(res.expandedMore, true);
+
+  // 老客历史值为睫毛时：AI 返回密排/睫毛视为同值不重复提示；返回对毛正常提示
+  const legacyCust = { name: 'Legacy Lash', product_type: '睫毛' };
+  assert.deepEqual(E.diffFillFields(legacyCust, { product_type: '密排' }, { editable: ['product_type'] }), []);
+  assert.deepEqual(C.diffFill(legacyCust, { product_type: '睫毛' }, ['product_type']), []);
+  assert.deepEqual(E.diffFillFields(legacyCust, { product_type: '对毛' }, { editable: ['product_type'] }).map((d) => [d.key, d.current, d.value]), [['product_type', '睫毛', '对毛']]);
+  // 无假发权限时 diffFill 过滤假发
+  assert.deepEqual(E.diffFillFields(legacyCust, { product_type: '假发' }, { editable: ['product_type'], productLine: { wig: false } }), []);
+  assert.deepEqual(C.diffFill(legacyCust, { product_type: '假发' }, ['product_type'], undefined, ['密排', '对毛']), []);
 
   // fill 增量差分：同值（大小写/多余空格）过滤、剔除 name、仅留有权限的变更项
   const cust = {

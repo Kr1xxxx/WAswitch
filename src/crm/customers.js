@@ -169,18 +169,33 @@ function cleanCustomer(c) {
   if (!isObj(c) || typeof c.id !== 'string' || !c.id || !Number.isSafeInteger(c.version)) return null;
   return { ...c };
 }
+function cleanProductLine(line) {
+  if (!isObj(line)) return null;
+  const out = {};
+  if (typeof line.wig === 'boolean') out.wig = line.wig;
+  return Object.keys(out).length ? out : null;
+}
 function cleanCan(can) {
   const c = isObj(can) ? can : {};
-  return { save: c.save === true, create: c.create === true, editable: Array.isArray(c.editable) ? c.editable.filter((k) => typeof k === 'string') : [] };
+  const out = { save: c.save === true, create: c.create === true, editable: Array.isArray(c.editable) ? c.editable.filter((k) => typeof k === 'string') : [] };
+  if (Array.isArray(c.product_types)) out.product_types = c.product_types.filter((m) => typeof m === 'string');
+  const pl = cleanProductLine(c.productLine || c.product_line);
+  if (pl) out.productLine = pl;
+  if (typeof c.wig === 'boolean') out.wig = c.wig;
+  return out;
 }
 // lookup 的回答 -> { customers, can, payment_methods }；不对时 null
 function readLookup(json) {
   if (!isObj(json) || json.ok !== true || !Array.isArray(json.customers)) return null;
-  return {
+  const out = {
     customers: json.customers.map(cleanCustomer).filter(Boolean),
     can: cleanCan(json.can),
     payment_methods: Array.isArray(json.payment_methods) ? json.payment_methods.filter((m) => typeof m === 'string') : [],
   };
+  if (Array.isArray(json.product_types)) out.product_types = json.product_types.filter((m) => typeof m === 'string');
+  const pl = cleanProductLine(json.productLine || json.product_line);
+  if (pl) out.productLine = pl;
+  return out;
 }
 const cutOf = (entry) => entry.customers.some((c) => c.card_cut === true || !isObj(c.card));
 
