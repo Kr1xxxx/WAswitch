@@ -10,8 +10,12 @@ const BUSY_WAIT_MAX_S = 60; // 503：最多等 60 秒再悄悄试一次
 const PEER = /^[1-9]\d{7,14}$/; // 来财要 8 到 15 位、不以 0 开头
 
 // 当前打开的对话 -> { chat: 'none' | 'group' | 'unknown' | 'peer', peer }。
-// 依次用：对话编号里的号码、标题本身是号码、查到的隐私编号号码（why 以 lid: 开头；轻量号的映射记成 lid:lite）。
-// 不按名字猜（why:'name'），不用客户名单里的电话：猜错了会改到别人的客户
+// 依次用：对话编号里的号码、标题本身是号码、经可靠来源查到的号码：
+//   - why 以 lid: 开头（隐私编号映射，含轻量号 lid:lite 与同客混存校验 lid:pair）
+//   - why 以 msg: 开头（当前对话真实消息 ID 在 model-storage 反查出的单聊 @c.us）
+//   - why 以 drawer: 开头（已打开且标题精确匹配当前对话的单聊「聯絡人資料 / Contact info」唯一号码）
+// 仍然绝不按名字猜（why:'name'），不用本地客户名单里的电话：猜错了会改到别人的客户
+const TRUSTED_WHY = /^(?:lid:|msg:|drawer:)/;
 function peerOf(input) {
   if (!input || typeof input !== 'object') return { chat: 'none', peer: '' };
   const { chat, title, digits, why } = input;
@@ -19,8 +23,8 @@ function peerOf(input) {
   const id = fromChatId(chat);
   if (id.group) return { chat: 'group', peer: '' };
   const looked = String(digits || '');
-  const fromLid = typeof why === 'string' && why.startsWith('lid:');
-  const peer = [id.digits, fromText(title), fromLid ? looked : ''].find((d) => d && PEER.test(d)) || '';
+  const trusted = typeof why === 'string' && TRUSTED_WHY.test(why);
+  const peer = [id.digits, fromText(title), trusted ? looked : ''].find((d) => d && PEER.test(d)) || '';
   return peer ? { chat: 'peer', peer } : { chat: 'unknown', peer: '' };
 }
 

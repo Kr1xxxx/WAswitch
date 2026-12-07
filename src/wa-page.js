@@ -908,15 +908,132 @@ async function paintTranslations(wc, list, look) {
   }
 }
 
-// 顶栏“客户当地时间”用：当前打开的对话是谁。只读标题和消息 data-id 中间一致的对话编号，
-// 私聊是“号码@c.us”，群是“…@g.us”），不读消息内容。号码只留在主进程，见 customer-time.js
+// 顶栏“客户当地时间”和客户资料卡用：当前打开的对话是谁。
+// 读标题、消息 data-id（旧版 true_/false_<jid>_ 或新版无前缀消息编号）与严格校验后的单聊联系人详情抽屉号码，不读消息正文。
+// 号码只留在主进程，见 customer-time.js / crm/customers.js
+const CONTACT_DRAWER_TITLES = [
+  'contact info', 'business info',
+  '聯絡人資料', '聯絡資訊', '商業資料', '商業帳號資料',
+  '联系人信息', '联系人资料', '商家信息', '企业信息',
+  'kontaktinfo', 'unternehmensinfo',
+  'infos du contact', "infos de l'entreprise",
+  'info. del contacto', 'info del contacto', 'info. de la empresa',
+  'dados do contato', 'dados comerciais',
+  'info contatto', 'info attività',
+  '連絡先情報', 'ビジネス情報',
+  '연락처 정보', '비즈니스 정보',
+  'info kontak', 'info bisnis',
+  'ข้อมูลผู้ติดต่อ',
+];
 const READ_PEER_CODE = `(() => {
-  const S = ${JSON.stringify({ main: SELECTORS.chatMain, title: SELECTORS.chatTitle })};
+  const S = ${JSON.stringify({ main: SELECTORS.chatMain, title: SELECTORS.chatTitle, skip: SELECTORS.messageSkip, mIn: SELECTORS.messageIn, mOut: SELECTORS.messageOut, bubble: SELECTORS.bubble, tick: SELECTORS.messageTick, groupIcon: SELECTORS.groupIcon })};
+  const DRAWER_TITLES = new Set(${JSON.stringify(CONTACT_DRAWER_TITLES)});
   const main = document.querySelector(S.main);
   if (!main) return null;
   let title = '';
   for (const sel of S.title) { const el = main.querySelector(sel); if (el) { title = String(el.getAttribute('title') || el.textContent || '').trim().slice(0, 100); break; } }
-  return { title, chat: (${chatIdentity.toString()})(main) };
+  const norm = (s) => String(s || '').normalize('NFKC').replace(/[\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]/g, '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const phoneOfText = (s) => {
+    const v = String(s || '').normalize('NFKC').replace(/[\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]/g, '').trim();
+    if (!/^(\\+|00)[\\d\\s\\-().]+$/.test(v)) return '';
+    const d = v.replace(/\\D/g, '').replace(/^00/, '');
+    return /^[1-9]\\d{7,14}$/.test(d) ? d : '';
+  };
+  const isMsgEl = (n) => n.matches(S.mIn) || n.matches(S.mOut) || n.matches(S.bubble) || !!n.closest(S.bubble) || !!n.querySelector(S.mIn) || !!n.querySelector(S.mOut) || !!n.querySelector('[data-pre-plain-text]') || !!n.querySelector(S.bubble) || !!n.querySelector(S.tick);
+  const ids = new Set();
+  const bare = [];
+  const bareSeen = new Set();
+  for (const el of main.querySelectorAll('[data-id]')) {
+    if (el.parentElement?.closest('[data-id]') || el.closest(S.skip)) continue;
+    const raw = el.getAttribute('data-id') || '';
+    const m = /^(?:true|false)_([^_]+@(?:c\\.us|s\\.whatsapp\\.net|g\\.us|lid))_/.exec(raw);
+    if (m) { ids.add(m[1]); continue; }
+    if (!/^(?:true|false)_/.test(raw) && /^[0-9A-Za-z_-]{12,64}$/.test(raw) && isMsgEl(el) && !bareSeen.has(raw)) {
+      bareSeen.add(raw);
+      bare.push(raw);
+    }
+  }
+  const chat = ids.size === 1 ? [...ids][0] : '';
+  const msgIds = ids.size === 0 ? bare.slice(-8) : [];
+  let pair = null;
+  if (ids.size === 2) {
+    const arr = [...ids];
+    const PN = /^([1-9]\\d{7,14})(?::\\d+)?@(?:c\\.us|s\\.whatsapp\\.net)$/;
+    const LID = /^(\\d{5,25})(?::\\d+)?@lid$/;
+    const p0 = PN.exec(arr[0]); const l1 = LID.exec(arr[1]);
+    const p1 = PN.exec(arr[1]); const l0 = LID.exec(arr[0]);
+    if (p0 && l1) pair = { pn: p0[1], lid: l1[1] + '@lid' };
+    else if (p1 && l0) pair = { pn: p1[1], lid: l0[1] + '@lid' };
+  }
+  let drawerPhone = '';
+  const nt = norm(title);
+  const needDrawer = !!nt && !pair && !/@(?:g\\.us|broadcast|newsletter)$/.test(chat) && !/^(\\d{7,15})(?::\\d+)?@(?:c\\.us|s\\.whatsapp\\.net)$/.test(chat);
+  if (needDrawer) {
+    const inSenders = new Set();
+    const isOutBody = (b) => {
+      if (b.closest(S.mOut)) return true;
+      const row = b.closest('[role="row"]') || b.closest('[data-id]') || b.parentElement;
+      if (!row) return false;
+      for (const tk of row.querySelectorAll(S.tick)) if (!tk.closest(S.skip)) return true;
+      return false;
+    };
+    for (const b of main.querySelectorAll('[data-pre-plain-text]')) {
+      if (b.closest(S.skip) || isOutBody(b)) continue;
+      const m = /^\\[[^\\]]*\\]\\s*(.*?):\\s*$/.exec(b.getAttribute('data-pre-plain-text') || '');
+      if (m && norm(m[1])) inSenders.add(norm(m[1]));
+    }
+    const textWithEmoji = (el) => {
+      let s = '';
+      for (const ch of el.childNodes) {
+        if (ch.nodeType === 3) s += ch.nodeValue || '';
+        else if (ch.nodeType === 1) s += ch.tagName === 'IMG' ? (ch.getAttribute('alt') || '') : (ch.textContent || '');
+      }
+      return s;
+    };
+    if (inSenders.size <= 1) {
+      const side = document.querySelector('#side');
+      for (const hdr of document.querySelectorAll('header')) {
+        if (main.contains(hdr) || (side && side.contains(hdr))) continue;
+        let isContactHdr = DRAWER_TITLES.has(norm(hdr.textContent));
+        if (!isContactHdr) {
+          for (const el of hdr.querySelectorAll('*')) {
+            if (el.children.length === 0 && DRAWER_TITLES.has(norm(el.textContent))) { isContactHdr = true; break; }
+          }
+        }
+        if (!isContactHdr) continue;
+        let drawer = hdr.parentElement;
+        while (drawer && drawer.parentElement && drawer.parentElement !== document.body && drawer.parentElement !== document.documentElement) {
+          const p = drawer.parentElement;
+          if (p.contains(main) || (side && p.contains(side)) || p.id === 'app') break;
+          drawer = p;
+        }
+        if (!drawer || drawer.contains(main) || (side && drawer.contains(side)) || drawer.querySelector(S.groupIcon)) continue;
+        let titleMatched = false;
+        const phones = new Set();
+        for (const el of drawer.querySelectorAll('*')) {
+          if (hdr.contains(el)) continue;
+          const attrTitle = el.getAttribute('title');
+          if (attrTitle && norm(attrTitle) === nt) titleMatched = true;
+          if (el.children.length === 0) {
+            const tx = el.textContent || '';
+            if (norm(tx) === nt) titleMatched = true;
+            const d = phoneOfText(tx);
+            if (d) phones.add(d);
+          } else {
+            if (attrTitle) {
+              const d = phoneOfText(attrTitle);
+              if (d) phones.add(d);
+            }
+            if (!titleMatched && el.querySelector('img[alt]') && !el.querySelector('div, section, ul, p')) {
+              if (norm(textWithEmoji(el)) === nt) titleMatched = true;
+            }
+          }
+        }
+        if (titleMatched && phones.size === 1) { drawerPhone = [...phones][0]; break; }
+      }
+    }
+  }
+  return { title, chat, msgIds, pair, drawerPhone };
 })()`;
 
 async function readChatPeer(wc) {
@@ -924,24 +1041,49 @@ async function readChatPeer(wc) {
   try {
     const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: READ_PEER_CODE }]);
     if (!r || typeof r !== 'object') return null;
-    return { title: typeof r.title === 'string' ? r.title.slice(0, 100) : '', chat: typeof r.chat === 'string' ? r.chat.slice(0, 100) : '' };
+    const msgIds = Array.isArray(r.msgIds)
+      ? r.msgIds.filter((x) => typeof x === 'string' && /^[0-9A-Za-z_-]{12,64}$/.test(x)).slice(-8)
+      : [];
+    const pair = r.pair && typeof r.pair === 'object'
+      && typeof r.pair.pn === 'string' && /^[1-9]\d{7,14}$/.test(r.pair.pn)
+      && typeof r.pair.lid === 'string' && /^\d{5,25}@lid$/.test(r.pair.lid)
+      ? { pn: r.pair.pn, lid: r.pair.lid }
+      : null;
+    const drawerPhone = typeof r.drawerPhone === 'string' && /^[1-9]\d{7,14}$/.test(r.drawerPhone) ? r.drawerPhone : '';
+    return {
+      title: typeof r.title === 'string' ? r.title.slice(0, 100) : '',
+      chat: typeof r.chat === 'string' ? r.chat.slice(0, 100) : '',
+      msgIds,
+      pair,
+      drawerPhone,
+    };
   } catch {
     return null;
   }
 }
 
-// 新版 WhatsApp 的私聊编号很多是隐私编号（123…@lid），存了名字的联系人标题又是名字，顶栏就认不出号码。
+// 新版 WhatsApp 的私聊编号常是隐私编号（123…@lid）或只有 32 位十六进制消息 ID，存了名字的联系人标题又是名字，顶栏和客户资料卡就认不出号码。
 // 这时到 WhatsApp 自己的本地数据库（IndexedDB 的 model-storage）里只读查一下：
-//   1. 名字里带 lid / pn / contact 的表，按隐私编号取那一条，找里面的手机号（phoneNumber 等字段）
-//   2. 还没有：在联系人表里找名字和标题一样的联系人，只有一个号码对得上才用
+//   0. 老客混存 1 个 @c.us + 1 个 @lid（pair）：校验该 @lid 确实映射到该 @c.us 才放行（异人过渡态严格拒绝）
+//   1. @lid：在 lid / pn / contact / chat 表按完整 @lid 与裸数字键、索引及反向 lid 字段查手机号（支持纯数字字段）
+//   2. 新版无前缀消息 ID（msgIds）：在 message 表只按当前打开对话自己的消息 ID 反查权威对话 JID（@c.us / @lid / @g.us），再按需转 PN
+//   3. 已打开且校验通过的单聊「聯絡人資料 / Contact info」抽屉号码（drawer:contact）
+//   4. 还没有：在联系人表里找唯一同名联系人（why:'name'，仅供顶栏时区参考，客户资料卡不采纳）
 // 只读：不带版本号打开（不会建库、不会升级），只开 readonly 事务，读完马上关；WhatsApp 要升级数据库时让开。
 // 库不存在就不打开（不先查一下的话 open 会建一个空库）。号码只回到主进程，不写日志。
 const LOOKUP_DB = 'model-storage';
-const LOOKUP_CODE = (lid, title) => `(async () => {
+const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
   const LID = ${JSON.stringify(lid)};
   const TITLE = ${JSON.stringify(title)};
-  const out = { pn: '', why: '', stores: [] };
+  const MSG_IDS = ${JSON.stringify(msgIds)};
+  const PAIR = ${JSON.stringify(pair)};
+  const DRAWER = ${JSON.stringify(drawerPhone)};
+  const out = { pn: '', chat: '', why: '', stores: [] };
   const PN = /^(\\d{7,15})(?::\\d+)?@(?:c\\.us|s\\.whatsapp\\.net)$/;
+  const LID_RE = /^(\\d{5,25})(?::\\d+)?@lid$/;
+  const GROUP_RE = /@(?:g\\.us|broadcast|newsletter)$/;
+  const COMP_RE = /^(?:true|false)_([^_]+@(?:c\\.us|s\\.whatsapp\\.net|g\\.us|lid|broadcast|newsletter))_([^_]+)/;
+  const JID_RE = /^[^_\\s]+@(?:c\\.us|s\\.whatsapp\\.net|g\\.us|lid|broadcast|newsletter)$/;
   const wid = (v) => {
     if (!v) return '';
     if (typeof v === 'string') { const m = PN.exec(v.trim()); return m ? m[1] : ''; }
@@ -951,19 +1093,136 @@ const LOOKUP_CODE = (lid, title) => `(async () => {
     }
     return '';
   };
-  // 一条记录里的手机号：先看常见字段名，再看其它字段（只认“号码@c.us / @s.whatsapp.net”这种写法）
-  const pnOf = (rec, withId) => {
+  const lidUserOf = (v) => {
+    if (!v) return '';
+    if (typeof v === 'string') { const m = LID_RE.exec(v.trim()); return m ? m[1] : ''; }
+    if (typeof v === 'object') {
+      if (typeof v._serialized === 'string') return lidUserOf(v._serialized);
+      if (typeof v.user === 'string' && v.server === 'lid') return /^\\d{5,25}$/.test(v.user.trim()) ? v.user.trim() : '';
+    }
+    return '';
+  };
+  const barePhone = (v, rejectUser) => {
+    const d = wid(v);
+    if (d) return d;
+    if (typeof v !== 'string') return '';
+    const s = v.normalize('NFKC').replace(/[\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]/g, '').trim();
+    let digits = '';
+    if (/^\\+[\\d\\s\\-().]+$/.test(s)) digits = s.replace(/\\D/g, '');
+    else if (/^[1-9]\\d{7,14}$/.test(s)) digits = s;
+    if (!digits || digits === rejectUser || !/^[1-9]\\d{7,14}$/.test(digits)) return '';
+    return digits;
+  };
+  const PN_KEYS = ['phoneNumber', 'pn', 'phone', 'pnJid', 'phoneNumberJid', 'phoneJid', 'pnUser', 'phoneUser'];
+  const LID_KEYS = ['lid', 'lidJid', 'linkedId', 'lidUser', 'lidId'];
+  const pnOf = (rec, withId, isMap, rejectUser) => {
+    if (typeof rec === 'string' && isMap) return barePhone(rec, rejectUser);
     if (!rec || typeof rec !== 'object') return '';
-    for (const k of ['phoneNumber', 'pn', 'phone', 'pnJid', 'phoneNumberJid', 'phoneJid']) { const d = wid(rec[k]); if (d) return d; }
+    for (const k of PN_KEYS) { const d = barePhone(rec[k], rejectUser); if (d) return d; }
     for (const [k, v] of Object.entries(rec)) { if (k === 'id' && !withId) continue; const d = wid(v); if (d) return d; }
     return '';
   };
-  const norm = (s) => String(s || '').normalize('NFKC').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const hasLid = (rec, lidFull, lidUser, isMap) => {
+    if (!rec || typeof rec !== 'object') return false;
+    for (const k of LID_KEYS) {
+      const v = rec[k];
+      if (!v) continue;
+      if (lidUserOf(v) === lidUser) return true;
+      if (typeof v === 'string' && v.trim() === lidUser) return true;
+    }
+    if (isMap && typeof rec.id === 'string' && (rec.id.trim() === lidFull || rec.id.trim() === lidUser)) return true;
+    for (const v of Object.values(rec)) if (lidUserOf(v) === lidUser) return true;
+    return false;
+  };
+  const extractJid = (v) => {
+    if (!v) return '';
+    if (typeof v === 'string') {
+      const s = v.trim();
+      const cm = COMP_RE.exec(s);
+      if (cm) return cm[1];
+      return JID_RE.test(s) ? s : '';
+    }
+    if (typeof v === 'object') {
+      if (typeof v._serialized === 'string') return extractJid(v._serialized);
+      if (v.remote) return extractJid(v.remote);
+      if (typeof v.user === 'string' && typeof v.server === 'string') return extractJid(v.user + '@' + v.server);
+    }
+    return '';
+  };
+  const chatJidOfMsg = (rec) => {
+    if (!rec || typeof rec !== 'object') return '';
+    for (const k of ['chatId', 'remote', 'chat', 'id']) {
+      const j = extractJid(rec[k]);
+      if (j) return j;
+    }
+    const f = extractJid(rec.from);
+    const t = extractJid(rec.to);
+    if (GROUP_RE.test(f)) return f;
+    if (GROUP_RE.test(t)) return t;
+    if (rec.author || rec.participant) return '';
+    if (rec.fromMe === true && t) return t;
+    if (rec.fromMe === false && f) return f;
+    return '';
+  };
+  const norm = (s) => String(s || '').normalize('NFKC').replace(/[\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]/g, '').replace(/\\s+/g, ' ').trim().toLowerCase();
   const req = (r) => new Promise((ok, bad) => { r.onsuccess = () => ok(r.result); r.onerror = () => bad(r.error); });
+  const resolveLid = async (db, names, lidRaw) => {
+    const lm = LID_RE.exec(String(lidRaw || '').trim());
+    if (!lm) return null;
+    const lidUser = lm[1];
+    const lidFull = lidUser + '@lid';
+    const byLid = names.filter((n) => /lid|pn|contact/i.test(n) && !/message|msg/i.test(n));
+    if (names.includes('chat') && !byLid.includes('chat')) byLid.push('chat');
+    for (const n of byLid) {
+      const isMap = /lid|pn/i.test(n) && !/contact|chat/i.test(n);
+      const st = db.transaction(n, 'readonly').objectStore(n);
+      let d = '';
+      for (const k of [lidFull, lidUser]) {
+        try { d = pnOf(await req(st.get(k)), false, isMap, lidUser); } catch {}
+        if (d) return { pn: d, why: 'lid:' + n };
+      }
+      for (const ix of Array.from(st.indexNames).filter((x) => /lid/i.test(x))) {
+        for (const k of [lidFull, lidUser]) {
+          try { d = pnOf(await req(st.index(ix).get(k)), true, isMap, lidUser); } catch {}
+          if (d) return { pn: d, why: 'lid:' + n };
+        }
+      }
+    }
+    for (const n of byLid) {
+      const isMap = /lid|pn/i.test(n) && !/contact|chat/i.test(n);
+      const found = new Set();
+      let seen = 0;
+      await new Promise((ok) => {
+        const c = db.transaction(n, 'readonly').objectStore(n).openCursor();
+        c.onerror = () => ok();
+        c.onsuccess = () => {
+          const cur = c.result;
+          if (!cur || seen++ > 20000 || found.size > 1) return ok();
+          const v = cur.value;
+          if (hasLid(v, lidFull, lidUser, isMap)) {
+            const d = pnOf(v, true, isMap, lidUser);
+            if (d) found.add(d);
+          }
+          cur.continue();
+        };
+      });
+      if (found.size === 1) return { pn: [...found][0], why: 'lid:' + n };
+      if (found.size > 1) return { pn: '', why: 'lid_ambiguous' };
+    }
+    return null;
+  };
   try {
-    if (typeof indexedDB === 'undefined' || !indexedDB.databases) { out.why = 'noidb'; return out; }
+    if (typeof indexedDB === 'undefined' || !indexedDB.databases) {
+      if (DRAWER && !PAIR) { out.pn = DRAWER; out.why = 'drawer:contact'; return out; }
+      out.why = 'noidb';
+      return out;
+    }
     const dbs = await indexedDB.databases();
-    if (!dbs.some((d) => d && d.name === ${JSON.stringify(LOOKUP_DB)})) { out.why = 'nodb'; return out; }
+    if (!dbs.some((d) => d && d.name === ${JSON.stringify(LOOKUP_DB)})) {
+      if (DRAWER && !PAIR) { out.pn = DRAWER; out.why = 'drawer:contact'; return out; }
+      out.why = 'nodb';
+      return out;
+    }
     const db = await new Promise((ok, bad) => {
       const r = indexedDB.open(${JSON.stringify(LOOKUP_DB)});
       r.onupgradeneeded = () => { try { r.transaction.abort(); } catch {} };
@@ -975,24 +1234,121 @@ const LOOKUP_CODE = (lid, title) => `(async () => {
     try {
       const names = Array.from(db.objectStoreNames);
       out.stores = names.slice(0, 60);
-      const byLid = names.filter((n) => /lid|pn|contact/i.test(n) && !/message|msg/i.test(n));
+      if (PAIR && PAIR.pn && PAIR.lid) {
+        const res = await resolveLid(db, names, PAIR.lid);
+        if (res && res.pn === PAIR.pn) { out.pn = PAIR.pn; out.chat = PAIR.pn + '@c.us'; out.why = 'lid:pair'; return out; }
+        out.why = 'mismatch';
+        return out;
+      }
       if (LID) {
-        for (const n of byLid) {
-          const st = db.transaction(n, 'readonly').objectStore(n);
-          let rec = null;
-          try { rec = await req(st.get(LID)); } catch {}
-          let d = pnOf(rec, false);
-          if (!d) {
-            for (const ix of Array.from(st.indexNames).filter((x) => /lid/i.test(x))) {
-              try { d = pnOf(await req(st.index(ix).get(LID)), true); } catch {}
-              if (d) break;
-            }
-          }
-          if (d) { out.pn = d; out.why = 'lid:' + n; return out; }
-        }
+        const res = await resolveLid(db, names, LID);
+        if (res && res.pn) { out.pn = res.pn; out.why = res.why; return out; }
+        if (res && res.why === 'lid_ambiguous') { out.why = 'lid_ambiguous'; return out; }
       }
       const t = norm(TITLE);
       const contact = names.find((n) => n === 'contact') || names.find((n) => /^contacts?$/i.test(n));
+      if (!LID && MSG_IDS.length && names.includes('message')) {
+        const matched = new Set();
+        const msgStore = () => db.transaction('message', 'readonly').objectStore('message');
+        for (const id of MSG_IDS) {
+          try {
+            const rec = await req(msgStore().get(id));
+            const j = chatJidOfMsg(rec);
+            if (j) matched.add(j);
+          } catch {}
+        }
+        if (matched.size === 0 && t) {
+          const cands = new Set();
+          const collectFrom = async (storeName, limit) => {
+            if (!storeName || !names.includes(storeName)) return;
+            let seen = 0;
+            await new Promise((ok) => {
+              const c = db.transaction(storeName, 'readonly').objectStore(storeName).openCursor();
+              c.onerror = () => ok();
+              c.onsuccess = () => {
+                const cur = c.result;
+                if (!cur || seen++ > limit || cands.size >= 30) return ok();
+                const v = cur.value;
+                if (v && typeof v === 'object' && [v.name, v.shortName, v.verifiedName, v.pushname, v.formattedTitle].some((x) => x && norm(x) === t)) {
+                  const j = extractJid(v.id);
+                  if (j) cands.add(j);
+                  for (const lk of LID_KEYS) {
+                    const lu = lidUserOf(v[lk]);
+                    if (lu) cands.add(lu + '@lid');
+                  }
+                }
+                cur.continue();
+              };
+            });
+          };
+          await collectFrom(contact, 20000);
+          await collectFrom('chat', 5000);
+          for (const cand of cands) {
+            for (const id of MSG_IDS) {
+              try {
+                let hit = (await req(msgStore().count('true_' + cand + '_' + id))) > 0
+                  || (await req(msgStore().count('false_' + cand + '_' + id))) > 0;
+                if (!hit && GROUP_RE.test(cand)) {
+                  const pref = 'false_' + cand + '_' + id + '_';
+                  const end = 'false_' + cand + '_' + id + '\`';
+                  hit = (await req(msgStore().count(IDBKeyRange.bound(pref, end, false, true)))) > 0;
+                }
+                if (hit) { matched.add(cand); break; }
+              } catch {}
+            }
+          }
+        }
+        if (matched.size === 0) {
+          const idSet = new Set(MSG_IDS);
+          const seenIds = new Set();
+          for (const [lo, hi] of [['false_', 'false\`'], ['true_', 'true\`']]) {
+            if (seenIds.size >= idSet.size || matched.size > 2) break;
+            let range = IDBKeyRange.bound(lo, hi, false, true);
+            for (let page = 0; page < 20 && matched.size <= 2 && seenIds.size < idSet.size; page += 1) {
+              const keys = await req(msgStore().getAllKeys(range, 5000));
+              for (const k of keys) {
+                if (typeof k !== 'string') continue;
+                const cm = COMP_RE.exec(k);
+                if (cm && idSet.has(cm[2])) { matched.add(cm[1]); seenIds.add(cm[2]); }
+              }
+              if (keys.length < 5000) break;
+              range = IDBKeyRange.bound(keys[keys.length - 1], hi, true, true);
+            }
+          }
+        }
+        if (matched.size === 1) {
+          const jid = [...matched][0];
+          out.chat = jid;
+          if (GROUP_RE.test(jid)) { out.why = 'group'; return out; }
+          const pm = PN.exec(jid);
+          if (pm) { out.pn = pm[1]; out.why = 'msg:message'; return out; }
+          if (LID_RE.test(jid)) {
+            const res = await resolveLid(db, names, jid);
+            if (res && res.pn) { out.pn = res.pn; out.why = res.why; return out; }
+            if (res && res.why === 'lid_ambiguous') { out.why = 'lid_ambiguous'; return out; }
+          }
+        } else if (matched.size === 2) {
+          const arr = [...matched];
+          const p0 = PN.exec(arr[0]); const l1 = LID_RE.exec(arr[1]);
+          const p1 = PN.exec(arr[1]); const l0 = LID_RE.exec(arr[0]);
+          const pn = p0 && l1 ? p0[1] : p1 && l0 ? p1[1] : '';
+          const lv = p0 && l1 ? l1[1] + '@lid' : p1 && l0 ? l0[1] + '@lid' : '';
+          if (pn && lv) {
+            const res = await resolveLid(db, names, lv);
+            if (res && res.pn === pn) { out.pn = pn; out.chat = pn + '@c.us'; out.why = 'lid:pair'; return out; }
+          }
+          out.why = 'mixed_msg_chat';
+          return out;
+        } else if (matched.size > 2) {
+          out.why = 'mixed_msg_chat';
+          return out;
+        }
+      }
+      if (DRAWER) {
+        out.pn = DRAWER;
+        out.why = 'drawer:contact';
+        return out;
+      }
       if (t && contact) {
         const found = new Set();
         let seen = 0;
@@ -1004,7 +1360,7 @@ const LOOKUP_CODE = (lid, title) => `(async () => {
             if (!cur || seen++ > 20000 || found.size > 1) return ok();
             const v = cur.value;
             if (v && typeof v === 'object' && [v.name, v.shortName, v.verifiedName, v.pushname].some((x) => x && norm(x) === t)) {
-              const d = pnOf(v, true);
+              const d = pnOf(v, true, false, '');
               if (d) found.add(d);
             }
             cur.continue();
@@ -1023,17 +1379,30 @@ const LOOKUP_CODE = (lid, title) => `(async () => {
   }
 })()`;
 
-// 返回 { digits, why, stores }；digits 是查到的号码（只有数字，含国家码），查不到是 ''
-async function lookupPeerPhone(wc, { chat = '', title = '' } = {}) {
-  if (wc.isDestroyed() || wc.isLoading()) return { digits: '', why: 'loading', stores: [] };
-  const lid = /^\d{5,25}@lid$/.test(String(chat)) ? String(chat) : '';
+// 返回 { digits, chat, why, stores }；digits 是查到的号码（只有数字，含国家码），查不到是 ''
+async function lookupPeerPhone(wc, { chat = '', title = '', msgIds = [], pair = null, drawerPhone = '' } = {}) {
+  if (wc.isDestroyed() || wc.isLoading()) return { digits: '', chat: '', why: 'loading', stores: [] };
+  const lidMatch = /^(\d{5,25})(?::\d+)?@lid$/.exec(String(chat || '').trim());
+  const lid = lidMatch ? `${lidMatch[1]}@lid` : '';
+  const safeMsgIds = Array.isArray(msgIds)
+    ? msgIds.filter((x) => typeof x === 'string' && /^[0-9A-Za-z_-]{12,64}$/.test(x)).slice(-8)
+    : [];
+  const safePair = pair && typeof pair === 'object'
+    && typeof pair.pn === 'string' && /^[1-9]\d{7,14}$/.test(pair.pn)
+    && typeof pair.lid === 'string' && /^\d{5,25}@lid$/.test(pair.lid)
+    ? { pn: pair.pn, lid: pair.lid }
+    : null;
+  const safeDrawer = typeof drawerPhone === 'string' && /^[1-9]\d{7,14}$/.test(drawerPhone) ? drawerPhone : '';
   try {
-    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: LOOKUP_CODE(lid, String(title || '').slice(0, 100)) }]);
+    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{
+      code: LOOKUP_CODE(lid, String(title || '').slice(0, 100), safeMsgIds, safePair, safeDrawer),
+    }]);
     const digits = r && typeof r.pn === 'string' && /^\d{7,15}$/.test(r.pn) ? r.pn : '';
+    const resolvedChat = r && typeof r.chat === 'string' ? r.chat.slice(0, 100) : '';
     const stores = r && Array.isArray(r.stores) ? r.stores.filter((s) => typeof s === 'string').map((s) => s.slice(0, 40)) : [];
-    return { digits, why: r && typeof r.why === 'string' ? r.why.slice(0, 60) : 'bad', stores };
+    return { digits, chat: resolvedChat, why: r && typeof r.why === 'string' ? r.why.slice(0, 60) : 'bad', stores };
   } catch {
-    return { digits: '', why: 'error', stores: [] };
+    return { digits: '', chat: '', why: 'error', stores: [] };
   }
 }
 
