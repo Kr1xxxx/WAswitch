@@ -543,6 +543,110 @@ test('peer-clock：新版无前缀对话弱缓存（why:name）在新线索出�
   await h.flush();
 });
 
+test('peer-clock [B1/B2/I1]：同名互切、群与同名个人互切、过渡态残留旧 msgId、抽屉升级与未映射对话防穿透', async () => {
+  const lookups = [];
+  const msgToResult = {
+    '3EB0ALEX_A_000001': { digits: '13125550111', chat: '13125550111@c.us', why: 'msg:message', stores: [] },
+    '3EB0ALEX_B_000001': { digits: '14155550122', chat: '14155550122@c.us', why: 'msg:message', stores: [] },
+    '3EB0ACME_GRP_0001': { digits: '', chat: '120363012345678901@g.us', why: 'group', stores: [] },
+    '3EB0ACME_USR_0001': { digits: '13125550188', chat: '13125550188@c.us', why: 'msg:message', stores: [] },
+    '3EB0OLD_CHAT_0001': { digits: '13125550100', chat: '13125550100@c.us', why: 'msg:message', stores: [] },
+    '3EB0NEW_CHAT_0001': { digits: '12125550199', chat: '12125550199@c.us', why: 'msg:message', stores: [] },
+    '3EB0DRW_UPG_00001': { digits: '13055550166', chat: '13055550166@c.us', why: 'msg:message', stores: [] },
+  };
+  const fakeWaPage = {
+    readChatPeer: async (wc) => wc.page,
+    lookupPeerPhone: async (_wc, r) => {
+      lookups.push({ chat: r.chat, title: r.title, msgIds: [...(r.msgIds || [])], drawerPhone: r.drawerPhone || '' });
+      if (Array.isArray(r.msgIds) && r.msgIds.length) {
+        for (const id of r.msgIds) if (msgToResult[id]) return msgToResult[id];
+      }
+      if (r.drawerPhone) return { digits: r.drawerPhone, chat: '', why: 'drawer:contact', stores: [] };
+      return { digits: '', chat: '', why: 'notfound', stores: [] };
+    },
+  };
+  const orig = Module._load;
+  Module._load = function (req, parent, ...rest) {
+    if (req === './wa-page' && parent && /peer-clock\.js$/.test(parent.filename)) return fakeWaPage;
+    return orig.call(this, req, parent, ...rest);
+  };
+  delete require.cache[require.resolve('../src/peer-clock')];
+  const { setupPeerClock } = require('../src/peer-clock');
+  Module._load = orig;
+
+  const h = harness();
+  const wc = { isDestroyed: () => false, page: null };
+  const ctx = {
+    page: 'account', locked: false, activeId: 'a', win: { isVisible: () => true, isMinimized: () => false },
+    shellView: { webContents: { isDestroyed: () => false, send: () => {} } },
+    customerStore: { list: () => [] }, findAcc: () => ({ id: 'a' }), isLite: () => false,
+    views: new Map([['a', { webContents: wc }]]), problems: new Set(), parkedCustomer: () => false,
+    liteChat: () => ({ jid: null, view: null }), liteHost: null,
+    onPeer: (acc, info) => h.ipc.onPeer(acc, info),
+  };
+  const pc = setupPeerClock(ctx);
+  pc.stop();
+
+  // B1-1：同名联系人互切（Alex Smith A -> Alex Smith B -> Alex Smith A），绝不串客
+  wc.page = { chat: '', title: 'Alex Smith', msgIds: ['3EB0ALEX_A_000001'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(h.last().chat, 'peer');
+  assert.equal(h.last().peer, '13125550111');
+  wc.page = { chat: '', title: 'Alex Smith', msgIds: ['3EB0ALEX_B_000001'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(h.last().chat, 'peer');
+  assert.equal(h.last().peer, '14155550122', '切换到同名第二位联系人必须立刻切换号码，绝不复用前一位缓存');
+  const beforeBack = lookups.length;
+  wc.page = { chat: '', title: 'Alex Smith', msgIds: ['3EB0ALEX_A_000001'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(h.last().peer, '13125550111', '切回第一位联系人应命中第一位缓存');
+  assert.equal(lookups.length, beforeBack, '切回已缓存 msgId 不应重复查库');
+
+  // B1-2：同名群聊与个人联系人互切（ACME Lash 群 <-> ACME Lash 单聊）
+  wc.page = { chat: '', title: 'ACME Lash', msgIds: ['3EB0ACME_GRP_0001'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(h.last().chat, 'group');
+  wc.page = { chat: '', title: 'ACME Lash', msgIds: ['3EB0ACME_USR_0001'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(h.last().chat, 'peer');
+  assert.equal(h.last().peer, '13125550188', '从同名群切到同名个人单聊必须立刻识别出个人号码');
+  wc.page = { chat: '', title: 'ACME Lash', msgIds: ['3EB0ACME_GRP_0001'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(h.last().chat, 'group', '再切回同名群聊必须立刻回到 group');
+
+  // B1-3：切对话过渡态首拍残留旧 msgId，下一拍新 msgId 到达后必须立刻纠正为新客户（不被纯标题 10 分钟强缓存锁死）
+  wc.page = { chat: '', title: 'New Client Transition', msgIds: ['3EB0OLD_CHAT_0001'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  wc.page = { chat: '', title: 'New Client Transition', msgIds: ['3EB0NEW_CHAT_0001'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(h.last().chat, 'peer');
+  assert.equal(h.last().peer, '12125550199', '新 msgId 到达后必须立刻纠正为新客户号码');
+
+  // B2-upgrade：drawer:contact 在无 msgIds 过渡态命中后，后续加载出 msgIds 时必须仍能升级/覆盖校验
+  wc.page = { chat: '', title: 'Drawer Upgrade User', msgIds: [], pair: null, drawerPhone: '13125550142' };
+  await pc.tick();
+  assert.equal(h.last().peer, '13125550142');
+  wc.page = { chat: '', title: 'Drawer Upgrade User', msgIds: ['3EB0DRW_UPG_00001'], pair: null, drawerPhone: '13125550142' };
+  await pc.tick();
+  assert.equal(h.last().peer, '13055550166', '加载出 msgIds 后必须以权威反查结果覆盖 drawer:contact');
+  assert.equal(h.last().jid, '13055550166@c.us');
+
+  // I1：活跃未映射对话在 MISS_MS 内连续 5 拍新消息，lookupPeerPhone 仅首拍查 1 次，不得每条新消息反复穿透全库扫描
+  const nUnmapStart = lookups.length;
+  for (let i = 1; i <= 5; i += 1) {
+    wc.page = { chat: '', title: 'Active Unmapped Peer', msgIds: [`3EB0UNMAP_MSG_000${i}`], pair: null, drawerPhone: '' };
+    await pc.tick();
+  }
+  assert.equal(lookups.length - nUnmapStart, 1, '活跃未映射无前缀对话 5 拍新消息在 MISS_MS 内只能查 1 次');
+  const nLidUnmapStart = lookups.length;
+  for (let i = 1; i <= 5; i += 1) {
+    wc.page = { chat: '55599988877766@lid', title: 'Active Unmapped Lid', msgIds: [`3EB0UNMAPLID_000${i}`], pair: null, drawerPhone: '' };
+    await pc.tick();
+  }
+  assert.equal(lookups.length - nLidUnmapStart, 1, '活跃未映射 @lid 对话 5 拍新消息在 MISS_MS 内只能查 1 次');
+  await h.flush();
+});
+
 test('crm:refresh force：查完才回答（查不到时回 ready + 空，界面才开新建表单）', async () => {
   const h = harness();
   await h.open(`${UK}@c.us`, '+44 7700 900999');

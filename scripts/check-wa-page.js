@@ -142,6 +142,7 @@ app.whenReady().then(async () => {
         lm.put({ lid: '77711122233344', pn: '13125550199' });
         const ch = db.createObjectStore('chat', { keyPath: 'id' });
         ch.put({ id: '120363012345678901@g.us', name: 'ACME Lash' });
+        ch.put({ id: '120363099988877766@g.us', name: 'Ops Group', subjectOwner: '13125550177@c.us', lastSender: '66611122233344@lid' });
         const m = db.createObjectStore('message', { keyPath: 'id' });
         m.put({ id: 'false_13125550100@c.us_3EB0NEWCHAT000001', from: '13125550100@c.us' });
         m.put({ id: 'true_13125550100@c.us_3EB0NEWCHAT000002', to: '13125550100@c.us' });
@@ -229,11 +230,11 @@ app.whenReady().then(async () => {
   await cw.executeJavaScript(`document.querySelector('#drawer header div').textContent = '聯絡人資料'; document.querySelector('#drawer h2').textContent = 'Previous Customer'; true`);
   check((await waPage.readChatPeer(cw)).drawerPhone === '', '与当前对话标题不符的旧抽屉严格拒绝');
   // 抽屉出现两个独立号码：不猜
-  await cw.executeJavaScript(`document.querySelector('#drawer h2').textContent = 'US Jane Doe 備註'; document.querySelector('#drawer p').innerHTML = '<span>+44 7700 900111</span>'; true`);
+  await cw.executeJavaScript(`document.querySelector('#drawer h2').textContent = 'US Jane Doe 備註'; document.querySelector('#drawer > div').insertAdjacentHTML('beforeend', '<span id="extra-num">+44 7700 900111</span>'); true`);
   check((await waPage.readChatPeer(cw)).drawerPhone === '', '抽屉含多个独立号码时不猜');
   // 新版无 .message-in/.message-out 双向单聊（自己发的消息靠 msg-dblcheck 勾识别）：仍放行聯絡人資料抽屉；若有两个收到的不同发送人（群）则拒绝
   await cw.executeJavaScript(`(() => {
-    document.querySelector('#drawer p').textContent = 'no phone here';
+    const ex = document.querySelector('#extra-num'); if (ex) ex.remove();
     document.querySelector('#main [role="application"]').innerHTML = ''
       + '<div role="row"><div data-id="3EB0NOMOUT0000001"><div data-testid="msg-container"><div data-pre-plain-text="[00:40, 2026/12/07] US Jane Doe 備註: "><span class="selectable-text">Hi</span></div></div></div></div>'
       + '<div role="row"><div data-id="3EB0NOMOUT0000002"><div data-testid="msg-container"><div data-pre-plain-text="[00:41, 2026/12/07] Me: "><span class="selectable-text">Hello</span></div><span data-icon="msg-dblcheck"></span></div></div></div>';
@@ -245,6 +246,48 @@ app.whenReady().then(async () => {
       + '<div role="row"><div data-id="3EB0GRP0000000002"><div data-testid="msg-container"><div data-pre-plain-text="[00:41, 2026/12/07] Member B: "><span class="selectable-text">Hi</span></div></div></div></div>';
   })()`);
   check((await waPage.readChatPeer(cw)).drawerPhone === '', '新版无前缀群聊（两位不同接收发送人）严格拒绝读取抽屉');
+
+  // R1 审计回归 [B3]：chat 表 @g.us 群记录同时含 subjectOwner(@c.us) 与 lastSender(@lid) 时，resolveLid 绝不误返回 lid:chat
+  const b3GrpLid = await waPage.lookupPeerPhone(cw, { chat: '66611122233344@lid', title: 'Unmapped Member' });
+  check(b3GrpLid.digits === '' && b3GrpLid.why !== 'lid:chat', `[B3] @g.us 群记录含 subjectOwner+lastSender 绝不返回 lid:chat（${JSON.stringify(b3GrpLid)}）`);
+
+  // R1 审计回归 [B1-Step3]：切对话过渡态残留旧客户 msgId 但标题已切换为新客户，Step 3 交叉印证拒绝并报 title_mismatch
+  const b1Trans = await waPage.lookupPeerPhone(cw, { chat: '', title: 'Brand New Prospect', msgIds: ['3EB0NEWCHAT000001'] });
+  check(b1Trans.digits === '' && b1Trans.why === 'title_mismatch', `[B1] 过渡态残留旧客户 msgId 与新标题冲突时拒绝并报 title_mismatch（${JSON.stringify(b1Trans)}）`);
+
+  // R1 审计回归 [B2-2A]：打开联系人 A 抽屉且「共同群组」含 Project Alpha，切到仅 1 人发言的群 Project Alpha 时绝不返回 A 的号码
+  await cw.executeJavaScript(`(() => {
+    document.body.innerHTML = '<div id="app"><div id="side"></div><div id="main">'
+      + '<header><span dir="auto" title="Project Alpha">Project Alpha</span></header>'
+      + '<div role="application">'
+      + '<div role="row"><div data-id="3EB0ALPHA00000001"><div data-testid="msg-container"><div data-pre-plain-text="[10:00, 2026/12/07] Bob Member: "><span class="selectable-text">Anyone here?</span></div></div></div></div>'
+      + '</div><footer><div contenteditable="true"></div><button>Send</button></footer></div>'
+      + '<section id="drawer"><header><div>聯絡人資料</div></header>'
+      + '<div><h2 dir="auto">Contact A</h2><span dir="auto">+1 (312) 555-0142</span>'
+      + '<section><div>共同群組</div><div role="listitem"><span dir="auto" title="Project Alpha">Project Alpha</span></div></section>'
+      + '</div></section></div>';
+  })()`);
+  check((await waPage.readChatPeer(cw)).drawerPhone === '', '[B2-2A] 仅 1 人发言的群 Project Alpha 绝不命中联系人 A 抽屉共同群组里的同名条目');
+  // 即使群里暂时 0 条消息，共同群组里的 Project Alpha 也不得当作抽屉顶部联系人名匹配
+  await cw.executeJavaScript(`document.querySelector('#main [role="application"]').innerHTML = ''; true`);
+  check((await waPage.readChatPeer(cw)).drawerPhone === '', '[B2-2A] 空群 Project Alpha 绝不把共同群组区块内的群名当成联系人主标题');
+
+  // R1 审计回归 [B2-2B]：隐私 @lid 联系人无自身号码、仅 About 区块含 <a href="tel:..."> 链接时，绝不误抓 Bio 链接电话
+  await cw.executeJavaScript(`(() => {
+    document.body.innerHTML = '<div id="app"><div id="side"></div><div id="main">'
+      + '<header><span dir="auto" title="Privacy Contact">Privacy Contact</span></header>'
+      + '<div role="application"><div role="row"><div data-id="false_99988877766655@lid_MSG1" class="message-in"></div></div></div>'
+      + '<footer><div contenteditable="true"></div><button>Send</button></footer></div>'
+      + '<section id="drawer"><header><div>Contact info</div></header>'
+      + '<div><h2 dir="auto">Privacy Contact</h2>'
+      + '<div><div>About</div><div><a href="tel:+13125550199">+1 (312) 555-0199</a></div></div>'
+      + '</div></section></div>';
+  })()`);
+  check((await waPage.readChatPeer(cw)).drawerPhone === '', '[B2-2B] 隐私 @lid 联系人无自身号码时绝不误抓 About 区块 tel 链接号码');
+  // 即使没有 About 标题包裹，单独的 <a href="tel:..."> 也不得被当成联系人主号码
+  await cw.executeJavaScript(`document.querySelector('#drawer').innerHTML = '<header><div>Contact info</div></header><div><h2 dir="auto">Privacy Contact</h2><a href="tel:+13125550199">+1 (312) 555-0199</a></div>'; true`);
+  check((await waPage.readChatPeer(cw)).drawerPhone === '', '[B2-2B] 抽屉内 <a href="tel:..."> 链接号码严格排除');
+
   // 恢复原测试页供下方 focusCompose 检查使用
   await cw.loadFile(path.join(__dirname, 'fixtures', 'wa-chat.html'));
   while (cw.isLoading()) await new Promise((r) => setTimeout(r, 20));
