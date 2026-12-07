@@ -2,7 +2,7 @@
 // 结果推给界面（crm:state，带 seq：invoke 的回复可能比后面的推送晚到，界面只留编号最大的）。
 // 只在登录了团队、来财说能用（ai/status 的 customers: true）、单聊时查；别的时候不发任何请求。
 // 规则见 customers.js；会变的状态（activeId、translator 等）通过 ctx 读，见 main.js 里的 ctx。号码不写日志。
-const { peerOf, Client, classify, Cache, mergeStale, readLookup, cleanCustomer, buildNewOrderUrl, isSafeOrderUrl, TTL_MS, TAKEN_MS, PEER } = require('./customers');
+const { peerOf, Client, classify, Cache, mergeStale, readLookup, cleanCustomer, parseCloudOrigin, buildNewOrderUrl, isSafeOrderUrl, TTL_MS, TAKEN_MS, PEER } = require('./customers');
 const { MAX_CHAT_MSGS, buildChatPayload, cleanExtractFields, WatchController } = require('./extract');
 const { fromChatId } = require('../customer-time');
 const { parsePhone } = require('../phone-parse');
@@ -188,6 +188,22 @@ function setupCustomerIpc(ctx, opts = {}) {
     } catch {}
     return '';
   }
+  function orderUrlOpts() {
+    if (opts.allowTestOrderOrigin === true) {
+      return { allowTest: true, testBase: typeof opts.testOrderBase === 'string' ? opts.testOrderBase : '' };
+    }
+    if (typeof ctx.testOrderBase === 'string' && ctx.testOrderBase.trim()) {
+      return { allowTest: true, testBase: ctx.testOrderBase.trim() };
+    }
+    return {};
+  }
+  function setChatNotice(accId, chatKey, text) {
+    if (!accId || !chatKey || accId !== ctx.activeId) return false;
+    const v = view(accId);
+    if (v.chatKey !== chatKey) return false;
+    v.notice = text;
+    return true;
+  }
   const limited = (route) => now() < until[route];
   const limitErr = (route) => ({ kind: 'rate', text: `操作太频繁，${Math.max(1, Math.ceil((until[route] - now()) / 60000))} 分钟后再试`, until: until[route] });
   const errOf = (c) => ({ kind: c.kind, text: c.text, until: c.until || 0 });
@@ -212,7 +228,7 @@ function setupCustomerIpc(ctx, opts = {}) {
       seq: ++seq, accountId: accId, on, chat: 'none', peer: '', jid: '', chatKey: '', peerShown: '', region: '', title: '', phase: 'ready',
       customers: [], can: { save: false, create: false, editable: [] }, payment_methods: [], cached: false, error: null, taken: null, notice: '',
       manualBound: false,
-      canOrder: !!orderServerBase(),
+      canOrder: !!parseCloudOrigin(orderServerBase(), orderUrlOpts()),
       wait: { save: limited('save') ? until.save : 0, create: limited('create') ? until.create : 0 }, // 保存、新建的 429：按钮上倒计时
       watch: null,
       watchSessionEpoch,
@@ -379,7 +395,7 @@ function setupCustomerIpc(ctx, opts = {}) {
   const pick = (obj, keys) => Object.fromEntries(keys.map((k) => [k, obj ? obj[k] : undefined]).filter(([, x]) => x !== undefined));
 
   // 保存一次（悄悄合并 stale）。返回 { ok, customer } | { conflicts, customer } | { gone, text } | { taken } | { error }
-  async function saveCore({ id, version, fields, base, peer }) {
+  async function saveCore({ id, version, fields, base, peer, accId, chatKey }) {
     let ver = version;
     let send = fields;
     for (let tries = 0; ; tries++) {
@@ -391,12 +407,12 @@ function setupCustomerIpc(ctx, opts = {}) {
         store(customer, peer);
         // 存成了：来财连得上、这份资料是新的，之前查询的错误提示不再挂着
         if (peer) {
-          forPeer(peer, (v, accId) => {
+          forPeer(peer, (v, curAccId) => {
             v.phase = 'ready';
             v.error = null;
-            if (accId === ctx.activeId) {
+            if (curAccId === ctx.activeId) {
               const entry = shownOf(peer);
-              watch.reconcile({ accountId: accId, peer: v.peer, jid: v.jid, customer, can: entry && entry.can });
+              watch.reconcile({ accountId: curAccId, peer: v.peer, jid: v.jid, customer, can: entry && entry.can });
             }
           });
         }
@@ -412,7 +428,10 @@ function setupCustomerIpc(ctx, opts = {}) {
       if (c.kind === 'gone') {
         dropCustomerEverywhere(id);
         if (peer) { setNotice(peer, c.text); dropAndLookup(peer); }
-        else if (ctx.activeId) { view(ctx.activeId).notice = c.text; push(ctx.activeId); }
+        else {
+          setChatNotice(accId, chatKey, c.text);
+          if (ctx.activeId) push(ctx.activeId);
+        }
         return { gone: true, text: c.text };
       }
       if (c.kind === 'forbidden') { dropAndLookup(peer); return { error: errOf(c) }; }
@@ -423,12 +442,12 @@ function setupCustomerIpc(ctx, opts = {}) {
   }
 
   // 撤销：用最新的版本号把这次改的几项旧值再存一次；撤不成显示「没撤销成」
-  async function undoSave({ id, keys, old, saved, peer }) {
+  async function undoSave({ id, keys, old, saved, peer, accId, chatKey }) {
     const latest = (peer ? (entryOf(peer)?.customers || []).find((c) => c.id === id) : null) || searchPool.get(poolKeyOf(id)) || saved;
-    const r = await saveCore({ id, version: latest.version, fields: old, base: pick(saved, keys), peer });
+    const r = await saveCore({ id, version: latest.version, fields: old, base: pick(saved, keys), peer, accId, chatKey });
     if (!r.ok) {
       if (peer) setNotice(peer, '没撤销成');
-      else if (ctx.activeId) view(ctx.activeId).notice = '没撤销成';
+      else setChatNotice(accId, chatKey, '没撤销成');
     }
     if (peer) pushPeer(peer);
     else if (ctx.activeId) push(ctx.activeId);
@@ -443,18 +462,20 @@ function setupCustomerIpc(ctx, opts = {}) {
     }
     if (limited('save')) return { error: limitErr('save') };
     const peer = typeof data.peer === 'string' && PEER.test(data.peer) ? data.peer : '';
+    const snapAcc = (typeof data.accountId === 'string' && data.accountId) || ctx.activeId || '';
+    const snapChatKey = (typeof data.chatKey === 'string' && data.chatKey) || (snapAcc ? view(snapAcc).chatKey : '');
     const base = isObj(data.base) ? data.base : {};
-    const r = await saveCore({ id: data.id, version: data.version, fields: data.fields, base, peer });
+    const r = await saveCore({ id: data.id, version: data.version, fields: data.fields, base, peer, accId: snapAcc, chatKey: snapChatKey });
     if (r.ok && !r.same && r.customer.version !== data.version) {
       const keys = Object.keys(data.fields);
       const old = pick(base, keys);
       if (Object.keys(old).length === keys.length && ctx.offerUndo) {
-        ctx.offerUndo({ kind: 'crm', where: 'panel', text: '已保存客户资料' }, () => { undoSave({ id: data.id, keys, old, saved: r.customer, peer }); });
+        ctx.offerUndo({ kind: 'crm', where: 'panel', text: '已保存客户资料' }, () => { undoSave({ id: data.id, keys, old, saved: r.customer, peer, accId: snapAcc, chatKey: snapChatKey }); });
       }
     }
     if (r.ok) {
       if (peer) setNotice(peer, '');
-      else if (ctx.activeId) view(ctx.activeId).notice = '';
+      else setChatNotice(snapAcc, snapChatKey, '');
     }
     if (peer) pushPeer(peer);
     else if (ctx.activeId) push(ctx.activeId);
@@ -569,7 +590,13 @@ function setupCustomerIpc(ctx, opts = {}) {
         if (cache.memberKey !== snapMember || ctx.locked) return { ok: false, stale: true, customers: [] };
         if (res && res.status === 404) searchUnsupported = true;
         else if (res && res.status >= 200 && res.status < 300 && isObj(res.json) && res.json.ok === true && Array.isArray(res.json.customers)) {
-          if (res.json.can || res.json.payment_methods) rememberEntry(readLookup(res.json));
+          const hasCan = isObj(res.json.can);
+          const hasMethods = Array.isArray(res.json.payment_methods) && res.json.payment_methods.length > 0;
+          if (hasCan || hasMethods) {
+            const parsed = readLookup(res.json);
+            if (hasCan) lastCan = { save: parsed.can.save === true, create: parsed.can.create === true, editable: [...(parsed.can.editable || [])] };
+            if (hasMethods && parsed.payment_methods.length) lastPaymentMethods = [...parsed.payment_methods];
+          }
           for (const c of res.json.customers) addHit(c);
         }
       } catch {} finally {
@@ -672,16 +699,17 @@ function setupCustomerIpc(ctx, opts = {}) {
     return { ok: true };
   }
 
-  function openNewOrder(data) {
+  async function openNewOrder(data) {
     sync();
     if (!gate() || ctx.locked) return { ok: false, error: 'off' };
     const customerId = isObj(data) && typeof data.customerId === 'string' ? data.customerId : '';
     const base = orderServerBase();
-    const url = buildNewOrderUrl(base, customerId);
-    if (!url || !isSafeOrderUrl(url, base)) return { ok: false, error: 'invalid_url' };
+    const uOpts = orderUrlOpts();
+    const url = buildNewOrderUrl(base, customerId, uOpts);
+    if (!url || !isSafeOrderUrl(url, base, uOpts)) return { ok: false, error: 'invalid_url' };
     if (typeof ctx.openExternal !== 'function') return { ok: false, error: 'no_opener' };
     try {
-      ctx.openExternal(url);
+      await Promise.resolve(ctx.openExternal(url));
       return { ok: true, url };
     } catch {
       return { ok: false, error: 'open_failed' };
@@ -868,7 +896,12 @@ function setupCustomerIpc(ctx, opts = {}) {
     lastChats.clear();
     manualBinds.clear();
     searchPool.clear();
-    watch.invalidate({ clearSession: true, notify: true, accountId: ctx.activeId });
+    watch.invalidate({ clearSession: true, notify: false, accountId: ctx.activeId });
+    if (ctx.activeId) {
+      pushedFor = ctx.activeId;
+      const sv = ctx.shellView;
+      if (sv && !sv.webContents.isDestroyed()) sv.webContents.send('crm:state', stateFor(ctx.activeId));
+    }
   }
 
   function reset() {

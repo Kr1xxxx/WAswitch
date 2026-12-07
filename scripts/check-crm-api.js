@@ -236,27 +236,49 @@ test('translate.js：cloudStatus 只在 customers: true 时说能用；callCloud
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('buildNewOrderUrl / isSafeOrderUrl：复用基址安全拼装新建订单链接并严格校验协议与来源', () => {
+test('buildNewOrderUrl / isSafeOrderUrl / parseCloudOrigin：生产仅允许 https://laicrm.com 默认端口，测试模式再放行 loopback/测试基址', () => {
+  assert.equal(typeof C.parseCloudOrigin, 'function', '导出 parseCloudOrigin 供 canOrder 复用');
+  assert.equal(C.parseCloudOrigin('https://laicrm.com/'), 'https://laicrm.com');
+  assert.equal(C.parseCloudOrigin('https://laicrm.com/sub/path?x=1'), 'https://laicrm.com');
   assert.equal(
-    C.buildNewOrderUrl('https://cloud.example/', 'c-1001'),
-    'https://cloud.example/#order/new?customer=c-1001',
+    C.buildNewOrderUrl('https://laicrm.com/', 'c-1001'),
+    'https://laicrm.com/#order/new?customer=c-1001',
   );
   assert.equal(
-    C.buildNewOrderUrl('https://cloud.example/sub/path?x=1', 'cust_A:1'),
-    'https://cloud.example/#order/new?customer=cust_A%3A1',
+    C.buildNewOrderUrl('https://laicrm.com/sub/path?x=1', 'cust_A:1'),
+    'https://laicrm.com/#order/new?customer=cust_A%3A1',
   );
-  assert.equal(
-    C.buildNewOrderUrl('http://127.0.0.1:4321/', 'c-1'),
-    'http://127.0.0.1:4321/#order/new?customer=c-1',
-    '本地自检 loopback http 允许',
-  );
-  assert.equal(C.buildNewOrderUrl('http://cloud.example', 'c-1'), '', '非本机 http 一律拦截');
+  // 生产默认严格收紧：非 laicrm.com、带端口、非 https、凭据、本机 loopback 一律拦截
+  assert.equal(C.parseCloudOrigin('https://cloud.example/'), '', '生产拦截非 laicrm.com 域名');
+  assert.equal(C.parseCloudOrigin('https://laicrm.com.evil.com/'), '', '生产拦截后缀仿冒域名');
+  assert.equal(C.parseCloudOrigin('https://sub.laicrm.com/'), '', '生产拦截任意子域名');
+  assert.equal(C.parseCloudOrigin('https://laicrm.com:8443/'), '', '生产拦截非默认端口');
+  assert.equal(C.parseCloudOrigin('http://laicrm.com/'), '', '生产拦截明文 http');
+  assert.equal(C.parseCloudOrigin('http://127.0.0.1:4321/'), '', '生产默认拦截 loopback');
+  assert.equal(C.buildNewOrderUrl('https://cloud.example/', 'c-1'), '', '生产 buildNewOrderUrl 拦截非白名单域名');
+  assert.equal(C.buildNewOrderUrl('http://127.0.0.1:4321/', 'c-1'), '', '生产 buildNewOrderUrl 拦截 loopback');
   assert.equal(C.buildNewOrderUrl('javascript:alert(1)', 'c-1'), '', '非 http/https 协议一律拦截');
-  assert.equal(C.buildNewOrderUrl('https://user:pass@cloud.example', 'c-1'), '', '带凭据 URL 拦截');
-  assert.equal(C.buildNewOrderUrl('https://cloud.example', ''), '', '缺 customerId 拦截');
-  assert.equal(C.buildNewOrderUrl('https://cloud.example', 'bad id\n'), '', '非法字符 customerId 拦截');
-  assert.equal(C.isSafeOrderUrl('https://evil.example/#order/new?customer=c-1', 'https://cloud.example'), false, '跨 origin 拦截');
-  assert.equal(C.isSafeOrderUrl('https://cloud.example/#other', 'https://cloud.example'), false, '非新建订单 hash 拦截');
+  assert.equal(C.buildNewOrderUrl('https://user:pass@laicrm.com', 'c-1'), '', '带凭据 URL 拦截');
+  assert.equal(C.buildNewOrderUrl('https://laicrm.com', ''), '', '缺 customerId 拦截');
+  assert.equal(C.buildNewOrderUrl('https://laicrm.com', 'bad id\n'), '', '非法字符 customerId 拦截');
+  assert.equal(C.isSafeOrderUrl('https://evil.example/#order/new?customer=c-1', 'https://laicrm.com'), false, '跨 origin 拦截');
+  assert.equal(C.isSafeOrderUrl('https://laicrm.com/#other', 'https://laicrm.com'), false, '非新建订单 hash 拦截');
+  // 测试模式放行 loopback 与显式 testBase
+  assert.equal(
+    C.buildNewOrderUrl('http://127.0.0.1:4321/', 'c-1', { allowTest: true }),
+    'http://127.0.0.1:4321/#order/new?customer=c-1',
+    '测试模式放行 loopback http',
+  );
+  assert.equal(
+    C.buildNewOrderUrl('https://cloud.example/', 'c-1', { allowTest: true, testBase: 'https://cloud.example' }),
+    'https://cloud.example/#order/new?customer=c-1',
+    '测试模式放行匹配 testBase 的测试基址',
+  );
+  assert.equal(
+    C.buildNewOrderUrl('https://other.example/', 'c-1', { allowTest: true, testBase: 'https://cloud.example' }),
+    '',
+    '测试模式仍拦截不匹配 testBase 的其他域名',
+  );
 });
 
 test('Cache.allCustomers：返回当前成员去重倒序客户，换成员立即隔离', () => {

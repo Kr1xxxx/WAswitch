@@ -12,23 +12,36 @@ const PEER = /^[1-9]\d{7,14}$/; // 来财要 8 到 15 位、不以 0 开头
 const ORDER_CUSTOMER_ID = /^[A-Za-z0-9._:@-]{1,128}$/;
 // eslint-disable-next-line no-control-regex
 const URL_CTRL = /[\u0000-\u001f\u007f]/;
+const ALLOWED_ORDER_HOST = 'laicrm.com';
 const LOOPBACK_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\]|::1)$/i;
 
-function parseCloudOrigin(serverBase) {
+function parseCloudOrigin(serverBase, opts = {}) {
   if (typeof serverBase !== 'string') return '';
   const raw = serverBase.trim();
   if (!raw || URL_CTRL.test(raw)) return '';
   let u;
   try { u = new URL(raw); } catch { return ''; }
   if (u.username || u.password) return '';
-  if (u.protocol === 'https:') return u.origin;
-  if (u.protocol === 'http:' && LOOPBACK_HOST.test(u.hostname)) return u.origin;
+  if (u.protocol === 'https:' && u.hostname === ALLOWED_ORDER_HOST && u.port === '' && u.origin === `https://${ALLOWED_ORDER_HOST}`) {
+    return u.origin;
+  }
+  if (opts && opts.allowTest === true) {
+    if ((u.protocol === 'http:' || u.protocol === 'https:') && LOOPBACK_HOST.test(u.hostname)) return u.origin;
+    if (typeof opts.testBase === 'string' && opts.testBase.trim()) {
+      try {
+        const tb = new URL(opts.testBase.trim());
+        if (!tb.username && !tb.password && (tb.protocol === 'https:' || (tb.protocol === 'http:' && LOOPBACK_HOST.test(tb.hostname))) && u.origin === tb.origin) {
+          return u.origin;
+        }
+      } catch {}
+    }
+  }
   return '';
 }
 
-function isSafeOrderUrl(rawUrl, serverBase) {
+function isSafeOrderUrl(rawUrl, serverBase, opts = {}) {
   if (typeof rawUrl !== 'string' || !rawUrl || URL_CTRL.test(rawUrl) || !isSafeLink(rawUrl)) return false;
-  const expectedOrigin = parseCloudOrigin(serverBase);
+  const expectedOrigin = parseCloudOrigin(serverBase, opts);
   if (!expectedOrigin) return false;
   let u;
   try { u = new URL(rawUrl); } catch { return false; }
@@ -37,14 +50,14 @@ function isSafeOrderUrl(rawUrl, serverBase) {
   return /^#order\/new\?customer=[^&#\s]+$/.test(u.hash);
 }
 
-function buildNewOrderUrl(serverBase, customerId) {
+function buildNewOrderUrl(serverBase, customerId, opts = {}) {
   if (typeof customerId !== 'string') return '';
   const id = customerId.trim();
   if (!id || !ORDER_CUSTOMER_ID.test(id) || URL_CTRL.test(id)) return '';
-  const origin = parseCloudOrigin(serverBase);
+  const origin = parseCloudOrigin(serverBase, opts);
   if (!origin) return '';
   const url = `${origin}/#order/new?customer=${encodeURIComponent(id)}`;
-  return isSafeOrderUrl(url, serverBase) ? url : '';
+  return isSafeOrderUrl(url, serverBase, opts) ? url : '';
 }
 
 // 当前打开的对话 -> { chat: 'none' | 'group' | 'unknown' | 'peer', peer }。
@@ -269,4 +282,4 @@ function mergeStale(base, mine, latest) {
   return { resend, version: l.version };
 }
 
-module.exports = { peerOf, Client, classify, Cache, diffFields, mergeStale, takenText, readLookup, cleanCustomer, buildNewOrderUrl, isSafeOrderUrl, TTL_MS, TAKEN_MS, BUSY_WAIT_MAX_S, PEER };
+module.exports = { peerOf, Client, classify, Cache, diffFields, mergeStale, takenText, readLookup, cleanCustomer, parseCloudOrigin, buildNewOrderUrl, isSafeOrderUrl, TTL_MS, TAKEN_MS, BUSY_WAIT_MAX_S, PEER };

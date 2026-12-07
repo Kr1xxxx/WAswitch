@@ -433,8 +433,8 @@ function create(api) {
   let schedOpen = false;
   let addingTag = false;
   let quick = false;        // 标签「+」、计划日程正在保存
-  let flash = null;         // { peer, chatKey, text, bad } 这个对话上的一句提示
-  let override = null;      // { peer, chatKey, customer } 保存、新建成功后回答里的客户
+  let flash = null;         // { accountId, peer, chatKey, text, bad } 这个对话上的一句提示
+  let override = null;      // { accountId, peer, chatKey, customer } 保存、新建成功后回答里的客户
   let waitCreate = '';      // 点了「新建客户」、等重新查询的号码
   let extractEpoch = 0;     // 新建预填请求代次，切聊/取消/登出立即递增作废
   let fillEpoch = 0;        // 老客「从聊天补全」请求代次
@@ -466,8 +466,10 @@ function create(api) {
     if (linkDebounce) { clearTimeout(linkDebounce); linkDebounce = null; }
     linkPanel = null;
   }
-  const chatIdOf = (s) => (s ? (s.chat === 'peer' ? `peer:${s.peer || ''}` : (s.chatKey || `${s.chat || ''}:${s.jid || ''}`)) : '');
-  const flashMatches = (f, s) => !!(f && s && ((f.peer && f.peer === s.peer) || (!f.peer && f.chatKey && f.chatKey === chatIdOf(s))));
+  const accOf = (s) => (s && typeof s.accountId === 'string' ? s.accountId : '');
+  const chatIdOf = (s) => (s ? `${accOf(s)}|${s.chat === 'peer' ? `peer:${s.peer || ''}` : (s.chatKey || `${s.chat || ''}:${s.jid || ''}`)}` : '');
+  const overrideMatches = (o, s) => !!(o && s && (o.accountId || '') === accOf(s) && (o.peer ? o.peer === s.peer : (!!o.chatKey && o.chatKey === chatIdOf(s))));
+  const flashMatches = (f, s) => !!(f && s && (f.accountId || '') === accOf(s) && ((f.peer && f.peer === s.peer) || (!f.peer && f.chatKey && f.chatKey === chatIdOf(s))));
   const dismissKey = (jid, key, val) => `${textOf(jid)}|${key}|${normCompare(key, val)}`;
   function rememberLocalDismissed(k) {
     if (!k) return;
@@ -531,8 +533,7 @@ function create(api) {
   function customers() {
     const list = (state && Array.isArray(state.customers)) ? state.customers : [];
     if (!override || !state) return list;
-    const matchOverride = override.peer ? override.peer === state.peer : (!!override.chatKey && override.chatKey === chatIdOf(state));
-    if (!matchOverride) return list;
+    if (!overrideMatches(override, state)) return list;
     const o = override.customer;
     if (!list.length) return state.phase === 'loading' ? list : [o];
     return list.map((c) => (c && c.id === o.id && (Number(c.version) || 0) < (Number(o.version) || 0) ? o : c));
@@ -542,11 +543,12 @@ function create(api) {
     if (!list.length) return null;
     return list[((pick % list.length) + list.length) % list.length];
   }
-  // 回答里的客户只画在发请求时那个对话上（换了对话就不用它）
-  function replaceCustomer(c, peer, chatKey) {
+  // 回答里的客户只画在发请求时那个账号与对话上（换了账号或对话就不用它）
+  function replaceCustomer(c, peer, chatKey, accountId) {
     if (!c) return;
-    if (peer) override = { peer, chatKey: '', customer: c };
-    else if (chatKey) override = { peer: '', chatKey, customer: c };
+    const acc = typeof accountId === 'string' ? accountId : accOf(state);
+    if (peer) override = { accountId: acc, peer, chatKey: '', customer: c };
+    else if (chatKey) override = { accountId: acc, peer: '', chatKey, customer: c };
   }
 
   // ---- 状态条 ----
@@ -734,7 +736,7 @@ function create(api) {
     }
     const items = r && r.ok && r.fields ? diffFill(cur, r.fields, editable(), state.payment_methods) : [];
     if (!items.length) {
-      flash = { peer: snap.peer, text: '聊天里暂未发现新资料', bad: false };
+      flash = { accountId: snap.accountId, peer: snap.peer, chatKey: '', text: '聊天里暂未发现新资料', bad: false };
       render();
       return;
     }
@@ -781,7 +783,7 @@ function create(api) {
     try { r = await api.save({ id: cur.id, version: cur.version, fields, base, peer: fp.peer }); } catch (_) { r = { error: { text: '保存没成功' } }; }
     if (fillPanel !== fp) return;
     fillPanel = null;
-    afterQuick(r || {}, fp.peer);
+    afterQuick(r || {}, fp.peer, '', fp.accountId);
   }
 
   function fillBox() {
@@ -841,7 +843,7 @@ function create(api) {
     if (sessionSnap !== watchSessionEpoch) return;
     const latest = current();
     const stillSame = !!(state && state.on && (state.accountId || '') === (w.accountId || '') && state.peer === w.peer && (state.jid || '') === (w.jid || '') && latest && latest.id === w.customerId);
-    if (stillSame) afterQuick(r || {}, w.peer);
+    if (stillSame) afterQuick(r || {}, w.peer, '', w.accountId || '');
     else render();
   }
 
@@ -925,6 +927,7 @@ function create(api) {
     if (!c || !api.save) return;
     const base = {};
     for (const k of Object.keys(fields)) base[k] = c[k];
+    const acc = accOf(state);
     const peer = state && state.peer;
     const ck = chatIdOf(state);
     quick = true;
@@ -932,17 +935,20 @@ function create(api) {
     let r;
     try { r = await api.save({ id: c.id, version: c.version, fields, base, peer }); } catch (_) { r = { error: { text: '保存没成功' } }; }
     quick = false;
-    afterQuick(r || {}, peer, ck);
+    afterQuick(r || {}, peer, ck, acc);
   }
-  function afterQuick(r, peer, ck) {
-    if (r.ok && r.customer) { replaceCustomer(r.customer, peer, ck); flash = null; }
+  function afterQuick(r, peer, ck, acc) {
+    const accountId = typeof acc === 'string' ? acc : accOf(state);
+    if (r.ok && r.customer) { replaceCustomer(r.customer, peer, ck, accountId); flash = null; }
     else if (r.conflicts && r.customer) {
-      replaceCustomer(r.customer, peer, ck);
+      replaceCustomer(r.customer, peer, ck, accountId);
       const keys = Array.isArray(r.conflicts) ? r.conflicts : Object.keys(r.conflicts);
-      flash = { peer, chatKey: ck, text: keys.map((k) => `来财里刚改成：${shownValue(r.customer[k])}`).join('\n'), bad: false };
-    } else if (r.gone) flash = { peer, chatKey: ck, text: goneText(r), bad: true };
-    else if (r.taken) flash = { peer, chatKey: ck, text: r.taken.text || '', bad: true };
-    else if (r.error) flash = { peer, chatKey: ck, text: errText(r.error), bad: true };
+      flash = { accountId, peer, chatKey: ck, text: keys.map((k) => `来财里刚改成：${shownValue(r.customer[k])}`).join('\n'), bad: false };
+    } else if (r.gone) {
+      override = null;
+      flash = { accountId, peer, chatKey: ck, text: goneText(r), bad: true };
+    } else if (r.taken) flash = { accountId, peer, chatKey: ck, text: r.taken.text || '', bad: true };
+    else if (r.error) flash = { accountId, peer, chatKey: ck, text: errText(r.error), bad: true };
     render();
   }
   // 主进程回 { gone: true, text }
@@ -1125,7 +1131,7 @@ function create(api) {
     cancelFillState();
     cancelLinkPanel();
     const keys = [...EDIT_TOP, ...EDIT_CONTACT].filter((k) => editable().includes(k) && Object.prototype.hasOwnProperty.call(c, k));
-    form = { kind: 'edit', id: c.id, version: c.version, name: textOf(c.name), keys, base: valuesOf(c, keys), val: valuesOf(c, keys), errs: {}, conflicts: {}, saving: false, note: '', peer: state && state.peer, chatKey: chatIdOf(state) };
+    form = { kind: 'edit', id: c.id, version: c.version, name: textOf(c.name), keys, base: valuesOf(c, keys), val: valuesOf(c, keys), errs: {}, conflicts: {}, saving: false, note: '', accountId: accOf(state), peer: state && state.peer, chatKey: chatIdOf(state) };
     render();
   }
   function editForm() {
@@ -1184,7 +1190,7 @@ function create(api) {
     r = r || {};
     f.saving = false;
     if (form !== f) return;
-    if (r.ok && r.customer) { form = null; replaceCustomer(r.customer, f.peer, f.chatKey); flash = null; render(); return; }
+    if (r.ok && r.customer) { form = null; replaceCustomer(r.customer, f.peer, f.chatKey, f.accountId); flash = null; render(); return; }
     if (r.conflicts && r.customer) {
       const c = r.customer;
       const ckeys = Array.isArray(r.conflicts) ? r.conflicts : Object.keys(r.conflicts);
@@ -1195,11 +1201,11 @@ function create(api) {
       for (const k of f.keys) if (!Object.prototype.hasOwnProperty.call(fields, k)) f.val[k] = latest[k];
       f.base = latest;
       f.version = c.version;
-      replaceCustomer(c, f.peer, f.chatKey);
+      replaceCustomer(c, f.peer, f.chatKey, f.accountId);
       render();
       return;
     }
-    if (r.gone) { form = null; flash = { peer: f.peer, chatKey: f.chatKey, text: goneText(r), bad: true }; render(); return; }
+    if (r.gone) { form = null; override = null; flash = { accountId: f.accountId, peer: f.peer, chatKey: f.chatKey, text: goneText(r), bad: true }; render(); return; }
     if (r.taken) {
       const reason = r.taken.reason || r.taken.field;
       const key = reason === 'email' ? 'email' : (Object.prototype.hasOwnProperty.call(fields, 'phone') ? 'phone' : 'additional_phones');
@@ -1393,9 +1399,9 @@ function create(api) {
       form = null;
       if (f.manualPeer && f.chatKey && bindChatFn()) {
         Promise.resolve(bindChatFn()({ customerId: r.customer.id, accountId: f.accountId, chatKey: f.chatKey })).catch(() => null);
-        replaceCustomer(r.customer, '', f.chatId);
+        replaceCustomer(r.customer, '', f.chatId, f.accountId);
       } else {
-        replaceCustomer(r.customer, peer);
+        replaceCustomer(r.customer, peer, '', f.accountId);
       }
       render();
       return;
@@ -1428,10 +1434,10 @@ function create(api) {
     if (r.ok && r.customer) {
       abortClientExtract();
       form = null;
-      if (f.manualPeer) replaceCustomer(r.customer, '', f.chatId);
-      else replaceCustomer(r.customer, peer);
+      if (f.manualPeer) replaceCustomer(r.customer, '', f.chatId, f.accountId);
+      else replaceCustomer(r.customer, peer, '', f.accountId);
       // found：点保存前重新查时就查到了（不是这次新建撞上的），直接显示那张卡，不说「已在来财」
-      flash = r.created === false && !r.found ? { peer: f.manualPeer ? '' : peer, chatKey: f.manualPeer ? f.chatId : '', text: '已在来财', bad: false } : null;
+      flash = r.created === false && !r.found ? { accountId: f.accountId, peer: f.manualPeer ? '' : peer, chatKey: f.manualPeer ? f.chatId : '', text: '已在来财', bad: false } : null;
       render();
       return;
     }
@@ -1440,7 +1446,7 @@ function create(api) {
       if (r.taken.reason === 'name') { f.errs = { name: r.taken.text || '这个客户已经有人在跟进，请找管理员' }; render(); return; }
       if (f.manualPeer) { f.errs = { peer: r.taken.text || '' }; render(); return; }
       form = null;
-      flash = { peer, chatKey: '', text: r.taken.text || '', bad: false, taken: true };
+      flash = { accountId: f.accountId, peer, chatKey: '', text: r.taken.text || '', bad: false, taken: true };
       render();
       return;
     }
@@ -1540,9 +1546,34 @@ function create(api) {
       const existingNums = [c.phone, ...(Array.isArray(c.additional_phones) ? c.additional_phones : [])].map(digitsOf);
       if (existingNums.includes(lp.peer)) {
         lp.busyId = c.id;
+        lp.err = '';
         render();
-        if (api.refresh) await Promise.resolve(api.refresh(true)).catch(() => null);
-        if (linkPanel === lp) { cancelLinkPanel(); replaceCustomer(c, lp.peer); render(); }
+        let refreshFailed = false;
+        try {
+          if (api.refresh) await api.refresh(true);
+        } catch (_) {
+          refreshFailed = true;
+        }
+        if (linkPanel !== lp) return;
+        lp.busyId = '';
+        const latest = state;
+        const matched = !refreshFailed
+          && latest
+          && latest.on
+          && accOf(latest) === lp.accountId
+          && latest.chat === 'peer'
+          && latest.peer === lp.peer
+          && (latest.jid || '') === lp.jid
+          && Array.isArray(latest.customers)
+          && latest.customers.some((item) => item && item.id === c.id);
+        if (matched) {
+          cancelLinkPanel();
+          flash = null;
+          render();
+          return;
+        }
+        lp.err = (latest && latest.error && latest.error.text) || '刷新后未在来财匹配到该客户，请重新搜索或刷新后再试';
+        render();
         return;
       }
       const others = listOf(c.additional_phones);
@@ -1561,7 +1592,7 @@ function create(api) {
       r = r || {};
       if (r.ok && r.customer) {
         cancelLinkPanel();
-        replaceCustomer(r.customer, lp.peer);
+        replaceCustomer(r.customer, lp.peer, '', lp.accountId);
         flash = null;
         render();
         return;
@@ -1583,7 +1614,7 @@ function create(api) {
     lp.busyId = '';
     if (r && r.ok && r.customer) {
       cancelLinkPanel();
-      replaceCustomer(r.customer, '', lp.chatId);
+      replaceCustomer(r.customer, '', lp.chatId, lp.accountId);
       flash = null;
       render();
       return;
@@ -1599,14 +1630,16 @@ function create(api) {
   }
   function linkResultNodes(lp) {
     if (lp.loading) return [el('div', { class: 'lc-match-empty' }, '正在查找在库客户…')];
-    if (lp.err) return [el('div', { class: 'lc-err', role: 'alert' }, lp.err)];
+    const out = [];
+    if (lp.err) out.push(el('div', { class: 'lc-err', role: 'alert' }, lp.err));
     if (!lp.items.length) {
+      if (out.length) return out;
       const tip = lp.query
         ? (lp.cloudSearch ? '未找到匹配的在库客户' : '未找到已缓存客户，可输入客户完整电话号查找')
         : '输入品牌名、客户名或完整电话号查找';
       return [el('div', { class: 'lc-match-empty' }, tip)];
     }
-    return [el('div', { class: 'lc-match-list' }, ...lp.items.map((c) => {
+    out.push(el('div', { class: 'lc-match-list' }, ...lp.items.map((c) => {
       const sub = [textOf(c.country), textOf(c.contact), textOf(c.phone)].filter(Boolean).join(' / ');
       const busy = lp.busyId === c.id;
       return el('div', { class: 'lc-match-item', 'data-id': c.id },
@@ -1619,7 +1652,8 @@ function create(api) {
           disabled: !!lp.busyId,
           onclick: () => pickLinkCustomer(lp, c),
         }, busy ? '关联中…' : '关联'));
-    }))];
+    })));
+    return out;
   }
   function linkSearchCard(lp) {
     const inp = el('input', {
@@ -1716,7 +1750,15 @@ function create(api) {
       el('span', null, '已手动关联客户'),
       el('div', { class: 'lc-bound-bar-acts' },
         canBindChat() ? el('button', { class: 'lc-ghost lc-rebind', type: 'button', onclick: () => openLinkPanel('chat') }, '更换') : null,
-        unbind ? el('button', { class: 'lc-ghost lc-unbind', type: 'button', onclick: () => { Promise.resolve(unbind({ accountId: s.accountId, chatKey: s.chatKey })).catch(() => null); } }, '取消关联') : null));
+        unbind ? el('button', {
+          class: 'lc-ghost lc-unbind',
+          type: 'button',
+          onclick: () => {
+            override = null;
+            flash = null;
+            Promise.resolve(unbind({ accountId: s.accountId, chatKey: s.chatKey })).catch(() => null);
+          },
+        }, '取消关联') : null));
   }
 
   // ---- 整块 ----
@@ -1854,12 +1896,21 @@ function create(api) {
       watchInflight.clear();
       watchSaveEpoch += 1;
       clueCache = null;
+      override = null;
+      flash = null;
+      form = null;
+      waitCreate = '';
+      schedOpen = false;
+      addingTag = false;
+      cancelFillState();
       cancelLinkPanel();
+      abortClientExtract();
     }
     if (nextSession !== null) watchSessionEpoch = nextSession;
     const contextChanged = peer !== prevPeer || acc !== prevAcc || jid !== prevJid || chat !== prevChat || chatKey !== prevChatKey || !on;
     if (contextChanged) {
-      if (pickPeer !== peer) { pick = 0; pickPeer = peer; }
+      const nextPickKey = `${acc || ''}|${peer || ''}`;
+      if (pickPeer !== nextPickKey) { pick = 0; pickPeer = nextPickKey; }
       schedOpen = false; addingTag = false;
       cancelFillState();
       cancelLinkPanel();
@@ -1875,12 +1926,18 @@ function create(api) {
       if (waitCreate && waitCreate !== peer) waitCreate = '';
     }
     if (override) {
-      const keep = !!(state && (override.peer ? override.peer === state.peer : (override.chatKey && override.chatKey === chatIdOf(state))));
+      const keep = !!(state && overrideMatches(override, state));
       if (!keep) override = null;
     }
     if (override && state) {
-      const same = (state.customers || []).find((c) => c && c.id === override.customer.id);
-      if (same && (Number(same.version) || 0) >= (Number(override.customer.version) || 0)) override = null;
+      const list = Array.isArray(state.customers) ? state.customers : [];
+      const isStateC = state.chat === 'unknown' || state.chat === 'group';
+      if ((isStateC && state.manualBound === false) || (state.phase === 'ready' && !list.length)) {
+        override = null;
+      } else {
+        const same = list.find((c) => c && c.id === override.customer.id);
+        if (same && (Number(same.version) || 0) >= (Number(override.customer.version) || 0)) override = null;
+      }
     }
     // 表单开着时不换掉它（换对话也不丢他填的）；保存或取消后再画最新的
     if (form) { syncWatchTabDot(); return; }

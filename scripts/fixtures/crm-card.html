@@ -21,7 +21,15 @@
   window.api = {
     save: (req) => answer('save', req),
     create: (req) => answer('create', req),
-    refresh: (force) => { window.__calls.push(['refresh', force]); return Promise.resolve(window.__refreshTo || null); },
+    refresh: (force) => {
+      window.__calls.push(['refresh', force]);
+      if (typeof window.__onRefresh === 'function') {
+        const fn = window.__onRefresh;
+        window.__onRefresh = null;
+        return Promise.resolve(fn(force));
+      }
+      return Promise.resolve(window.__refreshTo || null);
+    },
     search: (req) => { window.__calls.push(['search', JSON.parse(JSON.stringify(req))]); const r = window.__searchReplies.shift(); return typeof r === 'function' ? r(req) : Promise.resolve(r || { ok: true, customers: [] }); },
     bindChat: (req) => { window.__calls.push(['bindChat', JSON.parse(JSON.stringify(req))]); const r = window.__bindReplies.shift(); return typeof r === 'function' ? r(req) : Promise.resolve(r || { ok: true, customer: CrmFake.customer() }); },
     unbindChat: (req) => { window.__calls.push(['unbindChat', JSON.parse(JSON.stringify(req))]); return Promise.resolve({ ok: true }); },

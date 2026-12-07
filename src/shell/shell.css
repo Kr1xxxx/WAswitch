@@ -1131,7 +1131,6 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   }
   #side .list::-webkit-scrollbar,
   #content::-webkit-scrollbar,
-  .pn-list::-webkit-scrollbar,
   .dk-list::-webkit-scrollbar,
   .ar-talk::-webkit-scrollbar,
   .ar-zh::-webkit-scrollbar,
@@ -1144,7 +1143,6 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   .tp-hist-list::-webkit-scrollbar { width: 8px; height: 8px; }
   #side .list::-webkit-scrollbar-button,
   #content::-webkit-scrollbar-button,
-  .pn-list::-webkit-scrollbar-button,
   .dk-list::-webkit-scrollbar-button,
   .ar-talk::-webkit-scrollbar-button,
   .ar-zh::-webkit-scrollbar-button,
@@ -1157,7 +1155,6 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   pre::-webkit-scrollbar-button { display: none; }
   #side .list::-webkit-scrollbar-track,
   #content::-webkit-scrollbar-track,
-  .pn-list::-webkit-scrollbar-track,
   .dk-list::-webkit-scrollbar-track,
   .ar-talk::-webkit-scrollbar-track,
   .ar-zh::-webkit-scrollbar-track,
@@ -1170,7 +1167,6 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   pre::-webkit-scrollbar-track { background: transparent; }
   #side .list::-webkit-scrollbar-thumb,
   #content::-webkit-scrollbar-thumb,
-  .pn-list::-webkit-scrollbar-thumb,
   .dk-list::-webkit-scrollbar-thumb,
   .ar-talk::-webkit-scrollbar-thumb,
   .ar-zh::-webkit-scrollbar-thumb,
@@ -1183,7 +1179,6 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   pre::-webkit-scrollbar-thumb { background: var(--sb-thumb); border-radius: var(--r-full); }
   #side .list::-webkit-scrollbar-thumb:hover,
   #content::-webkit-scrollbar-thumb:hover,
-  .pn-list::-webkit-scrollbar-thumb:hover,
   .dk-list::-webkit-scrollbar-thumb:hover,
   .ar-talk::-webkit-scrollbar-thumb:hover,
   .ar-zh::-webkit-scrollbar-thumb:hover,

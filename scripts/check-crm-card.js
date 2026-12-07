@@ -390,6 +390,76 @@ app.whenReady().then(async () => {
     await click('.lc-match-pick');
     await wait(50);
     check((await calls('bindChat')).length === 1 && (await calls('save')).length === 0, '状态 C 群聊关联只调 bindChat，绝不改来财电话');
+
+    // [B1] 状态 C：bind -> 取消关联 / 404 gone 必须清掉 override，绝不残留幽灵卡
+    await mk(`${F}.state({ accountId: 'acc-1', chat: 'group', peer: '', jid: '120363@g.us', chatKey: 'jid:120363@g.us', customers: [] })`);
+    await page(`window.__searchReplies.push({ ok: true, customers: [${F}.customer({ id: 'c-1001', name: 'Salon Schneider' })] }); window.__bindReplies.push(() => { const c = ${F}.customer({ id: 'c-1001', name: 'Salon Schneider' }); card.update(${F}.state({ seq: 11, accountId: 'acc-1', chat: 'group', peer: '', jid: '120363@g.us', chatKey: 'jid:120363@g.us', manualBound: true, customers: [c] })); return { ok: true, customer: c }; }); 1`);
+    await click('.lc-link-btn');
+    await wait(40);
+    await click('.lc-match-pick');
+    await wait(40);
+    check(await has('.lc-bound-bar') && await has('.lc-summary .lc-facts'), 'B1 前置：状态 C 绑定后显示已手动关联条与客户卡');
+    await click('.lc-unbind');
+    await page(`card.update(${F}.state({ seq: 12, accountId: 'acc-1', chat: 'group', peer: '', jid: '120363@g.us', chatKey: 'jid:120363@g.us', manualBound: false, phase: 'ready', customers: [] })); 1`);
+    await wait(20);
+    check(await has('.lc-empty-card') && !(await has('.lc-summary .lc-facts')), 'B1：状态 C 点「取消关联」后必须回到空态卡，绝不残留幽灵卡');
+    // B1-2：状态 C 绑定后发生 404 gone（主进程推 manualBound: false, customers: [], phase: 'ready'）
+    await mk(`${F}.state({ accountId: 'acc-1', chat: 'group', peer: '', jid: '120363@g.us', chatKey: 'jid:120363@g.us', customers: [] })`);
+    await page(`window.__searchReplies.push({ ok: true, customers: [${F}.customer({ id: 'c-1001', name: 'Salon Schneider' })] }); window.__bindReplies.push({ ok: true, customer: ${F}.customer({ id: 'c-1001', name: 'Salon Schneider' }) }); 1`);
+    await click('.lc-link-btn');
+    await wait(40);
+    await click('.lc-match-pick');
+    await wait(40);
+    await page(`card.update(${F}.state({ seq: 13, accountId: 'acc-1', chat: 'group', peer: '', jid: '120363@g.us', chatKey: 'jid:120363@g.us', manualBound: false, phase: 'ready', notice: '这位客户已不在你名下', customers: [] })); 1`);
+    await wait(20);
+    check(await has('.lc-empty-card') && !(await has('.lc-summary .lc-facts')), 'B1：状态 C 404 gone 后必须清掉 override，绝不残留幽灵卡');
+
+    // [B2] 跨账号同群不串客 + 锁屏解锁 / 换成员登录不跨会话泄漏客户卡
+    await mk(`${F}.state({ accountId: 'acc-1', chat: 'group', peer: '', jid: '120363@g.us', chatKey: 'jid:120363@g.us', watchSessionEpoch: 1, customers: [] })`);
+    await page(`window.__searchReplies.push({ ok: true, customers: [${F}.customer({ id: 'c-1001', name: 'Salon Schneider' })] }); window.__bindReplies.push({ ok: true, customer: ${F}.customer({ id: 'c-1001', name: 'Salon Schneider' }) }); 1`);
+    await click('.lc-link-btn');
+    await wait(40);
+    await click('.lc-match-pick');
+    await wait(40);
+    check(await has('.lc-summary .lc-facts'), 'B2 前置：acc-1 绑定群聊后显示客户卡');
+    await page(`card.update(${F}.state({ seq: 14, accountId: 'acc-2', chat: 'group', peer: '', jid: '120363@g.us', chatKey: 'jid:120363@g.us', watchSessionEpoch: 1, manualBound: false, phase: 'ready', customers: [] })); 1`);
+    await wait(20);
+    check(await has('.lc-empty-card') && !(await has('.lc-summary .lc-facts')), 'B2：切到 acc-2 同一个群绝不串出 acc-1 的客户卡');
+    // B2-2：锁屏解锁（watchSessionEpoch 递增）即使切回同账号同对话也不残留旧 override/表单/关联面板
+    await mk(`${F}.state({ accountId: 'acc-1', peer: '4915123456789', watchSessionEpoch: 2, customers: [] })`);
+    await page(`window.__searchReplies.push({ ok: true, customers: [${F}.customer({ id: 'c-9', version: 4, name: 'Nordic Beauty Lab', phone: '+49 30 999888', additional_phones: [] })] }); window.__replies.push({ ok: true, customer: ${F}.customer({ id: 'c-9', version: 5, name: 'Nordic Beauty Lab', additional_phones: ['+4915123456789'] }) }); 1`);
+    await click('.lc-link-btn');
+    await wait(40);
+    await click('.lc-match-pick');
+    await wait(40);
+    check(await has('.lc-summary .lc-facts'), 'B2 锁屏前置：acc-1 关联后存在 override');
+    await page(`card.update(${F}.state({ seq: 15, accountId: 'acc-1', peer: '4915123456789', watchSessionEpoch: 3, phase: 'loading', customers: [] })); 1`);
+    await wait(20);
+    await page(`card.update(${F}.state({ seq: 16, accountId: 'acc-1', peer: '4915123456789', watchSessionEpoch: 3, phase: 'ready', customers: [] })); 1`);
+    await wait(20);
+    check(await has('.lc-unlinked') && !(await has('.lc-summary .lc-facts')), 'B2：锁屏/换成员 watchSessionEpoch 变更后必须清空 override，绝不跨会话泄漏客户卡');
+    // B2-3：换成员（on: true -> on: false -> on: true）同样清掉旧 override 与未提交表单
+    await mk(`${F}.state({ accountId: 'acc-1', peer: '4915123456789', watchSessionEpoch: 4, customers: [${F}.customer({ id: 'c-1001', name: 'Member A Customer' })] })`);
+    await click('.lc-edit');
+    await wait(20);
+    check(await has('.lc-editing'), 'B2 换成员前置：已打开编辑表单');
+    await page(`card.update(${F}.state({ seq: 17, on: false, accountId: 'acc-1', peer: '4915123456789', watchSessionEpoch: 4, customers: [] })); 1`);
+    await wait(20);
+    check(!(await has('.lc-editing')) && await has('.lc-empty-card'), 'B2：退出/换成员 on=false 时必须关闭未提交表单');
+
+    // [B3] 状态 B「关联已有客户」过期缓存含当前号码时：refresh 后仍无匹配不得伪造关联成功，仅在服务端真实返回匹配客户时关闭面板
+    await mk(`${F}.state({ accountId: 'acc-1', peer: '4915123456789', customers: [] })`);
+    await page(`window.__searchReplies.push({ ok: true, customers: [${F}.customer({ id: 'c-stale', version: 4, name: 'Stale Cache Salon', phone: '+49 151 2345 6789', additional_phones: [] })] }); 1`);
+    await click('.lc-link-btn');
+    await wait(40);
+    await click('.lc-match-pick');
+    await wait(40);
+    check(await has('.lc-linking') && (await texts('.lc-linking .lc-err')).length > 0 && !(await has('.lc-summary .lc-facts')), 'B3：过期缓存刷新后服务端仍无匹配，必须留在本面板报错且绝不伪造客户卡');
+    // B3-2：当 refresh 真实返回包含该客户的最新 state 时才关闭面板并展示真实客户卡
+    await page(`(() => { window.__onRefresh = () => { const c = ${F}.customer({ id: 'c-stale', version: 6, name: 'Fresh Server Salon', phone: '+49 151 2345 6789' }); c.card.facts[0].text = 'Fresh Server Salon'; card.update(${F}.state({ seq: 20, accountId: 'acc-1', peer: '4915123456789', phase: 'ready', customers: [c] })); }; return 1; })()`);
+    await click('.lc-match-pick');
+    await wait(40);
+    check(!(await has('.lc-linking')) && await has('.lc-summary .lc-facts') && (await texts('.lc-field[data-key=name] dd'))[0] === 'Fresh Server Salon', 'B3：refresh 真实返回最新匹配客户后才关闭面板并展示服务端最新资料');
     // 没打开任何对话
     await mk(`${F}.state({ chat: 'none', peer: '', customers: [] })`);
     check(await has('.lc-empty-card') && !(await has('.lc-create')) && !(await has('.lc-link-btn')), 'chat=none：只展示克制提示，不展示关联按钮');
