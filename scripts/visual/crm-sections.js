@@ -5,7 +5,7 @@
   const pending = () => new Promise(() => {});
   const mount = (host, state, more, api, shut) => {
     try { localStorage.setItem('crmCard.more', more ? '1' : '0'); localStorage.setItem('crmCard.contacts', shut ? '0' : '1'); } catch (_) { /* 没有本地存储也照样画 */ }
-    const card = CrmCard.create(Object.assign({ save: pending, create: pending, refresh: () => Promise.resolve(null), openLink() {}, copy() {}, now: () => F.NOW }, api || {}));
+    const card = CrmCard.create(Object.assign({ save: pending, create: pending, refresh: () => Promise.resolve(null), search: pending, bindChat: pending, unbindChat: pending, openNewOrder() {}, openLink() {}, copy() {}, now: () => F.NOW }, api || {}));
     card.mount(host);
     card.update(state);
     return card;
@@ -71,7 +71,7 @@
     at('create').querySelector('.lc-create').click();
     setTimeout(() => { const b = at('create').querySelector('.lc-foldbtn'); if (b) b.click(); }, 0);
   }
-  // 状态：连不上（卡还在、编辑灰掉）、太频繁的倒计时、号码被占用
+  // 状态：连不上（卡还在、编辑灰掉）、太频繁的倒计时、号码被占用、状态 B（未建档+聊天线索卡）、状态 C（无资料空态）
   {
     const s = F.state({ phase: 'error', error: { kind: 'offline', text: '连不上来财' } });
     const c = s.customers[0];
@@ -79,6 +79,7 @@
     mount(at('offline'), s, false);
     mount(at('rate'), F.state({ customers: [], error: { kind: 'rate', text: '操作太频繁，3 分钟后再试', until: F.NOW + 179000 } }), false);
     mount(at('taken'), F.state({ customers: [], taken: { text: '这个号码是 Mia 的客户，请找管理员' } }), false);
-    mount(at('unknown'), F.state({ chat: 'unknown', customers: [] }), false);
+    mount(at('unlinked'), F.state({ customers: [], clues: { name: 'Atelier Nord', country: '德国', email: 'clara@ateliernord.example', product_type: '睫毛' } }), false);
+    mount(at('unknown'), F.state({ chat: 'unknown', peer: '', jid: '98765@lid', chatKey: 'jid:98765@lid', customers: [] }), false);
   }
 })();

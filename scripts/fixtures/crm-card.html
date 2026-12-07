@@ -14,12 +14,18 @@
 <script>
   window.__calls = [];
   window.__replies = [];
+  window.__searchReplies = [];
+  window.__bindReplies = [];
   window.__now = CrmFake.NOW;
   const answer = (kind, req) => { window.__calls.push([kind, JSON.parse(JSON.stringify(req))]); const r = window.__replies.shift(); return typeof r === 'function' ? r(req) : Promise.resolve(r || { error: { text: '保存没成功' } }); };
   window.api = {
     save: (req) => answer('save', req),
     create: (req) => answer('create', req),
     refresh: (force) => { window.__calls.push(['refresh', force]); return Promise.resolve(window.__refreshTo || null); },
+    search: (req) => { window.__calls.push(['search', JSON.parse(JSON.stringify(req))]); const r = window.__searchReplies.shift(); return typeof r === 'function' ? r(req) : Promise.resolve(r || { ok: true, customers: [] }); },
+    bindChat: (req) => { window.__calls.push(['bindChat', JSON.parse(JSON.stringify(req))]); const r = window.__bindReplies.shift(); return typeof r === 'function' ? r(req) : Promise.resolve(r || { ok: true, customer: CrmFake.customer() }); },
+    unbindChat: (req) => { window.__calls.push(['unbindChat', JSON.parse(JSON.stringify(req))]); return Promise.resolve({ ok: true }); },
+    openNewOrder: (id) => { window.__calls.push(['openNewOrder', id]); return Promise.resolve({ ok: true }); },
     openLink: (url) => window.__calls.push(['open', url]),
     copy: (text) => { window.__calls.push(['copy', text]); return window.__copyOk !== false; },
     now: () => window.__now,

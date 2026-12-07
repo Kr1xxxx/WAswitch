@@ -69,7 +69,12 @@ app.whenReady().then(async () => {
     check(!(await has('.lc-contacts .lc-ghost')), '联系人旁边没有别的按钮');
     await click('.lc-field[data-key=customerCode] .lc-copy');
     await click('.lc-field[data-key=website] a');
-    check(JSON.stringify(await calls()) === JSON.stringify(['C2026-0211', 'https://salon-schneider.example/']), '客户编号复制、网址交给系统浏览器打开');
+    check(await has('.lc-order') && (await texts('.lc-order')).join() === '新建订单', '已识别客户资料卡顶部显示「新建订单」按钮');
+    await click('.lc-order');
+    check(JSON.stringify(await calls()) === JSON.stringify(['C2026-0211', 'https://salon-schneider.example/', 'c-1001']), '客户编号复制、网址打开、「新建订单」传 customer.id');
+    await page(`(() => { const s = ${F}.state(); s.customers[0].id = ''; card.update(s); return 1; })()`);
+    check(await js(() => document.querySelector('.lc-order').disabled === true), '缺失 customer.id 时「新建订单」安全禁用');
+    await page(`card.update(${F}.state()); 1`);
     check((await oneCharLines()).length === 0, `卡上没有一字一行的字（${(await oneCharLines()).join(' / ')}）`);
     check(await js(() => { const h = document.getElementById('host'); return h.getBoundingClientRect().width === 350 && h.scrollWidth <= 350; }), '350px 宽里不横向溢出');
 
@@ -272,9 +277,30 @@ app.whenReady().then(async () => {
     check(!(await has('.lc-editing')) && await has('.lc-edit'), '取消回到卡');
     check((await oneCharLines()).length === 0, '卡上没有一字一行的字');
 
-    // ---------- 新建 ----------
+    // ---------- 状态 B：未建档暖纸卡、新建客户、关联已有客户、聊天线索卡 ----------
     await mk(`${F}.state({ customers: [] })`);
-    check((await texts('#host button')).join() === '存到来财', '查不到、能新建：只有「存到来财」');
+    check(await has('.lc-unlinked') && (await texts('.lc-unlinked-phone span')).join() === '+49 151 2345 6789' && (await texts('.lc-unlinked-nick')).join() === 'WhatsApp 昵称：Emma Schneider', '状态 B：暖纸白卡展示号码与 WhatsApp 昵称');
+    check((await texts('.lc-unlinked-status')).join() === '该联系人尚未在来财建档' && (await texts('.lc-create')).join() === '新建客户' && (await texts('.lc-link-btn')).join() === '关联已有客户', '状态 B：展示「新建客户」主按钮与「关联已有客户」次按钮');
+    check(!(await has('.lc-clue')), '无提取线索时不强行画空线索卡');
+    await click('.lc-unlinked-phone .lc-copy');
+    check(JSON.stringify(await calls('copy')) === JSON.stringify(['+49 151 2345 6789']), '状态 B 号码支持一键复制');
+    // 带聊天线索卡
+    await mk(`${F}.state({ customers: [], clues: { name: 'Atelier Nord', country: '德国', email: 'clara@ateliernord.example', product_type: '睫毛' } })`);
+    check(await has('.lc-clue') && (await texts('.lc-clue .lc-field[data-key=name] dd')).join() === 'Atelier Nord', '状态 B 有线索时自然融合「聊天识别到线索」白卡');
+    // 关联已有客户轻搜索面板 -> 把当前号码安全补入已有客户 additional_phones
+    await mk(`${F}.state({ customers: [] })`);
+    await page(`window.__searchReplies.push({ ok: true, customers: [${F}.customer({ id: 'c-9', version: 4, name: 'Nordic Beauty Lab', contact: 'Eva Lindholm', country: '德国', phone: '+49 30 999888', additional_phones: [] })] }); 1`);
+    await click('.lc-link-btn');
+    await wait(50);
+    check(await has('.lc-linking') && (await texts('.lc-match-item strong')).join() === 'Nordic Beauty Lab', '点「关联已有客户」打开轻搜索并列出已有客户');
+    await page(`window.__replies.push({ ok: true, customer: ${F}.customer({ id: 'c-9', version: 5, name: 'Nordic Beauty Lab', additional_phones: ['+4915123456789'] }) }); 1`);
+    await click('.lc-match-pick');
+    await wait(50);
+    const linkSave = await calls('save');
+    check(linkSave.length === 1 && linkSave[0].id === 'c-9' && JSON.stringify(linkSave[0].fields) === JSON.stringify({ additional_phones: ['+4915123456789'] }), '状态 B 点「关联」通过 save 安全补入 additional_phones');
+    check(!(await has('.lc-linking')) && await has('.lc-summary .lc-facts'), '状态 B 关联成功后立即切回状态 A 客户资料卡');
+    // 新建流程
+    await mk(`${F}.state({ customers: [] })`);
     await click('.lc-create');
     await wait();
     check(JSON.stringify(await calls('refresh')) === JSON.stringify([true]), '点了先不用缓存、重新查一次');
@@ -339,13 +365,34 @@ app.whenReady().then(async () => {
     await wait();
     check(!(await has('.lc-creating')) && await has('.lc-summary .lc-facts'), '重新查到了：直接显示那张卡，不开表单');
     await mk(`${F}.state({ customers: [], can: { save: false, create: false, editable: [] } })`);
-    check(await page('document.getElementById("host").firstChild.hidden'), '查不到又不能新建：什么都不显示');
+    check(await has('.lc-unlinked') && !(await has('.lc-create')) && !(await has('.lc-link-btn')), '查不到又无写权限：显示未建档说明卡，不给写按钮');
 
-    // ---------- 各种状态 ----------
-    await mk(`${F}.state({ chat: 'unknown', customers: [] })`);
-    check((await texts('#host .lc-note')).join() === '认不出这个对话的号码', '认不出号码');
-    await mk(`${F}.state({ chat: 'group', customers: [] })`);
-    check(await page('document.getElementById("host").firstChild.hidden'), '群聊什么都不显示');
+    // ---------- 各种状态（状态 C：无号码 / 群聊 / 未打开对话） ----------
+    await mk(`${F}.state({ chat: 'unknown', peer: '', jid: '98765@lid', chatKey: 'jid:98765@lid', customers: [] })`);
+    check(await has('.lc-empty-card') && (await texts('.lc-empty-card h4')).join() === '当前对话未关联客户资料' && (await texts('.lc-create')).join() === '新建客户' && (await texts('.lc-link-btn')).join() === '关联已有客户', '状态 C（无号码）：单卡展示新建客户与关联已有客户按钮');
+    // 状态 C 点「新建客户」：允许手动输入联系电话并校验
+    await click('.lc-create');
+    await wait(40);
+    check(await has('.lc-creating .lc-in[aria-label="联系电话"]'), '状态 C 新建表单允许手动输入联系电话');
+    await type('.lc-creating .lc-in[aria-label="联系电话"]', '+49 170 5550194');
+    await type('.lc-creating .lc-in[aria-label="品牌名"]', 'Atelier Nord');
+    await page(`window.__replies.push({ ok: true, created: true, customer: ${F}.customer({ id: 'c-new-c', name: 'Atelier Nord' }) }); 1`);
+    await click('.lc-creating .lc-save');
+    await wait(50);
+    const crC = await calls('create');
+    check(crC.length === 1 && crC[0].peer === '491705550194' && crC[0].bindChat === true && crC[0].chatKey === 'jid:98765@lid', '状态 C 新建提交带手输号码与 bindChat');
+    // 状态 C 点「关联已有客户」：只走 bindChat 绝不调用 save 改电话
+    await mk(`${F}.state({ chat: 'group', peer: '', jid: '120363@g.us', chatKey: 'jid:120363@g.us', customers: [] })`);
+    check(await has('.lc-empty-card') && (await texts('.lc-create')).join() === '新建客户' && (await texts('.lc-link-btn')).join() === '关联已有客户', '状态 C（群聊）：同样展示新建与关联按钮');
+    await page(`window.__searchReplies.push({ ok: true, customers: [${F}.customer({ id: 'c-1001', name: 'Salon Schneider' })] }); window.__bindReplies.push({ ok: true, customer: ${F}.customer({ id: 'c-1001', name: 'Salon Schneider' }) }); 1`);
+    await click('.lc-link-btn');
+    await wait(50);
+    await click('.lc-match-pick');
+    await wait(50);
+    check((await calls('bindChat')).length === 1 && (await calls('save')).length === 0, '状态 C 群聊关联只调 bindChat，绝不改来财电话');
+    // 没打开任何对话
+    await mk(`${F}.state({ chat: 'none', peer: '', customers: [] })`);
+    check(await has('.lc-empty-card') && !(await has('.lc-create')) && !(await has('.lc-link-btn')), 'chat=none：只展示克制提示，不展示关联按钮');
     await mk(`${F}.state({ phase: 'loading', customers: [] })`);
     check((await texts('#host .lc-note')).join() === '读取中…', '没缓存时「读取中…」');
     await mk(`${F}.state({ phase: 'loading', customers: [${F}.customer({ card: null, card_cut: true })] })`);
@@ -363,12 +410,12 @@ app.whenReady().then(async () => {
     await click('.lc-note.bad .lc-ghost');
     check(JSON.stringify(await calls('refresh')) === JSON.stringify([true]), '点重试重新查');
     await mk(`${F}.state({ phase: 'ready', customers: [], error: { kind: 'rate', text: '操作太频繁，3 分钟后再试', until: ${F}.NOW + 179000 } })`);
-    check((await texts('.lc-note.plain')).join() === '操作太频繁，3 分钟后再试' && (await texts('.lc-create')).join() === '存到来财2:59' && await js(() => document.querySelector('.lc-create').disabled), '429：说几分钟后再试，按钮倒计时 2:59');
+    check((await texts('.lc-note.plain')).join() === '操作太频繁，3 分钟后再试' && (await texts('.lc-create')).join() === '新建客户2:59' && await js(() => document.querySelector('.lc-create').disabled), '429：说几分钟后再试，按钮倒计时 2:59');
     await page('window.__n = document.querySelector(".lc-create .lc-num"); 1');
     await page(`card.tick(${F}.NOW + 2000); 1`);
     check((await page('window.__n.textContent')) === '2:57' && await page('document.querySelector(".lc-create .lc-num") === window.__n'), '倒计时跟着走，不重画');
     await page(`window.__now = ${F}.NOW + 180000; card.tick(${F}.NOW + 180000); 1`);
-    check(!(await js(() => document.querySelector('.lc-create').disabled)) && (await texts('.lc-create')).join() === '存到来财', '时间到了按钮恢复');
+    check(!(await js(() => document.querySelector('.lc-create').disabled)) && (await texts('.lc-create')).join() === '新建客户', '时间到了按钮恢复');
     await page(`window.__now = ${F}.NOW; 1`);
     await mk(`${F}.state({ phase: 'error', error: { kind: 'busy', text: '来财正忙' } })`);
     check((await texts('.lc-note.bad')).join() === '来财正忙重试', '503：「来财正忙」和重试');

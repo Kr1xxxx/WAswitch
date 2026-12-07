@@ -12,13 +12,17 @@ const UK = '447700900999'; // 来财里没有
 
 function harness({ ready = true, panel = true, debounceMs = 0 } = {}) {
   const fake = fakeCustomers();
-  const h = { fake, ready, panel, key: 'https://cloud.example|tokA', clock: 1_000_000, sent: [], undos: [], handlers: {}, maxes: [] };
+  const h = { fake, ready, panel, key: 'https://cloud.example|tokA', server: 'https://cloud.example', clock: 1_000_000, sent: [], undos: [], handlers: {}, maxes: [], opened: [], localCustomers: [] };
   const ctx = {
     activeId: 'a',
+    locked: false,
     shellView: { webContents: { isDestroyed: () => false, send: (ch, msg) => h.sent.push({ ch, msg }) } },
     translator: { callCloud: async (route, body, signal, opt) => { h.maxes.push(opt && opt.max); return fake.call(route, body); } },
     crmReady: () => h.ready,
     crmKey: () => (h.ready ? h.key : ''),
+    crmServer: () => (h.ready ? h.server : ''),
+    openExternal: (url) => { h.opened.push(url); },
+    customerStore: { list: () => h.localCustomers },
     panelShown: () => h.panel,
     offerUndo: (o, fn) => h.undos.push({ o, fn }),
     handleShell: (ch, fn) => { h.handlers[ch] = fn; },
@@ -790,4 +794,121 @@ test('查询出错后保存成功：清掉查询的错误', async () => {
   await h.flush();
   await new Promise((res) => setTimeout(res, 20));
   assert.deepEqual([h.last().phase, h.last().error, h.last().customers[0].note], ['ready', null, c.note]);
+});
+
+test('crm:open-order：按当前云端基址安全打开新建订单页，拦截非法 ID / 锁屏 / 未开启', async () => {
+  const h = harness();
+  const ok = await h.handlers['crm:open-order']({ customerId: 'c-1' });
+  assert.deepEqual(ok, { ok: true, url: 'https://cloud.example/#order/new?customer=c-1' });
+  assert.deepEqual(h.opened, ['https://cloud.example/#order/new?customer=c-1']);
+
+  assert.equal((await h.handlers['crm:open-order']({ customerId: '' })).ok, false);
+  assert.equal((await h.handlers['crm:open-order']({ customerId: 'bad id\n' })).ok, false);
+  h.server = 'http://evil.example';
+  assert.equal((await h.handlers['crm:open-order']({ customerId: 'c-1' })).ok, false);
+  h.server = 'https://cloud.example';
+  h.ctx.locked = true;
+  assert.equal((await h.handlers['crm:open-order']({ customerId: 'c-1' })).ok, false);
+  assert.equal(h.opened.length, 1);
+});
+
+test('crm:search：支持云端 404 静默降级、缓存搜索、号码直查与本地线索反查真实来财客户', async () => {
+  const h = harness();
+  await h.open(`${DE}@c.us`, 'Lena');
+  // 1. 空查询返回当前成员已缓存客户
+  let r = await h.handlers['crm:search']({ query: '', accountId: 'a' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.customers.map((c) => c.id), ['c-1']);
+
+  // 2. 搜品牌名（假来财未实现 search -> 404 静默降级，仍命中缓存）
+  r = await h.handlers['crm:search']({ query: 'Schneider', accountId: 'a' });
+  assert.equal(r.ok, true);
+  assert.equal(r.cloudSearch, false);
+  assert.deepEqual(r.customers.map((c) => c.id), ['c-1']);
+  const searchCalls = h.fake.calls.filter((x) => x.route === 'search').length;
+  assert.equal(searchCalls, 1);
+
+  // 3. 404 后不再重复发 search 请求；输入完整号码直查来财 customers/lookup
+  r = await h.handlers['crm:search']({ query: '+33 6 12 34 56 78', accountId: 'a' });
+  assert.equal(r.ok, true);
+  assert.equal(h.fake.calls.filter((x) => x.route === 'search').length, 1);
+  assert.deepEqual(r.customers.map((c) => c.id), ['c-2', 'c-3']);
+
+  // 4. 换成员缓存与搜索池立即清空
+  h.key = 'https://cloud.example|tokB';
+  r = await h.handlers['crm:search']({ query: '', accountId: 'a' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.customers, []);
+});
+
+test('状态 C 无号码/群聊：手动关联绝不改来财电话、切聊/切号/锁屏防串客、无前缀对话不按纯标题跨聊复用', async () => {
+  const h = harness();
+  await h.open(`${DE}@c.us`, 'Lena'); // 让 c-1 进入成员已查证池
+  const savesBefore = h.fake.calls.filter((x) => x.route === 'save').length;
+
+  // 进入群聊 1
+  await h.open('120363012345678901@g.us', 'Nordic Lash Wholesale');
+  const g1 = h.last();
+  assert.equal(g1.chat, 'group');
+  assert.equal(g1.manualBound, false);
+  assert(g1.chatKey.startsWith('jid:'));
+
+  // 拒绝未查证伪造 ID
+  const badBind = await h.handlers['crm:bind']({ customerId: 'c-forged', accountId: 'a', chatKey: g1.chatKey });
+  assert.equal(badBind.ok, false);
+
+  // 手动关联 c-1：不调用 save，绝不污染电话字段
+  const b = await h.handlers['crm:bind']({ customerId: 'c-1', accountId: 'a', chatKey: g1.chatKey });
+  assert.equal(b.ok, true);
+  assert.equal(h.fake.calls.filter((x) => x.route === 'save').length, savesBefore, '状态 C 手动关联绝不调用 customers/save 改电话');
+  assert.equal(h.last().manualBound, true);
+  assert.equal(h.last().peer, '');
+  assert.equal(h.last().customers[0].id, 'c-1');
+
+  // 切到群聊 2：绝不串客
+  await h.open('120363099999999999@g.us', 'Other Group');
+  assert.equal(h.last().manualBound, false);
+  assert.deepEqual(h.last().customers, []);
+
+  // 切回群聊 1：同一会话内稳定 JID 保留关联
+  await h.open('120363012345678901@g.us', 'Nordic Lash Wholesale');
+  assert.equal(h.last().manualBound, true);
+  assert.equal(h.last().customers[0].id, 'c-1');
+
+  // 取消关联
+  const ub = await h.handlers['crm:unbind']({ accountId: 'a', chatKey: g1.chatKey });
+  assert.equal(ub.ok, true);
+  assert.equal(h.last().manualBound, false);
+  assert.deepEqual(h.last().customers, []);
+
+  // 无前缀对话（chat 为空，仅 title）：切走再切回同名对话不复用旧绑定
+  await h.open('', 'Alex Smith');
+  const u1 = h.last();
+  assert.equal(u1.chat, 'unknown');
+  assert(u1.chatKey.startsWith('ephemeral:'));
+  await h.handlers['crm:bind']({ customerId: 'c-1', accountId: 'a', chatKey: u1.chatKey });
+  assert.equal(h.last().manualBound, true);
+  await h.open('120363099999999999@g.us', 'Other Group');
+  await h.open('', 'Alex Smith');
+  assert.equal(h.last().manualBound, false, '无前缀同名对话切走再切回绝不复用旧绑定');
+
+  // 状态 C 新建客户（手动输入国际号码）并自动绑定当前群聊
+  await h.open('120363012345678901@g.us', 'Nordic Lash Wholesale');
+  const g1Key = h.last().chatKey;
+  const cr = await h.handlers['crm:create']({
+    peer: '+49 170 5550194',
+    name: 'Atelier Nord',
+    fields: { country: '德国' },
+    bindChat: true,
+    accountId: 'a',
+    chatKey: g1Key,
+  });
+  assert.equal(cr.ok, true);
+  assert.equal(cr.created, true);
+  assert.equal(h.last().manualBound, true);
+  assert.equal(h.last().customers[0].name, 'Atelier Nord');
+
+  // 锁屏立即清空手动关联
+  h.ipc.onLock(true);
+  assert.equal(h.ipc.stateFor('a').manualBound, false);
 });

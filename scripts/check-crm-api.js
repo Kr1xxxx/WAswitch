@@ -235,3 +235,37 @@ test('translate.js：cloudStatus 只在 customers: true 时说能用；callCloud
   assert.equal(fake.calls[1].body.v, 1);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('buildNewOrderUrl / isSafeOrderUrl：复用基址安全拼装新建订单链接并严格校验协议与来源', () => {
+  assert.equal(
+    C.buildNewOrderUrl('https://cloud.example/', 'c-1001'),
+    'https://cloud.example/#order/new?customer=c-1001',
+  );
+  assert.equal(
+    C.buildNewOrderUrl('https://cloud.example/sub/path?x=1', 'cust_A:1'),
+    'https://cloud.example/#order/new?customer=cust_A%3A1',
+  );
+  assert.equal(
+    C.buildNewOrderUrl('http://127.0.0.1:4321/', 'c-1'),
+    'http://127.0.0.1:4321/#order/new?customer=c-1',
+    '本地自检 loopback http 允许',
+  );
+  assert.equal(C.buildNewOrderUrl('http://cloud.example', 'c-1'), '', '非本机 http 一律拦截');
+  assert.equal(C.buildNewOrderUrl('javascript:alert(1)', 'c-1'), '', '非 http/https 协议一律拦截');
+  assert.equal(C.buildNewOrderUrl('https://user:pass@cloud.example', 'c-1'), '', '带凭据 URL 拦截');
+  assert.equal(C.buildNewOrderUrl('https://cloud.example', ''), '', '缺 customerId 拦截');
+  assert.equal(C.buildNewOrderUrl('https://cloud.example', 'bad id\n'), '', '非法字符 customerId 拦截');
+  assert.equal(C.isSafeOrderUrl('https://evil.example/#order/new?customer=c-1', 'https://cloud.example'), false, '跨 origin 拦截');
+  assert.equal(C.isSafeOrderUrl('https://cloud.example/#other', 'https://cloud.example'), false, '非新建订单 hash 拦截');
+});
+
+test('Cache.allCustomers：返回当前成员去重倒序客户，换成员立即隔离', () => {
+  const cache = new C.Cache({ now: () => 1000 });
+  const fake = fakeCustomers();
+  cache.member('srv|tokA');
+  cache.set('4915112345678', { customers: [fake.out(fake.customers[0], '4915112345678')], can: { save: true }, payment_methods: [] });
+  cache.set('33612345678', { customers: [fake.out(fake.customers[1], '33612345678'), fake.out(fake.customers[2], '33612345678')], can: { save: true }, payment_methods: [] });
+  assert.deepEqual(cache.allCustomers().map((c) => c.id), ['c-1', 'c-2', 'c-3']);
+  cache.member('srv|tokB');
+  assert.deepEqual(cache.allCustomers(), []);
+});
