@@ -10,35 +10,120 @@ const EVERY = 2000;
 const FOUND_MS = 10 * 60 * 1000; // 查到的号码记 10 分钟
 const MISS_MS = 60 * 1000; // 查不到的 1 分钟后再查（可能刚打开、本地数据还没写好）
 
-// 查过的号码按“账号|编号|标题”记一会儿，顶栏和 CRM 采集共用。号码只在主进程里用，不写日志
+// 查过的号码按身份锚点记一会儿，顶栏和 CRM 采集共用。号码只在主进程里用，不写日志
+// - 有明确 chat JID（@lid 等）：按「账号|chat|标题」记，弱缓存仅在证据档位跃迁时升级
+// - 无前缀对话（chat === ''）：已校验结果绝不按纯标题缓存，严格绑定到具体 msgIds / pair / drawer 锚点，
+//   防止同名联系人互切、同名群/个人互切与切对话过渡帧串客；弱缓存（why:'name'/notfound）按证据档位节流 60 秒
 const VERIFIED_WHY = /^(?:lid:|msg:|drawer:|group$)/;
-const looked = new Map(); // key -> { digits, why, chat, evidence, until }（why：怎么查到的；轻量号记成 lid:lite）
-function evidenceOf(r) {
+const TRANSITIONAL_WHY = /^(?:title_mismatch|mixed_msg_chat|mismatch)$/;
+const byChat = new Map(); // accId|chat|title -> { digits, why, chat, tier, until }
+const byMsg = new Map(); // accId|msgId -> { digits, why, chat, title, until }
+const byPair = new Map(); // accId|pair:pn:lid|title -> { digits, why, chat, until }
+const byDrawer = new Map(); // accId|drawer:phone|title -> { digits, why, chat, until }
+const weakTitle = new Map(); // accId||title -> { digits, why, chat, tier, until }
+
+function tierOf(r, hasChat) {
   if (!r || typeof r !== 'object') return '';
-  const msg = Array.isArray(r.msgIds) && r.msgIds.length ? r.msgIds[r.msgIds.length - 1] : '';
-  const pair = r.pair && r.pair.pn && r.pair.lid ? `${r.pair.pn}|${r.pair.lid}` : '';
-  const drawer = typeof r.drawerPhone === 'string' && r.drawerPhone ? '1' : '';
-  return `${msg}|${pair}|${drawer}`;
+  const hasDrawer = typeof r.drawerPhone === 'string' && r.drawerPhone ? '1' : '0';
+  if (hasChat) return hasDrawer;
+  const hasMsg = Array.isArray(r.msgIds) && r.msgIds.length ? '1' : '0';
+  const pair = r.pair && r.pair.pn && r.pair.lid ? `${r.pair.pn}:${r.pair.lid}` : '';
+  return `${hasMsg}|${pair}|${hasDrawer}`;
 }
-function remembered(key, evidence = '') {
-  const hit = looked.get(key);
-  if (!hit || hit.until <= Date.now()) return null;
-  if (VERIFIED_WHY.test(hit.why)) return hit;
-  if (evidence && evidence !== hit.evidence) return null;
-  return hit;
+
+function getCached(accId, r, isLiteAcc = false) {
+  const now = Date.now();
+  const chat = String((r && r.chat) || '');
+  const title = String((r && r.title) || '');
+  if (chat) {
+    const hit = byChat.get(`${accId}|${chat}|${title}`);
+    if (!hit || hit.until <= now) return null;
+    if (VERIFIED_WHY.test(hit.why)) return hit;
+    const tier = isLiteAcc ? '' : tierOf(r, true);
+    return tier === hit.tier ? hit : null;
+  }
+  if (r && r.pair && r.pair.pn && r.pair.lid) {
+    const hit = byPair.get(`${accId}|pair:${r.pair.pn}:${r.pair.lid}|${title}`);
+    return hit && hit.until > now ? hit : null;
+  }
+  const msgIds = Array.isArray(r && r.msgIds) ? r.msgIds : [];
+  if (msgIds.length) {
+    let common = null;
+    let allHit = true;
+    for (const id of msgIds) {
+      const hit = byMsg.get(`${accId}|${id}`);
+      if (!hit || hit.until <= now || hit.title !== title) { allHit = false; break; }
+      if (!common) common = hit;
+      else if (common.chat !== hit.chat || common.digits !== hit.digits || common.why !== hit.why) { allHit = false; break; }
+    }
+    if (allHit && common) return common;
+  } else if (r && typeof r.drawerPhone === 'string' && r.drawerPhone) {
+    const hit = byDrawer.get(`${accId}|drawer:${r.drawerPhone}|${title}`);
+    if (hit && hit.until > now) return hit;
+  }
+  const wHit = weakTitle.get(`${accId}||${title}`);
+  if (!wHit || wHit.until <= now) return null;
+  const tier = isLiteAcc ? '' : tierOf(r, false);
+  return tier === wHit.tier ? wHit : null;
 }
-function remember(key, digits, why = '', { chat = '', evidence = '' } = {}) {
-  const w = digits || why === 'group' ? String(why || '') : '';
-  const existing = looked.get(key);
-  if (existing && existing.until > Date.now() && VERIFIED_WHY.test(existing.why) && !VERIFIED_WHY.test(w)) return;
-  if (looked.size > 300) looked.clear();
-  const strong = VERIFIED_WHY.test(w);
-  looked.set(key, {
+
+function putCached(accId, r, digits, why = '', resolvedChat = '', isLiteAcc = false) {
+  const now = Date.now();
+  const chat = String((r && r.chat) || '');
+  const title = String((r && r.title) || '');
+  const w = digits || why === 'group' ? String(why || '') : String(why || '');
+  const cleanWhy = digits || why === 'group' ? String(why || '') : '';
+  const strong = VERIFIED_WHY.test(cleanWhy);
+  const rc = typeof resolvedChat === 'string' ? resolvedChat : '';
+  if (chat) {
+    const key = `${accId}|${chat}|${title}`;
+    const existing = byChat.get(key);
+    if (existing && existing.until > now && VERIFIED_WHY.test(existing.why) && !strong) return;
+    if (byChat.size > 300) byChat.clear();
+    byChat.set(key, {
+      digits,
+      why: cleanWhy,
+      chat: rc,
+      tier: isLiteAcc ? '' : tierOf(r, true),
+      until: now + (strong ? FOUND_MS : MISS_MS),
+    });
+    return;
+  }
+  if (r && r.pair && r.pair.pn && r.pair.lid) {
+    if (byPair.size > 200) byPair.clear();
+    byPair.set(`${accId}|pair:${r.pair.pn}:${r.pair.lid}|${title}`, {
+      digits,
+      why: cleanWhy,
+      chat: rc,
+      until: now + (strong ? FOUND_MS : MISS_MS),
+    });
+    return;
+  }
+  if (TRANSITIONAL_WHY.test(w)) return;
+  const msgIds = Array.isArray(r && r.msgIds) ? r.msgIds : [];
+  if (strong) {
+    weakTitle.delete(`${accId}||${title}`);
+    if (msgIds.length && cleanWhy !== 'drawer:contact') {
+      if (byMsg.size > 1000) byMsg.clear();
+      for (const id of msgIds) {
+        byMsg.set(`${accId}|${id}`, { digits, why: cleanWhy, chat: rc, title, until: now + FOUND_MS });
+      }
+      return;
+    }
+    if (cleanWhy === 'drawer:contact' && !msgIds.length && r && typeof r.drawerPhone === 'string' && r.drawerPhone) {
+      if (byDrawer.size > 200) byDrawer.clear();
+      byDrawer.set(`${accId}|drawer:${r.drawerPhone}|${title}`, { digits, why: cleanWhy, chat: rc, until: now + FOUND_MS });
+      return;
+    }
+    return;
+  }
+  if (weakTitle.size > 300) weakTitle.clear();
+  weakTitle.set(`${accId}||${title}`, {
     digits,
-    why: w,
-    chat: typeof chat === 'string' ? chat : '',
-    evidence,
-    until: Date.now() + (strong ? FOUND_MS : MISS_MS),
+    why: cleanWhy,
+    chat: rc,
+    tier: isLiteAcc ? '' : tierOf(r, false),
+    until: now + MISS_MS,
   });
 }
 
@@ -56,15 +141,15 @@ async function webPeerNumber(wc, accId, r) {
   if (t) return t;
   if (!r.chat && !r.title) return '';
   if (!r.chat && r.oneToOne !== true) return '';
-  const key = `${accId}|${r.chat}|${r.title}`;
-  const hit = remembered(key, '');
+  const q = { chat: r.chat || '', title: r.title || '' };
+  const hit = getCached(accId, q, false);
   if (hit) return hit.why === 'group' ? '' : hit.digits;
   let digits = '';
   let why = '';
   let chat = '';
-  try { ({ digits, why, chat = '' } = await waPage.lookupPeerPhone(wc, { chat: r.chat, title: r.title })); } catch { digits = ''; }
+  try { ({ digits, why, chat = '' } = await waPage.lookupPeerPhone(wc, q)); } catch { digits = ''; }
   if (!/^\d{7,15}$/.test(String(digits || ''))) digits = '';
-  remember(key, digits, why, { chat, evidence: '' });
+  putCached(accId, q, digits, why, chat, false);
   return why === 'group' ? '' : digits;
 }
 
@@ -90,21 +175,21 @@ function setupPeerClock(ctx) {
     const id = fromChatId(r.chat);
     if (id.group || id.digits || fromText(r.title)) return none;
     if (!r.chat && !r.title) return none;
-    const key = `${acc.id}|${r.chat}|${r.title}`;
-    const evidence = isLite(acc) ? '' : evidenceOf(r);
-    const hit = remembered(key, evidence);
+    const liteAcc = isLite(acc);
+    const hit = getCached(acc.id, r, liteAcc);
     if (hit) return { digits: hit.digits, why: hit.why || '', chat: hit.chat || '' };
     let digits = '';
     let why = '';
     let chat = '';
     let stores = [];
-    if (isLite(acc)) {
+    if (liteAcc) {
       try { digits = String((await ctx.liteHost?.peerNumber(acc.id, r.chat)) || ''); } catch { digits = ''; }
       if (!/^\d{7,15}$/.test(digits)) { digits = ''; why = 'lite'; } else why = 'lid:lite';
     } else if (wc) {
       ({ digits, why, chat = '', stores = [] } = await waPage.lookupPeerPhone(wc, r));
     }
-    remember(key, digits, why, { chat, evidence });
+    putCached(acc.id, r, digits, why, chat, liteAcc);
+    const key = `${acc.id}|${r.chat}|${r.title}`;
     const kind = /@lid$/.test(r.chat) ? 'lid' : r.chat ? 'other' : 'none';
     if (!digits && why !== 'group' && !logged.has(key)) {
       logged.add(key);

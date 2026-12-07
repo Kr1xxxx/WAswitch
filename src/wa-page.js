@@ -925,9 +925,23 @@ const CONTACT_DRAWER_TITLES = [
   'info kontak', 'info bisnis',
   'ข้อมูลผู้ติดต่อ',
 ];
+const DRAWER_STOP_SECTIONS = [
+  'about', 'bio', 'info', 'actu', 'estado', 'recado', 'status',
+  '簡介', '简介', '關於', '关于', '關於和電話號碼', '关于和电话号码',
+  'groups in common', 'common groups', '共同群組', '共同群组', '共同的群組', '共同的群组',
+  'gemeinsame gruppen', 'groupes en commun', 'grupos en común', 'grupos em comum', 'gruppi in comune',
+  '共通のグループ', '함께 참여 중인 그룹',
+  'business details', 'business description', 'catalog', 'catalogue', '商品目錄', '目录', '商業簡介', '商家介绍', '企业介绍',
+  'media, links and docs', 'media, links, and docs', '媒體、連結與文件', '媒体、链接和文档',
+  'starred messages', '已加星號的訊息', '星标消息',
+  'encryption', '加密', 'disappearing messages', '自動刪除訊息', '阅后即焚消息',
+];
+const DRAWER_SKIP_SEL = 'a[href], p, ul, ol, li, [role="list"], [role="listitem"], [role="row"], [data-testid*="about" i], [data-testid*="group" i], [data-testid*="common" i], [data-testid*="bio" i], [data-testid*="business-desc" i], [data-testid*="catalog" i]';
 const READ_PEER_CODE = `(() => {
   const S = ${JSON.stringify({ main: SELECTORS.chatMain, title: SELECTORS.chatTitle, skip: SELECTORS.messageSkip, mIn: SELECTORS.messageIn, mOut: SELECTORS.messageOut, bubble: SELECTORS.bubble, tick: SELECTORS.messageTick, groupIcon: SELECTORS.groupIcon })};
   const DRAWER_TITLES = new Set(${JSON.stringify(CONTACT_DRAWER_TITLES)});
+  const STOP_SECTIONS = new Set(${JSON.stringify(DRAWER_STOP_SECTIONS)});
+  const SKIP_SEL = ${JSON.stringify(DRAWER_SKIP_SEL)};
   const main = document.querySelector(S.main);
   if (!main) return null;
   let title = '';
@@ -990,8 +1004,9 @@ const READ_PEER_CODE = `(() => {
       }
       return s;
     };
-    if (inSenders.size <= 1) {
+    if (inSenders.size === 0 || (inSenders.size === 1 && inSenders.has(nt))) {
       const side = document.querySelector('#side');
+      const isStopText = (tx) => STOP_SECTIONS.has(tx) || /^\\d+\\s+(?:groups?\\s+in\\s+common|共同群[組组]|共同的群[組组]|gemeinsame\\s+gruppen|groupes\\s+en\\s+commun|grupos\\s+en\\s+com[uú]n|grupos\\s+em\\s+comum)/.test(tx);
       for (const hdr of document.querySelectorAll('header')) {
         if (main.contains(hdr) || (side && side.contains(hdr))) continue;
         let isContactHdr = DRAWER_TITLES.has(norm(hdr.textContent));
@@ -1012,6 +1027,8 @@ const READ_PEER_CODE = `(() => {
         const phones = new Set();
         for (const el of drawer.querySelectorAll('*')) {
           if (hdr.contains(el)) continue;
+          if (el.children.length === 0 && isStopText(norm(el.textContent || ''))) break;
+          if (el.closest(SKIP_SEL)) continue;
           const attrTitle = el.getAttribute('title');
           if (attrTitle && norm(attrTitle) === nt) titleMatched = true;
           if (el.children.length === 0) {
@@ -1115,25 +1132,6 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
   };
   const PN_KEYS = ['phoneNumber', 'pn', 'phone', 'pnJid', 'phoneNumberJid', 'phoneJid', 'pnUser', 'phoneUser'];
   const LID_KEYS = ['lid', 'lidJid', 'linkedId', 'lidUser', 'lidId'];
-  const pnOf = (rec, withId, isMap, rejectUser) => {
-    if (typeof rec === 'string' && isMap) return barePhone(rec, rejectUser);
-    if (!rec || typeof rec !== 'object') return '';
-    for (const k of PN_KEYS) { const d = barePhone(rec[k], rejectUser); if (d) return d; }
-    for (const [k, v] of Object.entries(rec)) { if (k === 'id' && !withId) continue; const d = wid(v); if (d) return d; }
-    return '';
-  };
-  const hasLid = (rec, lidFull, lidUser, isMap) => {
-    if (!rec || typeof rec !== 'object') return false;
-    for (const k of LID_KEYS) {
-      const v = rec[k];
-      if (!v) continue;
-      if (lidUserOf(v) === lidUser) return true;
-      if (typeof v === 'string' && v.trim() === lidUser) return true;
-    }
-    if (isMap && typeof rec.id === 'string' && (rec.id.trim() === lidFull || rec.id.trim() === lidUser)) return true;
-    for (const v of Object.values(rec)) if (lidUserOf(v) === lidUser) return true;
-    return false;
-  };
   const extractJid = (v) => {
     if (!v) return '';
     if (typeof v === 'string') {
@@ -1148,6 +1146,36 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
       if (typeof v.user === 'string' && typeof v.server === 'string') return extractJid(v.user + '@' + v.server);
     }
     return '';
+  };
+  const isGroupRec = (rec) => {
+    if (!rec || typeof rec !== 'object') return false;
+    const j = extractJid(rec.id);
+    return !!j && GROUP_RE.test(j);
+  };
+  const pnOf = (rec, withId, isMap, rejectUser) => {
+    if (typeof rec === 'string' && isMap) return barePhone(rec, rejectUser);
+    if (!rec || typeof rec !== 'object' || isGroupRec(rec)) return '';
+    for (const k of PN_KEYS) { const d = barePhone(rec[k], rejectUser); if (d) return d; }
+    if (withId) { const d = wid(rec.id); if (d) return d; }
+    if (isMap) {
+      for (const [k, v] of Object.entries(rec)) { if (k === 'id' && !withId) continue; const d = wid(v); if (d) return d; }
+    }
+    return '';
+  };
+  const hasLid = (rec, lidFull, lidUser, isMap) => {
+    if (!rec || typeof rec !== 'object' || isGroupRec(rec)) return false;
+    if (lidUserOf(rec.id) === lidUser) return true;
+    if (isMap && typeof rec.id === 'string' && (rec.id.trim() === lidFull || rec.id.trim() === lidUser)) return true;
+    for (const k of LID_KEYS) {
+      const v = rec[k];
+      if (!v) continue;
+      if (lidUserOf(v) === lidUser) return true;
+      if (typeof v === 'string' && v.trim() === lidUser) return true;
+    }
+    if (isMap) {
+      for (const v of Object.values(rec)) if (lidUserOf(v) === lidUser) return true;
+    }
+    return false;
   };
   const chatJidOfMsg = (rec) => {
     if (!rec || typeof rec !== 'object') return '';
@@ -1199,7 +1227,7 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
           const cur = c.result;
           if (!cur || seen++ > 20000 || found.size > 1) return ok();
           const v = cur.value;
-          if (hasLid(v, lidFull, lidUser, isMap)) {
+          if (!isGroupRec(v) && hasLid(v, lidFull, lidUser, isMap)) {
             const d = pnOf(v, true, isMap, lidUser);
             if (d) found.add(d);
           }
@@ -1249,10 +1277,11 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
       const contact = names.find((n) => n === 'contact') || names.find((n) => /^contacts?$/i.test(n));
       if (!LID && MSG_IDS.length && names.includes('message')) {
         const matched = new Set();
-        const msgStore = () => db.transaction('message', 'readonly').objectStore('message');
+        let fromFullScan = false;
+        const st2a = db.transaction('message', 'readonly').objectStore('message');
         for (const id of MSG_IDS) {
           try {
-            const rec = await req(msgStore().get(id));
+            const rec = await req(st2a.get(id));
             const j = chatJidOfMsg(rec);
             if (j) matched.add(j);
           } catch {}
@@ -1272,9 +1301,11 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
                 if (v && typeof v === 'object' && [v.name, v.shortName, v.verifiedName, v.pushname, v.formattedTitle].some((x) => x && norm(x) === t)) {
                   const j = extractJid(v.id);
                   if (j) cands.add(j);
-                  for (const lk of LID_KEYS) {
-                    const lu = lidUserOf(v[lk]);
-                    if (lu) cands.add(lu + '@lid');
+                  if (!isGroupRec(v)) {
+                    for (const lk of LID_KEYS) {
+                      const lu = lidUserOf(v[lk]);
+                      if (lu) cands.add(lu + '@lid');
+                    }
                   }
                 }
                 cur.continue();
@@ -1283,29 +1314,35 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
           };
           await collectFrom(contact, 20000);
           await collectFrom('chat', 5000);
-          for (const cand of cands) {
-            for (const id of MSG_IDS) {
-              try {
-                let hit = (await req(msgStore().count('true_' + cand + '_' + id))) > 0
-                  || (await req(msgStore().count('false_' + cand + '_' + id))) > 0;
-                if (!hit && GROUP_RE.test(cand)) {
-                  const pref = 'false_' + cand + '_' + id + '_';
-                  const end = 'false_' + cand + '_' + id + '\`';
-                  hit = (await req(msgStore().count(IDBKeyRange.bound(pref, end, false, true)))) > 0;
-                }
-                if (hit) { matched.add(cand); break; }
-              } catch {}
+          if (cands.size) {
+            const st2b = db.transaction('message', 'readonly').objectStore('message');
+            for (const cand of cands) {
+              for (const id of MSG_IDS) {
+                try {
+                  let hit = (await req(st2b.count('true_' + cand + '_' + id))) > 0
+                    || (await req(st2b.count('false_' + cand + '_' + id))) > 0;
+                  if (!hit && GROUP_RE.test(cand)) {
+                    const pref = 'false_' + cand + '_' + id + '_';
+                    const end = 'false_' + cand + '_' + id + '\`';
+                    hit = (await req(st2b.count(IDBKeyRange.bound(pref, end, false, true)))) > 0;
+                  }
+                  if (hit) { matched.add(cand); break; }
+                } catch {}
+              }
             }
           }
         }
         if (matched.size === 0) {
+          fromFullScan = true;
           const idSet = new Set(MSG_IDS);
+          const needMatches = Math.min(2, idSet.size);
           const seenIds = new Set();
           for (const [lo, hi] of [['false_', 'false\`'], ['true_', 'true\`']]) {
-            if (seenIds.size >= idSet.size || matched.size > 2) break;
+            if (seenIds.size >= needMatches || matched.size > 2) break;
+            const st3 = db.transaction('message', 'readonly').objectStore('message');
             let range = IDBKeyRange.bound(lo, hi, false, true);
-            for (let page = 0; page < 20 && matched.size <= 2 && seenIds.size < idSet.size; page += 1) {
-              const keys = await req(msgStore().getAllKeys(range, 5000));
+            for (let page = 0; page < 10 && matched.size <= 2 && seenIds.size < needMatches; page += 1) {
+              const keys = await req(st3.getAllKeys(range, 5000));
               for (const k of keys) {
                 if (typeof k !== 'string') continue;
                 const cm = COMP_RE.exec(k);
@@ -1316,15 +1353,50 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
             }
           }
         }
+        const titleContradicts = async (jid, resolvedPn) => {
+          if (!fromFullScan || !t) return false;
+          const checkIds = new Set([jid]);
+          if (resolvedPn) checkIds.add(resolvedPn + '@c.us');
+          const knownNames = new Set();
+          for (const sn of [contact, 'chat']) {
+            if (!sn || !names.includes(sn)) continue;
+            const st = db.transaction(sn, 'readonly').objectStore(sn);
+            for (const cid of checkIds) {
+              try {
+                const rec = await req(st.get(cid));
+                if (rec && typeof rec === 'object') {
+                  for (const x of [rec.name, rec.shortName, rec.verifiedName, rec.pushname, rec.formattedTitle]) {
+                    const nx = norm(x);
+                    if (nx) knownNames.add(nx);
+                  }
+                }
+              } catch {}
+            }
+          }
+          return knownNames.size > 0 && !knownNames.has(t);
+        };
         if (matched.size === 1) {
           const jid = [...matched][0];
-          out.chat = jid;
-          if (GROUP_RE.test(jid)) { out.why = 'group'; return out; }
+          if (GROUP_RE.test(jid)) {
+            if (await titleContradicts(jid, '')) { out.why = 'title_mismatch'; return out; }
+            out.chat = jid;
+            out.why = 'group';
+            return out;
+          }
           const pm = PN.exec(jid);
-          if (pm) { out.pn = pm[1]; out.why = 'msg:message'; return out; }
+          if (pm) {
+            if (await titleContradicts(jid, pm[1])) { out.why = 'title_mismatch'; return out; }
+            out.chat = jid;
+            out.pn = pm[1];
+            out.why = 'msg:message';
+            return out;
+          }
           if (LID_RE.test(jid)) {
             const res = await resolveLid(db, names, jid);
-            if (res && res.pn) { out.pn = res.pn; out.why = res.why; return out; }
+            const resolvedPn = res && res.pn ? res.pn : '';
+            if (await titleContradicts(jid, resolvedPn)) { out.why = 'title_mismatch'; return out; }
+            out.chat = jid;
+            if (resolvedPn) { out.pn = resolvedPn; out.why = res.why; return out; }
             if (res && res.why === 'lid_ambiguous') { out.why = 'lid_ambiguous'; return out; }
           }
         } else if (matched.size === 2) {
@@ -1335,7 +1407,13 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
           const lv = p0 && l1 ? l1[1] + '@lid' : p1 && l0 ? l0[1] + '@lid' : '';
           if (pn && lv) {
             const res = await resolveLid(db, names, lv);
-            if (res && res.pn === pn) { out.pn = pn; out.chat = pn + '@c.us'; out.why = 'lid:pair'; return out; }
+            if (res && res.pn === pn) {
+              if (await titleContradicts(pn + '@c.us', pn)) { out.why = 'title_mismatch'; return out; }
+              out.pn = pn;
+              out.chat = pn + '@c.us';
+              out.why = 'lid:pair';
+              return out;
+            }
           }
           out.why = 'mixed_msg_chat';
           return out;
