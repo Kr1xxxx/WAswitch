@@ -1,12 +1,11 @@
-// 工作台「AI 回复」v2 折叠真对话版 Electron 自检（src/shell/ai-reply.js）：
+// 工作台「AI 回复」自然滚动对话流版 Electron 自检（src/shell/ai-reply.js）：
 // 覆盖：
 // 1) 顶栏极简一行（读最近 10/20/40 条 + 新对话），彻底无「留 N 轮」下拉框；
-// 2) 未开聊（0 轮）：客户刚发来最近 3 句 + 一键「帮我起草一条回复」，底部输入框支持直接打字回车开聊；
+// 2) 未开聊（0 轮）：客户刚发来最近 3 句（无重复起草大按钮），支持有原话/无原话两种空态，底部输入框支持直接打字回车、空框 Tab 或点「帮我回」开聊；
 // 3) 纯 say（先问后答/拒答）无白卡无按钮；say + reply + zh 混合同轮合一；
-// 4) 开聊后自动集合折叠：客户原话收成顶部一行可点折叠条；>= 2 轮仅展开最新 1 轮，更早轮次自动集合进折叠分组条；
-//    展开更早对话后历史白卡完整渲染并可直接点「放进输入框」；发新轮自动并入折叠组并更新轮数/建议条数；
+// 4) 开聊后（>= 1 轮）：隐藏顶部客户原话区，所有轮次从旧到新全部自然展开滚动，彻底无折叠条；历史建议卡可直接点「放进输入框 / 换一版 / 复制」；
 // 5) 含【交期】等待填项仅柔和标黄，绝不锁死或改写「放进输入框」按钮；填入后温和黄字提醒，且绝不清空右侧持久对话；
-// 6) 客户新消息感知：已有对话时左侧新消息到达，底部轻浮提示条 + 「起草回复」；
+// 6) 客户新消息感知：已有对话时左侧新消息到达，底部单行纯轻提示条（无重复按钮），点底部「帮我回」起草后清掉绿条并读取最新聊天记录；
 // 7) 复制粘贴友好：活跃选区重绘保护（选区期间 2 秒轮询不冲掉选区，选区清除后自动补画）与 user-select 纪律；
 // 8) 900x600 最小窗口 + 350px 右侧工作台排版不折成一字一行、不裁切；新对话可撤销；额度用完/报错/切对话恢复正常。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-dock-ai.js
@@ -68,8 +67,8 @@ const helpers = () => {
     const tabs = document.querySelector('.wb-tabs');
     const panel = document.querySelector('#panel').getBoundingClientRect();
     const one = (el) => { const r = el.getBoundingClientRect(); const lh = parseFloat(getComputedStyle(el).lineHeight) || 21; return r.height < lh * 1.9 || el.classList.contains('tb-tab'); };
-    const labels = [...document.querySelectorAll('#panel .tb-tab, #panel .wb-tabs button, #panel .wb-tabs select, #panel .ar-acts button, #panel .ar-gap-note, #panel .ar-draft-cta, #panel .ar-new-btn, #panel .ar-model-trig, #panel .ar-quick')].filter((el) => el.offsetParent);
-    const clipped = [...document.querySelectorAll('#panel .wb-tabs button, #panel .wb-tabs select, #panel .ar-acts button, #panel .ar-draft-cta, #panel .ar-new-btn, #panel .ar-quick')].filter((el) => el.offsetParent && el.scrollWidth > el.clientWidth + 1);
+    const labels = [...document.querySelectorAll('#panel .tb-tab, #panel .wb-tabs button, #panel .wb-tabs select, #panel .ar-acts button, #panel .ar-gap-note, #panel .ar-new-text, #panel .ar-model-trig, #panel .ar-quick')].filter((el) => el.offsetParent);
+    const clipped = [...document.querySelectorAll('#panel .wb-tabs button, #panel .wb-tabs select, #panel .ar-acts button, #panel .ar-new-text, #panel .ar-quick')].filter((el) => el.offsetParent && el.scrollWidth > el.clientWidth + 1);
     const bar = document.querySelector('.ar-composer');
     const trig = document.querySelector('.ar-model-trig');
     const right = document.querySelector('.ar-box-right');
@@ -114,7 +113,9 @@ const run = async () => {
     hasKeep: document.body.textContent.includes('留 5 轮') || document.querySelectorAll('.ar-foot select').length > 0,
     newBtnDisabled: window.__btn('新对话').disabled,
     quotes: [...document.querySelectorAll('.ar-empty .ar-q')].map((x) => x.textContent),
-    cta: !!window.__btn('帮我起草一条回复'),
+    hasDraftCta: !!document.querySelector('.ar-draft-cta') || !!window.__btn('帮我起草一条回复'),
+    hasNewBtn: !!document.querySelector('.ar-new-btn'),
+    hasQuickBtn: !!document.querySelector('.ar-quick') && !document.querySelector('.ar-quick').disabled,
     placeholder: document.querySelector('.ar-ask').placeholder,
     sendDisabled: window.__btn('发给 AI').disabled,
     shellRadius: shellCs.borderRadius,
@@ -123,6 +124,20 @@ const run = async () => {
     modelTrigText: document.querySelector('.ar-model-trig') ? document.querySelector('.ar-model-trig').textContent.trim() : '',
     lay: window.__layout(),
   };
+
+  // 2a) 0 轮无原话空态：无 .ar-draft-cta、无原话卡片，底部「帮我回」与输入盒自然贴底
+  window.__push({ aiCtx: { last: [], incomingSig: '' } });
+  await window.__wait(100);
+  out.idleNoQuotes = {
+    hasEmpty: !!document.querySelector('.ar-empty'),
+    quoteCount: document.querySelectorAll('.ar-empty .ar-q').length,
+    hasCtxHead: !!document.querySelector('.ar-empty .ar-ctx-head'),
+    hasDraftCta: !!document.querySelector('.ar-draft-cta'),
+    hasQuickBtn: !!document.querySelector('.ar-quick') && !document.querySelector('.ar-quick').disabled,
+    lay: window.__layout(),
+  };
+  window.__push({ aiCtx: { last: window.__QUOTES, incomingSig: 'sig-init' } });
+  await window.__wait(100);
 
   // 2b) 多模型选择器交互：点开向上菜单 -> 外部点击关闭 -> 再打开 Esc 关闭并还焦点 -> 选中 Gemini 触发 aiPrefs -> 单模型与老服务端整块隐藏 -> 恢复多模型 + 下线回落
   window.__aiPrefs = [];
@@ -224,23 +239,16 @@ const run = async () => {
     sendEnabledAfterType,
     pendConcreteText,
     call: window.__replyCalls[0],
-    ctxFoldText: document.querySelector('[data-fold="ctx"] .ar-fold-left').textContent.trim(),
-    hasEarlierFold: !!document.querySelector('[data-fold="earlier"]'),
+    roundCount: document.querySelectorAll('.ar-round-block').length,
+    hasFoldGroup: !!document.querySelector('.ar-fold-group'),
+    hasQuotesAfterStart: !!document.querySelector('.ar-q') || !!document.querySelector('.ar-ctx-head'),
     sayText: document.querySelector('.ar-latest .ar-ai-say').textContent,
     hasCard: !!document.querySelector('.ar-latest .ar-card'),
     hasPut: !!document.querySelector('.ar-latest .ar-put'),
     newBtnDisabled: window.__btn('新对话').disabled,
   };
 
-  // 点击顶部「客户刚发来 3 句」折叠条展开并收起
-  document.querySelector('[data-fold="ctx"] .ar-fold-btn').click();
-  await window.__wait(80);
-  const ctxOpenQuotes = [...document.querySelectorAll('[data-fold="ctx"] .ar-q')].map((x) => x.textContent);
-  document.querySelector('[data-fold="ctx"] .ar-fold-btn').click();
-  await window.__wait(80);
-  out.ctxFoldToggle = { openCount: ctxOpenQuotes.length, closedCount: document.querySelectorAll('[data-fold="ctx"] .ar-q').length };
-
-  // 3) 第 2 轮（先切回「自动」验证 auto 省略 model 且等待文案不生硬）：返回 say + reply + zh（含【交期】【运费】待填项），第 1 轮自动并入「更早 1 轮对话」折叠组
+  // 3) 第 2 轮（先切回「自动」验证 auto 省略 model 且等待文案不生硬）：返回 say + reply + zh（含【交期】【运费】待填项），第 1 轮与第 2 轮全部自然顺序展开（无折叠条）
   document.querySelector('.ar-model-trig').click();
   await window.__wait(40);
   document.querySelector('.ar-model-item[data-model-id="auto"]').click();
@@ -255,10 +263,14 @@ const run = async () => {
   await window.__wait(200);
   window.__trReply = null;
   const fs = (sel) => { const e = document.querySelector(sel); if (!e) return null; const cs = getComputedStyle(e); return `${cs.fontSize}/${cs.fontWeight}`; };
+  const r2Blocks = [...document.querySelectorAll('.ar-round-block')];
   out.round2Mixed = {
     pendAutoText,
     autoCallHasModel: 'model' in window.__replyCalls[1],
-    earlierLabel: document.querySelector('[data-fold="earlier"] .ar-fold-left').textContent.trim(),
+    roundCount: r2Blocks.length,
+    hasFoldGroup: !!document.querySelector('.ar-fold-group'),
+    hasRoundTag: !!document.querySelector('.ar-round-tag'),
+    round1StillVisible: r2Blocks[0] ? r2Blocks[0].querySelector('.ar-ai-say').textContent : '',
     sayText: document.querySelector('.ar-latest .ar-ai-say').textContent,
     replyVal: document.querySelector('.ar-latest .ar-reply').value,
     zhText: document.querySelector('.ar-latest .ar-zh').textContent,
@@ -278,7 +290,6 @@ const run = async () => {
       copy: fs('.ar-latest .ar-copy'),
       quick: fs('.ar-quick'),
       gapNote: fs('.ar-latest .ar-gap-note'),
-      fold: fs('[data-fold="earlier"] .ar-fold-btn'),
       msgsSel: fs('.wb-tabs .ar-msgs-sel'),
       newChat: fs('.wb-tabs .ar-new-chat'),
     },
@@ -300,7 +311,7 @@ const run = async () => {
     deletedSaved: (window.__aiDrafts || []).some((x) => x.d === null),
   };
 
-  // 5) 发第 3 轮（无待填项）-> 第 2 轮自动并入「更早 2 轮对话（含 1 条建议）」；展开更早对话直接点历史卡「放进输入框」
+  // 5) 发第 3 轮（无待填项）-> 3 轮全部自然展开滚动（无折叠条），自动滚到底部，可直接点更早轮次白卡「放进输入框」
   window.__type('.ar-ask', '短一点，交期写 5 天运费 25 美金');
   window.__trReply = async () => ({
     say: '已精简并补齐交期与运费。',
@@ -310,21 +321,21 @@ const run = async () => {
   window.__btn('发给 AI').click();
   await window.__wait(200);
   window.__trReply = null;
-  const earlierBeforeOpen = document.querySelector('[data-fold="earlier"] .ar-fold-left').textContent.trim();
-  // 展开更早 2 轮
-  document.querySelector('[data-fold="earlier"] .ar-fold-btn').click();
-  await window.__wait(100);
-  const earlierAfterOpen = document.querySelector('[data-fold="earlier"] .ar-fold-left').textContent.trim();
-  const oldCards = [...document.querySelectorAll('[data-fold="earlier"] .ar-card')];
+  const talkEl3 = document.querySelector('.ar-talk');
+  const allRounds3 = [...document.querySelectorAll('.ar-round-block')];
+  const allCards3 = [...document.querySelectorAll('.ar-card')];
   window.__inserted = [];
-  oldCards[0].querySelector('.ar-put').click();
+  allCards3[0].querySelector('.ar-put').click();
   await window.__wait(150);
-  out.earlierExpand = {
-    earlierBeforeOpen,
-    earlierAfterOpen,
-    oldCardCount: oldCards.length,
-    oldCardHasZh: !!oldCards[0].querySelector('.ar-zh'),
-    insertedFromOld: window.__inserted.slice(),
+  out.multiRoundFlow = {
+    roundCount: allRounds3.length,
+    hasFoldGroup: !!document.querySelector('.ar-fold-group'),
+    hasRoundTag: !!document.querySelector('.ar-round-tag'),
+    hasQuotesAfterStart: !!document.querySelector('.ar-q') || !!document.querySelector('.ar-ctx-head'),
+    cardCount: allCards3.length,
+    firstCardHasZh: !!allCards3[0].querySelector('.ar-zh'),
+    scrolledToBottom: talkEl3.scrollTop + talkEl3.clientHeight >= talkEl3.scrollHeight - 2,
+    insertedFromEarlier: window.__inserted.slice(),
     lay: window.__layout(),
   };
 
@@ -367,39 +378,67 @@ const run = async () => {
   window.__push({ autoTarget: '英语' });
   await window.__wait(100);
 
-  // 8) 客户新消息感知：推来新 incomingSig -> 出现 .ar-new-bar -> 点「起草回复」对准最新内容发送并清除提示条，且自动收起折叠组
+  // 8) 客户新消息感知：推来新 incomingSig -> 出现单行纯轻提示 .ar-new-bar（无 .ar-new-btn、无孤字折行、不溢出）-> 点底部「帮我回」对准最新内容发送并清除提示条，新轮次自然追加到底部
   window.__push({ aiCtx: { last: ['Can we do 60 pcs in 18" and 40 pcs in 20"?'], incomingSig: 'sig-new-1' } });
   await window.__wait(150);
-  const barVisible = !!document.querySelector('.ar-new-bar');
-  const barText = barVisible ? document.querySelector('.ar-new-text').textContent : '';
+  const barEl = document.querySelector('.ar-new-bar');
+  const barTextEl = barEl ? barEl.querySelector('.ar-new-text') : null;
+  let barLineRects = 0;
+  if (barTextEl && barTextEl.firstChild) {
+    const r = document.createRange();
+    r.selectNodeContents(barTextEl.firstChild);
+    barLineRects = r.getClientRects().length;
+  }
+  const barVisible = !!barEl;
+  const barHasBtn = !!(barEl && barEl.querySelector('button, .ar-new-btn'));
+  const barText = barTextEl ? barTextEl.textContent : '';
+  const barHeight = barEl ? Math.round(barEl.getBoundingClientRect().height) : 0;
+  const barOverflow = barTextEl ? barTextEl.scrollWidth > barTextEl.clientWidth + 1 : true;
+  const barUserSelect = barEl ? getComputedStyle(barEl).userSelect : '';
+  const barLay = window.__layout();
+  const callsBeforeNewQuick = window.__replyCalls.length;
   window.__trReply = async () => ({
     say: '客户已确认尺寸配比，可直接确认。',
     reply: 'Yes, 60 pcs in 18" and 40 pcs in 20" works for us.',
     zh: '可以的，18 寸 60 顶加 20 寸 40 顶没问题。',
   });
-  document.querySelector('.ar-new-btn').click();
+  document.querySelector('.ar-quick').click();
   await window.__wait(200);
   window.__trReply = null;
+  const newQuickCall = window.__replyCalls[callsBeforeNewQuick];
   out.newIncoming = {
     barVisible,
+    barHasBtn,
+    hasNewBtnGlobal: !!document.querySelector('.ar-new-btn'),
+    hasDraftCtaGlobal: !!document.querySelector('.ar-draft-cta'),
     barText,
+    barLineRects,
+    barHeight,
+    barOverflow,
+    barUserSelect,
+    barLay,
+    newQuickCall,
     barGoneAfter: !document.querySelector('.ar-new-bar'),
-    earlierAutoCollapsed: !document.querySelector('[data-fold="earlier"].open'),
-    earlierLabelAfter: document.querySelector('[data-fold="earlier"] .ar-fold-left').textContent.trim(),
+    roundCountAfter: document.querySelectorAll('.ar-round-block').length,
+    hasFoldGroupAfter: !!document.querySelector('.ar-fold-group'),
+    latestSayAfter: document.querySelector('.ar-latest .ar-ai-say').textContent,
   };
 
-  // 9) 顶栏「新对话」清空并给撤销条，点撤销完整恢复
+  // 9) 顶栏「新对话」清空回到 0 轮空态（重新展示最新原话预览、无重复大按钮）并给撤销条，点撤销完整恢复全部 4 轮且隐藏顶部原话
   window.__btn('新对话').click();
   await window.__wait(150);
   const afterClear = {
     isEmpty: !!document.querySelector('.ar-empty'),
+    emptyQuotes: [...document.querySelectorAll('.ar-empty .ar-q')].map((x) => x.textContent),
     undoText: document.querySelector('.undo-text') ? document.querySelector('.undo-text').textContent : '',
   };
   document.querySelector('.undo-btn').click();
   await window.__wait(150);
   out.clearUndo = {
     afterClear,
-    restoredEarlier: document.querySelector('[data-fold="earlier"] .ar-fold-left').textContent.trim(),
+    restoredRounds: document.querySelectorAll('.ar-round-block').length,
+    hasFoldAfterUndo: !!document.querySelector('.ar-fold-group'),
+    hasQuotesAfterUndo: !!document.querySelector('.ar-q'),
   };
 
   // 10) 页签栏末尾切换「40 条」发送 aiPrefs
@@ -566,12 +605,12 @@ const run = async () => {
   await window.__wait(150);
   window.__trReply = null;
   const i1BarAfterReturn = !!document.querySelector('.ar-new-bar');
-  // N-2：点新消息提示条「起草回复」但请求失败 -> 提示条必须恢复
+  // N-2：绿条出现后点底部「帮我回」起草但请求失败 -> 提示条必须恢复且仍无 .ar-new-btn
   window.__trReply = async () => ({ error: '来财那边超时了', kind: 'timeout' });
-  document.querySelector('.ar-new-btn').click();
+  document.querySelector('.ar-quick').click();
   await window.__wait(150);
   window.__trReply = null;
-  const n2BarRestoredAfterFail = !!document.querySelector('.ar-new-bar');
+  const n2BarRestoredAfterFail = !!document.querySelector('.ar-new-bar') && !document.querySelector('.ar-new-btn');
   out.i1AndN2 = { i1BarAfterReturn, n2BarRestoredAfterFail };
 
   // 19) R1 回归 I-2：焦点停留在 .ar-ask 时，客户新消息到来非强制重绘仍即时渲染 .ar-new-bar（不破坏光标与草稿），且 aiOver 翻转即时切换额度提示
@@ -757,10 +796,8 @@ const run = async () => {
     extraCalls: window.__replyCalls.length - callsAfterValidTab,
   };
 
-  // 23) 卡片常驻「换一版」：按新角度重生成、生成中全卡片禁用防重入、连续换版、切聊迟到结果不串入
-  // 先展开更早轮次让多张建议卡同时在场
-  document.querySelector('[data-fold="earlier"] .ar-fold-btn').click();
-  await window.__wait(80);
+  // 23) 卡片常驻「换一版」：自然流中多张建议卡同时可见、按新角度重生成、生成中全卡片禁用防重入、连续换版、切聊迟到结果不串入
+  const multiCardCountBeforeRegen = document.querySelectorAll('.ar-card').length;
   const layMultiCardWithRegen = window.__layout();
   const prevReplyText = document.querySelector('.ar-latest .ar-reply').value;
   const callsBeforeRegen = window.__replyCalls.length;
@@ -804,6 +841,7 @@ const run = async () => {
   await window.__wait(150);
   window.__trReply = null;
   out.regen = {
+    multiCardCountBeforeRegen,
     layMultiCardWithRegen,
     prevReplyText,
     allRegenDisabledBusy,
@@ -843,7 +881,9 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.idle.hasKeep, false, '彻底移除留 N 轮下拉框');
   assert.strictEqual(r.idle.newBtnDisabled, true);
   assert.strictEqual(r.idle.quotes.length, 3, '最多展示客户刚发来最近 3 句');
-  assert.strictEqual(r.idle.cta, true);
+  assert.strictEqual(r.idle.hasDraftCta, false, '0 轮空态彻底移除重复大按钮 .ar-draft-cta');
+  assert.strictEqual(r.idle.hasNewBtn, false, 'DOM 中不得存在 .ar-new-btn');
+  assert.strictEqual(r.idle.hasQuickBtn, true, '底部唯一常驻「帮我回」按钮可用');
   assert(r.idle.placeholder.includes('回车'), `底部框应有清晰引导 placeholder：${r.idle.placeholder}`);
   assert.strictEqual(r.idle.sendDisabled, true);
   assert.strictEqual(r.idle.shellRadius, '14px', '外层暖纸壳圆角 14px');
@@ -851,6 +891,11 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.idle.barTopBorder, '0px', '底栏无内部水平分割线');
   assert(r.idle.modelTrigText.includes('自动') && r.idle.modelTrigText.includes('推荐'), `左下角显示模型触发器：${r.idle.modelTrigText}`);
   assert.deepStrictEqual([r.idle.lay.pw, r.idle.lay.fits, r.idle.lay.wrapped, r.idle.lay.clipped, r.idle.lay.barOverlap, r.idle.lay.pinned, r.idle.lay.noXScroll], [350, true, [], [], false, true, true], JSON.stringify(r.idle.lay));
+  assert.deepStrictEqual(
+    [r.idleNoQuotes.hasEmpty, r.idleNoQuotes.quoteCount, r.idleNoQuotes.hasCtxHead, r.idleNoQuotes.hasDraftCta, r.idleNoQuotes.hasQuickBtn, r.idleNoQuotes.lay.pinned, r.idleNoQuotes.lay.noXScroll],
+    [true, 0, false, false, true, true, true],
+    `0 轮无原话空态展示应清爽贴底：${JSON.stringify(r.idleNoQuotes)}`,
+  );
 
   // 多模型选择器交互、隐藏与下线回落校验
   assert.strictEqual(r.modelPicker.menuHiddenWhenOpen, false);
@@ -869,23 +914,26 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.modelPicker.hiddenOnLegacy, true, '老服务端无列表自动隐藏模型触发器与菜单');
   assert.strictEqual(r.modelPicker.fallbackToAuto, '自动', '已选模型下线后自动平滑回落自动');
 
-  // 第 1 轮纯 say（带着已选具体模型 gemini:gemini-3.8-flash）
+  // 第 1 轮纯 say（带着已选具体模型 gemini:gemini-3.8-flash），开聊后立即隐藏顶部原话区且无任何折叠条
   assert.strictEqual(r.round1PureSay.sendEnabledAfterType, true);
   assert.strictEqual(r.round1PureSay.pendConcreteText, '正在用「Gemini 3.8 Flash」起草…', 'N-2：具体模型等待文案带模型名');
   assert.strictEqual(r.round1PureSay.call.ask, '帮我报价，她想要 100 盒');
   assert.strictEqual(r.round1PureSay.call.model, 'gemini:gemini-3.8-flash', '选中具体模型时 trReply 透传 model');
-  assert.strictEqual(r.round1PureSay.ctxFoldText, '客户刚发来 3 句');
-  assert.strictEqual(r.round1PureSay.hasEarlierFold, false);
+  assert.strictEqual(r.round1PureSay.roundCount, 1);
+  assert.strictEqual(r.round1PureSay.hasFoldGroup, false, '开聊后彻底移除折叠条');
+  assert.strictEqual(r.round1PureSay.hasQuotesAfterStart, false, '开聊后隐藏顶部客户原话区');
   assert.strictEqual(r.round1PureSay.sayText, '请问这批 0.07 D 卷每盒单价和交期怎么定？');
   assert.strictEqual(r.round1PureSay.hasCard, false);
   assert.strictEqual(r.round1PureSay.hasPut, false);
   assert.strictEqual(r.round1PureSay.newBtnDisabled, false);
-  assert.deepStrictEqual(r.ctxFoldToggle, { openCount: 3, closedCount: 0 });
 
-  // 第 2 轮混合 + 折叠第 1 轮 + 统一字号与字重校验
+  // 第 2 轮混合 + 两轮全部自然展开 + 统一字号与字重校验
   assert.strictEqual(r.round2Mixed.pendAutoText, '正在起草…', 'N-2：自动模式等待文案简洁不拼「自动」');
   assert.strictEqual(r.round2Mixed.autoCallHasModel, false, '选回自动时 trReply 省略 model');
-  assert.strictEqual(r.round2Mixed.earlierLabel, '更早 1 轮对话', '第 1 轮无建议时不显示（含 0 条建议）');
+  assert.strictEqual(r.round2Mixed.roundCount, 2, '第 2 轮后全部两轮自然展开展示');
+  assert.strictEqual(r.round2Mixed.hasFoldGroup, false, '多轮对话彻底无折叠组');
+  assert.strictEqual(r.round2Mixed.hasRoundTag, false, '自然顺序展示无需「第 N 轮」折叠标签');
+  assert.strictEqual(r.round2Mixed.round1StillVisible, '请问这批 0.07 D 卷每盒单价和交期怎么定？', '第 1 轮内容保持直接可见');
   assert.strictEqual(r.round2Mixed.sayText, '已按 5 美金一盒起草，交期与运费按要求留空。');
   assert.strictEqual(r.round2Mixed.replyVal, R1);
   assert.deepStrictEqual(r.round2Mixed.marks, ['【交期】', '【运费】']);
@@ -904,7 +952,6 @@ app.whenReady().then(async () => {
     copy: '12px/500',
     quick: '12px/500',
     gapNote: '12px/400',
-    fold: '12px/400',
     msgsSel: '12px/400',
     newChat: '12px/400',
   }, `AI 回复对话区字号与字重必须严格统一 14px 正文 / 12px 按钮元信息：${JSON.stringify(r.round2Mixed.typo)}`);
@@ -918,13 +965,16 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.insertWithGap.stillHasCard, true);
   assert.strictEqual(r.insertWithGap.deletedSaved, false, '放进输入框绝不删除已存对话');
 
-  // 展开更早 2 轮并直接点旧卡放进输入框
-  assert.strictEqual(r.earlierExpand.earlierBeforeOpen, '更早 2 轮对话（含 1 条建议）');
-  assert.strictEqual(r.earlierExpand.earlierAfterOpen, '收起更早 2 轮对话');
-  assert.strictEqual(r.earlierExpand.oldCardCount, 1);
-  assert.strictEqual(r.earlierExpand.oldCardHasZh, true);
-  assert.deepStrictEqual(r.earlierExpand.insertedFromOld, [R1]);
-  assert.deepStrictEqual([r.earlierExpand.lay.wrapped, r.earlierExpand.lay.clipped], [[], []], JSON.stringify(r.earlierExpand.lay));
+  // 3 轮自然滚动全展开并直接点更早轮次白卡放进输入框
+  assert.strictEqual(r.multiRoundFlow.roundCount, 3, '3 轮全部自然展开');
+  assert.strictEqual(r.multiRoundFlow.hasFoldGroup, false, '多轮无任何折叠条');
+  assert.strictEqual(r.multiRoundFlow.hasRoundTag, false, '多轮无「第 N 轮」标签');
+  assert.strictEqual(r.multiRoundFlow.hasQuotesAfterStart, false, '多轮隐藏顶部客户原话');
+  assert.strictEqual(r.multiRoundFlow.cardCount, 2, '第 2/3 轮两张建议白卡同时直接可见');
+  assert.strictEqual(r.multiRoundFlow.firstCardHasZh, true);
+  assert.strictEqual(r.multiRoundFlow.scrolledToBottom, true, '新回复生成后自动滚到底部');
+  assert.deepStrictEqual(r.multiRoundFlow.insertedFromEarlier, [R1]);
+  assert.deepStrictEqual([r.multiRoundFlow.lay.wrapped, r.multiRoundFlow.lay.clipped], [[], []], JSON.stringify(r.multiRoundFlow.lay));
 
   // 复制与 user-select 纪律
   assert.strictEqual(r.copyAndSelectCss.copied.length, 1);
@@ -936,17 +986,30 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.selGuard.duringSel, { sameNode: true, selText: '已精简并', sigUnchanged: true });
   assert.strictEqual(r.selGuard.sigUpdatedAfter, true);
 
-  // 客户新消息感知
+  // 客户新消息感知：纯单行轻提示条 + 点击底部「帮我回」起草后清掉绿条并读取最新聊天
   assert.strictEqual(r.newIncoming.barVisible, true);
-  assert.strictEqual(r.newIncoming.barText, '客户刚发了新消息，下一轮将对准最新内容');
+  assert.strictEqual(r.newIncoming.barHasBtn, false, '绿条内不得存在重复起草按钮');
+  assert.strictEqual(r.newIncoming.hasNewBtnGlobal, false, 'DOM 中不得存在 .ar-new-btn');
+  assert.strictEqual(r.newIncoming.hasDraftCtaGlobal, false, 'DOM 中不得存在 .ar-draft-cta');
+  assert.strictEqual(r.newIncoming.barText, '客户发了新消息，下一轮按最新内容回复');
+  assert.strictEqual(r.newIncoming.barLineRects, 1, `绿条文案在 350px 宽下必须严格单行不折字，实际行数：${r.newIncoming.barLineRects}`);
+  assert(r.newIncoming.barHeight > 0 && r.newIncoming.barHeight <= 36, `单行绿条高度应紧凑（<=36px），实际 ${r.newIncoming.barHeight}px`);
+  assert.strictEqual(r.newIncoming.barOverflow, false, '绿条文案在 350px 宽下不得被截断或溢出');
+  assert.strictEqual(r.newIncoming.barUserSelect, 'none', '绿条非正文控件保持 user-select: none');
+  assert.deepStrictEqual([r.newIncoming.barLay.pw, r.newIncoming.barLay.wrapped, r.newIncoming.barLay.clipped, r.newIncoming.barLay.noXScroll], [350, [], [], true], JSON.stringify(r.newIncoming.barLay));
+  assert(r.newIncoming.newQuickCall && r.newIncoming.newQuickCall.ask.includes('起草') && r.newIncoming.newQuickCall.accountId === 'a1' && r.newIncoming.newQuickCall.chatKey === 'aaaaaaaaaaaaaaaa', `点击底部「帮我回」应读取当前最新聊天记录起草：${JSON.stringify(r.newIncoming.newQuickCall)}`);
   assert.strictEqual(r.newIncoming.barGoneAfter, true);
-  assert.strictEqual(r.newIncoming.earlierAutoCollapsed, true);
-  assert.strictEqual(r.newIncoming.earlierLabelAfter, '更早 3 轮对话（含 2 条建议）');
+  assert.strictEqual(r.newIncoming.roundCountAfter, 4, '新起草轮次自然追加为第 4 轮');
+  assert.strictEqual(r.newIncoming.hasFoldGroupAfter, false, '发新轮后仍无折叠条');
+  assert.strictEqual(r.newIncoming.latestSayAfter, '客户已确认尺寸配比，可直接确认。');
 
   // 新对话与撤销
   assert.strictEqual(r.clearUndo.afterClear.isEmpty, true);
+  assert.deepStrictEqual(r.clearUndo.afterClear.emptyQuotes, ['Can we do 60 pcs in 18" and 40 pcs in 20"?'], '清空回 0 轮空态后展示客户最新原话预览');
   assert.strictEqual(r.clearUndo.afterClear.undoText, '已开启新对话');
-  assert.strictEqual(r.clearUndo.restoredEarlier, '更早 3 轮对话（含 2 条建议）');
+  assert.strictEqual(r.clearUndo.restoredRounds, 4, '点撤销完整恢复全部 4 轮自然对话流');
+  assert.strictEqual(r.clearUndo.hasFoldAfterUndo, false);
+  assert.strictEqual(r.clearUndo.hasQuotesAfterUndo, false);
 
   // 顶栏读最近 40 条偏好
   assert.deepStrictEqual(r.prefsChange, [{ msgs: 40 }]);
@@ -1002,6 +1065,7 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.tabShortcut.extraCalls, 0, '非触发边界绝不额外发起请求');
 
   // 23) 卡片「换一版」+ 防重入 + 连续换版 + 切聊迟到防串聊校验
+  assert(r.regen.multiCardCountBeforeRegen >= 2, `自然流中多张建议卡应同时在场，实际 ${r.regen.multiCardCountBeforeRegen}`);
   assert.deepStrictEqual([r.regen.layMultiCardWithRegen.wrapped, r.regen.layMultiCardWithRegen.clipped, r.regen.layMultiCardWithRegen.noXScroll], [[], [], true], `多卡含换一版 350px 排版零换行零溢出：${JSON.stringify(r.regen.layMultiCardWithRegen)}`);
   assert.strictEqual(r.regen.allRegenDisabledBusy, true, '生成中所有卡片「换一版」必须禁用');
   assert.strictEqual(r.regen.regenCountDuringBusy, 1);
@@ -1012,6 +1076,6 @@ app.whenReady().then(async () => {
   assert(r.regen.regen2Call && r.regen.regen2Call.ask.includes('happy to help'), `连续换一版应针对最新草稿重生成：${JSON.stringify(r.regen.regen2Call)}`);
   assert.strictEqual(r.regen.noCrossLeak, true, '换一版进行中切联系人，迟到结果必须丢弃不串聊');
 
-  console.log('AI 回复 v2 折叠真对话版 Electron 自检：全部通过');
+  console.log('AI 回复自然滚动对话流版 Electron 自检：全部通过');
   app.exit(0);
 }).catch((e) => { console.error(e); app.exit(1); });
