@@ -24,6 +24,9 @@ window.wa = new Proxy({}, { get: (_t, k) => {
   if (k === 'crmGet') return async () => { window.__crmGets = (window.__crmGets || 0) + 1; return window.__crm || null; };
   if (k === 'crmRefresh') return async (force) => { (window.__crmRefreshes = window.__crmRefreshes || []).push(force); return window.__crmRefresh ? window.__crmRefresh(force) : window.__crm || null; };
   if (k === 'crmSave' || k === 'crmCreate') return async (req) => { (window.__crmCalls = window.__crmCalls || []).push([k, JSON.parse(JSON.stringify(req))]); const r = (window.__crmReplies || []).shift(); return typeof r === 'function' ? r(req) : r || { error: { kind: 'failed', text: '保存没成功', until: 0 } }; };
+  if (k === 'crmSearch') return async (req) => { (window.__crmCalls = window.__crmCalls || []).push([k, JSON.parse(JSON.stringify(req))]); const r = (window.__crmSearchReplies || []).shift(); return typeof r === 'function' ? r(req) : r || { ok: true, customers: [] }; };
+  if (k === 'crmBind' || k === 'crmUnbind') return async (req) => { (window.__crmCalls = window.__crmCalls || []).push([k, JSON.parse(JSON.stringify(req))]); const r = (window.__crmBindReplies || []).shift(); return typeof r === 'function' ? r(req) : r || { ok: true }; };
+  if (k === 'crmOpenOrder') return async (id) => { (window.__openOrders = window.__openOrders || []).push(id); return { ok: true }; };
   if (k === 'openLink') return (url) => { (window.__links = window.__links || []).push(url); };
   if (k === 'trPage') return async (a) => { (window.__trCalls = window.__trCalls || []).push(a); return window.__trPage ? window.__trPage(a) : null; };
   return async () => null;

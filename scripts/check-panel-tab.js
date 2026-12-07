@@ -95,19 +95,15 @@ async function launch(profile, { mainFile = path.join(__dirname, 'fixtures', 'vi
     await shell.evaluate(`window.wa.switchTo('2')`);
     await sleep(600);
     check(await tabOf(shell) === '客户资料', '换到第二个号后仍稳停“客户资料”不踢回“翻译”');
-    // 3) 填表单时换号不跳、表单不丢
-    check(await clickBtn(shell, '新建'), '客户资料页有“新建”');
-    await sleep(300);
-    const formOn = () => shell.evaluate(`!!document.querySelector('#panel .pn-form')`);
-    check(await formOn(), '点“新建”打开了表单');
+    // 3) 客户资料页彻底清理旧本地列表与导入导出，换号仍稳停客户资料
+    const hasLegacyPanel = await shell.evaluate(`!!(document.querySelector('#panel .pn-tools') || document.querySelector('#panel .pn-list') || document.querySelector('#panel .pn-foot'))`);
+    check(!hasLegacyPanel, '客户资料页不再包含旧底部列表与导入导出栏');
     await shell.evaluate(`window.wa.switchTo('1')`);
-    await sleep(800);
-    check(await tabOf(shell) === '客户资料' && await formOn(), '填着表单时换号：还在客户资料，表单没被冲掉');
-    await clickBtn(shell, '取消');
-    await sleep(300);
+    await sleep(600);
+    check(await tabOf(shell) === '客户资料', '切回第一个号仍稳停“客户资料”');
     await shell.evaluate(`window.wa.switchTo('2')`);
     await sleep(600);
-    check(await tabOf(shell) === '客户资料', '表单关了以后换号仍稳停“客户资料”');
+    check(await tabOf(shell) === '客户资料', '再次换号仍稳停“客户资料”');
     shell.close();
     app.child.kill();
 

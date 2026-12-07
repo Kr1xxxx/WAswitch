@@ -114,43 +114,51 @@ app.whenReady().then(async () => {
     check(!!dotRect && dotRect.w === 6 && dotRect.h === 6 && parseInt(dotRect.r, 10) >= 99, `客户资料页签右上显示 6px 圆形轻点（${JSON.stringify(dotRect)}）`);
     lay = await page('__layout()');
     check(!lay.oneChar.length && !lay.clipped.length, `未建档新客带 6px 轻点时页签不裁切不折行（${JSON.stringify(lay)}）`);
-    // 切到客户资料页可正常点卡上「存到来财」开新建表单，且不自动强开
+    // 切到客户资料页可正常点卡上「新建客户」开新建表单，且不自动强开，同时有「关联已有客户」次按钮
     await page(`__app({ panelTab: 'customers' }); 1`);
     await sleep(200);
-    check(!(await page('!!__q(".lc-creating")')) && (await page('!!__q("#panel .lc-create")')), '切到客户资料：显示卡内「存到来财」，不自动强开新建表单');
+    check(!(await page('!!__q(".lc-creating")')) && (await page('!!__q("#panel .lc-create")')) && (await page('!!__q("#panel .lc-link-btn")')), '切到客户资料：状态 B 显示新版未建档卡（「新建客户」与「关联已有客户」），不自动强开表单');
+    check(!(await page('!!__q("#panel .pn-tools") || !!__q("#panel .pn-list") || !!__q("#panel .pn-foot")')), '客户资料页彻底移除底部废弃搜索、本地列表与导入导出');
+    lay = await page('__layout()');
+    check(!lay.oneChar.length && !lay.clipped.length, `状态 B 350px 无折行无裁切（${JSON.stringify(lay)}）`);
     await page('window.__crmRefreshes = []; __q("#panel .lc-create").click(); 1');
     await sleep(200);
-    check(JSON.stringify(await page('window.__crmRefreshes')) === '[true]', '点卡上「存到来财」先强制重新查一次');
+    check(JSON.stringify(await page('window.__crmRefreshes')) === '[true]', '点卡上「新建客户」先强制重新查一次');
     check(await page('!!__q("#panel .cc-scroll .lc-creating")'), '重新查还是没有：开新建表单');
     check(await page('__q(".lc-creating .lc-in[aria-label=品牌名]").value') === 'Emma Schneider', '品牌名先填对话名字');
     await page('__q(".lc-creating .lc-cancel").click(); 1');
     await sleep(50);
-    check(await page('!__q(".lc-creating") && !!__q("#panel .lc-create")'), '取消后回到「存到来财」按钮');
+    check(await page('!__q(".lc-creating") && !!__q("#panel .lc-create")'), '取消后回到未建档卡片');
     // 建档后：6px 暖橙轻点立即消失
     await page(`__pushCrm({ customers: [CrmFake.customer({ next_follow: __tomorrow() })] }); 1`);
     await sleep(50);
     check(!(await page('!!__q("#panel .wb-tabs .crm-dot")')), '客户存到来财建档后，客户资料页签右上 6px 轻点立即消失');
 
-    // ---------- 一个滚动区：卡和本地列表一起滚 ----------
-    const locals = JSON.stringify(['Lucas Martin|+33 6 12 34 56 78|样品', 'Sophie Dubois|+33 1 23 45 67 89|批发', 'Oliver Brown|+44 7700 900123|报价', 'Marta García|+34 612 345 678|样品'].map((x, i) => { const [name, phone, tag] = x.split('|'); return { id: `l${i}`, accountId: 'a1', accountName: 'Shop', name, phone, note: 'Wants 20 units, asks for EU shipping.', tags: [tag], followUpAt: 0, updatedAt: i, lang: '' }; }));
-    await page(`pn.data = { replies: [], customers: ${locals} }; __pushCrm({ customers: [CrmFake.customer({ next_follow: __tomorrow() })] }); renderPanel(true); 1`);
+    // ---------- 状态 A：纯单一暖纸滚动区，彻底无底部旧列表与导入导出 ----------
+    await page(`__pushCrm({ customers: [CrmFake.customer({ next_follow: __tomorrow() })] }); renderPanel(true); 1`);
     await sleep(200);
     const sc = await page(`(() => {
       const panel = document.getElementById('panel');
       const scrollers = [...panel.querySelectorAll('*')].filter((e) => { const o = getComputedStyle(e).overflowY; return (o === 'auto' || o === 'scroll') && e.scrollHeight > e.clientHeight + 1; }).map((e) => e.className);
       const sc = panel.querySelector('.cc-scroll');
       const kids = sc ? [...sc.children].map((e) => e.className) : [];
-      const card = panel.querySelector('.cc-host'); const list = panel.querySelector('.pn-list'); const foot = panel.querySelector('.pn-foot');
-      const t0 = [card.getBoundingClientRect().top, list.getBoundingClientRect().top, foot.getBoundingClientRect().top];
-      sc.scrollTop = 300;
-      const t1 = [card.getBoundingClientRect().top, list.getBoundingClientRect().top, foot.getBoundingClientRect().top];
-      return { scrollers, kids, moved: [t0[0] - t1[0], t0[1] - t1[1], t0[2] - t1[2]], footOut: foot.parentElement === panel && !sc.contains(foot),
-        footBottom: Math.round(foot.getBoundingClientRect().bottom), panelBottom: Math.round(panel.getBoundingClientRect().bottom) };
+      const hasLegacy = !!(panel.querySelector('.pn-tools') || panel.querySelector('.pn-list') || panel.querySelector('.pn-foot'));
+      const text = panel.textContent || '';
+      const hasLegacyText = /显示所有号的客户|还没有客户|导入|导出/.test(text);
+      return { scrollers, kids, hasLegacy, hasLegacyText, hasOrder: !!panel.querySelector('.lc-order') };
     })()`);
-    check(JSON.stringify(sc.scrollers) === '["cc-scroll"]', `只有一个滚动区（${JSON.stringify(sc.scrollers)}）`);
-    check(sc.kids[0] === 'cc-host' && sc.kids.includes('pn-tools') && sc.kids.includes('hint') && sc.kids.at(-1) === 'pn-list', `滚动区里依次是卡、搜索、勾选、本地列表（${sc.kids.join(' ')}）`);
-    check(sc.moved[0] === 300 && sc.moved[1] === 300 && sc.moved[2] === 0, `卡和列表一起滚，导入导出不动（${sc.moved}）`);
-    check(sc.footOut && sc.footBottom === sc.panelBottom, '导入、导出固定在最下面');
+    check(JSON.stringify(sc.scrollers) === '["cc-scroll"]' || sc.scrollers.length === 0, `只有一个滚动区（${JSON.stringify(sc.scrollers)}）`);
+    check(JSON.stringify(sc.kids) === '["cc-host"]', `滚动区里只有来财客户卡，干净收尾（${sc.kids.join(' ')}）`);
+    check(!sc.hasLegacy && !sc.hasLegacyText, '彻底清除底部搜索、勾选、本地列表与导入导出');
+    check(sc.hasOrder, '状态 A 卡片顶部提供「新建订单」按钮');
+    // 状态 C：群聊空态卡片 350px 布局校验
+    await page(`__pushCrm({ chat: 'group', peer: '', jid: '120363@g.us', chatKey: 'jid:120363@g.us', customers: [] }); 1`);
+    await sleep(80);
+    check(await page('!!__q("#panel .lc-empty-card") && !!__q("#panel .lc-create") && !!__q("#panel .lc-link-btn")'), '状态 C 群聊展示暖纸单卡并提供新建客户与关联已有客户');
+    lay = await page('__layout()');
+    check(!lay.oneChar.length && !lay.clipped.length, `状态 C 350px 无折行无裁切（${JSON.stringify(lay)}）`);
+    await page(`__pushCrm({ customers: [CrmFake.customer({ next_follow: __tomorrow() })] }); 1`);
+    await sleep(80);
     // 撤销条：在滚动区里面靠下，不跑出窗口
     await page(`showUndo('已保存客户资料', 'panel', () => {}); 1`);
     await sleep(50);
@@ -212,14 +220,14 @@ app.whenReady().then(async () => {
     // ---------- 卡的 api 接到主进程 ----------
     await page(`__app({ panelTab: 'customers' }); __pushCrm({ customers: [CrmFake.customer({ next_follow: __tomorrow() })] }); 1`);
     await sleep(100);
-    await page(`window.__crmReplies = [{ ok: true, customer: CrmFake.customer({ version: 4, next_follow: __tomorrow() }) }]; window.__copies = []; window.__links = []; 1`);
-    await page('__q("#panel .lc-field[data-key=customerCode] .lc-copy").click(); __q("#panel .lc-field[data-key=website] a").click(); 1');
+    await page(`window.__crmReplies = [{ ok: true, customer: CrmFake.customer({ version: 4, next_follow: __tomorrow() }) }]; window.__copies = []; window.__links = []; window.__openOrders = []; 1`);
+    await page('__q("#panel .lc-field[data-key=customerCode] .lc-copy").click(); __q("#panel .lc-field[data-key=website] a").click(); __q("#panel .lc-order").click(); 1');
     await page('__q("#panel .lc-sched-act").click(); 1');
     await sleep(30);
     await page('[...document.querySelectorAll("#panel .lc-seg button")].find((b) => b.textContent.trim() === "3 天后").click(); 1');
     await sleep(100);
-    const wired = await page('({ copies: window.__copies, links: window.__links, calls: window.__crmCalls })');
-    check(JSON.stringify(wired.copies) === '["C2026-0211"]' && JSON.stringify(wired.links) === '["https://salon-schneider.example/"]', '复制走 panelCopy、网址走 openLink');
+    const wired = await page('({ copies: window.__copies, links: window.__links, orders: window.__openOrders, calls: window.__crmCalls })');
+    check(JSON.stringify(wired.copies) === '["C2026-0211"]' && JSON.stringify(wired.links) === '["https://salon-schneider.example/"]' && JSON.stringify(wired.orders) === '["c-1001"]', '复制走 panelCopy、网址走 openLink、「新建订单」走 crmOpenOrder');
     const sv = wired.calls && wired.calls.at(-1);
     check(!!sv && sv[0] === 'crmSave' && sv[1].id === 'c-1001' && sv[1].version === 3 && Object.keys(sv[1].fields).join() === 'next_follow' && 'next_follow' in sv[1].base && sv[1].peer === '4915123456789', `保存走 crmSave，带 id、version、改了的字段、base、peer（${JSON.stringify(sv)}）`);
 

@@ -64,6 +64,13 @@ app.whenReady().then(async () => {
         });
         if (k === 'trConfig') return async () => ({ auto: {}, dailyCaps: [500], modes: [], display: 'panel' });
         if (k === 'trFloatState') return async () => ({ items: [], seq: 1 });
+        if (k === 'crmGet') return async () => ({
+          seq: 1, accountId: 'a1', on: true, chat: 'peer', peer: '447700900123', jid: '447700900123@c.us',
+          peerShown: '+44 7700 900123', region: 'GB', title: 'Emma Wilson', phase: 'ready',
+          customers: [], can: { save: true, create: true, editable: ['additional_phones', 'note'] }, payment_methods: [],
+          cached: false, error: null, taken: null, notice: '',
+        });
+        if (k === 'onCrm') return (cb) => { window.__cbs.crm = cb; };
         return t[k];
       },
     });
@@ -204,15 +211,23 @@ app.whenReady().then(async () => {
   for (const k of ['body', 'side', 'brand', 'rowName', 'topbar', 'who', 'chip', 'content', 'wbTabs', 'tbTab']) {
     assert.strictEqual(mainSel[k], 'none', `主壳 UI 元素 ${k} 必须为 user-select: none，实际 ${mainSel[k]}`);
   }
-  // 切到客户资料与独立翻译页，验证搜索输入框、客户电话与翻译文本框可选（话术页 2026-12-04 去掉了）
+  // 切到客户资料与独立翻译页，验证新版暖纸客户资料卡的选区纪律（号码与昵称可选，按钮/壳层不可选，且无旧本地列表与导入导出）
   await push({ activeId: 'a1', page: 'account', panelOpen: true, panelTab: 'customers' });
   const pnSel = await js(() => {
     const u = (sel) => { const el = document.querySelector(sel); return el ? getComputedStyle(el).userSelect : 'MISSING'; };
-    return { search: u('.pn-tools input[type=search]'), title: u('.pn-item .t'), text: u('.pn-item .x') };
+    return {
+      phone: u('.lc-unlinked-phone > span'),
+      nick: u('.lc-unlinked-nick'),
+      btn: u('.lc-create'),
+      status: u('.lc-unlinked-status'),
+      hasLegacy: !!(document.querySelector('#panel .pn-tools') || document.querySelector('#panel .pn-list') || document.querySelector('#panel .pn-foot')),
+    };
   });
-  assert.strictEqual(pnSel.search, 'text', `工作台搜索框必须为 user-select: text，实际 ${pnSel.search}`);
-  assert.strictEqual(pnSel.title, 'text', `客户名字与纯号码标题应可复制（user-select: text），实际 ${pnSel.title}`);
-  assert.strictEqual(pnSel.text, 'text', `客户电话应为 user-select: text，实际 ${pnSel.text}`);
+  assert.strictEqual(pnSel.hasLegacy, false, '客户资料页不应再出现旧 .pn-tools / .pn-list / .pn-foot');
+  assert.strictEqual(pnSel.phone, 'text', `未建档号码应可复制（user-select: text），实际 ${pnSel.phone}`);
+  assert.strictEqual(pnSel.nick, 'text', `WhatsApp 昵称应可复制（user-select: text），实际 ${pnSel.nick}`);
+  assert.strictEqual(pnSel.btn, 'none', `操作按钮必须为 user-select: none，实际 ${pnSel.btn}`);
+  assert.strictEqual(pnSel.status, 'none', `状态文案必须为 user-select: none，实际 ${pnSel.status}`);
 
   await push({ page: 'translate', panelOpen: false });
   const tpSel = await js(() => {
