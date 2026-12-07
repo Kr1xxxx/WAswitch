@@ -3,11 +3,49 @@
 // 号码只在主进程里用，不写日志。
 const { fromChatId, fromText } = require('../customer-time');
 const { cloudError } = require('../translate');
+const { isSafeLink } = require('../links');
 
 const TTL_MS = 10 * 60 * 1000; // 查到和查不到都记 10 分钟
 const TAKEN_MS = 10 * 60 * 1000; // 新建时号码、邮箱被占用：这个号码 10 分钟内记住
 const BUSY_WAIT_MAX_S = 60; // 503：最多等 60 秒再悄悄试一次
 const PEER = /^[1-9]\d{7,14}$/; // 来财要 8 到 15 位、不以 0 开头
+const ORDER_CUSTOMER_ID = /^[A-Za-z0-9._:@-]{1,128}$/;
+// eslint-disable-next-line no-control-regex
+const URL_CTRL = /[\u0000-\u001f\u007f]/;
+const LOOPBACK_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\]|::1)$/i;
+
+function parseCloudOrigin(serverBase) {
+  if (typeof serverBase !== 'string') return '';
+  const raw = serverBase.trim();
+  if (!raw || URL_CTRL.test(raw)) return '';
+  let u;
+  try { u = new URL(raw); } catch { return ''; }
+  if (u.username || u.password) return '';
+  if (u.protocol === 'https:') return u.origin;
+  if (u.protocol === 'http:' && LOOPBACK_HOST.test(u.hostname)) return u.origin;
+  return '';
+}
+
+function isSafeOrderUrl(rawUrl, serverBase) {
+  if (typeof rawUrl !== 'string' || !rawUrl || URL_CTRL.test(rawUrl) || !isSafeLink(rawUrl)) return false;
+  const expectedOrigin = parseCloudOrigin(serverBase);
+  if (!expectedOrigin) return false;
+  let u;
+  try { u = new URL(rawUrl); } catch { return false; }
+  if (u.username || u.password || u.origin !== expectedOrigin) return false;
+  if (u.pathname !== '/' || u.search !== '') return false;
+  return /^#order\/new\?customer=[^&#\s]+$/.test(u.hash);
+}
+
+function buildNewOrderUrl(serverBase, customerId) {
+  if (typeof customerId !== 'string') return '';
+  const id = customerId.trim();
+  if (!id || !ORDER_CUSTOMER_ID.test(id) || URL_CTRL.test(id)) return '';
+  const origin = parseCloudOrigin(serverBase);
+  if (!origin) return '';
+  const url = `${origin}/#order/new?customer=${encodeURIComponent(id)}`;
+  return isSafeOrderUrl(url, serverBase) ? url : '';
+}
 
 // 当前打开的对话 -> { chat: 'none' | 'group' | 'unknown' | 'peer', peer }。
 // 依次用：对话编号里的号码、标题本身是号码、经可靠来源查到的号码：
@@ -109,6 +147,7 @@ function Client({ call, wait = (ms) => new Promise((r) => setTimeout(r, ms)) }) 
     lookup: (peers) => send('lookup', { peers }),
     save: (id, version, fields) => send('save', { id, version, fields }),
     create: (peer, name, fields) => send('create', { name, peer, ...(fields && Object.keys(fields).length ? { fields } : {}) }),
+    search: (q) => send('search', { q }),
   };
 }
 
@@ -187,6 +226,22 @@ class Cache {
     return n;
   }
 
+  // 当前成员缓存里的全部不重复在库客户（按 updated_at 倒序），绝不跨成员
+  allCustomers() {
+    if (!this.memberKey) return [];
+    const prefix = `${this.memberKey}|`;
+    const byId = new Map();
+    for (const [k, hit] of this.map.entries()) {
+      if (!k.startsWith(prefix) || !hit || !hit.entry || !Array.isArray(hit.entry.customers)) continue;
+      for (const c of hit.entry.customers) {
+        if (!c || !c.id) continue;
+        const prev = byId.get(c.id);
+        if (!prev || (Number(c.version) || 0) >= (Number(prev.version) || 0)) byId.set(c.id, c);
+      }
+    }
+    return [...byId.values()].sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+  }
+
   clear() { this.map.clear(); }
 }
 
@@ -214,4 +269,4 @@ function mergeStale(base, mine, latest) {
   return { resend, version: l.version };
 }
 
-module.exports = { peerOf, Client, classify, Cache, diffFields, mergeStale, takenText, readLookup, cleanCustomer, TTL_MS, TAKEN_MS, BUSY_WAIT_MAX_S, PEER };
+module.exports = { peerOf, Client, classify, Cache, diffFields, mergeStale, takenText, readLookup, cleanCustomer, buildNewOrderUrl, isSafeOrderUrl, TTL_MS, TAKEN_MS, BUSY_WAIT_MAX_S, PEER };

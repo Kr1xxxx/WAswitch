@@ -37,6 +37,10 @@ contextBridge.exposeInMainWorld('wa', {
   crmCreate: (data) => ipcRenderer.invoke('crm:create', data),
   crmExtract: (data) => ipcRenderer.invoke('crm:extract', data),
   crmExtractAbort: () => ipcRenderer.send('crm:extract-abort'),
+  crmSearch: (data) => ipcRenderer.invoke('crm:search', data),
+  crmBind: (data) => ipcRenderer.invoke('crm:bind', data),
+  crmUnbind: (data) => ipcRenderer.invoke('crm:unbind', data),
+  crmOpenOrder: (customerId) => ipcRenderer.invoke('crm:open-order', { customerId }),
   crmWatchDismiss: (data) => ipcRenderer.invoke('crm:watch-dismiss', data),
   onDock: (cb) => ipcRenderer.on('dock:state', (_e, st) => cb(st)),
   // 轻量号：每条收到的消息下面显示的译文（设置里选了「消息下面」时）

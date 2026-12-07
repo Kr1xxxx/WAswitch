@@ -3859,6 +3859,8 @@ const ctx = {
   aiReplyQuota,
   crmReady,
   crmKey: () => capsKey(),
+  crmServer: () => (team && team.enrolled() ? team.server : ''),
+  openExternal: (url) => shell.openExternal(url),
   onPeer: (accId, info) => crmIpc?.onPeer(accId, info),
   readChat: (accId, max) => readChatForExtract(accId, max),
   get editorPrefill() { return editorPrefill; },
