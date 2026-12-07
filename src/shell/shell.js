@@ -763,8 +763,8 @@ function hideUndo() {
 function undoRect(where) {
   const visible = (el) => el && !el.hidden && el.getBoundingClientRect().width > 0;
   const panel = document.getElementById('panel');
-  // 客户资料页的列表在 .cc-scroll 里、跟卡一起滚，列表本身比看得到的高：按滚动区放
-  const list = panel && (panel.querySelector('.cc-scroll') || panel.querySelector('.pn-list'));
+  // 客户资料页统一在 .cc-scroll 里滚动：撤销条按滚动区底部居中放置
+  const list = panel && panel.querySelector('.cc-scroll');
   if (where === 'panel' && visible(panel)) return { r: (visible(list) ? list : panel).getBoundingClientRect(), at: 'bottom' };
   const hist = document.querySelector('.tp-hist');
   if (where === 'tp-hist' && s.page === 'translate' && visible(hist)) return { r: hist.getBoundingClientRect(), at: 'middle' };
@@ -784,7 +784,7 @@ async function runUndo(o) {
   let ok = false;
   try { ok = await window.wa.undo(o.token); } catch {}
   if (!ok) return;
-  if (o.kind === 'panel') { try { pn.data = await window.wa.panelData(); } catch {} renderPanel(true); }
+  if (o.kind === 'panel') { renderPanel(true); }
   else if (o.kind === 'tr') { try { const r = await window.wa.trConfig(); tr.cfg = r.config; tr.modes = r.modes; } catch {} render(true); }
   else if (o.kind === 'notif') loadNotifLog();
   else if (o.kind === 'netlog') loadNetLog();
@@ -1177,21 +1177,9 @@ function openNumPage(entering) {
   return page;
 }
 
-// ---------- 右侧面板：客户名单 ----------
-// 只存本机。panelInsert 给翻译页、AI 回复页的「放进输入框」用：等于帮你按一次 Ctrl+V 贴进当前聊天框（会覆盖剪贴板），不会自动发送
-const pn = { tab: 'translate', q: '', all: false, edit: null, msg: '', bad: false, data: { customers: [] }, loaded: false, accountId: null, sig: '' };
-async function panelLoad() {
-  try { pn.data = await window.wa.panelData(); pn.loaded = true; } catch {}
-  renderPanel(true);
-}
-// MCP 改了客户名单（或在 MCP 设置里撤销了）：重新拿数据，只换列表。正在编辑表单时不重画，免得冲掉正在打的字
-window.wa.onPanelChanged(async () => {
-  if (!pn.loaded) return;
-  try { pn.data = await window.wa.panelData(); } catch { return; }
-  if (pn.edit || crmBusy() || pn.tab !== 'customers' || $panel.hidden) return;
-  const list = $panel.querySelector('.pn-list');
-  if (list) list.replaceChildren(...customerItems());
-});
+// ---------- 右侧工作台 ----------
+// panelInsert 给翻译页、AI 回复页的「放进输入框」用：等于帮你按一次 Ctrl+V 贴进当前聊天框（会覆盖剪贴板），不会自动发送
+const pn = { tab: 'translate', msg: '', bad: false, accountId: null, sig: '' };
 // ---------- 来财客户卡（crm-card.js 画，主进程 crm/customer-ipc.js 查和存） ----------
 // 卡只建一次，放在 crm.host 里；renderPanel 每次把 crm.host 挪进新的 .cc-scroll，表单里填的字不丢。
 // 状态带 seq：invoke 的回复可能比后面的推送晚到，只留编号最大的（testing-pitfalls）。window.wa.crm* 都先判断有没有（替身 preload 没有）
@@ -1214,6 +1202,10 @@ function crmCard() {
     create: (req) => (crmFn('crmCreate') ? window.wa.crmCreate(req) : off),
     // force 的回答等主进程查完才回；交给卡的是手上最新的那份（回复晚到时不用旧的）
     refresh: async (force) => { if (!crmFn('crmRefresh')) return null; crmTake(await window.wa.crmRefresh(force === true)); return crm.st; },
+    search: (req) => (crmFn('crmSearch') ? window.wa.crmSearch(req) : { ok: false, customers: [] }),
+    bindChat: (req) => (crmFn('crmBind') ? window.wa.crmBind(req) : { ok: false }),
+    unbindChat: (req) => (crmFn('crmUnbind') ? window.wa.crmUnbind(req) : { ok: false }),
+    openNewOrder: (customerId) => (crmFn('crmOpenOrder') ? window.wa.crmOpenOrder(customerId) : { ok: false }),
     openLink: (url) => { if (crmFn('openLink')) window.wa.openLink(url); },
     copy: (text) => (crmFn('panelCopy') ? window.wa.panelCopy(text) : false),
   });
@@ -1290,52 +1282,6 @@ async function panelInsert(text, chat) {
   else if (r === 'focus') panelSay('没能把光标放进聊天输入框，没有贴', true);
   else if (r === 'clip') panelSay('没贴上，请再点一次', true);
   else panelSay(r === 'changed' || r === 'lite' ? '当前账号变了、已锁定或页面没打开，没有贴' : '没有贴进去', true);
-}
-const fmtDue = (t) => new Date(t).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-const toLocalInput = (t) => { if (!t) return ''; const d = new Date(t); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
-function customerForm() {
-  const c = pn.edit;
-  const name = h('input', { value: c.name || '', maxlength: '60', placeholder: '名字', 'aria-label': '名字' });
-  const phone = h('input', { value: c.phone || '', maxlength: '40', placeholder: '电话（例如 +49 151 2345678）', 'aria-label': '电话' });
-  const tags = h('input', { value: (c.tags || []).join('，'), maxlength: '220', placeholder: '标签，用逗号隔开', 'aria-label': '标签' });
-  const note = h('textarea', { maxlength: '500', placeholder: '备注', 'aria-label': '备注' }, c.note || '');
-  const due = h('input', { type: 'datetime-local', value: toLocalInput(c.followUpAt), 'aria-label': '下次跟进时间' });
-  const lang = h('select', { 'aria-label': '翻译用的语言' }, h('option', { value: '' }, '翻译语言：跟随账号'), ((tr.cfg && tr.cfg.langs) || []).map((l) => h('option', { value: l }, `翻译成${l}`)));
-  lang.value = c.lang || '';
-  const acc = h('select', { 'aria-label': '属于哪个号' }, s.accounts.map((a) => h('option', { value: a.id }, a.name)));
-  acc.value = s.accounts.some((a) => a.id === c.accountId) ? c.accountId : (s.activeId || '');
-  requestAnimationFrame(() => name.focus());
-  return h('div', { class: 'pn-form' }, name, phone, tags, note,
-    h('label', { class: 'hint' }, '下次跟进'), due,
-    h('label', { class: 'hint' }, '属于哪个号'), acc, tr.cfg ? lang : null,
-    h('div', { class: 'acts', style: { display: 'flex', gap: '4px' } },
-      h('button', { class: 'pn-btn primary', onclick: async () => {
-        const t = due.value ? new Date(due.value).getTime() : 0;
-        const d = await window.wa.custSave({ id: c.id, accountId: acc.value, name: name.value, phone: phone.value, tags: tags.value, note: note.value, followUpAt: Number.isFinite(t) ? t : 0, lang: tr.cfg ? lang.value : c.lang });
-        if (!d) return panelSay('名字和电话至少填一个', true);
-        pn.data = d; pn.edit = null; panelSay('已保存');
-      } }, '保存'),
-      h('button', { class: 'pn-btn', onclick: () => { pn.edit = null; renderPanel(true); } }, '取消')));
-}
-function customerItems() {
-  const q = pn.q.toLowerCase();
-  const list = pn.data.customers
-    .filter((c) => pn.all || c.accountId === pn.accountId)
-    .filter((c) => !q || `${c.name}\n${c.phone}\n${c.tags.join(',')}\n${c.note}`.toLowerCase().includes(q))
-    .sort((a, b) => (a.followUpAt || Infinity) - (b.followUpAt || Infinity) || b.updatedAt - a.updatedAt);
-  if (!list.length) return [h('div', { class: 'hint', style: { padding: '8px 2px' } }, pn.data.customers.length ? '没有找到。' : '还没有客户。')];
-  const now = Date.now();
-  return list.map((c) => h('div', { class: 'pn-item' },
-    h('span', { class: 't' }, c.name || c.phone),
-    c.name && c.phone ? h('span', { class: 'x' }, c.phone) : null,
-    pn.all ? h('span', { class: 'hint' }, c.accountName || '已删除的账号') : null,
-    c.tags.length ? h('span', null, c.tags.map((t) => h('span', { class: 'pn-tag' }, t))) : null,
-    c.note ? h('span', { class: 'x' }, c.note) : null,
-    c.followUpAt ? h('span', { class: `pn-due${c.followUpAt < now ? ' late' : ''}` }, `下次跟进：${fmtDue(c.followUpAt)}${c.followUpAt < now ? '（已到）' : ''}`) : null,
-    h('span', { class: 'acts' },
-      c.phone ? h('button', { class: 'pn-btn', onclick: async (e) => { const b = e.currentTarget; if (await window.wa.panelCopy(c.phone)) copyFlash(b); } }, '复制电话') : null,
-      h('button', { class: 'pn-btn', onclick: () => { pn.edit = { ...c }; renderPanel(true); } }, '编辑'),
-      h('button', { class: 'pn-btn', onclick: async () => { pn.data = await window.wa.custDelete(c.id); pn.msg = ''; renderPanel(true); } }, '删除'))));
 }
 // ---------- 翻译（面板里的第三个标签） ----------
 const LS = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch {} return null; };
@@ -1543,7 +1489,6 @@ function renderPanel(force = false) {
   const show = !!s.panelOpen && !s.locked && s.page === 'account';
   $panel.hidden = !show;
   if (!show) { dk.info = null; if (typeof arCloseModelMenu === 'function') arCloseModelMenu(false); return; }
-  if (!pn.loaded) { pn.loaded = true; panelLoad(); }
   const tab = s.panelTab || 'translate';
   const sig = `${s.activeId}|${tab}|${s.accounts.map((a) => a.id + a.name).join(',')}`;
   if (wasHidden || sig !== pn.sig) crmFetch(); // 工作台刚显示、换了页或号：要一次来财客户卡
@@ -1552,7 +1497,7 @@ function renderPanel(force = false) {
   pn.sig = sig;
   const tabChanged = fxChanged('wb-tab', tab, false);
   // 来财客户卡的表单（crmBusy）不在这里清：卡只建一次，换页时整块挪走、回来原样放回
-  if (pn.tab !== tab) { pn.edit = null; pn.q = ''; pn.msg = ''; dk.info = null; if (typeof arCloseModelMenu === 'function') arCloseModelMenu(false); }
+  if (pn.tab !== tab) { pn.msg = ''; dk.info = null; if (typeof arCloseModelMenu === 'function') arCloseModelMenu(false); }
   pn.tab = tab;
   pn.accountId = s.activeId; // 面板画出来时记下目标账号，插入时要对得上
   $panel.classList.toggle('dock', tab === 'translate' || tab === 'ai');
@@ -1574,43 +1519,11 @@ function renderPanel(force = false) {
     if (tabChanged) fxPlay(host, 'fx-fade');
     return;
   }
-  // 剩下的只有客户资料页
-  if (!tr.cfg) trLoad(); // 客户表单里的语言选项要用
-  const search = h('input', { type: 'search', value: pn.q, placeholder: '搜索名字、电话、标签', 'aria-label': '搜索' });
-  search.addEventListener('input', () => { pn.q = search.value; const list = $panel.querySelector('.pn-list'); if (list) list.replaceChildren(...customerItems()); });
-  const io = async (what) => {
-    const kind = 'customers';
-    if (what === 'import') {
-      const r = await window.wa.panelImport(kind);
-      if (!r) return;
-      if (r.error) return panelSay(`导入失败：${r.error}`, true);
-      pn.data = r.data;
-      return panelSay(importSay(r, '条'));
-    }
-    const r = await window.wa.panelExport(kind, what);
-    if (r) panelSay(`导出了 ${r.count} 条${r.parked ? `（含已停用账号的 ${r.parked} 条）` : ''}`);
-  };
-  $panel.replaceChildren(...kids(
-    panelHead(),
-    pn.edit ? null : h('div', { class: 'pn-tools' }, search,
-      h('button', { class: 'pn-btn primary', onclick: () => { pn.edit = { accountId: pn.accountId, tags: [] }; pn.msg = ''; renderPanel(true); } }, '新建')),
-    !pn.edit ? h('label', { class: 'hint', style: { padding: '0 12px 6px', display: 'flex', gap: '6px', alignItems: 'center' } },
-      h('input', { type: 'checkbox', checked: pn.all, onchange: (e) => { pn.all = e.target.checked; renderPanel(true); } }), '显示所有号的客户') : null,
-    pn.msg ? fx('pn-msg', pn.msg, h('div', { class: `pn-msg${pn.bad ? ' bad' : ''}` }, pn.msg)) : null,
-    pn.edit ? customerForm() : h('div', { class: 'pn-list' }, customerItems()),
-    pn.edit ? null : h('div', { class: 'pn-foot' },
-      h('button', { class: 'pn-btn', onclick: () => io('import') }, '导入'),
-      h('button', { class: 'pn-btn', onclick: () => io('csv') }, '导出'))));
-  if (!pn.edit) {
-    // 客户资料：来财客户卡、搜索框、勾选、本地列表放进一个滚动区一起滚，导入导出固定在下面
-    const foot = $panel.querySelector(':scope > .pn-foot');
-    const scroll = h('div', { class: 'cc-scroll' }, ...[...$panel.children].slice(1, -1));
-    $panel.insertBefore(scroll, foot);
-    crmPlace(scroll);
-  }
-  // 切了页或打开/关掉编辑表单：下面的内容淡入
-  const editChanged = fxChanged('pn-edit', !!pn.edit, false);
-  if (tabChanged || editChanged) [...$panel.children].slice(1).forEach((el) => fxPlay(el, 'fx-fade'));
+  // 剩下的只有客户资料页：纯粹承载来财客户卡（状态 A / B / C），彻底移除底部废弃列表与导入导出
+  const scroll = h('div', { class: 'cc-scroll' });
+  $panel.replaceChildren(panelHead(), scroll);
+  crmPlace(scroll);
+  if (tabChanged) fxPlay(scroll, 'fx-fade');
 }
 
 // ---------- 登录页 ----------

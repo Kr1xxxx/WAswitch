@@ -43,7 +43,6 @@ input, textarea,
 .lite-msg .text, .lite-tr, .lite-head-sub,
 .ur-name, .ur-bub, .ur-what,
 .oh-name, .oh-num,
-.pn-item .t, .pn-item .x,
 .dk-orig, .dk-tr, .dk-in, .dk-out,
 .tp-text,
 div.ov-logrow .ov-name, div.ov-logrow .ov-time { user-select: text; }
@@ -527,11 +526,6 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
 .pn-tools { display: flex; gap: 6px; padding: 8px 10px; align-items: center; }
 .pn-tools .pn-btn { height: 30px; }
 .pn-tools input[type=search] { flex: 1; min-width: 0; height: 30px; border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 0 8px; font: inherit; background: var(--white); }
-.pn-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 10px; display: flex; flex-direction: column; gap: 6px; }
-.pn-item { background: var(--white); border: var(--hair) solid var(--line); border-radius: var(--r-m); padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
-.pn-item .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pn-item .x { color: var(--soft); white-space: pre-wrap; word-break: break-word; max-height: 4.8em; overflow: hidden; user-select: text; }
-.pn-item .acts { display: flex; gap: 4px; flex-wrap: wrap; }
 .pn-btn { white-space: nowrap; border: var(--hair) solid var(--field); background: var(--white); border-radius: var(--r-s); padding: 2px 8px; font: inherit; font-size: var(--fs-s); color: var(--soft); cursor: pointer; }
 .pn-btn:hover { color: var(--text); border-color: var(--sand-8); background: var(--well); }
 .pn-btn:disabled, .pn-btn:disabled:hover { color: var(--sand-8); border-color: var(--line); background: var(--white); cursor: default; }
@@ -547,9 +541,6 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
 .pn-form textarea { min-height: 90px; resize: vertical; }
 .pn-msg { padding: 0 10px 6px; font-size: var(--fs-s); color: var(--muted); }
 .pn-msg.bad { color: var(--danger); }
-.pn-due { color: var(--amber-11); font-size: var(--fs-s); }
-.pn-due.late { color: var(--danger); }
-.pn-foot { display: flex; gap: 6px; padding: 8px 10px; border-top: var(--hair) solid var(--line); flex-wrap: wrap; }
 /* 顶栏右边的三个按钮挨在一起，和左边的小标签用一条细线隔开 */
 #topbar .top-acts { display: flex; align-items: center; gap: 4px; padding-left: 8px; margin-left: 2px; border-left: var(--hair) solid var(--line); height: 22px; }
 #topbar .icon-btn { width: 30px; height: 30px; border: var(--hair) solid transparent; border-radius: var(--r-s); color: var(--soft); }
@@ -1118,7 +1109,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
 @container oh (max-width: 380px) { .oh-num { display: none; } }
 
 /* ---------- 极细透明轨滚动条（规避 Chromium 121+ scrollbar-width 覆盖伪元素） ---------- */
-#side .list, #content, .pn-list, .dk-list, .ar-talk, .ar-zh, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
+#side .list, #content, .dk-list, .ar-talk, .ar-zh, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
   --sb-thumb: var(--sand-a5);
   --sb-thumb-h: var(--sand-a7);
 }
@@ -1128,13 +1119,13 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   --sb-thumb-h: var(--charcoal-a6);
 }
 @supports not selector(::-webkit-scrollbar) {
-  #side .list, #content, .pn-list, .dk-list, .ar-talk, .ar-zh, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
+  #side .list, #content, .dk-list, .ar-talk, .ar-zh, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
     scrollbar-width: thin;
     scrollbar-color: var(--sb-thumb) transparent;
   }
 }
 @supports selector(::-webkit-scrollbar) {
-  #side .list, #content, .pn-list, .dk-list, .ar-talk, .ar-zh, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
+  #side .list, #content, .dk-list, .ar-talk, .ar-zh, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
     scrollbar-width: auto;
     scrollbar-color: auto;
   }

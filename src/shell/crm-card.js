@@ -344,6 +344,10 @@ const ICONS = {
   caret: 'M7 10l5 5 5-5',
   plus: 'M12 5v14M5 12h14',
   x: 'M7 7l10 10M17 7 7 17',
+  userPlus: 'M15 20v-1.5a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4V20M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM19 8v6M16 11h6',
+  link: 'M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L10.9 5M14 11a5 5 0 0 0-7.07 0L4.8 13.12a5 5 0 0 0 7.07 7.07L13.1 19',
+  spark: 'M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6-5.6-1.9 5.6-1.9z',
+  cardOff: 'M3 5h18v14H3zM7 10h4M7 14h6M16.5 13a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z',
 };
 const ROW_ICON = { email: 'mail', phone: 'phone', address: 'place', contactTitle: 'case' };
 
@@ -395,6 +399,15 @@ const PAY_DOT = { 阿里信保: 'ali', PayPal: 'paypal', 电汇: 'tt', Stripe: '
 const DEFAULT_PAY = ['阿里信保', 'PayPal', '电汇', 'Stripe', '现金', '其他'];
 const mmss = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${pad2(s % 60)}`; };
 const digitsOf = (v) => String(v || '').replace(/\D/g, '');
+const MANUAL_PEER_RE = /^[1-9]\d{7,14}$/;
+const MANUAL_PHONE_CHARS = /^[0-9 +().-]+$/;
+function parseManualPeer(raw) {
+  const s = textOf(raw);
+  if (!s || !MANUAL_PHONE_CHARS.test(s)) return '';
+  let d = digitsOf(s);
+  if (d.startsWith('00')) d = d.slice(2);
+  return MANUAL_PEER_RE.test(d) ? d : '';
+}
 const shownValue = (v) => (Array.isArray(v) ? v.join('、') : textOf(v)) || '空';
 
 function create(api) {
@@ -403,18 +416,26 @@ function create(api) {
   const extractFn = () => (typeof api.extract === 'function' ? api.extract : (root.wa && typeof root.wa.crmExtract === 'function' ? (req) => root.wa.crmExtract(req) : null));
   const extractAbortFn = () => (typeof api.extractAbort === 'function' ? api.extractAbort : (root.wa && typeof root.wa.crmExtractAbort === 'function' ? () => root.wa.crmExtractAbort() : null));
   const watchDismissFn = () => (typeof api.watchDismiss === 'function' ? api.watchDismiss : (root.wa && typeof root.wa.crmWatchDismiss === 'function' ? (req) => root.wa.crmWatchDismiss(req) : null));
+  const searchFn = () => (typeof api.search === 'function' ? api.search : (root.wa && typeof root.wa.crmSearch === 'function' ? (req) => root.wa.crmSearch(req) : null));
+  const bindChatFn = () => (typeof api.bindChat === 'function' ? api.bindChat : (root.wa && typeof root.wa.crmBind === 'function' ? (req) => root.wa.crmBind(req) : null));
+  const unbindChatFn = () => (typeof api.unbindChat === 'function' ? api.unbindChat : (root.wa && typeof root.wa.crmUnbind === 'function' ? (req) => root.wa.crmUnbind(req) : null));
+  const openOrderFn = () => (typeof api.openNewOrder === 'function' ? api.openNewOrder : (root.wa && typeof root.wa.crmOpenOrder === 'function' ? (id) => root.wa.crmOpenOrder(id) : null));
   let host = null;
   let rootEl = null;
   let state = null;
   let form = null;          // 打开的编辑或新建表单
+  let linkPanel = null;     // 打开的「关联已有客户」轻搜索面板
+  let linkEpoch = 0;        // 关联搜索代次，切聊/取消/登出立即作废
+  let linkDebounce = null;
+  let clueCache = null;     // { accountId, peer, jid, fields } 状态 B 本对话已识别线索缓存
   let pick = 0;             // 一个号码对上几位客户时显示第几位
   let pickPeer = '';
   let schedOpen = false;
   let addingTag = false;
   let quick = false;        // 标签「+」、计划日程正在保存
-  let flash = null;         // { peer, text, bad } 这个对话上的一句提示
-  let override = null;      // { peer, customer } 保存、新建成功后回答里的客户
-  let waitCreate = '';      // 点了「存到来财」、等重新查询的号码
+  let flash = null;         // { peer, chatKey, text, bad } 这个对话上的一句提示
+  let override = null;      // { peer, chatKey, customer } 保存、新建成功后回答里的客户
+  let waitCreate = '';      // 点了「新建客户」、等重新查询的号码
   let extractEpoch = 0;     // 新建预填请求代次，切聊/取消/登出立即递增作废
   let fillEpoch = 0;        // 老客「从聊天补全」请求代次
   let fillBusy = false;     // 老客「从聊天补全」单飞锁
@@ -440,6 +461,13 @@ function create(api) {
     fillBusy = false;
     fillPanel = null;
   }
+  function cancelLinkPanel() {
+    linkEpoch += 1;
+    if (linkDebounce) { clearTimeout(linkDebounce); linkDebounce = null; }
+    linkPanel = null;
+  }
+  const chatIdOf = (s) => (s ? (s.chat === 'peer' ? `peer:${s.peer || ''}` : (s.chatKey || `${s.chat || ''}:${s.jid || ''}`)) : '');
+  const flashMatches = (f, s) => !!(f && s && ((f.peer && f.peer === s.peer) || (!f.peer && f.chatKey && f.chatKey === chatIdOf(s))));
   const dismissKey = (jid, key, val) => `${textOf(jid)}|${key}|${normCompare(key, val)}`;
   function rememberLocalDismissed(k) {
     if (!k) return;
@@ -502,7 +530,9 @@ function create(api) {
 
   function customers() {
     const list = (state && Array.isArray(state.customers)) ? state.customers : [];
-    if (!override || !state || override.peer !== state.peer) return list;
+    if (!override || !state) return list;
+    const matchOverride = override.peer ? override.peer === state.peer : (!!override.chatKey && override.chatKey === chatIdOf(state));
+    if (!matchOverride) return list;
     const o = override.customer;
     if (!list.length) return state.phase === 'loading' ? list : [o];
     return list.map((c) => (c && c.id === o.id && (Number(c.version) || 0) < (Number(o.version) || 0) ? o : c));
@@ -513,9 +543,10 @@ function create(api) {
     return list[((pick % list.length) + list.length) % list.length];
   }
   // 回答里的客户只画在发请求时那个对话上（换了对话就不用它）
-  function replaceCustomer(c, peer) {
-    if (!c || !peer) return;
-    override = { peer, customer: c };
+  function replaceCustomer(c, peer, chatKey) {
+    if (!c) return;
+    if (peer) override = { peer, chatKey: '', customer: c };
+    else if (chatKey) override = { peer: '', chatKey, customer: c };
   }
 
   // ---- 状态条 ----
@@ -634,13 +665,28 @@ function create(api) {
     return el('section', { class: 'lc-card lc-summary lc-cut', 'aria-label': '客户资料' }, head,
       el('div', { class: 'lc-stack' }, textOf(c.name) ? el('div', { class: 'lc-say' }, textOf(c.name)) : null, el('div', { class: 'lc-muted' }, '资料太多，没能显示')));
   }
+  function openNewOrder(c) {
+    const fn = openOrderFn();
+    const id = c && typeof c.id === 'string' ? c.id.trim() : '';
+    if (!fn || !id) return;
+    Promise.resolve(fn(id)).catch(() => null);
+  }
   function summary(c) {
     const card = c.card;
     const list = customers();
-    const head = el('div', { class: 'lc-head' }, el('h3', null, '客户资料'));
-    if (list.length > 1) head.append(el('button', { class: 'lc-ghost lc-switch', type: 'button', onclick: () => { pick += 1; schedOpen = false; addingTag = false; cancelFillState(); render(); } }, `${list.length} 位客户`));
-    if (can().save && state && state.chat === 'peer' && extractFn()) {
-      head.append(el('button', {
+    const acts = el('div', { class: 'lc-head-acts' });
+    if (list.length > 1) acts.append(el('button', { class: 'lc-ghost lc-switch', type: 'button', onclick: () => { pick += 1; schedOpen = false; addingTag = false; cancelFillState(); render(); } }, `${list.length} 位客户`));
+    if (openOrderFn() && (!state || state.canOrder !== false)) {
+      const hasId = !!(c && typeof c.id === 'string' && c.id.trim());
+      acts.append(el('button', {
+        class: 'lc-ghost lc-order',
+        type: 'button',
+        disabled: !hasId,
+        onclick: () => openNewOrder(c),
+      }, '新建订单'));
+    }
+    if (can().save && state && state.chat === 'peer' && !state.manualBound && extractFn()) {
+      acts.append(el('button', {
         class: 'lc-ghost lc-fill',
         type: 'button',
         disabled: offline() || quick || fillBusy || isWatchSaving(c) || rateLeft() > 0,
@@ -649,8 +695,9 @@ function create(api) {
     }
     if (can().save) {
       const b = el('button', { class: 'lc-ghost lc-edit', type: 'button', disabled: offline() || quick || fillBusy || isWatchSaving(c) || rateLeft() > 0, onclick: () => openEdit(c) }, '编辑');
-      head.append(b);
+      acts.append(b);
     }
+    const head = el('div', { class: 'lc-head' }, el('h3', null, '客户资料'), acts.childNodes.length ? acts : null);
     const box = el('section', { class: 'lc-card lc-summary', 'aria-label': '客户资料' }, head, facts(card.facts || [], false));
     const more = card.more || [];
     if (more.length) {
@@ -879,22 +926,23 @@ function create(api) {
     const base = {};
     for (const k of Object.keys(fields)) base[k] = c[k];
     const peer = state && state.peer;
+    const ck = chatIdOf(state);
     quick = true;
     render();
     let r;
     try { r = await api.save({ id: c.id, version: c.version, fields, base, peer }); } catch (_) { r = { error: { text: '保存没成功' } }; }
     quick = false;
-    afterQuick(r || {}, peer);
+    afterQuick(r || {}, peer, ck);
   }
-  function afterQuick(r, peer) {
-    if (r.ok && r.customer) { replaceCustomer(r.customer, peer); flash = null; }
+  function afterQuick(r, peer, ck) {
+    if (r.ok && r.customer) { replaceCustomer(r.customer, peer, ck); flash = null; }
     else if (r.conflicts && r.customer) {
-      replaceCustomer(r.customer, peer);
+      replaceCustomer(r.customer, peer, ck);
       const keys = Array.isArray(r.conflicts) ? r.conflicts : Object.keys(r.conflicts);
-      flash = { peer, text: keys.map((k) => `来财里刚改成：${shownValue(r.customer[k])}`).join('\n'), bad: false };
-    } else if (r.gone) flash = { peer, text: goneText(r), bad: true };
-    else if (r.taken) flash = { peer, text: r.taken.text || '', bad: true };
-    else if (r.error) flash = { peer, text: errText(r.error), bad: true };
+      flash = { peer, chatKey: ck, text: keys.map((k) => `来财里刚改成：${shownValue(r.customer[k])}`).join('\n'), bad: false };
+    } else if (r.gone) flash = { peer, chatKey: ck, text: goneText(r), bad: true };
+    else if (r.taken) flash = { peer, chatKey: ck, text: r.taken.text || '', bad: true };
+    else if (r.error) flash = { peer, chatKey: ck, text: errText(r.error), bad: true };
     render();
   }
   // 主进程回 { gone: true, text }
@@ -1029,7 +1077,11 @@ function create(api) {
   }
   function canSubmit() {
     if (!form || form.saving || formUntil() > now()) return false;
-    if (form.kind === 'create') return !!textOf(form.name);
+    if (form.kind === 'create') {
+      if (!textOf(form.name)) return false;
+      if (form.manualPeer) return !!parseManualPeer(form.peerInput);
+      return true;
+    }
     return Object.keys(diff(form.base, form.val, form.keys)).length > 0;
   }
   function onFormKey(e) {
@@ -1071,8 +1123,9 @@ function create(api) {
     flash = null;
     addingTag = false; schedOpen = false;
     cancelFillState();
+    cancelLinkPanel();
     const keys = [...EDIT_TOP, ...EDIT_CONTACT].filter((k) => editable().includes(k) && Object.prototype.hasOwnProperty.call(c, k));
-    form = { kind: 'edit', id: c.id, version: c.version, name: textOf(c.name), keys, base: valuesOf(c, keys), val: valuesOf(c, keys), errs: {}, conflicts: {}, saving: false, note: '', peer: state && state.peer };
+    form = { kind: 'edit', id: c.id, version: c.version, name: textOf(c.name), keys, base: valuesOf(c, keys), val: valuesOf(c, keys), errs: {}, conflicts: {}, saving: false, note: '', peer: state && state.peer, chatKey: chatIdOf(state) };
     render();
   }
   function editForm() {
@@ -1131,7 +1184,7 @@ function create(api) {
     r = r || {};
     f.saving = false;
     if (form !== f) return;
-    if (r.ok && r.customer) { form = null; replaceCustomer(r.customer, f.peer); flash = null; render(); return; }
+    if (r.ok && r.customer) { form = null; replaceCustomer(r.customer, f.peer, f.chatKey); flash = null; render(); return; }
     if (r.conflicts && r.customer) {
       const c = r.customer;
       const ckeys = Array.isArray(r.conflicts) ? r.conflicts : Object.keys(r.conflicts);
@@ -1142,11 +1195,11 @@ function create(api) {
       for (const k of f.keys) if (!Object.prototype.hasOwnProperty.call(fields, k)) f.val[k] = latest[k];
       f.base = latest;
       f.version = c.version;
-      replaceCustomer(c, f.peer);
+      replaceCustomer(c, f.peer, f.chatKey);
       render();
       return;
     }
-    if (r.gone) { form = null; flash = { peer: f.peer, text: goneText(r), bad: true }; render(); return; }
+    if (r.gone) { form = null; flash = { peer: f.peer, chatKey: f.chatKey, text: goneText(r), bad: true }; render(); return; }
     if (r.taken) {
       const reason = r.taken.reason || r.taken.field;
       const key = reason === 'email' ? 'email' : (Object.prototype.hasOwnProperty.call(fields, 'phone') ? 'phone' : 'additional_phones');
@@ -1184,23 +1237,47 @@ function create(api) {
       }
     }
   }
-  function openCreate() {
+  function activeClues() {
     const s = state;
-    if (!s || s.chat !== 'peer' || !s.peer) return;
+    if (!s || !s.on || s.chat !== 'peer' || !s.peer) return null;
+    const raw = (s.clues && typeof s.clues === 'object')
+      ? s.clues
+      : (clueCache && clueCache.accountId === (s.accountId || '') && clueCache.peer === s.peer && clueCache.jid === (s.jid || '') ? clueCache.fields : null);
+    if (!raw) return null;
+    const cleaned = {};
+    for (const key of EXTRACT_ORDER) {
+      const v = cleanExtractVal(key, raw[key], s.payment_methods);
+      if (v) cleaned[key] = v;
+    }
+    return Object.keys(cleaned).length ? cleaned : null;
+  }
+  function openCreate(opts = {}) {
+    const s = state;
+    const manualPeer = opts.manualPeer === true || !s || s.chat !== 'peer' || !s.peer;
+    if (!s || !s.on) return;
+    if (!manualPeer && (s.chat !== 'peer' || !s.peer)) return;
+    if (manualPeer && s.chat !== 'unknown' && s.chat !== 'group') return;
     flash = null;
     cancelFillState();
+    cancelLinkPanel();
     abortClientExtract();
     const title = textOf(s.title);
-    const titleIsNumber = !title || digitsOf(title) === s.peer || /^[+\d\s().-]+$/.test(title);
-    const prefill = titleIsNumber ? '' : title;
-    const keys = ['contact', 'country', 'next_follow', 'email', 'product_type', 'tags', 'note', 'address', 'payment_method', 'payment_email'].filter((k) => editable().includes(k));
-    const val = { contact: prefill, country: s.region ? countryName(s.region) : '', next_follow: '', email: '', product_type: '', tags: [], note: '', address: '', payment_method: '', payment_email: '' };
+    const titleIsNumber = !title || (s.peer && digitsOf(title) === s.peer) || /^[+\d\s().-]+$/.test(title);
+    const prefill = !manualPeer && !titleIsNumber ? title : '';
+    const allow = editable();
+    const baseKeys = ['contact', 'country', 'next_follow', 'email', 'product_type', 'tags', 'note', 'address', 'payment_method', 'payment_email'];
+    const keys = allow.length ? baseKeys.filter((k) => allow.includes(k)) : (manualPeer ? baseKeys.slice() : []);
+    const val = { contact: prefill, country: !manualPeer && s.region ? countryName(s.region) : '', next_follow: '', email: '', product_type: '', tags: [], note: '', address: '', payment_method: '', payment_email: '' };
     const f = {
       kind: 'create',
+      manualPeer,
       accountId: s.accountId || '',
-      peer: s.peer,
+      peer: manualPeer ? '' : s.peer,
+      peerInput: '',
       jid: s.jid || '',
-      peerShown: s.peerShown || `+${s.peer}`,
+      chatKey: s.chatKey || '',
+      chatId: chatIdOf(s),
+      peerShown: manualPeer ? '' : (s.peerShown || `+${s.peer}`),
       name: prefill,
       keys,
       base: {},
@@ -1212,11 +1289,17 @@ function create(api) {
       extracting: false,
       note: '',
       more: false,
-      focusName: !prefill,
+      focusName: manualPeer ? false : !prefill,
+      focusPeer: manualPeer,
       exists: null,
     };
+    const cachedClues = !manualPeer ? activeClues() : null;
+    if (cachedClues) {
+      const applied = applyPrefill(f, cachedClues, f.dirty, s.payment_methods);
+      if (applied.expandedMore) f.more = true;
+    }
     form = f;
-    const fn = extractFn();
+    const fn = !manualPeer ? extractFn() : null;
     if (fn && can().create && !offline()) {
       f.extracting = true;
       const myEpoch = extractEpoch;
@@ -1231,6 +1314,8 @@ function create(api) {
           return;
         }
         if (r && r.ok && r.fields && typeof r.fields === 'object') {
+          const prevFields = (clueCache && clueCache.accountId === myAcc && clueCache.peer === myPeer && clueCache.jid === myJid && clueCache.fields) || {};
+          clueCache = { accountId: myAcc, peer: myPeer, jid: myJid, fields: { ...prevFields, ...r.fields } };
           const applied = applyPrefill(f, r.fields, f.dirty, state.payment_methods);
           if (applied.expandedMore) f.more = true;
         }
@@ -1244,9 +1329,16 @@ function create(api) {
     const has = (k) => f.keys.includes(k);
     const nameIn = el('input', { class: `lc-in${f.errs.name ? ' bad' : ''}`, value: f.name, 'aria-label': '品牌名', maxlength: String(LIMITS.name), 'aria-required': 'true' });
     nameIn.addEventListener('input', () => { f.name = nameIn.value; if (f.dirty) f.dirty.add('name'); changed(); });
-    const g = el('div', { class: 'lc-group' },
-      el('div', { class: 'lc-ce', 'data-key': 'peer' }, el('div', { class: 'lc-label' }, '号码'), el('div', { class: 'lc-ro' }, f.peerShown)),
-      field('品牌名', nameIn, 'name', f));
+    let peerEl;
+    let peerIn = null;
+    if (f.manualPeer) {
+      peerIn = el('input', { class: `lc-in${f.errs.peer ? ' bad' : ''}`, value: f.peerInput || '', 'aria-label': '联系电话', inputmode: 'tel', maxlength: String(LIMITS.phone), 'aria-required': 'true' });
+      peerIn.addEventListener('input', () => { f.peerInput = peerIn.value; if (f.errs.peer) delete f.errs.peer; changed(); });
+      peerEl = field('联系电话', peerIn, 'peer', f);
+    } else {
+      peerEl = el('div', { class: 'lc-ce', 'data-key': 'peer' }, el('div', { class: 'lc-label' }, '号码'), el('div', { class: 'lc-ro' }, f.peerShown));
+    }
+    const g = el('div', { class: 'lc-group' }, peerEl, field('品牌名', nameIn, 'name', f));
     if (has('contact')) g.append(field('客户名', input(f, 'contact', { 'aria-label': '客户名' }), 'contact', f));
     if (has('country')) g.append(field('国家地区', countrySelect(f), 'country', f));
     if (has('next_follow')) g.append(field('下次跟进', followField(f, false), 'next_follow', f));
@@ -1273,28 +1365,41 @@ function create(api) {
     if (f.note) fs.append(el('div', { class: 'lc-err lc-formerr', role: 'alert' }, f.note));
     const acts = el('div', { class: 'lc-acts' }, el('button', { class: 'lc-ghost lc-cancel', type: 'button', disabled: f.saving, onclick: cancelForm }, '取消'), saveButton('存到来财'));
     const stat = f.extracting ? el('div', { class: 'lc-extract-stat', role: 'status' }, el('span', { class: 'lc-spin', 'aria-hidden': 'true' }), el('span', null, '正在识别聊天信息…')) : null;
-    const card = el('section', { class: 'lc-card lc-summary lc-creating', 'aria-label': '存到来财' },
-      el('div', { class: 'lc-head' }, el('h3', null, '存到来财')), stat, fs, acts);
+    const card = el('section', { class: 'lc-card lc-summary lc-creating', 'aria-label': '新建客户' },
+      el('div', { class: 'lc-head' }, el('h3', null, '新建来财客户')), stat, fs, acts);
     card.addEventListener('keydown', onFormKey);
-    if (f.focusName) { f.focusName = false; setTimeout(() => nameIn.focus(), 0); }
+    if (f.focusPeer && peerIn) { f.focusPeer = false; setTimeout(() => peerIn.focus(), 0); }
+    else if (f.focusName) { f.focusName = false; setTimeout(() => nameIn.focus(), 0); }
     return card;
   }
   function existsBlock(f) {
     const c = f.exists;
     const others = listOf(c.additional_phones);
-    const ok = can().save && editable().includes('additional_phones') && others.length < LIMITS.phones;
+    const peerDigits = f.manualPeer ? parseManualPeer(f.peerInput) : f.peer;
+    const ok = !!peerDigits && can().save && editable().includes('additional_phones') && others.length < LIMITS.phones;
     return el('div', { class: 'lc-stack lc-exists' }, el('div', { class: 'lc-say' }, '你已有同名客户'),
-      ok ? el('div', { class: 'lc-acts start' }, el('button', { class: 'lc-primary grow-ok', type: 'button', onclick: () => addToExisting(f, c) }, `把这个号码加到 ${textOf(c.name)}`)) : null);
+      ok ? el('div', { class: 'lc-acts start' }, el('button', { class: 'lc-primary grow-ok', type: 'button', onclick: () => addToExisting(f, c, peerDigits) }, `把这个号码加到 ${textOf(c.name)}`)) : null);
   }
-  async function addToExisting(f, c) {
+  async function addToExisting(f, c, peerDigits) {
+    const peer = peerDigits || f.peer;
     const others = listOf(c.additional_phones);
     f.saving = true; render();
     let r;
-    try { r = await api.save({ id: c.id, version: c.version, fields: { additional_phones: [...others, `+${f.peer}`] }, base: { additional_phones: others }, peer: f.peer }); } catch (_) { r = { error: { text: '保存没成功' } }; }
+    try { r = await api.save({ id: c.id, version: c.version, fields: { additional_phones: [...others, `+${peer}`] }, base: { additional_phones: others }, peer }); } catch (_) { r = { error: { text: '保存没成功' } }; }
     r = r || {};
     f.saving = false;
     if (form !== f) return;
-    if (r.ok && r.customer) { form = null; override = { peer: f.peer, customer: r.customer }; render(); return; }
+    if (r.ok && r.customer) {
+      form = null;
+      if (f.manualPeer && f.chatKey && bindChatFn()) {
+        Promise.resolve(bindChatFn()({ customerId: r.customer.id, accountId: f.accountId, chatKey: f.chatKey })).catch(() => null);
+        replaceCustomer(r.customer, '', f.chatId);
+      } else {
+        replaceCustomer(r.customer, peer);
+      }
+      render();
+      return;
+    }
     f.note = r.taken ? (r.taken.text || '') : r.gone ? goneText(r) : errText(r.error);
     render();
   }
@@ -1306,29 +1411,36 @@ function create(api) {
       if (Array.isArray(v) ? v.length : v) fields[k] = v;
     }
     f.errs = validate(fields, { create: true, name: f.name });
+    const peer = f.manualPeer ? parseManualPeer(f.peerInput) : f.peer;
+    if (!peer) f.errs.peer = BAD;
     f.note = '';
     if (Object.keys(f.errs).length) { render(); return; }
     f.saving = true; f.exists = null;
     render();
     let r;
-    try { r = await api.create({ peer: f.peer, name: textOf(f.name), fields }); } catch (_) { r = { error: { text: '保存没成功' } }; }
+    const req = f.manualPeer
+      ? { peer, name: textOf(f.name), fields, bindChat: true, accountId: f.accountId, chatKey: f.chatKey }
+      : { peer, name: textOf(f.name), fields };
+    try { r = await api.create(req); } catch (_) { r = { error: { text: '保存没成功' } }; }
     r = r || {};
     f.saving = false;
     if (form !== f) return;
     if (r.ok && r.customer) {
       abortClientExtract();
       form = null;
-      override = { peer: f.peer, customer: r.customer };
+      if (f.manualPeer) replaceCustomer(r.customer, '', f.chatId);
+      else replaceCustomer(r.customer, peer);
       // found：点保存前重新查时就查到了（不是这次新建撞上的），直接显示那张卡，不说「已在来财」
-      flash = r.created === false && !r.found ? { peer: f.peer, text: '已在来财', bad: false } : null;
+      flash = r.created === false && !r.found ? { peer: f.manualPeer ? '' : peer, chatKey: f.manualPeer ? f.chatId : '', text: '已在来财', bad: false } : null;
       render();
       return;
     }
     if (r.exists && r.customer) { f.exists = r.customer; render(); return; }
     if (r.taken) {
       if (r.taken.reason === 'name') { f.errs = { name: r.taken.text || '这个客户已经有人在跟进，请找管理员' }; render(); return; }
+      if (f.manualPeer) { f.errs = { peer: r.taken.text || '' }; render(); return; }
       form = null;
-      flash = { peer: f.peer, text: r.taken.text || '', bad: false, taken: true };
+      flash = { peer, chatKey: '', text: r.taken.text || '', bad: false, taken: true };
       render();
       return;
     }
@@ -1336,7 +1448,12 @@ function create(api) {
     render();
   }
   function startCreate(btn) {
-    if (!state || !state.peer) return;
+    if (!state || !state.on) return;
+    if (state.chat === 'unknown' || state.chat === 'group') {
+      openCreate({ manualPeer: true });
+      return;
+    }
+    if (!state.peer) return;
     const peer = state.peer;
     waitCreate = peer;
     btn.disabled = true;
@@ -1350,19 +1467,282 @@ function create(api) {
     });
   }
 
+  // ---- 关联已有客户轻搜索面板（状态 B 补入附加电话 / 状态 C 仅会话关联） ----
+  function canLinkPeer() {
+    return !!(can().save && editable().includes('additional_phones') && !offline() && searchFn());
+  }
+  function canBindChat() {
+    return !!(state && state.on && (state.chat === 'unknown' || state.chat === 'group') && !offline() && searchFn() && bindChatFn());
+  }
+  function openLinkPanel(mode) {
+    const s = state;
+    if (!s || !s.on) return;
+    if (mode === 'peer' && (!s.peer || !canLinkPeer())) return;
+    if (mode === 'chat' && !canBindChat()) return;
+    flash = null;
+    cancelFillState();
+    cancelLinkPanel();
+    const myEpoch = ++linkEpoch;
+    linkPanel = {
+      mode,
+      accountId: s.accountId || '',
+      peer: mode === 'peer' ? s.peer : '',
+      peerShown: mode === 'peer' ? (s.peerShown || `+${s.peer}`) : '',
+      jid: s.jid || '',
+      chatKey: s.chatKey || '',
+      chatId: chatIdOf(s),
+      query: '',
+      loading: true,
+      busyId: '',
+      items: [],
+      searched: false,
+      cloudSearch: true,
+      err: '',
+      epoch: myEpoch,
+      focusSearch: true,
+    };
+    render();
+    runLinkSearch(linkPanel);
+  }
+  async function runLinkSearch(lp) {
+    const fn = searchFn();
+    if (!lp || !fn) return;
+    const myEpoch = ++linkEpoch;
+    lp.epoch = myEpoch;
+    lp.loading = true;
+    lp.err = '';
+    renderLinkResults();
+    let r = null;
+    try {
+      r = await fn({ query: lp.query, accountId: lp.accountId, peer: lp.peer, jid: lp.jid, chatKey: lp.chatKey });
+    } catch (_) {
+      r = { ok: false, error: { text: '没查到客户列表' }, customers: [] };
+    }
+    if (linkPanel !== lp || linkEpoch !== myEpoch) return;
+    lp.loading = false;
+    lp.searched = true;
+    if (r && r.ok && Array.isArray(r.customers)) {
+      lp.items = r.customers;
+      lp.cloudSearch = r.cloudSearch !== false;
+    } else if (r && !r.stale) {
+      lp.items = [];
+      lp.err = (r.error && r.error.text) || '没查到客户列表';
+    }
+    renderLinkResults();
+  }
+  async function pickLinkCustomer(lp, c) {
+    if (!lp || !c || lp.busyId) return;
+    const s = state;
+    if (!s || !s.on || (s.accountId || '') !== lp.accountId) { cancelLinkPanel(); render(); return; }
+    if (lp.mode === 'peer') {
+      if (s.chat !== 'peer' || s.peer !== lp.peer || (s.jid || '') !== lp.jid) { cancelLinkPanel(); render(); return; }
+      if (!can().save || !editable().includes('additional_phones')) { lp.err = '当前角色没有修改联系电话的权限'; render(); return; }
+      const existingNums = [c.phone, ...(Array.isArray(c.additional_phones) ? c.additional_phones : [])].map(digitsOf);
+      if (existingNums.includes(lp.peer)) {
+        lp.busyId = c.id;
+        render();
+        if (api.refresh) await Promise.resolve(api.refresh(true)).catch(() => null);
+        if (linkPanel === lp) { cancelLinkPanel(); replaceCustomer(c, lp.peer); render(); }
+        return;
+      }
+      const others = listOf(c.additional_phones);
+      if (others.length >= LIMITS.phones) { lp.err = '该客户联系电话数量已达上限'; render(); return; }
+      lp.busyId = c.id;
+      lp.err = '';
+      render();
+      let r;
+      try {
+        r = await api.save({ id: c.id, version: c.version, fields: { additional_phones: [...others, `+${lp.peer}`] }, base: { additional_phones: others }, peer: lp.peer });
+      } catch (_) {
+        r = { error: { text: '关联没成功' } };
+      }
+      if (linkPanel !== lp) return;
+      lp.busyId = '';
+      r = r || {};
+      if (r.ok && r.customer) {
+        cancelLinkPanel();
+        replaceCustomer(r.customer, lp.peer);
+        flash = null;
+        render();
+        return;
+      }
+      lp.err = r.taken ? (r.taken.text || '') : r.gone ? goneText(r) : r.conflicts ? '来财里刚被同事修改，请重新搜索后再关联' : errText(r.error);
+      render();
+      return;
+    }
+    // 状态 C：仅会话级手动关联，绝不修改来财电话字段
+    if ((s.chat !== 'unknown' && s.chat !== 'group') || (s.chatKey || '') !== lp.chatKey) { cancelLinkPanel(); render(); return; }
+    const fn = bindChatFn();
+    if (!fn) return;
+    lp.busyId = c.id;
+    lp.err = '';
+    render();
+    let r;
+    try { r = await fn({ customerId: c.id, accountId: lp.accountId, chatKey: lp.chatKey }); } catch (_) { r = { ok: false }; }
+    if (linkPanel !== lp) return;
+    lp.busyId = '';
+    if (r && r.ok && r.customer) {
+      cancelLinkPanel();
+      replaceCustomer(r.customer, '', lp.chatId);
+      flash = null;
+      render();
+      return;
+    }
+    lp.err = (r && r.error && r.error.text) || '关联没成功';
+    render();
+  }
+  function renderLinkResults() {
+    if (!rootEl || !linkPanel) return;
+    const box = rootEl.querySelector('.lc-link-results');
+    if (!box) { render(); return; }
+    box.replaceChildren(...linkResultNodes(linkPanel));
+  }
+  function linkResultNodes(lp) {
+    if (lp.loading) return [el('div', { class: 'lc-match-empty' }, '正在查找在库客户…')];
+    if (lp.err) return [el('div', { class: 'lc-err', role: 'alert' }, lp.err)];
+    if (!lp.items.length) {
+      const tip = lp.query
+        ? (lp.cloudSearch ? '未找到匹配的在库客户' : '未找到已缓存客户，可输入客户完整电话号查找')
+        : '输入品牌名、客户名或完整电话号查找';
+      return [el('div', { class: 'lc-match-empty' }, tip)];
+    }
+    return [el('div', { class: 'lc-match-list' }, ...lp.items.map((c) => {
+      const sub = [textOf(c.country), textOf(c.contact), textOf(c.phone)].filter(Boolean).join(' / ');
+      const busy = lp.busyId === c.id;
+      return el('div', { class: 'lc-match-item', 'data-id': c.id },
+        el('div', { class: 'lc-match-info' },
+          el('strong', null, textOf(c.name) || textOf(c.contact) || c.id),
+          sub ? el('span', null, sub) : null),
+        el('button', {
+          class: 'lc-ghost lc-match-pick',
+          type: 'button',
+          disabled: !!lp.busyId,
+          onclick: () => pickLinkCustomer(lp, c),
+        }, busy ? '关联中…' : '关联'));
+    }))];
+  }
+  function linkSearchCard(lp) {
+    const inp = el('input', {
+      class: 'lc-in lc-link-search',
+      type: 'search',
+      value: lp.query,
+      placeholder: '输入品牌名、客户名或电话',
+      'aria-label': '搜索在库客户',
+      disabled: !!lp.busyId,
+    });
+    inp.addEventListener('input', () => {
+      lp.query = inp.value;
+      if (linkDebounce) clearTimeout(linkDebounce);
+      linkDebounce = setTimeout(() => { linkDebounce = null; if (linkPanel === lp) runLinkSearch(lp); }, 200);
+    });
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); if (!lp.busyId) { cancelLinkPanel(); render(); } return; }
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      if (linkDebounce) { clearTimeout(linkDebounce); linkDebounce = null; }
+      runLinkSearch(lp);
+    });
+    const head = el('div', { class: 'lc-head' },
+      el('h3', null, '关联已有客户'),
+      el('button', { class: 'lc-ghost lc-link-cancel', type: 'button', disabled: !!lp.busyId, onclick: () => { cancelLinkPanel(); render(); } }, '取消'));
+    const results = el('div', { class: 'lc-link-results' }, ...linkResultNodes(lp));
+    const card = el('section', { class: 'lc-card lc-subpanel lc-linking', 'aria-label': '关联已有客户' }, head, inp, results);
+    if (lp.focusSearch) { lp.focusSearch = false; setTimeout(() => inp.focus(), 0); }
+    return card;
+  }
+
+  // ---- 状态 B 与 状态 C 卡片 ----
+  function unlinkedCard(s) {
+    const phoneText = s.peerShown || `+${s.peer}`;
+    const title = textOf(s.title);
+    const titleIsNumber = !title || digitsOf(title) === s.peer || /^[+\d\s().-]+$/.test(title);
+    const top = el('div', { class: 'lc-unlinked-top' },
+      el('div', { class: 'lc-icon-box', 'aria-hidden': 'true' }, icon('userPlus', 18)),
+      el('div', { class: 'lc-unlinked-meta' },
+        el('div', { class: 'lc-unlinked-phone' }, el('span', null, phoneText), copyBtn(phoneText)),
+        !titleIsNumber ? el('div', { class: 'lc-unlinked-nick' }, `WhatsApp 昵称：${title}`) : null));
+    const stack = el('div', { class: 'lc-btn-stack' });
+    if (can().create && !offline()) {
+      const b = el('button', { class: 'lc-primary wide lc-create', type: 'button' }, '新建客户');
+      b.addEventListener('click', () => startCreate(b));
+      stack.append(countdown(b, '新建客户'));
+    }
+    if (canLinkPeer()) {
+      stack.append(el('button', { class: 'lc-secondary wide lc-link-btn', type: 'button', disabled: rateLeft() > 0, onclick: () => openLinkPanel('peer') }, icon('link', 14), '关联已有客户'));
+    }
+    return el('section', { class: 'lc-card lc-unlinked', 'aria-label': '未建档联系人' },
+      top,
+      el('div', { class: 'lc-unlinked-status' }, '该联系人尚未在来财建档'),
+      stack.childNodes.length ? stack : null);
+  }
+  function clueCard(clues) {
+    const rows = [];
+    for (const key of EXTRACT_ORDER) {
+      const v = clues[key];
+      if (!v) continue;
+      const isCopy = key === 'email' || key === 'payment_email';
+      const dd = el('dd', null);
+      if (isCopy) dd.append(copyRow(v));
+      else dd.append(el('span', null, v));
+      rows.push(el('div', { class: 'lc-field', 'data-key': key }, el('dt', null, EXTRACT_LABELS[key] || key), dd));
+    }
+    if (!rows.length) return null;
+    return el('section', { class: 'lc-card lc-clue', 'aria-label': '聊天识别线索' },
+      el('div', { class: 'lc-clue-head' },
+        el('span', { class: 'lc-clue-title' }, icon('spark', 13), el('span', null, '聊天识别到线索')),
+        el('span', { class: 'lc-clue-badge' }, '新建时自动预填')),
+      el('dl', { class: 'lc-facts' }, ...rows));
+  }
+  function emptyCard(titleText, descText, withActions) {
+    const stack = withActions ? el('div', { class: 'lc-btn-stack' }) : null;
+    if (stack) {
+      if (can().create !== false && !offline()) {
+        const b = el('button', { class: 'lc-primary wide lc-create', type: 'button', onclick: () => startCreate(b) }, '新建客户');
+        stack.append(countdown(b, '新建客户'));
+      }
+      if (canBindChat()) {
+        stack.append(el('button', { class: 'lc-secondary wide lc-link-btn', type: 'button', onclick: () => openLinkPanel('chat') }, icon('link', 14), '关联已有客户'));
+      }
+    }
+    return el('section', { class: 'lc-card lc-empty-card', 'aria-label': titleText },
+      el('div', { class: 'lc-empty-icon', 'aria-hidden': 'true' }, icon('cardOff', 19)),
+      el('h4', null, titleText),
+      descText ? el('p', null, descText) : null,
+      stack && stack.childNodes.length ? stack : null);
+  }
+  function boundBar(s) {
+    const unbind = unbindChatFn();
+    return el('div', { class: 'lc-bound-bar', role: 'status' },
+      el('span', null, '已手动关联客户'),
+      el('div', { class: 'lc-bound-bar-acts' },
+        canBindChat() ? el('button', { class: 'lc-ghost lc-rebind', type: 'button', onclick: () => openLinkPanel('chat') }, '更换') : null,
+        unbind ? el('button', { class: 'lc-ghost lc-unbind', type: 'button', onclick: () => { Promise.resolve(unbind({ accountId: s.accountId, chatKey: s.chatKey })).catch(() => null); } }, '取消关联') : null));
+  }
+
   // ---- 整块 ----
   function blocks() {
     const out = [];
     const s = state;
-    if (!s || !s.on || s.chat === 'none' || s.chat === 'group') return out;
-    if (s.chat === 'unknown') { out.push(note('认不出这个对话的号码', 'plain')); return out; }
+    if (!s || !s.on) {
+      out.push(emptyCard('暂未开启来财客户资料', '登录团队并开启客户资料功能后即可在此查看', false));
+      return out;
+    }
+    if (s.chat === 'none') {
+      out.push(emptyCard('当前未打开对话', '在左侧选择一个对话后查看来财客户资料', false));
+      return out;
+    }
+    if (linkPanel) {
+      out.push(linkSearchCard(linkPanel));
+      return out;
+    }
     if (s.error && s.error.kind) out.push(errorNote(s.error));
     if (s.notice) out.push(note(String(s.notice), 'plain'));
-    if (flash && flash.peer === s.peer && flash.text && flash.text !== s.notice && !flash.taken) out.push(note(flash.text, flash.bad ? 'bad' : 'plain'));
+    if (flashMatches(flash, s) && flash.text && flash.text !== s.notice && !flash.taken) out.push(note(flash.text, flash.bad ? 'bad' : 'plain'));
     const list = customers();
     if (list.length) {
       const c = current();
       if (!c.card) { out.push(s.phase === 'loading' ? note('读取中…', 'plain') : cutCard(c)); return out; }
+      if (s.manualBound) out.push(boundBar(s));
       const w = activeWatch(c);
       if (w) out.push(watchBanner(w));
       if (fillPanel && fillPanel.peer === s.peer && fillPanel.customerId === c.id && (fillPanel.accountId || '') === (s.accountId || '')) {
@@ -1375,13 +1755,20 @@ function create(api) {
       if (people) out.push(people);
       return out;
     }
+    if (s.chat === 'unknown' || s.chat === 'group') {
+      out.push(emptyCard('当前对话未关联客户资料', '群聊或无手机号对话暂不匹配来财档案', true));
+      return out;
+    }
     if (s.phase === 'loading' || waitCreate === s.peer) { out.push(note('读取中…', 'plain')); return out; }
-    const taken = (s.taken && s.taken.text) || (flash && flash.peer === s.peer && flash.taken ? flash.text : '');
+    const taken = (s.taken && s.taken.text) || (flashMatches(flash, s) && flash.taken ? flash.text : '');
     if (taken) { out.push(el('div', { class: 'lc-card lc-summary lc-taken' }, el('div', { class: 'lc-num' }, s.peerShown || `+${s.peer}`), el('div', { class: 'lc-say' }, taken))); return out; }
-    if (s.phase === 'ready' && can().create && !offline()) {
-      const b = el('button', { class: 'lc-primary wide lc-create', type: 'button' }, '存到来财');
-      b.addEventListener('click', () => startCreate(b));
-      out.push(countdown(b, '存到来财'));
+    if (s.phase === 'ready') {
+      out.push(unlinkedCard(s));
+      const clues = activeClues();
+      if (clues) {
+        const cc = clueCard(clues);
+        if (cc) out.push(cc);
+      }
     }
     return out;
   }
@@ -1450,11 +1837,15 @@ function create(api) {
     const prevPeer = state && state.peer;
     const prevAcc = state && state.accountId;
     const prevJid = state && state.jid;
+    const prevChat = state && state.chat;
+    const prevChatKey = state && state.chatKey;
     const prevOn = !!(state && state.on);
     state = s || null;
     const peer = state && state.peer;
     const acc = state && state.accountId;
     const jid = state && state.jid;
+    const chat = state && state.chat;
+    const chatKey = state && state.chatKey;
     const on = !!(state && state.on);
     const nextSession = state && Number.isInteger(state.watchSessionEpoch) ? state.watchSessionEpoch : null;
     const sessionReset = (!on && prevOn) || (nextSession !== null && watchSessionEpoch !== null && nextSession !== watchSessionEpoch);
@@ -1462,13 +1853,17 @@ function create(api) {
       localDismissed.clear();
       watchInflight.clear();
       watchSaveEpoch += 1;
+      clueCache = null;
+      cancelLinkPanel();
     }
     if (nextSession !== null) watchSessionEpoch = nextSession;
-    const contextChanged = peer !== prevPeer || acc !== prevAcc || jid !== prevJid || !on;
+    const contextChanged = peer !== prevPeer || acc !== prevAcc || jid !== prevJid || chat !== prevChat || chatKey !== prevChatKey || !on;
     if (contextChanged) {
       if (pickPeer !== peer) { pick = 0; pickPeer = peer; }
       schedOpen = false; addingTag = false;
       cancelFillState();
+      cancelLinkPanel();
+      if (clueCache && (clueCache.accountId !== (acc || '') || clueCache.peer !== (peer || '') || clueCache.jid !== (jid || ''))) clueCache = null;
       if (form && form.kind === 'create' && form.extracting) {
         form.extracting = false;
         abortClientExtract();
@@ -1479,7 +1874,10 @@ function create(api) {
       }
       if (waitCreate && waitCreate !== peer) waitCreate = '';
     }
-    if (override && (!state || override.peer !== state.peer)) override = null;
+    if (override) {
+      const keep = !!(state && (override.peer ? override.peer === state.peer : (override.chatKey && override.chatKey === chatIdOf(state))));
+      if (!keep) override = null;
+    }
     if (override && state) {
       const same = (state.customers || []).find((c) => c && c.id === override.customer.id);
       if (same && (Number(same.version) || 0) >= (Number(override.customer.version) || 0)) override = null;
