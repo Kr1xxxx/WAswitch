@@ -1,10 +1,10 @@
-// 右侧工作台的「AI 回复」页（v2 折叠真对话版 + 暖纸一体化多模型底盒）：
+// 右侧工作台的「AI 回复」页（自然滚动对话流 + 暖纸一体化多模型底盒）：
 // 1) 取消独立 36px 子顶栏，将「10/20/40 条」与「新对话」收进右侧页签栏 .wb-tabs 末尾空槽（非 AI 页签时不显示）。
-// 2) 未开聊（0 轮）：展示客户刚发来最近 3 句 + 一键「帮我起草一条回复」，底部输入卡片可直接打字回车开聊。
-// 3) 开聊后自动集合折叠：客户原话收成顶部一行可点击折叠条；对话 >= 2 轮时始终仅展开最新 1 轮，更早轮次自动集合进一条折叠分组条，发新轮自动并入并更新计数。
-// 4) 取消「选中那一版」与待填项锁死：每张建议回复白卡（含展开的历史卡）均完整渲染外文回复（可直接微调）、中文意思、独立「放进输入框」与「复制」按钮；
+// 2) 未开聊（0 轮）：展示客户刚发来最近 3 句，底部输入盒支持直接打字回车、空框按 Tab 或点击「帮我回」开聊。
+// 3) 开聊后（>= 1 轮）：隐藏顶部客户原话区，所有轮次按从旧到新顺序全部自然展开滚动（最多保留 20 轮，顶部「新对话」可清空），发新轮自动滚到底部。
+// 4) 取消「选中那一版」与待填项锁死：每张建议回复白卡均完整渲染外文回复（可直接微调）、中文意思、独立「放进输入框」「换一版」与「复制」按钮；
 //    含【交期】等待填项仅柔和标黄，绝不阻断「放进输入框」；点完「放进输入框」不清空右侧对话记录（7 天内持久保留）。
-// 5) 底部暖纸双层同心输入盒：左下角仅在多模型可用（>=2 个具体模型）时显示轻量模型触发器与向上单选菜单，单模型/老服务端整块隐藏；右下角放圆形发送/停止按钮。
+// 5) 底部暖纸双层同心输入盒：左下角仅在多模型可用（>=2 个具体模型）时显示轻量模型触发器与向上单选菜单，单模型/老服务端整块隐藏；右下角放唯一的「帮我回」起草按钮与圆形发送/停止按钮；客户发来新消息时在输入盒上方显示单行纯轻提示条。
 // 6) 复制粘贴友好：arRender 内置活跃选区重绘保护，防止 2 秒轮询冲掉拖选文字。
 // 这个文件在 shell.js 之前加载，用到的 h、kids、s、pn、dk、$panel、panelInsert、showUndo、rawDetail 等在运行时调用。
 
@@ -41,8 +41,6 @@ const ar = {
   timer: null,
   recall: -1, // 按 ↑ 找回自己说过的第几句
   gap: null, // 光标落入某张白卡待填项时的同步辅助状态（绝不阻断放进输入框）
-  ctxOpen: false, // 开聊后顶部「客户刚发来 N 句」折叠条是否展开
-  earlierOpen: false, // >= 2 轮时「更早 N 轮对话」折叠组是否展开
   seenIncoming: '', // 上次与 AI 对话时看到的客户最新消息指纹
   initSeen: false, // 刚加载旧盘（未记录 seenIncoming）时首次同步基准，不误弹新消息条
   hasNewIncoming: false, // 客户刚发了新消息的提示条
@@ -52,7 +50,6 @@ const ar = {
   putDoneIdx: -1, // 刚刚点「放进输入框」成功的白卡索引，用于短暂反馈
   putDoneTimer: null,
   bottom: false, // 下次重绘滚动到底部
-  scrollTop: false, // 展开更早对话后滚到顶部
 };
 
 const arVisible = () => !!(s && s.panelOpen && s.panelTab === 'ai' && !s.locked && s.page === 'account');
@@ -185,12 +182,11 @@ function arLoad(d) {
     busy: false, pend: null, pendTyped: false, pendPrevSeen: '', menuOpen: false,
     msg: '', bad: false, warn: false, ok: false, detail: '',
     recall: -1, gap: null,
-    ctxOpen: false, earlierOpen: false,
     seenIncoming: seen,
     initSeen: turns.length > 0 && !seen,
     hasNewIncoming: false,
     putDoneIdx: -1,
-    bottom: true, scrollTop: false,
+    bottom: true,
   });
   arTrim();
   ar.sent = JSON.stringify(arData());
@@ -309,13 +305,10 @@ async function arSend(text, label = '') {
     pendPrevSeen: prevSeen,
     msg: '', bad: false, warn: false, ok: false, detail: '',
     recall: -1,
-    ctxOpen: false,
-    earlierOpen: false,
     seenIncoming: curSig,
     initSeen: false,
     hasNewIncoming: false,
     bottom: true,
-    scrollTop: false,
   });
   if (typed) ar.ask = '';
   arSave();
@@ -465,7 +458,7 @@ function arClear() {
   ar.putDoneTimer = null;
   Object.assign(ar, {
     turns: [], ask: '', msg: '', bad: false, warn: false, ok: false, detail: '',
-    gap: null, ctxOpen: false, earlierOpen: false, hasNewIncoming: false, menuOpen: false,
+    gap: null, hasNewIncoming: false, menuOpen: false,
     seenIncoming: arIncomingSig(dk.st), putDoneIdx: -1, bottom: true,
   });
   arFlush();
@@ -555,8 +548,6 @@ const arShowZh = (v) => { const zh = String(v.zh || '').trim(); return !!zh && z
 const AR_ICONS = {
   send: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>',
-  right: '<path d="M9 6l6 6-6 6"/>',
-  down: '<path d="M6 9l6 6 6-6"/>',
   chev: '<path d="M3 4.5l3 3 3-3"/>',
   check: '<path d="M3.5 8.5l3 3 6-6.5"/>',
 };
@@ -654,9 +645,9 @@ function arRounds() {
   return rounds;
 }
 
-// 渲染单轮对话块（展开的历史轮次显示轻标签「第 N 轮」）
-function arRoundBlock(round, roundIndex, showTag) {
-  const meText = round.me.label || round.me.text || '帮我起草一条回复';
+// 渲染单轮对话块（所有轮次按从旧到新顺序自然展开展示）
+function arRoundBlock(round, isLatest) {
+  const meText = round.me.label || round.me.text || AR_QUICK_DRAFT_LABEL;
   const aiChildren = [];
   if (round.pend) {
     const active = arActiveModel();
@@ -672,9 +663,7 @@ function arRoundBlock(round, roundIndex, showTag) {
     }
     aiChildren.push(h('div', { class: 'ar-b ar-ai' }, ...parts));
   }
-  const tagText = showTag ? `第 ${roundIndex + 1} 轮${round.ai && round.ai.kind === 'draft' ? '' : ' 纯问答'}` : '';
-  return h('div', { class: 'ar-round-block' },
-    showTag ? h('span', { class: 'ar-round-tag' }, tagText) : null,
+  return h('div', { class: isLatest ? 'ar-round-block ar-latest' : 'ar-round-block' },
     h('div', { class: 'ar-b ar-me' }, meText),
     ...aiChildren);
 }
@@ -686,95 +675,35 @@ function arNote() {
   return h('div', { class: cls }, h('span', null, ar.msg), ar.bad ? rawDetail(ar.detail) : null);
 }
 
-// 对话主区：0 轮空态 或 开聊后折叠栈 + 最新 1 轮
+// 对话主区：0 轮空态（展示客户最近原话）或 开聊后纯自然滚动多轮对话流
 function arTalk(st) {
-  const last = st.aiCtx && Array.isArray(st.aiCtx.last) ? st.aiCtx.last.slice(-3) : [];
   const rounds = arRounds();
   if (!rounds.length) {
-    const over = arOver();
+    const last = st.aiCtx && Array.isArray(st.aiCtx.last) ? st.aiCtx.last.slice(-3) : [];
     const emptyKids = [];
     if (last.length) {
       emptyKids.push(h('div', { class: 'ar-ctx-head' }, h('span', null, `客户刚发来（最近 ${last.length} 句）`)));
       emptyKids.push(h('div', { class: 'ar-quotes' }, ...last.map((t) => h('div', { class: 'ar-q' }, t))));
     }
-    emptyKids.push(h('button', {
-      class: 'btn primary ar-draft-cta',
-      type: 'button',
-      disabled: over,
-      onclick: () => {
-        const typed = ar.ask.trim();
-        if (typed) arSend(typed);
-        else arSend('', '帮我起草一条回复');
-      },
-    }, '帮我起草一条回复'));
     const note = arNote();
     if (note) emptyKids.push(note);
     return h('div', { class: 'ar-talk', role: 'log', 'aria-label': '和 AI 的对话' },
       h('div', { class: 'ar-empty' }, ...emptyKids));
   }
 
-  const foldBlocks = [];
-  // 1) 开聊后：客户刚发来的原话自动收成顶部一行可点击折叠条
-  if (last.length) {
-    const open = !!ar.ctxOpen;
-    foldBlocks.push(h('div', { class: `ar-fold-group${open ? ' open' : ''}`, 'data-fold': 'ctx' },
-      h('button', {
-        class: 'ar-fold-btn',
-        type: 'button',
-        'aria-expanded': open ? 'true' : 'false',
-        onclick: () => { ar.ctxOpen = !ar.ctxOpen; arRender(true); },
-      },
-      h('span', { class: 'ar-fold-left' }, h('span', { class: 'ar-fold-arrow' }, arIcon(open ? 'down' : 'right', 12)), `客户刚发来 ${last.length} 句`),
-      h('span', { class: 'ar-fold-action' }, open ? '收起' : '展开')),
-      open ? h('div', { class: 'ar-fold-body' }, h('div', { class: 'ar-fold-quotes' }, ...last.map((t) => h('div', { class: 'ar-q' }, t)))) : null));
-  }
-
-  // 2) >= 2 轮：所有更早轮次自动集合进一条折叠分组条
-  if (rounds.length >= 2) {
-    const earlier = rounds.slice(0, -1);
-    const draftCount = earlier.filter((r) => r.ai && r.ai.kind === 'draft').length;
-    const open = !!ar.earlierOpen;
-    const labelText = open
-      ? `收起更早 ${earlier.length} 轮对话`
-      : `更早 ${earlier.length} 轮对话${draftCount > 0 ? `（含 ${draftCount} 条建议）` : ''}`;
-    foldBlocks.push(h('div', { class: `ar-fold-group${open ? ' open' : ''}`, 'data-fold': 'earlier' },
-      h('button', {
-        class: 'ar-fold-btn',
-        type: 'button',
-        'aria-expanded': open ? 'true' : 'false',
-        onclick: () => {
-          ar.earlierOpen = !ar.earlierOpen;
-          if (ar.earlierOpen) ar.scrollTop = true;
-          arRender(true);
-        },
-      },
-      h('span', { class: 'ar-fold-left' }, h('span', { class: 'ar-fold-arrow' }, arIcon(open ? 'down' : 'right', 12)), labelText),
-      h('span', { class: 'ar-fold-action' }, open ? '收起' : '展开')),
-      open ? h('div', { class: 'ar-fold-body' }, ...earlier.map((r, idx) => arRoundBlock(r, idx, true))) : null));
-  }
-
-  const latest = rounds[rounds.length - 1];
   return h('div', { class: 'ar-talk', role: 'log', 'aria-label': '和 AI 的对话' },
     ...kids(
-      foldBlocks.length ? h('div', { class: 'ar-fold-stack' }, ...foldBlocks) : null,
-      h('div', { class: 'ar-spacer' }),
-      h('div', { class: 'ar-latest' }, arRoundBlock(latest, rounds.length - 1, false)),
+      ...rounds.map((r, idx) => arRoundBlock(r, idx === rounds.length - 1)),
       arNote()));
 }
 
-// 底部客户新消息感知轻浮条
+// 底部客户新消息感知轻提示条
 function arBanners() {
   if (!ar.hasNewIncoming || !ar.turns.length || arOver()) return null;
   return h('div', { class: 'ar-banners' },
     h('div', { class: 'ar-new-bar' },
       h('span', { class: 'ar-new-dot', 'aria-hidden': 'true' }),
-      h('span', { class: 'ar-new-text' }, '客户刚发了新消息，下一轮将对准最新内容'),
-      h('button', {
-        class: 'ar-new-btn',
-        type: 'button',
-        disabled: ar.busy,
-        onclick: () => arSend('', '起草回复'),
-      }, '起草回复')));
+      h('span', { class: 'ar-new-text' }, '客户发了新消息，下一轮按最新内容回复')));
 }
 
 function arAskKeys(box) {
@@ -953,11 +882,7 @@ function arSyncBanners(host) {
     if (old) old.remove();
     return;
   }
-  if (old && old.querySelector('.ar-new-bar')) {
-    const btn = old.querySelector('.ar-new-btn');
-    if (btn) btn.disabled = ar.busy;
-    return;
-  }
+  if (old && old.querySelector('.ar-new-bar')) return;
   const next = arBanners();
   if (!next) return;
   const box = wrap.querySelector('.ar-composer');
@@ -1052,15 +977,12 @@ function arRender(force = false) {
   const talk = arTalk(st);
   host.replaceChildren(h('div', { class: 'ar' }, ...kids(talk, arBanners(), arBox())));
   const follow = (fn, els) => { fn(); const ro = new ResizeObserver(fn); els.forEach((b) => ro.observe(b)); setTimeout(() => ro.disconnect(), 400); };
-  if (ar.scrollTop) {
-    talk.scrollTop = 0;
-  } else if (ar.bottom || atEnd) {
+  if (ar.bottom || atEnd) {
     follow(() => { talk.scrollTop = talk.scrollHeight; }, talk.querySelectorAll('.ar-latest, .ar-empty, .ar-card'));
   } else {
     talk.scrollTop = keepScroll;
   }
   ar.bottom = false;
-  ar.scrollTop = false;
   if (focusK) {
     const el = host.querySelector(`[data-k="${focusK}"]`);
     if (el && !el.disabled) { el.focus({ preventScroll: true }); if (sel) el.setSelectionRange(sel[0], sel[1]); }
