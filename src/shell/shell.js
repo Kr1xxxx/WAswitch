@@ -444,6 +444,7 @@ function renderOnboardingSide() {
   const u = s.update;
   // 426 版本过旧锁屏态严格收口单入口：左栏底不叠加全宽更新卡，仅在遥测位用琥珀微灯提示「需更新」
   const sideUpd = !tele.upgrade && u && ['downloading', 'downloaded'].includes(u.status) ? updateCard() : null;
+  const showSettingsBtn = isWelcome && !s.loginLocked && !tele.upgrade;
   $side.append(...kids(
     h('div', { class: 'ob-head' },
       h('div', { class: 'ob-brand' },
@@ -474,7 +475,17 @@ function renderOnboardingSide() {
           h('span', { class: 'ob-status-val' }, h('span', { class: `ob-led ${step1LedCls}`, 'aria-hidden': 'true' }), h('span', null, tele.label))),
         tele.version ? h('div', { class: 'ob-status-row' },
           h('span', null, '客户端'),
-          h('span', { class: 'ob-status-val mono' }, tele.version)) : null))));
+          h('span', { class: 'ob-status-val mono' }, tele.version)) : null),
+      showSettingsBtn ? h('button', {
+        type: 'button',
+        class: 'ob-side-settings',
+        onclick: () => {
+          settingsTab = 'quick';
+          if (typeof window.wa.openSettings === 'function') window.wa.openSettings();
+          else window.wa.showPage('settings');
+          render(true);
+        },
+      }, icon('gear', 14), h('span', null, '设置')) : null)));
 }
 
 function renderSide() {
@@ -1672,7 +1683,7 @@ function loginPage() {
     };
     const isBlocked = () => {
       const st = (s && s.team) || {};
-      return !!(loginForm.upgradeRequired || st.upgradeRequired || loginForm.disabled || st.login === 'disabled');
+      return !!(loginForm.upgradeRequired || st.upgradeRequired);
     };
     const fail = (r, again) => {
       loginForm.error = (r && r.error) || '连不上团队后台';
@@ -1685,7 +1696,7 @@ function loginPage() {
     const requestCode = async () => {
       if (isBlocked() || loginForm.sending || loginForm.busy || emailLeft() > 0) return;
       if (!email.value.trim()) { email.focus(); return; }
-      loginForm.sending = true; loginForm.error = ''; loginForm.offline = false; loginForm.upgradeRequired = false; loginForm.badCode = false; paint();
+      loginForm.sending = true; loginForm.error = ''; loginForm.offline = false; loginForm.upgradeRequired = false; loginForm.disabled = false; loginForm.badCode = false; paint();
       let r;
       try { r = await window.wa.teamCode({ email: email.value }); } catch { r = null; }
       loginForm.sending = false;
@@ -1716,7 +1727,7 @@ function loginPage() {
         otpInputs[firstEmpty >= 0 ? firstEmpty : 0].focus();
         return;
       }
-      loginForm.busy = true; loginForm.error = ''; loginForm.offline = false; loginForm.upgradeRequired = false; loginForm.badCode = false; paint();
+      loginForm.busy = true; loginForm.error = ''; loginForm.offline = false; loginForm.upgradeRequired = false; loginForm.disabled = false; loginForm.badCode = false; paint();
       let r;
       try { r = await window.wa.teamLogin({ email: email.value, code: pin }); } catch { r = null; }
       loginForm.busy = false;
@@ -1812,7 +1823,15 @@ function loginPage() {
         }
       });
     });
-    email.addEventListener('input', () => { paint(); });
+    email.addEventListener('input', () => {
+      if (loginForm.disabled) {
+        loginForm.disabled = false;
+        loginForm.error = '';
+        loginForm.offline = false;
+        loginForm.retry = '';
+      }
+      paint();
+    });
     email.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
@@ -1835,8 +1854,9 @@ function loginPage() {
       } else if (loginForm.retry === 'code') requestCode();
       else submit();
     } }, '重试');
-    // 已有下好更新时直接安装（426 单入口主钮）；未登录遇 426 无本地安装包则提示联系管理员获取最新版
+    // 已有下好更新时直接安装（426 单入口主钮）；支持自动更新时可触发检查并更新；未登录遇 426 无本地安装包则提示联系管理员获取最新版
     const installUpdateBtn = h('button', { type: 'button', class: 'btn sm primary', onclick: () => window.wa.updateInstall() }, '立即更新');
+    const checkUpdateBtn426 = h('button', { type: 'button', class: 'btn sm primary', onclick: () => window.wa.updateCheck() }, '检查并更新');
     const valueCol = h('div', { class: 'ob-value-col' },
       h('div', { class: 'ob-value-head' }, h('span', null, '绑定后自动解锁'), h('span', { class: 'mono' }, `${LOGIN_CAPS.length} 项能力`)),
       h('div', { class: 'ob-value-list' }, ...LOGIN_CAPS.map((c) => h('div', { class: 'ob-value-item' },
@@ -1859,27 +1879,35 @@ function loginPage() {
       if (!email.value && st.email && document.activeElement !== email) email.value = st.email;
       const upgrade = !!(loginForm.upgradeRequired || st.upgradeRequired);
       const disabled = !!(loginForm.disabled || st.login === 'disabled');
-      const blocked = upgrade || disabled;
-      const downloaded = !!(s && s.update && s.update.status === 'downloaded');
-      const downloading = !!(s && s.update && s.update.status === 'downloading');
+      // 只有 426 升级锁才锁定输入框与按钮；设备停用态仅显示诊断提示，允许新员工直接改邮箱换人登录接管设备
+      const blocked = upgrade;
+      const u = s && s.update;
+      const downloaded = !!(u && u.status === 'downloaded');
+      const downloading = !!(u && u.status === 'downloading');
+      const canAuto = !!(u && (u.canAuto === true || (st.login === 'ok' && !['dev', 'off'].includes(u.status))));
+      const checking = !!(u && u.status === 'checking');
       const offline = loginForm.error ? loginForm.offline : (!upgrade && !disabled && !!(st.locked && st.login === 'ok'));
       let alertTitle = '';
       let alertSub = '';
-      let alertCode = '';
       let alertAction = null;
       let alertWarn = false;
       if (upgrade) {
         alertWarn = true;
-        alertCode = 'HTTP 426 UPGRADE_REQUIRED';
         if (downloaded) {
-          const ver = s.update.version ? (s.update.version.startsWith('v') ? s.update.version : `v${s.update.version}`) : '';
+          const ver = u.version ? (u.version.startsWith('v') ? u.version : `v${u.version}`) : '';
           alertTitle = '当前版本过旧，需更新后绑定';
-          alertSub = ver ? `新版本 ${ver} 已就绪，更新后即可继续。` : '新版本已就绪，更新后即可继续。';
+          alertSub = ver ? `新版本 ${ver} 已就绪，更新后继续绑定。` : '新版本已就绪，更新后继续绑定。';
           alertAction = installUpdateBtn;
         } else if (downloading) {
-          const ver = s.update.version ? (s.update.version.startsWith('v') ? s.update.version : `v${s.update.version}`) : '';
+          const ver = u.version ? (u.version.startsWith('v') ? u.version : `v${u.version}`) : '';
           alertTitle = '当前版本过旧，正在下载更新';
-          alertSub = `正在下载${ver ? ` ${ver}` : ''}（${s.update.percent || 0}%），下载完成后即可更新。`;
+          alertSub = `正在下载${ver ? ` ${ver}` : ''}（${u.percent || 0}%），下载完成后即可更新。`;
+        } else if (canAuto) {
+          alertTitle = '当前版本过旧，需更新后绑定';
+          alertSub = '点击检查并更新，完成后即可继续使用。';
+          checkUpdateBtn426.disabled = checking;
+          checkUpdateBtn426.textContent = checking ? '检查中…' : '检查并更新';
+          alertAction = checkUpdateBtn426;
         } else {
           alertTitle = '这个版本太旧，请联系管理员获取最新安装包';
           alertSub = '安装最新版本后即可继续验证并绑定团队。';
@@ -1887,7 +1915,6 @@ function loginPage() {
       } else if (disabled) {
         alertTitle = '这台电脑已被管理员停用';
         alertSub = '请联系团队管理员在来财后台重新启用本设备授权。';
-        alertCode = 'DEVICE_DISABLED';
       } else if (loginForm.badCode) {
         alertTitle = loginForm.error || '验证码不对或已过期';
         alertSub = '请核对邮件中的 6 位数字后重新输入。';
@@ -1906,8 +1933,7 @@ function loginPage() {
             h('span', { class: `ob-led ${alertWarn ? 'warn' : 'bad'}`, 'aria-hidden': 'true' }),
             h('div', { class: 'diag-copy' },
               h('div', { class: 'diag-title' }, alertTitle),
-              alertSub ? h('div', { class: 'diag-sub' }, alertSub) : null,
-              alertCode ? h('span', { class: 'diag-code' }, alertCode) : null)),
+              alertSub ? h('div', { class: 'diag-sub' }, alertSub) : null)),
           alertAction));
       } else {
         err.replaceChildren();
@@ -2286,8 +2312,8 @@ function editorPage(id) {
       if (res && res.error) error.textContent = res.error;
     };
 
-    // 新建且无代理时默认收折代理区，显示「默认直连（无需配置） + 展开配置代理」；已有代理或编辑已有号默认展开
-    let proxyExpanded = !d.isNew || !!d.proxy;
+    // 新建且无代理、且不存在其它直连号时默认收折代理区，避免与下方「出口 IP 相同」提醒冲突；已有代理、已有直连号或编辑已有号默认展开
+    let proxyExpanded = !d.isNew || !!d.proxy || !!(d.otherDirect && d.otherDirect.length) || d.mode === 'lite';
     let portsProbed = false;
     const ensurePorts = () => { if (!portsProbed) { portsProbed = true; probePorts(); } };
     const proxyTitle = h('span', null, proxyExpanded ? '网络线路（代理）' : '网络线路');
@@ -2953,6 +2979,12 @@ function render(forceContent = false) {
 const WB_TABS = ['customers', 'translate', 'ai'];
 window.wa.onState((state) => {
   if (state && state.panelTab && !WB_TABS.includes(state.panelTab)) state.panelTab = 'translate';
+  if (state && state.team && state.team.upgradeRequired === false && loginForm.upgradeRequired) {
+    loginForm.upgradeRequired = false;
+    loginForm.error = '';
+    loginForm.offline = false;
+    loginForm.retry = '';
+  }
   s = state;
   render();
 });

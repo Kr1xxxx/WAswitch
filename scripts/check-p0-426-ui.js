@@ -29,7 +29,15 @@ async function cdp(wsUrl) {
   return { send, evaluate, close: () => ws.close() };
 }
 
+let policy426 = true;
+let codeHits = 0;
 const server = http.createServer((req, res) => {
+  if (req.url === '/api/device/policy' && !policy426) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ v: 1, login: 'required' }));
+    return;
+  }
+  if (req.url === '/api/device/code') codeHits += 1;
   res.writeHead(426, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ ok: false, error: 'old_version' }));
 });
@@ -42,22 +50,18 @@ const account = (id, name, proxyPort, seed) => ({
 (async () => {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const teamServer = `http://127.0.0.1:${server.address().port}`;
-  const dead = await freePort();
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-p0-426-ui-'));
-  const profile = path.join(home, 'waswitch');
-  fs.mkdirSync(profile, { recursive: true });
-  fs.writeFileSync(path.join(profile, 'accounts.json'), JSON.stringify([account('1', 'Sales DE', dead, 1)]));
-  fs.writeFileSync(path.join(profile, 'team.json'), JSON.stringify({ server: teamServer, policy: 'required' }));
-
-  const port = await freePort();
-  const child = spawn(electron, ['--no-sandbox', `--remote-debugging-port=${port}`, path.join(__dirname, 'fixtures', 'login-lock-main.js')],
-    { env: { ...process.env, WASWITCH_TEST_PROFILE: profile, WASWITCH_TEST_TEAM_SERVER: teamServer }, stdio: ['ignore', 'ignore', 'pipe'] });
-  let log = '';
-  child.stderr.on('data', (c) => { log = (log + c).slice(-8000); });
-
-  let failures = 0;
-  const check = (ok, text) => { console.log(`${ok ? '通过' : '失败'}：${text}`); if (!ok) failures += 1; };
-  try {
+  const launchShell = async (teamServer) => {
+    const dead = await freePort();
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-p0-426-ui-'));
+    const profile = path.join(home, 'waswitch');
+    fs.mkdirSync(profile, { recursive: true });
+    fs.writeFileSync(path.join(profile, 'accounts.json'), JSON.stringify([account('1', 'Sales DE', dead, 1)]));
+    fs.writeFileSync(path.join(profile, 'team.json'), JSON.stringify({ server: teamServer, policy: 'required' }));
+    const port = await freePort();
+    const child = spawn(electron, ['--no-sandbox', `--remote-debugging-port=${port}`, path.join(__dirname, 'fixtures', 'login-lock-main.js')],
+      { env: { ...process.env, WASWITCH_TEST_PROFILE: profile, WASWITCH_TEST_TEAM_SERVER: teamServer }, stdio: ['ignore', 'ignore', 'pipe'] });
+    let log = '';
+    child.stderr.on('data', (c) => { log = (log + c).slice(-8000); });
     let shellT = null;
     for (let i = 0; i < 60 && !shellT; i += 1) {
       try { shellT = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.url.includes('shell/index.html')); } catch {}
@@ -66,81 +70,136 @@ const account = (id, name, proxyPort, seed) => ({
     }
     if (!shellT) throw new Error('shell page not found');
     const shell = await cdp(shellT.webSocketDebuggerUrl);
-    const waitFor = async (fn, ms = 12000) => { for (let t = 0; t < ms; t += 250) { if (await fn()) return true; await sleep(250); } return false; };
-    const state = () => shell.evaluate('JSON.stringify({ page: s && s.page, loginLocked: s && s.loginLocked, accounts: s ? s.accounts.length : -1, upgradeRequired: !!(s && s.team && s.team.upgradeRequired) })').then(JSON.parse, () => ({}));
-    const accountPages = async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json())
-      .filter((t) => t.type === 'page' && !t.url.startsWith('file://') && !t.url.startsWith('devtools://')).length;
+    const cleanup = async () => {
+      shell.close();
+      child.kill();
+      // 等 Electron 真的退出再删它的数据目录：退出时还在往里写，马上删会 ENOTEMPTY
+      await new Promise((r) => (child.exitCode !== null || child.signalCode !== null ? r() : child.once('exit', r)));
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    };
+    return { port, shell, cleanup };
+  };
 
-    await waitFor(async () => (await state()).page === 'login');
-    await waitFor(async () => (await state()).upgradeRequired === true, 6000);
-    const st = await state();
-    check(st.page === 'login' && st.loginLocked === true && st.accounts === 0 && await accountPages() === 0,
-      `未登录遇 426 仍严格保持登录锁（${JSON.stringify(st)}）`);
-    check(st.upgradeRequired === true, '启动问策略遇 426 后 s.team.upgradeRequired === true');
+  let failures = 0;
+  const check = (ok, text) => { console.log(`${ok ? '通过' : '失败'}：${text}`); if (!ok) failures += 1; };
+  try {
+    // 阶段 1：启动问策略即遇 426
+    policy426 = true;
+    codeHits = 0;
+    const p1 = await launchShell(teamServer);
+    try {
+      const { port, shell } = p1;
+      const waitFor = async (fn, ms = 12000) => { for (let t = 0; t < ms; t += 250) { if (await fn()) return true; await sleep(250); } return false; };
+      const state = () => shell.evaluate('JSON.stringify({ page: s && s.page, loginLocked: s && s.loginLocked, accounts: s ? s.accounts.length : -1, upgradeRequired: !!(s && s.team && s.team.upgradeRequired) })').then(JSON.parse, () => ({}));
+      const accountPages = async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json())
+        .filter((t) => t.type === 'page' && !t.url.startsWith('file://') && !t.url.startsWith('devtools://')).length;
 
-    // 检查登录页与侧栏提示（426 单入口收口：右侧诊断条提示联系管理员获取最新安装包且无 404 外链按钮，左栏不叠加全宽更新卡，仅遥测位琥珀微灯显示「需更新」）
-    const ui = await shell.evaluate(`(() => {
-      const err = document.querySelector('.login-err');
-      const errBtn = err && err.querySelector('button');
-      const sideUpdCard = document.querySelector('#side .updcard');
-      const sideTele = document.querySelector('#side .ob-status-card');
-      const sideWarnLed = sideTele && sideTele.querySelector('.ob-led.dark-warn');
-      return {
-        errVisible: !!(err && !err.hidden),
-        errText: err ? err.innerText.replace(/\\s+/g, ' ').trim() : '',
-        errBtn: errBtn ? errBtn.textContent.trim() : '',
-        hasOpenDownload: typeof window.wa.openUpdateDownload === 'function',
-        hasOpenSource: typeof window.wa.openSource === 'function',
-        hasSideUpdCard: !!sideUpdCard,
-        sideTeleText: sideTele ? sideTele.innerText.replace(/\\s+/g, ' ').trim() : '',
-        hasSideWarnLed: !!sideWarnLed,
-      };
-    })()`);
-    check(ui.errVisible && ui.errText.includes('这个版本太旧，请联系管理员获取最新安装包') && ui.errBtn === '',
-      `登录页显示 426 联系管理员提示且无 404 外链按钮（${JSON.stringify(ui)}）`);
-    check(!ui.hasSideUpdCard && ui.hasSideWarnLed && ui.sideTeleText.includes('需更新'),
-      `426 左栏不叠加更新卡，遥测位琥珀微灯显示「需更新」（${JSON.stringify(ui)}）`);
-    check(!ui.hasOpenDownload && !ui.hasOpenSource, 'preload 已移除公开仓库外链接口');
+      await waitFor(async () => (await state()).page === 'login');
+      await waitFor(async () => (await state()).upgradeRequired === true, 6000);
+      const st = await state();
+      check(st.page === 'login' && st.loginLocked === true && st.accounts === 0 && await accountPages() === 0,
+        `未登录遇 426 仍严格保持登录锁（${JSON.stringify(st)}）`);
+      check(st.upgradeRequired === true, '启动问策略遇 426 后 s.team.upgradeRequired === true');
 
-    // 900×600 下不裁切、不溢出
-    await shell.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
-    await sleep(300);
-    const fit = await shell.evaluate(`(() => {
-      const card = document.querySelector('.login-card');
-      const r = card.getBoundingClientRect();
-      const bad = [...card.querySelectorAll('h1, label, button, input')].filter((el) => !el.hidden && el.offsetParent && el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent);
-      const err = card.querySelector('.login-err');
-      const errBad = !err || err.hidden || err.scrollWidth > err.clientWidth + 1;
-      const side = document.querySelector('#side .ob-status-card');
-      const sideBad = !side || side.scrollWidth > side.clientWidth + 1;
-      const content = document.getElementById('content');
-      return { bad, errBad, sideBad, noHorizOverflow: content.scrollWidth <= content.clientWidth + 1, insideX: r.left >= 0 && r.right <= innerWidth };
-    })()`);
-    check(!fit.bad.length && !fit.errBad && !fit.sideBad && fit.noHorizOverflow && fit.insideX, `900×600 下 426 登录页与侧栏不裁不溢出（${JSON.stringify(fit)}）`);
-    await shell.send('Emulation.clearDeviceMetricsOverride');
+      // 检查登录页与侧栏提示（426 单入口收口：右侧诊断条提示联系管理员获取最新安装包且无 404 外链按钮/无工程错误码，左栏不叠加全宽更新卡，仅遥测位琥珀微灯显示「需更新」）
+      const ui = await shell.evaluate(`(() => {
+        const err = document.querySelector('.login-err');
+        const errBtn = err && err.querySelector('button');
+        const sideUpdCard = document.querySelector('#side .updcard');
+        const sideTele = document.querySelector('#side .ob-status-card');
+        const sideWarnLed = sideTele && sideTele.querySelector('.ob-led.dark-warn');
+        const email = document.querySelector('.login-card input[type=email]');
+        const codeBtn = document.querySelector('.login-card .login-code');
+        return {
+          errVisible: !!(err && !err.hidden),
+          errText: err ? err.innerText.replace(/\\s+/g, ' ').trim() : '',
+          errBtn: errBtn ? errBtn.textContent.trim() : '',
+          hasDiagCode: !!document.querySelector('.diag-code'),
+          hasOpenDownload: typeof window.wa.openUpdateDownload === 'function',
+          hasOpenSource: typeof window.wa.openSource === 'function',
+          hasSideUpdCard: !!sideUpdCard,
+          sideTeleText: sideTele ? sideTele.innerText.replace(/\\s+/g, ' ').trim() : '',
+          hasSideWarnLed: !!sideWarnLed,
+          emailDisabled: !!(email && email.disabled),
+          codeBtnDisabled: !!(codeBtn && codeBtn.disabled),
+        };
+      })()`);
+      check(ui.errVisible && ui.errText.includes('这个版本太旧，请联系管理员获取最新安装包') && ui.errBtn === '',
+        `登录页显示 426 联系管理员提示且无 404 外链按钮（${JSON.stringify(ui)}）`);
+      check(!ui.hasDiagCode && !/HTTP 426|UPGRADE_REQUIRED/.test(ui.errText),
+        `登录页不暴露工程错误码（${JSON.stringify(ui)}）`);
+      check(ui.emailDisabled && ui.codeBtnDisabled,
+        `426 锁屏态下邮箱框与获取验证码按钮均已禁用（${JSON.stringify(ui)}）`);
+      check(!ui.hasSideUpdCard && ui.hasSideWarnLed && ui.sideTeleText.includes('需更新'),
+        `426 左栏不叠加更新卡，遥测位琥珀微灯显示「需更新」（${JSON.stringify(ui)}）`);
+      check(!ui.hasOpenDownload && !ui.hasOpenSource, 'preload 已移除公开仓库外链接口');
 
-    // 输入邮箱请求验证码遇 426：依然显示 426 联系管理员提示（不退化成「重试」）
-    await shell.evaluate(`(() => {
-      const el = document.querySelector('.login-card input[type=email]');
-      el.value = 'emma@example.com'; el.dispatchEvent(new Event('input', { bubbles: true }));
-      document.querySelector('.login-card .login-code').click();
-    })()`);
-    await sleep(600);
-    const afterCode = await shell.evaluate(`(() => {
-      const err = document.querySelector('.login-err');
-      const btn = err && err.querySelector('button');
-      return { text: err && !err.hidden ? err.innerText.replace(/\\s+/g, ' ').trim() : '', btn: btn ? btn.textContent.trim() : '' };
-    })()`);
-    check(afterCode.text.includes('这个版本太旧，请联系管理员获取最新安装包') && afterCode.btn === '',
-      `发码遇 426 后仍显示联系管理员升级提示且不退化成重试（${JSON.stringify(afterCode)}）`);
+      // 900×600 下不裁切、不溢出
+      await shell.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
+      await sleep(300);
+      const fit = await shell.evaluate(`(() => {
+        const card = document.querySelector('.login-card');
+        const r = card.getBoundingClientRect();
+        const bad = [...card.querySelectorAll('h1, label, button, input')].filter((el) => !el.hidden && el.offsetParent && el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent);
+        const err = card.querySelector('.login-err');
+        const errBad = !err || err.hidden || err.scrollWidth > err.clientWidth + 1;
+        const side = document.querySelector('#side .ob-status-card');
+        const sideBad = !side || side.scrollWidth > side.clientWidth + 1;
+        const content = document.getElementById('content');
+        return { bad, errBad, sideBad, noHorizOverflow: content.scrollWidth <= content.clientWidth + 1, insideX: r.left >= 0 && r.right <= innerWidth };
+      })()`);
+      check(!fit.bad.length && !fit.errBad && !fit.sideBad && fit.noHorizOverflow && fit.insideX, `900×600 下 426 登录页与侧栏不裁不溢出（${JSON.stringify(fit)}）`);
+      await shell.send('Emulation.clearDeviceMetricsOverride');
 
-    shell.close();
+      // 426 锁屏下点击已禁用的发码按钮不发出网络请求
+      await shell.evaluate(`(() => { document.querySelector('.login-card .login-code').click(); })()`);
+      await sleep(300);
+      check(codeHits === 0, `426 已禁用状态下点击发码按钮不发出请求（codeHits=${codeHits}）`);
+    } finally {
+      await p1.cleanup();
+    }
+
+    // 阶段 2：策略返回 200，真实点击启用态「获取验证码」触发 /api/device/code 返回 426
+    policy426 = false;
+    codeHits = 0;
+    const p2 = await launchShell(teamServer);
+    try {
+      const { shell } = p2;
+      const waitFor = async (fn, ms = 12000) => { for (let t = 0; t < ms; t += 250) { if (await fn()) return true; await sleep(250); } return false; };
+      const state = () => shell.evaluate('JSON.stringify({ page: s && s.page, upgradeRequired: !!(s && s.team && s.team.upgradeRequired) })').then(JSON.parse, () => ({}));
+      await waitFor(async () => (await state()).page === 'login');
+      await sleep(400);
+      const beforeCode = await shell.evaluate(`(() => ({
+        emailDisabled: document.querySelector('.login-card input[type=email]').disabled,
+        codeBtnDisabled: document.querySelector('.login-card .login-code').disabled,
+      }))()`);
+      check(!beforeCode.emailDisabled && !beforeCode.codeBtnDisabled,
+        `策略 200 时表单处于可操作态（${JSON.stringify(beforeCode)}）`);
+
+      await shell.evaluate(`(() => {
+        const el = document.querySelector('.login-card input[type=email]');
+        el.value = 'emma@example.com'; el.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('.login-card .login-code').click();
+      })()`);
+      await waitFor(async () => (await state()).upgradeRequired === true, 6000);
+      const afterCode = await shell.evaluate(`(() => {
+        const err = document.querySelector('.login-err');
+        const btn = err && err.querySelector('button');
+        return {
+          text: err && !err.hidden ? err.innerText.replace(/\\s+/g, ' ').trim() : '',
+          btn: btn ? btn.textContent.trim() : '',
+          hasDiagCode: !!document.querySelector('.diag-code'),
+          emailDisabled: document.querySelector('.login-card input[type=email]').disabled,
+          codeBtnDisabled: document.querySelector('.login-card .login-code').disabled,
+        };
+      })()`);
+      check(codeHits >= 1 && afterCode.text.includes('这个版本太旧，请联系管理员获取最新安装包') && afterCode.btn === '' && !afterCode.hasDiagCode && afterCode.emailDisabled && afterCode.codeBtnDisabled,
+        `真实发码遇 426（codeHits=${codeHits}）后切换联系管理员升级提示且锁定表单、不退化成重试（${JSON.stringify(afterCode)}）`);
+    } finally {
+      await p2.cleanup();
+    }
   } finally {
-    child.kill();
     server.close();
-    // 等 Electron 真的退出再删它的数据目录：退出时还在往里写，马上删会 ENOTEMPTY
-    await new Promise((r) => (child.exitCode !== null || child.signalCode !== null ? r() : child.once('exit', r)));
-    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
   console.log(failures ? `\n${failures} 项失败` : '\n全部通过');
   process.exit(failures ? 1 : 0);

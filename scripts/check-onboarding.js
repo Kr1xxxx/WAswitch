@@ -98,8 +98,11 @@ app.whenReady().then(async () => {
       get(t, k) {
         if (k === 'teamCode') return async (d) => { window.__mock.codeCalls.push(d); return typeof window.__mock.codeRes === 'function' ? window.__mock.codeRes(d) : window.__mock.codeRes; };
         if (k === 'teamLogin') return async (d) => { window.__mock.loginCalls.push(d); return typeof window.__mock.loginRes === 'function' ? window.__mock.loginRes(d) : window.__mock.loginRes; };
-        if (k === 'teamLater' || k === 'showLogin' || k === 'updateInstall' || k === 'add' || k === 'teamRetry') {
+        if (k === 'teamLater' || k === 'showLogin' || k === 'updateInstall' || k === 'updateCheck' || k === 'add' || k === 'teamRetry' || k === 'showPage') {
           return async (...args) => { window.__mock.calls.push([k, ...args]); return { ok: true }; };
+        }
+        if (k === 'openSettings') {
+          return window.__mock.hasOpenSettings ? async (...args) => { window.__mock.calls.push(['openSettings', ...args]); return { ok: true }; } : undefined;
         }
         if (k === 'editorLoad') return async () => window.__mock.editorData;
         if (k === 'editorPorts') return async () => { window.__mock.calls.push(['editorPorts']); return []; };
@@ -383,6 +386,7 @@ app.whenReady().then(async () => {
   const u426Downloaded = await js(() => {
     const err = document.querySelector('.login-err');
     const btn = err && err.querySelector('button');
+    const sub = err && err.querySelector('.diag-sub');
     const sideUpd = document.querySelector('#side .updcard');
     const tele = document.querySelector('#side .ob-status-card');
     const warnLed = tele && tele.querySelector('.ob-led.dark-warn');
@@ -390,8 +394,12 @@ app.whenReady().then(async () => {
     return {
       warnStyle: err.classList.contains('warn'),
       errText: err.innerText.replace(/\s+/g, ' ').trim(),
+      subText: sub ? sub.textContent.trim() : '',
+      subHeight: sub ? Math.round(sub.getBoundingClientRect().height) : 0,
+      hasDiagCode: !!document.querySelector('.diag-code'),
       btnText: btn ? btn.textContent.trim() : '',
       hasSideUpd: !!sideUpd,
+      hasSideSettings: !!document.querySelector('#side .ob-side-settings'),
       teleText: tele ? tele.innerText.replace(/\s+/g, ' ').trim() : '',
       hasWarnLed: !!warnLed,
       installCalled: window.__mock.calls.some((c) => c[0] === 'updateInstall'),
@@ -399,13 +407,51 @@ app.whenReady().then(async () => {
     };
   });
   assert.strictEqual(u426Downloaded.warnStyle, true);
+  assert.strictEqual(u426Downloaded.subText, '新版本 v1.0.36 已就绪，更新后继续绑定。', '426 已下载副文案收紧为单行无孤字');
+  assert(u426Downloaded.subHeight > 0 && u426Downloaded.subHeight <= 26, `426 已下载副文案应保持单行：height=${u426Downloaded.subHeight}`);
+  assert.strictEqual(u426Downloaded.hasDiagCode, false, '426 诊断条严禁暴露 .diag-code 工程错误码');
+  assert(!/HTTP 426|UPGRADE_REQUIRED|DEVICE_DISABLED/.test(u426Downloaded.errText), `426 诊断条严禁含工程错误码：${u426Downloaded.errText}`);
   assert.strictEqual(u426Downloaded.btnText, '立即更新', '已下载 426 态右侧诊断条应有唯一「立即更新」主钮');
   assert.strictEqual(u426Downloaded.installCalled, true, '点击「立即更新」应调用 window.wa.updateInstall()');
   assert.strictEqual(u426Downloaded.hasSideUpd, false, '426 态左栏底部严禁叠加全宽更新卡');
+  assert.strictEqual(u426Downloaded.hasSideSettings, false, '426 锁屏态左栏不显示设置按钮');
   assert(u426Downloaded.hasWarnLed && u426Downloaded.teleText.includes('需更新') && u426Downloaded.teleText.includes('v1.0.35'),
     `426 态左栏遥测位应亮琥珀微灯显示「需更新」和真实版本号：${u426Downloaded.teleText}`);
   assert.strictEqual(u426Downloaded.emailDisabled, true);
   await shot('waswitch-pr-login-426-2x.png');
+
+  // 7b) 426 支持自动更新自救（canAuto / login==='ok'）：显示「检查并更新」调用 updateCheck，checking 时禁用「检查中…」
+  await push({
+    loginLocked: true,
+    page: 'login',
+    team: { policy: 'required', login: 'ok', locked: true, upgradeRequired: true },
+    update: { status: 'error', current: '1.0.35' },
+  });
+  const u426CanAuto = await js(() => {
+    const btn = document.querySelector('.login-err button');
+    if (btn) btn.click();
+    return {
+      btnText: btn ? btn.textContent.trim() : '',
+      btnDisabled: !!(btn && btn.disabled),
+      checkCalled: window.__mock.calls.some((c) => c[0] === 'updateCheck'),
+    };
+  });
+  assert.strictEqual(u426CanAuto.btnText, '检查并更新', '426 自动更新可用时右侧诊断条提供「检查并更新」自救按钮');
+  assert.strictEqual(u426CanAuto.btnDisabled, false);
+  assert.strictEqual(u426CanAuto.checkCalled, true, '点击「检查并更新」应调用 window.wa.updateCheck()');
+
+  await push({
+    loginLocked: true,
+    page: 'login',
+    team: { policy: 'required', login: 'none', upgradeRequired: true },
+    update: { status: 'checking', canAuto: true, current: '1.0.35' },
+  });
+  const u426Checking = await js(() => {
+    const btn = document.querySelector('.login-err button');
+    return { btnText: btn ? btn.textContent.trim() : '', btnDisabled: !!(btn && btn.disabled) };
+  });
+  assert.strictEqual(u426Checking.btnText, '检查中…', '426 检查更新中显示「检查中…」');
+  assert.strictEqual(u426Checking.btnDisabled, true, '426 检查更新中禁用按钮防重入');
 
   await push({
     loginLocked: true,
@@ -417,8 +463,114 @@ app.whenReady().then(async () => {
     const err = document.querySelector('.login-err');
     return { text: err.innerText.replace(/\s+/g, ' ').trim(), btn: err.querySelector('button')?.textContent || '', hasSideUpd: !!document.querySelector('#side .updcard') };
   });
-  assert(u426NoFile.text.includes('联系管理员获取最新安装包') && u426NoFile.btn === '', `未下载 426 态提示联系管理员且无按钮：${JSON.stringify(u426NoFile)}`);
+  assert(u426NoFile.text.includes('联系管理员获取最新安装包') && u426NoFile.btn === '', `未下载且不可自动更新 426 态提示联系管理员且无按钮：${JSON.stringify(u426NoFile)}`);
   assert.strictEqual(u426NoFile.hasSideUpd, false);
+
+  // 7c) 426 粘滞恢复：teamCode 触发 loginForm.upgradeRequired=true 后，后台放宽版本要求推送 upgradeRequired=false 时自动解冻表单
+  await push({
+    loginLocked: true,
+    page: 'login',
+    team: { policy: 'required', login: 'none', upgradeRequired: false },
+    update: { status: 'none', current: '1.0.35' },
+  });
+  await js(() => {
+    window.__mock.codeRes = { error: '这个版本太旧', upgradeRequired: true, status: 426 };
+    const email = document.querySelector('.login-card input[type=email]');
+    email.value = 'claire@northstar-trade.example';
+    email.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('.login-card .login-code').click();
+  });
+  await wait(120);
+  const lockedByCode426 = await js(() => ({
+    emailDisabled: document.querySelector('.login-card input[type=email]').disabled,
+    codeDisabled: document.querySelector('.login-card .login-code').disabled,
+    errVisible: !document.querySelector('.login-err').hidden,
+  }));
+  assert.strictEqual(lockedByCode426.emailDisabled, true, '发码返回 426 应锁定邮箱输入');
+  assert.strictEqual(lockedByCode426.codeDisabled, true, '发码返回 426 应锁定获取验证码按钮');
+  assert.strictEqual(lockedByCode426.errVisible, true);
+  await push({
+    loginLocked: true,
+    page: 'login',
+    team: { policy: 'required', login: 'none', upgradeRequired: false },
+    update: { status: 'none', current: '1.0.35' },
+  });
+  const recovered426 = await js(() => ({
+    emailDisabled: document.querySelector('.login-card input[type=email]').disabled,
+    codeDisabled: document.querySelector('.login-card .login-code').disabled,
+    errHidden: !!document.querySelector('.login-err').hidden,
+  }));
+  assert.strictEqual(recovered426.emailDisabled, false, 's.team.upgradeRequired===false 后应自动解冻邮箱输入');
+  assert.strictEqual(recovered426.codeDisabled, false, 's.team.upgradeRequired===false 后应自动解冻发码按钮');
+  assert.strictEqual(recovered426.errHidden, true, '426 恢复后应自动清除旧升级提示');
+  await js(() => { window.__mock.codeRes = { ok: true, resendAfterS: 60 }; });
+
+  // 7d) 设备停用态（st.login === 'disabled' 与 teamLogin 返回 disabled: true）：仅红条提示，绝不锁死表单，允许新员工换邮箱登录接管
+  await push({
+    loginLocked: true,
+    page: 'login',
+    team: { policy: 'required', login: 'disabled', email: 'former@northstar-trade.example', upgradeRequired: false },
+    update: { status: 'none', current: '1.0.35' },
+  });
+  const disabledSt = await js(() => {
+    const err = document.querySelector('.login-err');
+    const reveal = [...document.querySelectorAll('.login-card button')].find((b) => b.textContent.trim() === '已有验证码');
+    if (reveal && !reveal.hidden) reveal.click();
+    return {
+      errVisible: !!(err && !err.hidden),
+      errText: err ? err.innerText.replace(/\s+/g, ' ').trim() : '',
+      hasDiagCode: !!document.querySelector('.diag-code'),
+      teleText: document.querySelector('#side .ob-status-card')?.innerText.replace(/\s+/g, ' ').trim() || '',
+      emailDisabled: document.querySelector('.login-card input[type=email]').disabled,
+      codeDisabled: document.querySelector('.login-card .login-code').disabled,
+      otpVisible: !document.querySelector('.otp-block').hidden,
+      anyOtpDisabled: [...document.querySelectorAll('.otp-cell')].some((el) => el.disabled),
+    };
+  });
+  assert.strictEqual(disabledSt.errVisible, true, '停用态应展示红色诊断条');
+  assert(disabledSt.errText.includes('这台电脑已被管理员停用') && !disabledSt.hasDiagCode && !/DEVICE_DISABLED/.test(disabledSt.errText),
+    `停用态应显示业务中文提示且无工程错误码：${disabledSt.errText}`);
+  assert(disabledSt.teleText.includes('已停用'), `停用态左栏遥测卡应显示「已停用」：${disabledSt.teleText}`);
+  assert.strictEqual(disabledSt.emailDisabled, false, '停用态绝不能禁用邮箱框（新员工需可换人登录接管设备）');
+  assert.strictEqual(disabledSt.codeDisabled, false, '停用态绝不能禁用获取验证码按钮');
+  assert.strictEqual(disabledSt.otpVisible, true, '停用态仍允许点「已有验证码」展开 6 格输入');
+  assert.strictEqual(disabledSt.anyOtpDisabled, false, '停用态 6 格验证码框必须可输入');
+
+  // teamLogin 返回 { disabled: true } 后修改邮箱自动清除停用错误，并能重新发码与登录
+  await push({
+    loginLocked: false,
+    page: 'login',
+    team: { policy: 'optional', login: 'none', upgradeRequired: false },
+    update: { status: 'none', current: '1.0.35' },
+  });
+  await js(() => {
+    window.__mock.loginRes = { error: '这台电脑已被管理员停用', disabled: true };
+    const dt = new DataTransfer();
+    dt.setData('text/plain', '123456');
+    document.querySelector('.otp-cell[data-otp="0"]').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await wait(120);
+  const disabledAfterSubmit = await js(() => ({
+    errText: document.querySelector('.login-err').innerText.replace(/\s+/g, ' ').trim(),
+    emailDisabled: document.querySelector('.login-card input[type=email]').disabled,
+    codeDisabled: document.querySelector('.login-card .login-code').disabled,
+  }));
+  assert(disabledAfterSubmit.errText.includes('这台电脑已被管理员停用'));
+  assert.strictEqual(disabledAfterSubmit.emailDisabled, false);
+  assert.strictEqual(disabledAfterSubmit.codeDisabled, false);
+  await js(() => {
+    window.__mock.loginRes = { ok: true };
+    const email = document.querySelector('.login-card input[type=email]');
+    email.value = 'new.hire@northstar-trade.example';
+    email.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await wait(80);
+  const clearedDisabledOnEdit = await js(() => ({
+    errHidden: !!document.querySelector('.login-err').hidden,
+    codeDisabled: document.querySelector('.login-card .login-code').disabled,
+  }));
+  assert.strictEqual(clearedDisabledOnEdit.errHidden, true, '停用报错后编辑邮箱应自动清除旧报错');
+  assert.strictEqual(clearedDisabledOnEdit.codeDisabled, false);
 
   // ---------- 8) optional 策略「稍后」+ 已有账号用户打开登录保留原有账号侧栏 ----------
   await push({
@@ -488,6 +640,7 @@ app.whenReady().then(async () => {
       hasSocksVisible: /socks5:\/\/127\.0\.0\.1/.test(visibleText),
       footerText: document.querySelector('.ob-cta-note')?.innerText.replace(/\s+/g, ' ').trim() || '',
       hasForbiddenWords: /轻量模式|上传聊天记录/.test(document.querySelector('.ob-welcome').innerText),
+      sideSettingsText: side.querySelector('.ob-side-settings')?.innerText.replace(/\s+/g, ' ').trim() || '',
     };
   });
   assert(welBound.topbar.includes('步骤 2 首次接入账号') && welBound.topbar.includes('当前账号 0'), `欢迎页顶栏应显示步序与账号数：${welBound.topbar}`);
@@ -505,7 +658,22 @@ app.whenReady().then(async () => {
   assert.strictEqual(welBound.hasSocksVisible, false, '首屏绝不直接暴露 socks5://127.0.0.1 等代理技术串');
   assert.strictEqual(welBound.footerText, '官方网页版独立运行，各号线路互不串线');
   assert.strictEqual(welBound.hasForbiddenWords, false, '欢迎页绝不提及轻量模式或上传聊天记录');
+  assert.strictEqual(welBound.sideSettingsText, '设置', '0 账号欢迎页左栏底部应保留克制的「设置」入口');
   await shot('waswitch-pr-welcome-2x.png');
+
+  // 点击欢迎页左栏「设置」入口：支持真实 showPage('settings') 及 openSettings 回调
+  const welSettingsCheck = await js(() => {
+    const btn = document.querySelector('#side .ob-side-settings');
+    btn.click();
+    const showPageCalled = window.__mock.calls.some((c) => c[0] === 'showPage' && c[1] === 'settings');
+    window.__mock.hasOpenSettings = true;
+    btn.click();
+    const openSettingsCalled = window.__mock.calls.some((c) => c[0] === 'openSettings');
+    window.__mock.hasOpenSettings = false;
+    return { showPageCalled, openSettingsCalled };
+  });
+  assert.strictEqual(welSettingsCheck.showPageCalled, true, '点击欢迎页左栏「设置」应触发 showPage("settings")');
+  assert.strictEqual(welSettingsCheck.openSettingsCalled, true, '存在 window.wa.openSettings 时应优先调用 openSettings()');
 
   // 点击展开 Clash 说明（等 250ms 旋转过渡落位后再断言与截图）+ 点击「添加第一个账号」
   await js(() => { document.querySelector('.ob-clash-toggle').click(); });
@@ -590,6 +758,17 @@ app.whenReady().then(async () => {
   await push({ loginLocked: false, page: 'editor', editorId: 'a1', editorNonce: 3, accounts: [] });
   await wait(120);
   assert.strictEqual(await js(() => !document.querySelector('.ed-proxy-body').hidden), true, '编辑已有账号应默认展开代理区');
+
+  // 新建第 2 个以上直连号（otherDirect 非空）默认展开代理区，避免与「出口 IP 相同」提醒自相矛盾
+  await js((d) => { window.__mock.editorData = d; }, { ...edBase, proxy: '', otherDirect: ['Sales DE'] });
+  await push({ loginLocked: false, page: 'editor', editorId: null, editorNonce: 4, accounts: [] });
+  await wait(120);
+  const edMultiDirect = await js(() => ({
+    summaryHidden: !!document.querySelector('.ed-proxy-summary').hidden,
+    bodyVisible: !document.querySelector('.ed-proxy-body').hidden,
+  }));
+  assert.strictEqual(edMultiDirect.summaryHidden, true, '已有其它直连号时新建无代理账号不应显示「默认直连（无需配置）」收折条');
+  assert.strictEqual(edMultiDirect.bodyVisible, true, '已有其它直连号时新建账号应默认展开代理配置区');
 
   done(0, 'check-onboarding: ok');
 }).catch((e) => done(1, `check-onboarding FAIL: ${e && e.stack || e}`));
