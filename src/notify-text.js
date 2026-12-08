@@ -8,11 +8,22 @@ const crypto = require('crypto');
 const MAX_NAMES = 2; // 正文里最多写几个名字
 const MAX_LEN = 30; // 每个名字最多多少字
 
+// 判断对话是否是群聊（或广播/频道）：
+// - 明确标记了 is_group / group
+// - JID 以 @g.us / @broadcast / @newsletter 结尾
+// - 网页号头像是自定义照片时（is_group 不是 false），预览里带群成员「发送人: 」前缀
+function isGroupChat(c) {
+  if (!c || typeof c !== 'object') return false;
+  if (c.is_group === true || c.group === true) return true;
+  if (/@(?:g\.us|broadcast|newsletter)$/i.test(String(c.jid || ''))) return true;
+  return c.is_group !== false && c.sender === true;
+}
+
 // chats：对话列表里的项 { name, unread, muted }，顺序是列表顺序（最近的在前）。
 // 返回要写进通知的名字：有未读的、没静音的排前面，去重、截短。
-function unreadNames(chats) {
+function unreadNames(chats, { skipGroups = false } = {}) {
   if (!Array.isArray(chats)) return [];
-  const withUnread = chats.filter((c) => c && c.unread > 0 && typeof c.name === 'string');
+  const withUnread = chats.filter((c) => c && c.unread > 0 && typeof c.name === 'string' && !(skipGroups && isGroupChat(c)));
   const ordered = [...withUnread.filter((c) => !c.muted), ...withUnread.filter((c) => c.muted)];
   const out = [];
   for (const c of ordered) {
@@ -72,8 +83,8 @@ function wasPopped(popped, key, c, n) {
 // chats：对话列表 { name, unread, preview?, muted?, jid?, ts?, time? }，最近的在前
 // firstLimit：没记过时最多挑几个（只挑列表最上面的，免得把以前的未读全弹一遍）
 // popped：已经弹过的 key -> { sig, unread }（见 wasPopped），弹过的同一条不再弹
-// 返回 { fresh: [{ key, name, unread, preview, jid, sig, t }], seen: 新的 Map, dup: 因为弹过而跳过了几个, muted: 因为静音而跳过了几个 }
-function grownChats(seen, chats, firstLimit = 1, limit = 3, popped = null) {
+// 返回 { fresh: [{ key, name, unread, preview, jid, sig, t, group }], seen: 新的 Map, dup: 因为弹过而跳过了几个, muted: 因为静音而跳过了几个, skippedGroups: 因为关了群组提醒而跳过了几个 }
+function grownChats(seen, chats, firstLimit = 1, limit = 3, popped = null, { skipGroups = false } = {}) {
   const next = new Map(seen || []);
   const list = Array.isArray(chats) ? chats.filter((c) => c && chatKey(c)) : [];
   const grown = [];
@@ -86,15 +97,22 @@ function grownChats(seen, chats, firstLimit = 1, limit = 3, popped = null) {
     }
     if (n > 0) next.set(key, n); else next.delete(key);
   }
-  // WhatsApp 里设了静音的人和群不弹（shen 2026-11-26），只有它们来了消息也不弹
-  const loud = grown.filter((g) => !g.c.muted);
+  // WhatsApp 里设了静音的人和群不弹（shen 2026-11-26）；设置里关了「群组消息提醒」时群聊也不弹，只有它们来了消息也不弹
+  let muted = 0;
+  let skippedGroups = 0;
+  const loud = [];
+  for (const g of grown) {
+    if (g.c.muted) { muted += 1; continue; }
+    if (skipGroups && isGroupChat(g.c)) { skippedGroups += 1; continue; }
+    loud.push(g);
+  }
   const pick = loud.slice(0, seen ? limit : Math.max(1, Math.min(firstLimit, limit)));
   const fresh = pick.map(({ key, c, n }) => {
     let name = (c.name || key).replace(/\s+/g, ' ').trim();
     if ([...name].length > MAX_LEN) name = `${[...name].slice(0, MAX_LEN).join('')}…`;
-    return { key, name, unread: n, preview: cleanPreview(c.preview), jid: typeof c.jid === 'string' ? c.jid : '', sig: popSig(c), t: clockOf(c) };
+    return { key, name, unread: n, preview: cleanPreview(c.preview), jid: typeof c.jid === 'string' ? c.jid : '', sig: popSig(c), t: clockOf(c), group: isGroupChat(c) };
   });
-  return { fresh, seen: next, dup, muted: grown.length - loud.length };
+  return { fresh, seen: next, dup, muted, skippedGroups };
 }
 
-module.exports = { unreadNames, unreadBody, grownChats, cleanPreview, chatKey, popSig, clockOf, wasPopped, MAX_NAMES, MAX_LEN, MAX_PREVIEW };
+module.exports = { isGroupChat, unreadNames, unreadBody, grownChats, cleanPreview, chatKey, popSig, clockOf, wasPopped, MAX_NAMES, MAX_LEN, MAX_PREVIEW };

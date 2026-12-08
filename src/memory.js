@@ -37,6 +37,7 @@ const DEFAULTS = {
   popupDnd: false, // 勿扰：不弹窗，只记进通知记录
   popupDndUntil: 0, // 勿扰到什么时候（毫秒时间戳，菜单里选 1 / 3 / 8 / 24 小时），0 表示一直开着直到手动关
   popupLater: true, // 新消息卡片上有“稍后”按钮（10 分钟后没读再弹一次）
+  popupGroups: true, // 群组有新消息时提醒（关闭后群聊不再弹窗和响提示音）
 };
 const POPUP_SECONDS = [4, 6, 10, 0];
 const PANEL_TABS = ['customers', 'translate', 'ai']; // 2026-12-04 去掉了话术页：发来 'replies' 当不认得，不切页
@@ -104,6 +105,7 @@ function loadSettings() {
       popupDnd: bool('popupDnd'),
       popupDndUntil: bool('popupDnd') && Number.isFinite(raw.popupDndUntil) && raw.popupDndUntil > 0 ? raw.popupDndUntil : 0,
       popupLater: bool('popupLater'),
+      popupGroups: bool('popupGroups'),
       memDefaults: DEFAULTS.memDefaults,
     };
   } catch {

@@ -696,6 +696,7 @@ const notifier = new Notifier({
   loadPopped: () => { try { return JSON.parse(fs.readFileSync(poppedFile(), 'utf8')); } catch { return null; } },
   savePopped: (data) => savePoppedSoon(data),
   isMuted: (acc) => isMuted(acc),
+  skipGroups: () => settings.popupGroups === false,
   getWindow: () => win,
   activate: (id) => { userActivate(id); },
   focusActive: () => focusActive(),
@@ -2844,7 +2845,7 @@ function setSetting(key, value) {
     if (value !== 0 && !memory.RECYCLE_CHOICES.includes(value)) return;
   } else if (key === 'capMB') {
     if (!memory.CAP_CHOICES.includes(value)) return;
-  } else if (['autoRecycle', 'lowMemoryMode', 'closeToTray', 'openAtLogin', 'sidebarCollapsed', 'showUpdateButton', 'popupSound', 'popupDnd', 'popupLater'].includes(key)) {
+  } else if (['autoRecycle', 'lowMemoryMode', 'closeToTray', 'openAtLogin', 'sidebarCollapsed', 'showUpdateButton', 'popupSound', 'popupDnd', 'popupLater', 'popupGroups'].includes(key)) {
     if (typeof value !== 'boolean') return;
   } else if (key === 'lockMinutes') {
     if (!memory.LOCK_CHOICES.includes(value)) return;
@@ -2858,6 +2859,7 @@ function setSetting(key, value) {
   memory.saveSettings(settings);
   if (key === 'openAtLogin') applyLoginItem();
   if (key === 'popupLater' && !value) notifier.cancelLater(); // 关掉：已经点过“稍后”的也不再弹
+  if (key === 'popupGroups' && !value) notifier.dropGroups(); // 关掉：清掉群聊的稍后提醒并收掉当前群聊卡片
   // 设置里的勿扰开关：不限时，要手动关
   if (key === 'popupDnd') { settings.popupDndUntil = 0; dndChanged(); return; }
   if (key.startsWith('popup')) popup.refresh();

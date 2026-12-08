@@ -15,7 +15,7 @@
 //   这期间不因为列表里角标暂时没了就忘掉弹过的，回来时列表读不出也不补“有 N 个未读对话”
 const { app, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
-const { unreadBody, unreadNames, grownChats, chatKey, cleanPreview, popSig, clockOf } = require('./notify-text');
+const { isGroupChat, unreadBody, unreadNames, grownChats, chatKey, cleanPreview, popSig, clockOf } = require('./notify-text');
 
 const READ_TIMEOUT_MS = 2000; // 读对话列表最多等这么久，超时就用“有 N 个未读对话”
 const LATER_MS = 10 * 60 * 1000; // 点“稍后”：10 分钟后还没读再弹一次
@@ -52,6 +52,7 @@ class Notifier {
     this.poppedMap = null; // id -> Map(客户 -> { sig, unread })：弹过（或用户看着时已经出现过）的那一条，存在磁盘上
     this.lastPop = new Map(); // id -> 最近一次弹卡片的时间
     this.laterTimers = new Map(); // 卡片 key -> “稍后”的定时器
+    this.laterGroups = new Set(); // 群组卡片的 key，设置里关掉「群组消息提醒」时只清这些定时器
     this.scanning = new Map(); // id -> 正在读对话列表的次数
     this.tray = null;
     this.lastNewAt = 0; // 最近一次有新消息的时间（含静音账号），自动装更新用
@@ -100,7 +101,8 @@ class Notifier {
   // 带钟点的记录不用去掉（新发来的那条钟点不一样，见 wasPopped）；正在重连时也不去掉：
   // 重连时列表里的角标会跟着标题一起暂时清零，不是真的读了，去掉的话回来时会把弹过的再弹一遍。
   // record：把现在有未读的客户都记成处理过（用户正看着、开着勿扰、第一次看列表时，这些不算新消息）
-  notePopped(id, chats, { record = false } = {}) {
+  // recordGroups：设置里关了「群组消息提醒」时，把未读群聊也记成已处理，免得重新打开开关后把关着期间的旧群消息一股脑弹出来
+  notePopped(id, chats, { record = false, recordGroups = false } = {}) {
     if (!Array.isArray(chats)) return;
     const m = this.popped.get(id);
     const holding = this.heldCount(id) >= 0;
@@ -114,7 +116,7 @@ class Notifier {
         if (rec && !rec.t && !holding) { m.delete(key); changed = true; }
         continue;
       }
-      if (!record) continue;
+      if (!record && !(recordGroups && isGroupChat(c))) continue;
       const sig = popSig(c);
       const t = clockOf(c);
       const rec = m && m.get(key);
@@ -155,6 +157,13 @@ class Notifier {
 
   // 勿扰开着：新消息不弹（号自己的提醒照弹，见 popup.js）
   get dnd() { return !!(this.popup && this.popup.dnd); }
+
+  // 设置里关了「群组消息提醒」：群聊新消息静默跳过，不弹窗不响提示音
+  get skipGroups() {
+    if (typeof this.hooks.skipGroups === 'function') return !!this.hooks.skipGroups();
+    const s = this.popup && this.popup.hooks && typeof this.popup.hooks.settings === 'function' ? this.popup.hooks.settings() : null;
+    return !!(s && s.popupGroups === false);
+  }
 
   // 用户正看着这个号：WAswitch 在前台，正开着这个号
   looking(isActive) {
@@ -303,24 +312,25 @@ class Notifier {
       return;
     }
     const prevSeen = this.seen.get(acc.id) || null;
+    const skipGroups = this.skipGroups;
     // 正看着 / 勿扰 / 第一次看这个号的列表：只记下来，不弹以前的未读
     const quiet = silent || (poll && !prevSeen);
-    this.notePopped(acc.id, chats, { record: quiet });
-    const { fresh: list, seen, dup, muted } = grownChats(prevSeen, chats, fresh, 3, this.popped.get(acc.id));
+    const { fresh: list, seen, dup, muted, skippedGroups } = grownChats(prevSeen, chats, fresh, 3, this.popped.get(acc.id), { skipGroups });
+    this.notePopped(acc.id, chats, { record: quiet, recordGroups: skipGroups });
     this.seen.set(acc.id, seen);
     if (quiet) return;
     if (!list.length) {
-      // 变多的客户都是弹过的那一条（页面刷新、重连后数字掉了又回来），或者是 WhatsApp 里静音的人和群：不弹，也不补号的卡
-      if (dup || muted) return;
+      // 变多的客户都是弹过的那一条（页面刷新、重连后数字掉了又回来），或者是 WhatsApp 里静音的人和群，或者关了群组提醒的群聊：不弹，也不补号的卡
+      if (dup || muted || skippedGroups) return;
       // 列表里找不到新客户（被搜索筛掉了、还没排好）：刚弹过就算了，没弹过补一张号的卡
-      if (!poll && !this.restored(acc.id, n) && Date.now() - (this.lastPop.get(acc.id) || 0) > RECENT_POP_MS) this.popAccount(acc, count || n, unreadNames(chats));
+      if (!poll && !this.restored(acc.id, n) && Date.now() - (this.lastPop.get(acc.id) || 0) > RECENT_POP_MS) this.popAccount(acc, count || n, unreadNames(chats, { skipGroups }));
       return;
     }
     // 读到客户了：之前读不到时弹的那张“有 N 个未读对话”号的卡收掉，不和客户卡并存
     if (this.popup && this.popup.dropKey) this.popup.dropKey(`m:${acc.id}:*`);
     // 倒着放，列表里最近的那个客户最后放、在最上面
     for (const c of list.slice().reverse()) {
-      this.show({ key: `m:${acc.id}:${c.key}`, kind: 'msg', accId: acc.id, chat: c.name, chatKey: c.key, jid: c.jid, text: c.preview || '发来新消息', count: c.unread });
+      this.show({ key: `m:${acc.id}:${c.key}`, kind: 'msg', accId: acc.id, chat: c.name, chatKey: c.key, jid: c.jid, group: !!c.group, text: c.preview || '发来新消息', count: c.unread });
       this.markPopped(acc.id, c.key, c.sig, c.unread, c.t);
     }
     this.savePopped();
@@ -356,8 +366,12 @@ class Notifier {
   later(card) {
     if (card.kind !== 'msg' || !card.accId) return;
     clearTimeout(this.laterTimers.get(card.key));
+    this.laterGroups.delete(card.key);
     const t = setTimeout(async () => {
       this.laterTimers.delete(card.key);
+      this.laterGroups.delete(card.key);
+      const skipGroups = this.skipGroups;
+      if (skipGroups && card.group) return;
       const acc = (this.hooks.getAccounts() || []).find((a) => a.id === card.accId);
       if (!acc || !(this.unread.get(acc.id) > 0) || this.muted(acc)) return;
       const chats = await this.readChats(acc);
@@ -368,22 +382,35 @@ class Notifier {
         if (!Array.isArray(chats)) return;
         const c = chats.find((x) => chatKey(x) === card.chatKey);
         if (!(c && c.unread > 0)) return;
-        this.show({ ...card, again: true, text: cleanPreview(c.preview) || card.text, count: c.unread });
+        if (this.skipGroups && isGroupChat(c)) return;
+        this.show({ ...card, group: !!card.group || isGroupChat(c), again: true, text: cleanPreview(c.preview) || card.text, count: c.unread });
         return;
       }
-      this.show({ ...card, again: true, text: unreadBody(n, unreadNames(chats)), count: 0 });
+      this.show({ ...card, again: true, text: unreadBody(n, unreadNames(chats, { skipGroups: this.skipGroups })), count: 0 });
     }, this.laterMs);
     this.laterTimers.set(card.key, t);
+    if (card.group) this.laterGroups.add(card.key);
   }
 
   // 设置里关掉了“稍后提醒”：等着的都不弹了
   cancelLater() {
     for (const t of this.laterTimers.values()) clearTimeout(t);
     this.laterTimers.clear();
+    this.laterGroups.clear();
+  }
+
+  // 设置里关掉了“群组消息提醒”：取消群聊的稍后提醒定时器，并收掉屏幕上已弹出的群聊卡片（不影响私聊）
+  dropGroups() {
+    for (const key of [...this.laterGroups]) {
+      clearTimeout(this.laterTimers.get(key));
+      this.laterTimers.delete(key);
+      this.laterGroups.delete(key);
+    }
+    if (this.popup && this.popup.dropGroups) this.popup.dropGroups();
   }
 
   dropCards(id) {
-    for (const [key, t] of this.laterTimers) if (key.startsWith(`m:${id}:`)) { clearTimeout(t); this.laterTimers.delete(key); }
+    for (const [key, t] of this.laterTimers) if (key.startsWith(`m:${id}:`)) { clearTimeout(t); this.laterTimers.delete(key); this.laterGroups.delete(key); }
     if (this.popup) this.popup.dropAccount(id, (c) => c.kind !== 'msg');
   }
 

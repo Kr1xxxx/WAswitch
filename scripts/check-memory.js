@@ -221,6 +221,13 @@ assert.strictEqual(DEFAULTS.recycleMB, 800, '默认单个账号刷新线应为 8
 assert.strictEqual(DEFAULTS.recycleLastMB, 800, '默认 recycleLastMB 应为 800 MB');
 assert.strictEqual(DEFAULTS.capMB, 2048, '默认总上限应为 2048 MB');
 assert.strictEqual(DEFAULTS.memDefaults, 4, 'memDefaults 版本应升级为 4');
+assert.strictEqual(DEFAULTS.popupGroups, true, '默认开启群组消息提醒（popupGroups=true）');
+writeRawSettings({ popupGroups: false });
+assert.strictEqual(loadSettings().popupGroups, false, 'loadSettings 正确解析 popupGroups=false');
+writeRawSettings({ popupGroups: 'invalid' });
+assert.strictEqual(loadSettings().popupGroups, true, 'loadSettings 对非法 popupGroups 回退默认值 true');
+writeRawSettings({});
+assert.strictEqual(loadSettings().popupGroups, true, '老配置缺少 popupGroups 时默认 true');
 assert.strictEqual(GROWTH_MB, 200, 'GROWTH_MB 应为 200 MB');
 assert.strictEqual(loadSettings().panelTab, undefined, '设置里不再有 panelTab');
 for (const old of ['customers', 'replies', 'bogus']) {
@@ -624,7 +631,30 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       popup.shutdown();
     }, '销毁竞态下不应抛出 Object has been destroyed');
     assert.strictEqual(popup.win, null);
-    console.log('✓ PopupWindow 懒创建、闲置销毁、护栏（新消息/悬停/提示音）与竞态安全通过');
+    // 5g. popupGroups=false 拒弹群卡不置提示音；实时关闭时 dropGroups/refresh 清群卡保留私聊卡
+    popupSettings.popupSound = true;
+    popupSettings.popupGroups = false;
+    clock += 5000;
+    assert.strictEqual(
+      popup.show({ key: 'm:a1:Group1', kind: 'msg', accId: 'a1', chat: 'EU Team', group: true, text: 'Hi all', count: 1 }),
+      false,
+      'popupGroups=false 时群聊卡片被拒弹',
+    );
+    assert.strictEqual(popup.pendingSound, false, 'popupGroups=false 时群聊被静默过滤不触发提示音');
+    popupSettings.popupGroups = true;
+    assert.strictEqual(popup.show({ key: 'm:a1:Group1', kind: 'msg', accId: 'a1', chat: 'EU Team', group: true, text: 'Hi all', count: 1 }), true);
+    assert.strictEqual(popup.show({ key: 'm:a1:Emma', kind: 'msg', accId: 'a1', chat: 'Emma', group: false, text: 'Hello', count: 1 }), true);
+    assert.strictEqual(popup.queue.size, 2);
+    popup.dropGroups();
+    assert.strictEqual(popup.queue.size, 1, 'dropGroups 立即移除群卡并保留私聊卡');
+    assert.strictEqual(popup.queue.items[0].key, 'm:a1:Emma');
+    assert.strictEqual(popup.show({ key: 'm:a1:Group2', kind: 'msg', accId: 'a1', chat: 'Sales Group', group: true, text: 'Update', count: 1 }), true);
+    popupSettings.popupGroups = false;
+    popup.refresh();
+    assert.strictEqual(popup.queue.size, 1, 'popup.refresh 在 popupGroups=false 时清掉群卡保留私聊卡');
+    assert.strictEqual(popup.queue.items[0].key, 'm:a1:Emma');
+    popup.shutdown();
+    console.log('✓ PopupWindow 懒创建、闲置销毁、护栏（新消息/悬停/提示音）、群组过滤与竞态安全通过');
   }
 
   // 6. createSelTranslate 懒创建、闲置销毁、在途翻译保护、无感重建、监听器解绑与竞态安全

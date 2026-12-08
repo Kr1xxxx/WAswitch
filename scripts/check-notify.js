@@ -13,7 +13,7 @@ const fakeElectron = {
 const load = Module._load;
 Module._load = function (req, ...rest) { return req === 'electron' ? fakeElectron : load.call(this, req, ...rest); };
 
-const { unreadNames, unreadBody, grownChats, cleanPreview } = require('../src/notify-text');
+const { isGroupChat, unreadNames, unreadBody, grownChats, cleanPreview } = require('../src/notify-text');
 const { Notifier } = require('../src/notify');
 const { PopupQueue } = require('../src/popup-queue');
 const { initials, colorFor } = require('../src/popup');
@@ -402,6 +402,125 @@ function make(readChats, { win = null, laterMs } = {}) {
   // 删号：记录一起删
   n.forget('a1');
   check(!n.popped.has('a1'), '删号后弹过的记录一起删掉');
+
+  // ---------- 群组消息提醒开关（popupGroups） ----------
+  // 1) isGroupChat 纯函数边界
+  check(isGroupChat({ is_group: true }) === true, 'isGroupChat：默认群图标（is_group: true）');
+  check(isGroupChat({ group: true }) === true, 'isGroupChat：group: true');
+  check(isGroupChat({ is_group: null, sender: true }) === true, 'isGroupChat：自定义照片头像的群（is_group: null + sender: true）');
+  check(isGroupChat({ jid: '120363012345678901@g.us' }) === true, 'isGroupChat：@g.us');
+  check(isGroupChat({ jid: 'status@broadcast' }) === true, 'isGroupChat：@broadcast');
+  check(isGroupChat({ jid: '120363000001@newsletter' }) === true, 'isGroupChat：@newsletter');
+  check(isGroupChat({ is_group: false, sender: true }) === false, 'isGroupChat：明确个人头像（is_group: false）即使 sender: true 也不误判');
+  check(isGroupChat({ is_group: null, sender: false, preview: 'Order: 123' }) === false, 'isGroupChat：私聊带冒号消息不误判');
+  check(isGroupChat({}) === false && isGroupChat(null) === false && isGroupChat(undefined) === false, 'isGroupChat：空对象与空值防御');
+
+  // 2) unreadNames 与 grownChats 在 skipGroups=true 时过滤群聊
+  const mixedChats = [
+    { name: 'EU Team', unread: 2, is_group: true, preview: 'Anna: Ready' },
+    { name: 'Photo Group', unread: 1, is_group: null, sender: true, preview: 'Paul: Hi' },
+    { name: 'Emma Schneider', unread: 1, is_group: false, preview: 'Order: #42' },
+  ];
+  const unNames = unreadNames(mixedChats, { skipGroups: true });
+  check(unNames.length === 1 && unNames[0] === 'Emma Schneider', `unreadNames(skipGroups)：只保留私聊名字（${unNames.join(' / ')}）`);
+  const gSkipAll = grownChats(null, mixedChats.slice(0, 2), 2, 3, null, { skipGroups: true });
+  check(gSkipAll.fresh.length === 0 && gSkipAll.skippedGroups === 2 && gSkipAll.muted === 0, 'grownChats(skipGroups)：纯群聊静默跳过并计入 skippedGroups');
+  const gSkipMix = grownChats(null, mixedChats, 3, 3, null, { skipGroups: true });
+  check(gSkipMix.fresh.length === 1 && gSkipMix.fresh[0].name === 'Emma Schneider' && gSkipMix.fresh[0].group === false && gSkipMix.skippedGroups === 2, 'grownChats(skipGroups)：群聊 + 私聊混发时只返回私聊');
+
+  // 3) popupGroups=false：纯群消息不弹群卡、不退化弹账号汇总卡、不触发 popup.show（不响提示音）；混发只弹私聊卡
+  {
+    let skip = true;
+    let list = [
+      { name: 'EU Team', unread: 2, is_group: true, preview: 'Anna: Ready', time: '10:01' },
+      { name: 'Photo Group', unread: 1, is_group: null, sender: true, preview: 'Paul: Hi', time: '10:02' },
+    ];
+    let savedPopped = null;
+    const popupG = {
+      cards: [],
+      dnd: false,
+      showCalls: 0,
+      show(c) { this.showCalls += 1; this.cards.push(c); return true; },
+      dropAccount() {},
+      dropKey() {},
+      dropGroups() { this.cards = this.cards.filter((c) => !(c.kind === 'msg' && c.group === true)); },
+    };
+    const ng = new Notifier({
+      getAccounts: () => [acc],
+      getWindow: () => null,
+      activate() {},
+      quit() {},
+      readChats: async () => list,
+      popup: popupG,
+      skipGroups: () => skip,
+      loadPopped: () => savedPopped,
+      savePopped: (d) => { savedPopped = JSON.parse(JSON.stringify(d)); },
+    }, { laterMs: 30 });
+    ng.refresh = () => {};
+
+    ng.update(acc, 2, { isActive: false });
+    await tick(10);
+    check(popupG.cards.length === 0 && popupG.showCalls === 0, 'popupGroups=false：纯群消息不弹群卡、不退化弹账号汇总卡、不触发提示音');
+    check(savedPopped && savedPopped.a1 && savedPopped.a1['EU Team'] && savedPopped.a1['Photo Group'], 'popupGroups=false：静默跳过的群聊已写入 popped 持久化');
+
+    // 同批有群聊 + 私聊时只弹私聊卡
+    list = [
+      { name: 'EU Team', unread: 3, is_group: true, preview: 'Anna: Again', time: '10:03' },
+      { name: 'Emma Schneider', unread: 1, is_group: false, preview: 'Order: #42', time: '10:04' },
+    ];
+    ng.update(acc, 3, { isActive: false });
+    await tick(10);
+    check(popupG.cards.length === 1 && popupG.cards[0].chat === 'Emma Schneider' && popupG.cards[0].group === false, 'popupGroups=false：同批群聊+私聊只弹私聊卡');
+
+    // 4) 重新开启开关：即便清空 seen，关开关期间的旧群消息不重弹；之后群里再来新消息正常弹出
+    skip = false;
+    popupG.cards.length = 0;
+    ng.seen.delete('a1');
+    ng.recheck(acc, { isActive: false });
+    await tick(10);
+    check(popupG.cards.length === 0, '重新开启 popupGroups=true：关开关期间的旧群消息不重弹');
+    // 模拟重启（新建 Notifier 读取 savedPopped）后新消息到来也不重弹旧群消息
+    list = [
+      { name: 'EU Team', unread: 3, is_group: true, preview: 'Anna: Again', time: '10:03' },
+      { name: 'Emma Schneider', unread: 1, is_group: false, preview: 'Order: #42', time: '10:04' },
+      { name: 'John Miller', unread: 1, is_group: false, preview: 'Hi', time: '10:05' },
+    ];
+    ng.seen.delete('a1');
+    ng.update(acc, 4, { isActive: false });
+    await tick(10);
+    check(popupG.cards.length === 1 && popupG.cards[0].chat === 'John Miller', '重新开启后读表重扫：旧群消息仍被 popped 去重，只弹新私聊');
+    // 群里真的又来新消息：正常弹出并带 group: true
+    popupG.cards.length = 0;
+    list = [
+      { name: 'EU Team', unread: 4, is_group: true, preview: 'Anna: New update', time: '10:06' },
+      { name: 'John Miller', unread: 1, is_group: false, preview: 'Hi', time: '10:05' },
+    ];
+    ng.recheck(acc, { isActive: false });
+    await tick(10);
+    check(popupG.cards.length === 1 && popupG.cards[0].chat === 'EU Team' && popupG.cards[0].group === true, '重新开启后新增的群消息正常弹出且标记 group: true');
+
+    // 5) 实时关闭开关：立即清掉已弹出的群卡与群组「稍后提醒」定时器，保留私聊卡片与私聊定时器
+    const groupCard = popupG.cards[0];
+    const dmCard = { key: 'm:a1:John Miller', kind: 'msg', accId: 'a1', chat: 'John Miller', chatKey: 'John Miller', group: false, text: 'Hi', count: 1 };
+    popupG.show(dmCard);
+    ng.later(groupCard);
+    ng.later(dmCard);
+    check(ng.laterTimers.has(groupCard.key) && ng.laterTimers.has(dmCard.key), '关闭前群聊与私聊的稍后提醒定时器均在等待');
+    skip = true;
+    ng.dropGroups();
+    check(popupG.cards.length === 1 && popupG.cards[0].chat === 'John Miller', '实时关闭 popupGroups：立即收掉已弹出的群卡，保留私聊卡');
+    check(!ng.laterTimers.has(groupCard.key) && ng.laterTimers.has(dmCard.key), '实时关闭 popupGroups：取消群聊稍后提醒，保留私聊稍后提醒');
+    popupG.cards.length = 0;
+    await tick(60);
+    check(popupG.cards.length === 1 && popupG.cards[0].chat === 'John Miller' && popupG.cards[0].again === true, '等待到点后：私聊稍后提醒照常弹出，群聊不再弹出');
+
+    // 6) later(card) 到点时若 popupGroups=false 且目标为群聊（即使卡片没带 group 标记，复查列表发现是群聊）也不弹
+    popupG.cards.length = 0;
+    const unlabeledGroupCard = { key: 'm:a1:EU Team', kind: 'msg', accId: 'a1', chat: 'EU Team', chatKey: 'EU Team', group: false, text: 'Old', count: 4 };
+    ng.later(unlabeledGroupCard);
+    await tick(60);
+    check(popupG.cards.length === 0, 'later(card)：到点复查发现目标为群聊且 popupGroups=false 时跳过不弹');
+  }
 
   // ---------- 弹窗队列 ----------
   let now = 1000;

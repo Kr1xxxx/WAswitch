@@ -30,6 +30,7 @@ const { makeEventBuffer } = await import('baileys');
 const { default: processMessage } = await import(new URL('../node_modules/baileys/lib/Utils/process-message.js', import.meta.url));
 const { processSyncAction } = await import(new URL('../node_modules/baileys/lib/Utils/chat-utils.js', import.meta.url));
 const { Session } = await import('../src/lite/session.mjs');
+const { isGroupJid } = await import('../src/lite/store.mjs');
 
 let failures = 0;
 const check = (ok, text) => { console.log(`${ok ? '通过' : '失败'}：${text}`); if (!ok) failures += 1; };
@@ -74,8 +75,9 @@ class LiteAccount {
     this.cards = [];
     this.ts = 1793000000;
     this.msgId = 0;
-    const popup = { cards: this.cards, dnd: false, show: (c) => { this.cards.push(c); return true; }, dropAccount() {}, dropKey() {} };
-    this.n = new Notifier({ getAccounts: () => [this.acc], getWindow: () => null, activate() {}, quit() {}, readChats: async () => this.pushed, popup });
+    const popup = { cards: this.cards, dnd: false, show: (c) => { this.cards.push(c); return true; }, dropAccount() {}, dropKey() {}, dropGroups() {} };
+    this.skipGroups = false;
+    this.n = new Notifier({ getAccounts: () => [this.acc], getWindow: () => null, activate() {}, quit() {}, readChats: async () => this.pushed, popup, skipGroups: () => this.skipGroups });
     this.n.refresh = () => {};
     this.saved = 0;
   }
@@ -207,6 +209,23 @@ try {
   await settle();
   check(a.session.store.summary().find((c) => c.jid === JOHN)?.muted === false, '静音已经到期：不算静音');
   check(a.session.store.summary().find((c) => c.jid === ANNA)?.muted === true, '历史同步里按秒记的静音：认得出');
+  // ---------- 轻量号群组识别（is_group）与关闭群组提醒静默过滤 ----------
+  check(isGroupJid('120363012345678901@g.us') === true, 'lite isGroupJid：@g.us');
+  check(isGroupJid('status@broadcast') === true, 'lite isGroupJid：@broadcast');
+  check(isGroupJid('120363000001@newsletter') === true, 'lite isGroupJid：@newsletter');
+  check(isGroupJid(EMMA) === false, 'lite isGroupJid：私聊号码为 false');
+  const GROUP2 = '120363098765432109@g.us';
+  a.skipGroups = true;
+  a.sock.ev.emit('messaging-history.set', { chats: [{ id: GROUP2, name: 'Sales Group EU' }], contacts: [], messages: [] });
+  await settle();
+  await a.sock.upsert({ key: { remoteJid: GROUP2, id: 'G2', fromMe: false, participant: JOHN }, message: { conversation: 'price updated' }, messageTimestamp: (a.ts += 60), pushName: 'John' }, 'notify');
+  await settle();
+  const g2Summary = a.session.store.summary().find((c) => c.jid === GROUP2);
+  const g2Pushed = a.pushed.find((c) => c.jid === GROUP2);
+  const emmaSummary = a.session.store.summary().find((c) => c.jid === EMMA);
+  check(g2Summary?.is_group === true && g2Pushed?.is_group === true, '轻量号 store.summary 与推送给主进程的未读列表带出 is_group: true');
+  check(emmaSummary?.is_group === false, '轻量号私聊对话带出 is_group: false');
+  check(a.unread(GROUP2) === 1 && a.take() === '', '轻量号关闭群组提醒后：未静音群聊未读照记，但不弹窗');
   a.stop();
 
   // ---------- 断线期间收到的消息（重连后补发，type append） ----------
