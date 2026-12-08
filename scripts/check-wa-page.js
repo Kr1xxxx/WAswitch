@@ -306,6 +306,91 @@ app.whenReady().then(async () => {
   await cw.executeJavaScript(`document.querySelector('#drawer').innerHTML = '<header><div>Contact info</div></header><div><h2 dir="auto">Privacy Contact</h2><a href="tel:+13125550199">+1 (312) 555-0199</a></div>'; true`);
   check((await waPage.readChatPeer(cw)).drawerPhone === '', '[B2-2B] 抽屉内 <a href="tel:..."> 链接号码严格排除');
 
+  // 回归（事项 466）：联系人名含 emoji（<img alt="❤️"> 直接或嵌套在 <span> 内且无 title 属性）+ 变体选择符 \uFE0E/\uFE0F 互配 + 异人仍严格报 title_mismatch
+  await cw.executeJavaScript(`new Promise((ok, bad) => {
+    const r = indexedDB.open('model-storage', 901);
+    r.onupgradeneeded = () => {
+      const tx = r.transaction;
+      const c = tx.objectStore('contact');
+      c.put({ id: '31612345678@c.us', name: '\\u2764\\uFE0FNL Clara Jansen' });
+      c.put({ id: '31687654321@c.us', name: '\\u2764NL Emma Bakker' });
+      c.put({ id: '4915198765432@c.us', name: '\\u2764\\uFE0FNL Sophia Becker' });
+      const lm = tx.objectStore('lid-mapping');
+      lm.put({ lid: '55511122233344', pn: '31612345678' });
+      const m = tx.objectStore('message');
+      m.put({ id: 'false_31612345678@c.us_3EB0EMOJI00000001' });
+      m.put({ id: 'false_31687654321@c.us_3EB0EMOJI00000002' });
+      m.put({ id: 'false_55511122233344@lid_3EB0EMOJILID00001' });
+    };
+    r.onsuccess = () => { r.result.close(); ok(); };
+    r.onerror = () => bad(r.error);
+  })`);
+  // 1) 顶栏无 title 属性、emoji 为直接 <img>：readChatPeer / readOpenChat 完整提取带 emoji 标题，且 readOpenChat 判为单聊
+  await cw.executeJavaScript(`(() => {
+    document.body.innerHTML = '<div id="app"><div id="side"></div><div id="main">'
+      + '<header><span dir="auto"><img alt="\\u2764\\uFE0F" class="emoji">NL Clara Jansen</span></header>'
+      + '<div role="application">'
+      + '<div role="row"><div data-id="3EB0EMOJI00000001" class="message-in"><div data-pre-plain-text="[11:20, 2026/12/08] \\u2764NL Clara Jansen: "><span class="selectable-text">Hi there</span></div></div></div>'
+      + '</div><footer><div contenteditable="true"></div><button>Send</button></footer></div></div>';
+  })()`);
+  const emojiPeerDirect = await waPage.readChatPeer(cw);
+  check(emojiPeerDirect && emojiPeerDirect.title === '\u2764\uFE0FNL Clara Jansen', `顶栏无 title 属性、emoji 为直接 <img> 时 readChatPeer 保留完整标题（${JSON.stringify(emojiPeerDirect)}）`);
+  const emojiChatDirect = await waPage.readOpenChat(cw);
+  check(emojiChatDirect && emojiChatDirect.ok && emojiChatDirect.title === '\u2764\uFE0FNL Clara Jansen' && emojiChatDirect.oneToOne === true, `顶栏无 title 属性、emoji 为直接 <img> 时 readOpenChat 保留完整标题且变体选择符差异仍判单聊（${JSON.stringify({ ok: emojiChatDirect.ok, title: emojiChatDirect.title, oneToOne: emojiChatDirect.oneToOne })}）`);
+  // 2) 顶栏无 title 属性、emoji 嵌套在 <span><img></span> 内
+  await cw.executeJavaScript(`(() => {
+    document.querySelector('#main header').innerHTML = '<span dir="auto"><span><img alt="\\u2764\\uFE0F" class="emoji"></span>NL Clara Jansen</span>';
+  })()`);
+  const emojiPeerNested = await waPage.readChatPeer(cw);
+  check(emojiPeerNested && emojiPeerNested.title === '\u2764\uFE0FNL Clara Jansen', `顶栏无 title 属性、emoji 嵌套在 <span><img></span> 内时 readChatPeer 保留完整标题（${JSON.stringify(emojiPeerNested)}）`);
+  const emojiChatNested = await waPage.readOpenChat(cw);
+  check(emojiChatNested && emojiChatNested.ok && emojiChatNested.title === '\u2764\uFE0FNL Clara Jansen', `顶栏无 title 属性、emoji 嵌套在 <span><img></span> 内时 readOpenChat 保留完整标题（${JSON.stringify({ ok: emojiChatNested.ok, title: emojiChatNested.title })}）`);
+  // 3) LOOKUP_CODE：含 emoji 标题反查单聊（含 \u2764\uFE0F 与 \u2764 互配 + fullScan titleContradicts 校验）准确返回真实手机号，零 title_mismatch
+  const emojiLookDirect = await waPage.lookupPeerPhone(cw, emojiPeerNested);
+  check(emojiLookDirect.digits === '31612345678' && emojiLookDirect.chat === '31612345678@c.us' && emojiLookDirect.why === 'msg:message', `含 emoji 联系人反查单聊准确返回手机号，零 title_mismatch（${JSON.stringify(emojiLookDirect)}）`);
+  const emojiLookVs1 = await waPage.lookupPeerPhone(cw, { chat: '', title: '\u2764NL Clara Jansen', msgIds: ['3EB0EMOJI00000001'] });
+  check(emojiLookVs1.digits === '31612345678' && emojiLookVs1.why === 'msg:message', `变体选择符互配（标题 \\u2764 对库内 \\u2764\\uFE0F）准确返回 msg:message（${JSON.stringify(emojiLookVs1)}）`);
+  const emojiLookVs2 = await waPage.lookupPeerPhone(cw, { chat: '', title: '\u2764\uFE0FNL Emma Bakker', msgIds: ['3EB0EMOJI00000002'] });
+  check(emojiLookVs2.digits === '31687654321' && emojiLookVs2.why === 'msg:message', `变体选择符互配（标题 \\u2764\\uFE0F 对库内 \\u2764）准确返回 msg:message（${JSON.stringify(emojiLookVs2)}）`);
+  const emojiLookFullScan = await waPage.lookupPeerPhone(cw, { chat: '', title: '\u2764NL Clara Jansen', msgIds: ['3EB0EMOJILID00001'] });
+  check(emojiLookFullScan.digits === '31612345678' && emojiLookFullScan.why === 'lid:lid-mapping', `全量扫描反查 @lid 并经 titleContradicts 校验（变体选择符互配）准确返回手机号（${JSON.stringify(emojiLookFullScan)}）`);
+  // 4) 联系人信息抽屉 + data-pre-plain-text 均含 emoji（含嵌套 DOM 与变体选择符差异）-> drawerPhone 准确匹配
+  await cw.executeJavaScript(`(() => {
+    document.body.innerHTML = '<div id="app"><div id="side"></div><div id="main">'
+      + '<header><span dir="auto"><span><img alt="\\u2764\\uFE0F" class="emoji"></span>NL Clara Jansen</span></header>'
+      + '<div role="application">'
+      + '<div role="row"><div data-id="3EB0EMOJIDR000001"><div data-testid="msg-container"><div data-pre-plain-text="[11:20, 2026/12/08] \\u2764NL Clara Jansen: "><span class="selectable-text">Hello</span></div></div></div></div>'
+      + '</div><footer><div contenteditable="true"></div><button>Send</button></footer></div>'
+      + '<section id="drawer"><header><div>Contact info</div></header>'
+      + '<div><h2 dir="auto"><span><img alt="\\u2764" class="emoji"></span>NL Clara Jansen</h2><span dir="auto">+31 6 1234 5678</span></div>'
+      + '</section></div>';
+  })()`);
+  const emojiDrawerPeer = await waPage.readChatPeer(cw);
+  check(emojiDrawerPeer && emojiDrawerPeer.drawerPhone === '31612345678', `抽屉含嵌套 <span><img></span> 与变体选择符差异时 drawerPhone 准确匹配（${JSON.stringify(emojiDrawerPeer)}）`);
+  // 5) 安全红线：真正不同的联系人名（❤️NL Clara Jansen vs ❤️NL Sophia Becker）仍严格返回 title_mismatch，抽屉异名也严格拒绝
+  const emojiDiffLook = await waPage.lookupPeerPhone(cw, { chat: '', title: '\u2764\uFE0FNL Sophia Becker', msgIds: ['3EB0EMOJI00000001'] });
+  check(emojiDiffLook.digits === '' && emojiDiffLook.chat === '' && emojiDiffLook.why === 'title_mismatch' && emojiDiffLook.candidate && emojiDiffLook.candidate.digits === '31612345678' && emojiDiffLook.candidate.chat === '31612345678@c.us', `异人校验红线：❤️NL Sophia Becker 对 Clara 消息仍严格返回 title_mismatch 且仅附带 candidate（${JSON.stringify(emojiDiffLook)}）`);
+  const emojiDiffFullScan = await waPage.lookupPeerPhone(cw, { chat: '', title: '\u2764\uFE0FNL Sophia Becker', msgIds: ['3EB0EMOJILID00001'] });
+  check(emojiDiffFullScan.digits === '' && emojiDiffFullScan.chat === '' && emojiDiffFullScan.why === 'title_mismatch' && emojiDiffFullScan.candidate && emojiDiffFullScan.candidate.digits === '31612345678' && emojiDiffFullScan.candidate.chat === '55511122233344@lid', `异人校验红线：❤️NL Sophia Becker 对 Clara @lid 消息仍严格返回 title_mismatch 且仅附带 candidate（${JSON.stringify(emojiDiffFullScan)}）`);
+  // 6) 改备注名 + 抽屉号码一致（DRAWER === pn）直接采纳，抽屉号码不一致仍拒认，群聊 title_mismatch 不带 candidate
+  const drawerConfirmPn = await waPage.lookupPeerPhone(cw, { chat: '', title: 'NL Clara Jansen - VIP Order', msgIds: ['3EB0EMOJI00000001'], drawerPhone: '31612345678' });
+  check(drawerConfirmPn.digits === '31612345678' && drawerConfirmPn.chat === '31612345678@c.us' && drawerConfirmPn.why === 'msg:message', `改备注名且抽屉号码与反查一致时直接采纳 msg:message（${JSON.stringify(drawerConfirmPn)}）`);
+  const drawerConfirmLid = await waPage.lookupPeerPhone(cw, { chat: '', title: 'NL Clara Jansen - VIP Order', msgIds: ['3EB0EMOJILID00001'], drawerPhone: '31612345678' });
+  check(drawerConfirmLid.digits === '31612345678' && drawerConfirmLid.chat === '55511122233344@lid' && drawerConfirmLid.why === 'lid:lid-mapping', `改备注名且抽屉号码与 @lid 反查一致时直接采纳 lid:lid-mapping（${JSON.stringify(drawerConfirmLid)}）`);
+  const drawerMismatchPn = await waPage.lookupPeerPhone(cw, { chat: '', title: 'NL Clara Jansen - VIP Order', msgIds: ['3EB0EMOJI00000001'], drawerPhone: '4915198765432' });
+  check(drawerMismatchPn.digits === '' && drawerMismatchPn.why === 'title_mismatch', `抽屉号码与反查不一致时绝不放行（${JSON.stringify(drawerMismatchPn)}）`);
+  // 6b) [R1 Nit] matched.size === 2（lid:pair 路径）触发 titleContradicts：抽屉同号直通，无抽屉/异号拒认且附带 candidate
+  const pairDrawerConfirm = await waPage.lookupPeerPhone(cw, { chat: '', title: 'NL Clara Jansen - VIP Order', msgIds: ['3EB0EMOJI00000001', '3EB0EMOJILID00001'], drawerPhone: '31612345678' });
+  check(pairDrawerConfirm.digits === '31612345678' && pairDrawerConfirm.chat === '31612345678@c.us' && pairDrawerConfirm.why === 'lid:pair', `lid:pair 改备注名且抽屉同号时互证直通（${JSON.stringify(pairDrawerConfirm)}）`);
+  const pairNoDrawer = await waPage.lookupPeerPhone(cw, { chat: '', title: 'NL Clara Jansen - VIP Order', msgIds: ['3EB0EMOJI00000001', '3EB0EMOJILID00001'] });
+  check(pairNoDrawer.digits === '' && pairNoDrawer.chat === '' && pairNoDrawer.why === 'title_mismatch' && pairNoDrawer.candidate && pairNoDrawer.candidate.digits === '31612345678' && pairNoDrawer.candidate.chat === '31612345678@c.us', `lid:pair 无抽屉触发 titleContradicts 时严格拒绝并附带 candidate（${JSON.stringify(pairNoDrawer)}）`);
+  const pairDiffDrawer = await waPage.lookupPeerPhone(cw, { chat: '', title: 'NL Clara Jansen - VIP Order', msgIds: ['3EB0EMOJI00000001', '3EB0EMOJILID00001'], drawerPhone: '4915198765432' });
+  check(pairDiffDrawer.digits === '' && pairDiffDrawer.chat === '' && pairDiffDrawer.why === 'title_mismatch' && pairDiffDrawer.candidate && pairDiffDrawer.candidate.digits === '31612345678' && pairDiffDrawer.candidate.chat === '31612345678@c.us', `lid:pair 抽屉异号时严格拒绝并附带 candidate（${JSON.stringify(pairDiffDrawer)}）`);
+  const grpMismatch = await waPage.lookupPeerPhone(cw, { chat: '', title: 'Renamed Group Name', msgIds: ['3EB0GRPMSG0000001'] });
+  check(grpMismatch.digits === '' && grpMismatch.why === 'title_mismatch' && !grpMismatch.candidate, `群聊 title_mismatch 绝不附带 candidate（${JSON.stringify(grpMismatch)}）`);
+  await cw.executeJavaScript(`document.querySelector('#drawer h2').innerHTML = '<span><img alt="\\u2764\\uFE0F" class="emoji"></span>NL Sophia Becker'; true`);
+  check((await waPage.readChatPeer(cw)).drawerPhone === '', '异人校验红线：抽屉显示 ❤️NL Sophia Becker 而顶栏是 ❤️NL Clara Jansen 时严格拒绝');
+
   // 恢复原测试页供下方 focusCompose 检查使用
   await cw.loadFile(path.join(__dirname, 'fixtures', 'wa-chat.html'));
   while (cw.isLoading()) await new Promise((r) => setTimeout(r, 20));

@@ -9,6 +9,8 @@ const { peerZone, customerPhone, fromChatId, fromText } = require('./customer-ti
 const EVERY = 2000;
 const FOUND_MS = 10 * 60 * 1000; // 查到的号码记 10 分钟
 const MISS_MS = 60 * 1000; // 查不到的 1 分钟后再查（可能刚打开、本地数据还没写好）
+const PENDING_PHONE_TTL_MS = 10 * 1000; // 改备注名导致的单聊 title_mismatch：连续 2 帧稳定在 10 秒内才晋升 msg:stable
+const normPendingTitle = (s) => String(s || '').normalize('NFKC').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufe0e\ufe0f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 // 查过的号码按身份锚点记一会儿，顶栏和 CRM 采集共用。号码只在主进程里用，不写日志
 // - 有明确 chat JID（@lid 等）：按「账号|chat|标题」记，弱缓存仅在证据档位跃迁时升级
@@ -155,8 +157,10 @@ async function webPeerNumber(wc, accId, r) {
 
 function setupPeerClock(ctx) {
   const { findAcc, isLite, views, problems, liteChat, parkedCustomer } = ctx;
+  const nowFn = typeof ctx.now === 'function' ? ctx.now : Date.now;
   let last = ''; // 上次发给界面的内容，没变就不发
   let busy = false;
+  let pendingPhone = null; // 内存态单帧暂存：{ accId, nt, msgIds, digits, chat, at }，不落盘、不写日志
 
   function send(accountId, zone) {
     const msg = { accountId, zone };
@@ -173,20 +177,50 @@ function setupPeerClock(ctx) {
   async function lookup(acc, r, wc) {
     const none = { digits: '', why: '', chat: '' };
     const id = fromChatId(r.chat);
-    if (id.group || id.digits || fromText(r.title)) return none;
-    if (!r.chat && !r.title) return none;
+    if (id.group || id.digits || fromText(r.title)) { pendingPhone = null; return none; }
+    if (!r.chat && !r.title) { pendingPhone = null; return none; }
     const liteAcc = isLite(acc);
     const hit = getCached(acc.id, r, liteAcc);
-    if (hit) return { digits: hit.digits, why: hit.why || '', chat: hit.chat || '' };
+    if (hit) { pendingPhone = null; return { digits: hit.digits, why: hit.why || '', chat: hit.chat || '' }; }
     let digits = '';
     let why = '';
     let chat = '';
     let stores = [];
+    let candidate = null;
     if (liteAcc) {
       try { digits = String((await ctx.liteHost?.peerNumber(acc.id, r.chat)) || ''); } catch { digits = ''; }
       if (!/^\d{7,15}$/.test(digits)) { digits = ''; why = 'lite'; } else why = 'lid:lite';
     } else if (wc) {
-      ({ digits, why, chat = '', stores = [] } = await waPage.lookupPeerPhone(wc, r));
+      ({ digits, why, chat = '', stores = [], candidate = null } = await waPage.lookupPeerPhone(wc, r));
+    }
+    const msgIds = Array.isArray(r.msgIds) ? r.msgIds.filter((x) => typeof x === 'string' && x) : [];
+    const nt = normPendingTitle(r.title);
+    const candDigits = candidate && typeof candidate.digits === 'string' && /^[1-9]\d{7,14}$/.test(candidate.digits) ? candidate.digits : '';
+    const candChat = candidate && typeof candidate.chat === 'string' && candidate.chat && !/@(?:g\.us|broadcast|newsletter)$/.test(candidate.chat) ? candidate.chat : '';
+    if (!liteAcc && why === 'title_mismatch' && !digits && nt && msgIds.length && candDigits && candChat) {
+      const now = nowFn();
+      const cacheNow = Date.now();
+      const anchored = msgIds.some((m) => {
+        const b = byMsg.get(`${acc.id}|${m}`);
+        return !!b
+          && b.until > cacheNow
+          && VERIFIED_WHY.test(b.why)
+          && normPendingTitle(b.title) === nt
+          && b.digits === candDigits
+          && b.chat === candChat;
+      });
+      const prev = pendingPhone;
+      const hasSharedMsg = !!prev && prev.msgIds.some((m) => msgIds.includes(m));
+      if (anchored || (prev && prev.accId === acc.id && prev.nt === nt && hasSharedMsg && prev.digits === candDigits && prev.chat === candChat && now - prev.at <= PENDING_PHONE_TTL_MS)) {
+        digits = candDigits;
+        chat = candChat;
+        why = 'msg:stable';
+        pendingPhone = null;
+      } else {
+        pendingPhone = { accId: acc.id, nt, msgIds: [...msgIds], digits: candDigits, chat: candChat, at: now };
+      }
+    } else {
+      pendingPhone = null;
     }
     putCached(acc.id, r, digits, why, chat, liteAcc);
     const key = `${acc.id}|${r.chat}|${r.title}`;
@@ -201,6 +235,7 @@ function setupPeerClock(ctx) {
 
   async function read(acc) {
     if (isLite(acc)) {
+      pendingPhone = null;
       const lc = liteChat(acc.id);
       if (!lc.jid) return null;
       const r = { chat: lc.jid, title: lc.view && lc.view.jid === lc.jid ? lc.view.title || '' : '' };
@@ -208,9 +243,9 @@ function setupPeerClock(ctx) {
       return { ...r, lookedUp: l.digits, why: l.why };
     }
     const view = views.get(acc.id);
-    if (!view || view.webContents.isDestroyed()) return null;
+    if (!view || view.webContents.isDestroyed()) { pendingPhone = null; return null; }
     const r = await waPage.readChatPeer(view.webContents);
-    if (!r) return null;
+    if (!r) { pendingPhone = null; return null; }
     const l = await lookup(acc, r, view.webContents);
     return { ...r, chat: r.chat || l.chat || '', lookedUp: l.digits, why: l.why };
   }
@@ -218,11 +253,11 @@ function setupPeerClock(ctx) {
   async function tick() {
     if (busy || ctx.page !== 'account' || ctx.locked || !ctx.win || !ctx.win.isVisible() || ctx.win.isMinimized()) return;
     const acc = findAcc(ctx.activeId);
-    if (!acc || problems.has(acc.id)) return;
+    if (!acc || problems.has(acc.id)) { pendingPhone = null; return; }
     busy = true;
     try {
       const r = await read(acc);
-      if (acc.id !== ctx.activeId) return;
+      if (acc.id !== ctx.activeId) { pendingPhone = null; return; }
       // 客户资料卡（crm/customer-ipc.js）：当前对话和查到的号码，由它按规则认号码
       if (typeof ctx.onPeer === 'function') {
         try { ctx.onPeer(acc.id, r ? { chat: r.chat || '', title: r.title || '', digits: r.lookedUp || '', why: r.why || '' } : null); } catch (e) { console.warn(`客户资料卡：${e && e.message}`); }
@@ -247,7 +282,7 @@ function setupPeerClock(ctx) {
     readFor = ctx.activeId;
     tick();
   }, 500);
-  return { tick, stop: () => clearInterval(timer) };
+  return { tick, stop: () => { clearInterval(timer); pendingPhone = null; } };
 }
 
 module.exports = { setupPeerClock, webPeerNumber };

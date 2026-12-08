@@ -278,8 +278,21 @@ function chatIdentity(main) {
   }
   return ids.size === 1 ? [...ids][0] : '';
 }
+// 递归提取元素文字，并将 WhatsApp 渲染成 <img alt="..."> 的 emoji（含嵌套在 <span> 内）拼回原文
+function textWithEmoji(el) {
+  if (!el) return '';
+  if (el.nodeType === 3) return el.nodeValue || '';
+  if (el.nodeType === 1 && el.tagName === 'IMG') return el.getAttribute('alt') || '';
+  let s = '';
+  for (const ch of el.childNodes) {
+    if (ch.nodeType === 3) s += ch.nodeValue || '';
+    else if (ch.nodeType === 1) s += ch.tagName === 'IMG' ? (ch.getAttribute('alt') || '') : textWithEmoji(ch);
+  }
+  return s;
+}
 const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
   const parsePre = ${parsePre.toString()};
+  const textWithEmoji = ${textWithEmoji.toString()};
   const S = ${JSON.stringify({ main: SELECTORS.chatMain, title: SELECTORS.chatTitle, msg: SELECTORS.message, body: SELECTORS.messageBody, text: SELECTORS.messageText, skip: SELECTORS.messageSkip, mIn: SELECTORS.messageIn, mOut: SELECTORS.messageOut, bubble: SELECTORS.bubble, tick: SELECTORS.messageTick, voice: SELECTORS.voiceMark, loggedIn: SELECTORS.loggedIn, qr: SELECTORS.needsQr })};
   const first = (root, list) => { for (const s of list) { const el = root.querySelector(s); if (el) return el; } return null; };
   const main = document.querySelector(S.main);
@@ -287,7 +300,7 @@ const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
   // 没打开对话：还停在二维码页（没登录）时单独说，翻译页提示“扫码登录后可用”
   if (!main) return { ok: false, why: !first(document, S.loggedIn) && first(document, S.qr) ? 'qr' : 'nochat' };
   const t = first(main, S.title);
-  const title = t ? String(t.getAttribute('title') || t.textContent || '').trim().slice(0, 100) : '';
+  const title = t ? String(t.getAttribute('title') || textWithEmoji(t) || '').trim().slice(0, 100) : '';
   // 能读就读：方向先看编号前缀 true_/false_，再看气泡 class，都认不出就当成收到的
   const dirOf = (n, id) => {
     if (/^(true|false)_/.test(id)) return id.startsWith('true_');
@@ -321,7 +334,7 @@ const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
   const hash = (str) => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0; return h.toString(36); };
   const chatPart = 'chat:' + title.replace(/_/g, ' ');
   // 发送人名字（data-pre-plain-text 里冒号前那段）只在这里用来认方向，不带出隔离环境
-  const norm = (v) => String(v || '').replace(/[\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]/g, '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const norm = (v) => String(v || '').normalize('NFKC').replace(/[\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufe0e\\ufe0f]/g, '').replace(/\\s+/g, ' ').trim().toLowerCase();
   const nameOf = (n) => {
     const b = first(n, S.body) || (n.matches('[data-pre-plain-text]') ? n : null);
     const m = b ? /^\\[[^\\]]*\\]\\s*(.*?):\\s*$/.exec(b.getAttribute('data-pre-plain-text') || '') : null;
@@ -947,9 +960,10 @@ const READ_PEER_CODE = `(() => {
   const SKIP_SEL = ${JSON.stringify(DRAWER_SKIP_SEL)};
   const main = document.querySelector(S.main);
   if (!main) return null;
+  const textWithEmoji = ${textWithEmoji.toString()};
   let title = '';
-  for (const sel of S.title) { const el = main.querySelector(sel); if (el) { title = String(el.getAttribute('title') || el.textContent || '').trim().slice(0, 100); break; } }
-  const norm = (s) => String(s || '').normalize('NFKC').replace(/[\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]/g, '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  for (const sel of S.title) { const el = main.querySelector(sel); if (el) { title = String(el.getAttribute('title') || textWithEmoji(el) || '').trim().slice(0, 100); break; } }
+  const norm = (s) => String(s || '').normalize('NFKC').replace(/[\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufe0e\\ufe0f]/g, '').replace(/\\s+/g, ' ').trim().toLowerCase();
   const phoneOfText = (s) => {
     const v = String(s || '').normalize('NFKC').replace(/[\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]/g, '').trim();
     if (!/^(\\+|00)[\\d\\s\\-().]+$/.test(v)) return '';
@@ -999,14 +1013,6 @@ const READ_PEER_CODE = `(() => {
       const m = /^\\[[^\\]]*\\]\\s*(.*?):\\s*$/.exec(b.getAttribute('data-pre-plain-text') || '');
       if (m && norm(m[1])) inSenders.add(norm(m[1]));
     }
-    const textWithEmoji = (el) => {
-      let s = '';
-      for (const ch of el.childNodes) {
-        if (ch.nodeType === 3) s += ch.nodeValue || '';
-        else if (ch.nodeType === 1) s += ch.tagName === 'IMG' ? (ch.getAttribute('alt') || '') : (ch.textContent || '');
-      }
-      return s;
-    };
     if (inSenders.size === 0 || (inSenders.size === 1 && inSenders.has(nt))) {
       const side = document.querySelector('#side');
       const isStopText = (tx) => STOP_SECTIONS.has(tx) || /^\\d+\\s+(?:groups?\\s+in\\s+common|共同群[組组]|共同的群[組组]|gemeinsame\\s+gruppen|groupes\\s+en\\s+commun|grupos\\s+en\\s+com[uú]n|grupos\\s+em\\s+comum)/.test(tx);
@@ -1195,7 +1201,7 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
     if (rec.fromMe === false && f) return f;
     return '';
   };
-  const norm = (s) => String(s || '').normalize('NFKC').replace(/[\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]/g, '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const norm = (s) => String(s || '').normalize('NFKC').replace(/[\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufe0e\\ufe0f]/g, '').replace(/\\s+/g, ' ').trim().toLowerCase();
   const req = (r) => new Promise((ok, bad) => { r.onsuccess = () => ok(r.result); r.onerror = () => bad(r.error); });
   const resolveLid = async (db, names, lidRaw) => {
     const lm = LID_RE.exec(String(lidRaw || '').trim());
@@ -1378,6 +1384,14 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
           }
           return knownNames.size > 0 && !knownNames.has(t);
         };
+        const rejectMismatch = (candPn, candChat) => {
+          out.why = 'title_mismatch';
+          if (candPn && candChat && !GROUP_RE.test(candChat)) {
+            out.candPn = candPn;
+            out.candChat = candChat;
+          }
+          return out;
+        };
         if (matched.size === 1) {
           const jid = [...matched][0];
           if (GROUP_RE.test(jid)) {
@@ -1388,7 +1402,9 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
           }
           const pm = PN.exec(jid);
           if (pm) {
-            if (await titleContradicts(jid, pm[1])) { out.why = 'title_mismatch'; return out; }
+            if (await titleContradicts(jid, pm[1]) && !(DRAWER && DRAWER === pm[1])) {
+              return rejectMismatch(pm[1], jid);
+            }
             out.chat = jid;
             out.pn = pm[1];
             out.why = 'msg:message';
@@ -1397,7 +1413,9 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
           if (LID_RE.test(jid)) {
             const res = await resolveLid(db, names, jid);
             const resolvedPn = res && res.pn ? res.pn : '';
-            if (await titleContradicts(jid, resolvedPn)) { out.why = 'title_mismatch'; return out; }
+            if (await titleContradicts(jid, resolvedPn) && !(resolvedPn && DRAWER && DRAWER === resolvedPn)) {
+              return rejectMismatch(resolvedPn, jid);
+            }
             out.chat = jid;
             if (resolvedPn) { out.pn = resolvedPn; out.why = res.why; return out; }
             if (res && res.why === 'lid_ambiguous') { out.why = 'lid_ambiguous'; return out; }
@@ -1411,7 +1429,9 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
           if (pn && lv) {
             const res = await resolveLid(db, names, lv);
             if (res && res.pn === pn) {
-              if (await titleContradicts(pn + '@c.us', pn)) { out.why = 'title_mismatch'; return out; }
+              if (await titleContradicts(pn + '@c.us', pn) && !(DRAWER && DRAWER === pn)) {
+                return rejectMismatch(pn, pn + '@c.us');
+              }
               out.pn = pn;
               out.chat = pn + '@c.us';
               out.why = 'lid:pair';
@@ -1481,7 +1501,11 @@ async function lookupPeerPhone(wc, { chat = '', title = '', msgIds = [], pair = 
     const digits = r && typeof r.pn === 'string' && /^\d{7,15}$/.test(r.pn) ? r.pn : '';
     const resolvedChat = r && typeof r.chat === 'string' ? r.chat.slice(0, 100) : '';
     const stores = r && Array.isArray(r.stores) ? r.stores.filter((s) => typeof s === 'string').map((s) => s.slice(0, 40)) : [];
-    return { digits, chat: resolvedChat, why: r && typeof r.why === 'string' ? r.why.slice(0, 60) : 'bad', stores };
+    const why = r && typeof r.why === 'string' ? r.why.slice(0, 60) : 'bad';
+    const candDigits = r && typeof r.candPn === 'string' && /^[1-9]\d{7,14}$/.test(r.candPn) ? r.candPn : '';
+    const candChat = r && typeof r.candChat === 'string' && r.candChat && !/@(?:g\.us|broadcast|newsletter)$/.test(r.candChat) ? r.candChat.slice(0, 100) : '';
+    const candidate = why === 'title_mismatch' && !digits && candDigits && candChat ? { digits: candDigits, chat: candChat } : null;
+    return { digits, chat: resolvedChat, why, stores, ...(candidate ? { candidate } : {}) };
   } catch {
     return { digits: '', chat: '', why: 'error', stores: [] };
   }
