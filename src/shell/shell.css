@@ -352,7 +352,7 @@ button.chip:hover { background: var(--well); border-color: var(--sand-7); }
 .ob-net-direct { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); }
 .ob-clash-toggle { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--gold-11); }
 .ob-clash-toggle:hover:not(:disabled) { color: var(--text); }
-.ob-chev { display: inline-flex; transition: transform var(--fx) var(--fx-ease); }
+.ob-chev { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; transform-origin: center; transition: transform var(--fx) var(--fx-ease); }
 .ob-clash-toggle[aria-expanded="true"] .ob-chev { transform: rotate(180deg); }
 .ob-cta-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 16px; }
 .ob-add-btn { height: 44px; padding: 0 24px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; white-space: nowrap; }

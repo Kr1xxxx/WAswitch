@@ -500,24 +500,26 @@ app.whenReady().then(async () => {
   assert.strictEqual(welBound.hasSetCard, true, '欢迎页复用 .set-card 单层分组白卡');
   assert.strictEqual(welBound.stepCount, 2, '欢迎页精简为 2 步指引');
   assert.deepStrictEqual(welBound.stepLabels, ['起个名字，选个颜色', '手机扫码登录']);
-  assert(welBound.netText.includes('网络默认直连，无需额外配置') && welBound.netText.includes('查看 Clash 说明'), `默认直连轻说明：${welBound.netText}`);
+  assert(welBound.netText.includes('网络默认直连，无需额外配置') && welBound.netText.includes('需要多号分 IP？查看 Clash 说明'), `默认直连轻说明与中文全角问号：${welBound.netText}`);
   assert.strictEqual(welBound.clashHidden, true, 'Clash 说明默认收起');
   assert.strictEqual(welBound.hasSocksVisible, false, '首屏绝不直接暴露 socks5://127.0.0.1 等代理技术串');
   assert.strictEqual(welBound.footerText, '官方网页版独立运行，各号线路互不串线');
   assert.strictEqual(welBound.hasForbiddenWords, false, '欢迎页绝不提及轻量模式或上传聊天记录');
   await shot('waswitch-pr-welcome-2x.png');
 
-  // 点击展开 Clash 说明 + 点击「添加第一个账号」
+  // 点击展开 Clash 说明（等 250ms 旋转过渡落位后再断言与截图）+ 点击「添加第一个账号」
   await js(() => { document.querySelector('.ob-clash-toggle').click(); });
-  await wait(80);
+  await wait(350);
   const clashOpen = await js(() => ({
     expanded: document.querySelector('.ob-clash-toggle').getAttribute('aria-expanded'),
     visible: !document.querySelector('.ob-net-wrap .clash-guide').hidden,
     hasYaml: document.querySelector('.ob-net-wrap .clash-guide').innerText.includes('listeners:'),
+    chevTransform: getComputedStyle(document.querySelector('.ob-clash-toggle .ob-chev')).transform,
   }));
   assert.strictEqual(clashOpen.expanded, 'true');
   assert.strictEqual(clashOpen.visible, true, '点击折叠按钮后应展开 Clash 说明');
   assert.strictEqual(clashOpen.hasYaml, true);
+  assert.strictEqual(clashOpen.chevTransform, 'matrix(-1, 0, 0, -1, 0, 0)', `展开态箭头应完全翻转 180 度：${clashOpen.chevTransform}`);
   await shot('waswitch-pr-welcome-clash-2x.png');
 
   await js(() => { document.querySelector('.ob-add-btn').click(); });

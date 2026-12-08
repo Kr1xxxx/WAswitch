@@ -1874,7 +1874,7 @@ function loginPage() {
         if (downloaded) {
           const ver = s.update.version ? (s.update.version.startsWith('v') ? s.update.version : `v${s.update.version}`) : '';
           alertTitle = '当前版本过旧，需更新后绑定';
-          alertSub = ver ? `新版本 ${ver} 已就绪，更新后即可继续验证。` : '新版本已就绪，更新后即可继续验证。';
+          alertSub = ver ? `新版本 ${ver} 已就绪，更新后即可继续。` : '新版本已就绪，更新后即可继续。';
           alertAction = installUpdateBtn;
         } else if (downloading) {
           const ver = s.update.version ? (s.update.version.startsWith('v') ? s.update.version : `v${s.update.version}`) : '';
