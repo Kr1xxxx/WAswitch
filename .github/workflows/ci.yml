@@ -93,6 +93,8 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-drag-top.js
       - name: 暖纸主区、固定深炭侧栏、user-select 铁律与极细透明轨滚动条自检
         run: xvfb-run -a npx electron --no-sandbox scripts/check-ui-warm-sidebar.js
+      - name: 新用户首次绑定与欢迎引导界面（方案 A 双阶领航、6 格验证码、426 单入口、2 步欢迎页与编辑页代理收折）自检
+        run: xvfb-run -a -s "-screen 0 1920x2000x24" npx electron --no-sandbox scripts/check-onboarding.js
       # 任何一步失败都会走到这里；只有像素比对不一样时 visual-diff/ 里才有图（实际、基准、红点差异）
       - name: 上传组件截图差异图
         if: failure()

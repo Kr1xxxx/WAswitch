@@ -24,6 +24,7 @@
     "check:panel-tab": "node scripts/check-panel-tab.js",
     "check:open-number": "node scripts/check-open-number.js",
     "check:login-lock": "node scripts/check-login-lock.js",
+    "check:onboarding": "electron scripts/check-onboarding.js",
     "check:qr-watch": "node scripts/check-qr-watch.js",
     "check:blank-view": "node scripts/check-blank-view.js",
     "check:shell-stall": "node scripts/check-shell-stall.js",

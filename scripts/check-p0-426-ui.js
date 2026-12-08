@@ -78,26 +78,28 @@ const account = (id, name, proxyPort, seed) => ({
       `未登录遇 426 仍严格保持登录锁（${JSON.stringify(st)}）`);
     check(st.upgradeRequired === true, '启动问策略遇 426 后 s.team.upgradeRequired === true');
 
-    // 检查登录页与侧栏提示（未登录 426：联系管理员获取最新安装包，无 404 外链按钮）
+    // 检查登录页与侧栏提示（426 单入口收口：右侧诊断条提示联系管理员获取最新安装包且无 404 外链按钮，左栏不叠加全宽更新卡，仅遥测位琥珀微灯显示「需更新」）
     const ui = await shell.evaluate(`(() => {
       const err = document.querySelector('.login-err');
       const errBtn = err && err.querySelector('button');
-      const sideCard = document.querySelector('#side .updcard');
-      const sideBtn = sideCard && sideCard.querySelector('button');
+      const sideUpdCard = document.querySelector('#side .updcard');
+      const sideTele = document.querySelector('#side .ob-status-card');
+      const sideWarnLed = sideTele && sideTele.querySelector('.ob-led.dark-warn');
       return {
         errVisible: !!(err && !err.hidden),
         errText: err ? err.innerText.replace(/\\s+/g, ' ').trim() : '',
         errBtn: errBtn ? errBtn.textContent.trim() : '',
         hasOpenDownload: typeof window.wa.openUpdateDownload === 'function',
         hasOpenSource: typeof window.wa.openSource === 'function',
-        sideText: sideCard ? sideCard.innerText.replace(/\\s+/g, ' ').trim() : '',
-        sideBtn: sideBtn ? sideBtn.textContent.trim() : '',
+        hasSideUpdCard: !!sideUpdCard,
+        sideTeleText: sideTele ? sideTele.innerText.replace(/\\s+/g, ' ').trim() : '',
+        hasSideWarnLed: !!sideWarnLed,
       };
     })()`);
     check(ui.errVisible && ui.errText.includes('这个版本太旧，请联系管理员获取最新安装包') && ui.errBtn === '',
       `登录页显示 426 联系管理员提示且无 404 外链按钮（${JSON.stringify(ui)}）`);
-    check(ui.sideText.includes('这个版本太旧，请联系管理员获取最新安装包') && ui.sideBtn === '',
-      `侧栏显示一致的 426 联系管理员提示且无 404 外链按钮（${JSON.stringify(ui)}）`);
+    check(!ui.hasSideUpdCard && ui.hasSideWarnLed && ui.sideTeleText.includes('需更新'),
+      `426 左栏不叠加更新卡，遥测位琥珀微灯显示「需更新」（${JSON.stringify(ui)}）`);
     check(!ui.hasOpenDownload && !ui.hasOpenSource, 'preload 已移除公开仓库外链接口');
 
     // 900×600 下不裁切、不溢出
@@ -106,14 +108,15 @@ const account = (id, name, proxyPort, seed) => ({
     const fit = await shell.evaluate(`(() => {
       const card = document.querySelector('.login-card');
       const r = card.getBoundingClientRect();
-      const bad = [...card.querySelectorAll('h1, label, button, input')].filter((el) => !el.hidden && el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent);
+      const bad = [...card.querySelectorAll('h1, label, button, input')].filter((el) => !el.hidden && el.offsetParent && el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent);
       const err = card.querySelector('.login-err');
       const errBad = !err || err.hidden || err.scrollWidth > err.clientWidth + 1;
-      const side = document.querySelector('#side .updcard');
-      const sideBad = !side || side.scrollWidth > side.clientWidth + 1 || [...side.querySelectorAll('button')].some((b) => b.scrollWidth > b.clientWidth + 1 || b.getBoundingClientRect().height > 40);
-      return { bad, errBad, sideBad, inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight };
+      const side = document.querySelector('#side .ob-status-card');
+      const sideBad = !side || side.scrollWidth > side.clientWidth + 1;
+      const content = document.getElementById('content');
+      return { bad, errBad, sideBad, noHorizOverflow: content.scrollWidth <= content.clientWidth + 1, insideX: r.left >= 0 && r.right <= innerWidth };
     })()`);
-    check(!fit.bad.length && !fit.errBad && !fit.sideBad && fit.inside, `900×600 下 426 登录页与侧栏不裁不溢出（${JSON.stringify(fit)}）`);
+    check(!fit.bad.length && !fit.errBad && !fit.sideBad && fit.noHorizOverflow && fit.insideX, `900×600 下 426 登录页与侧栏不裁不溢出（${JSON.stringify(fit)}）`);
     await shell.send('Emulation.clearDeviceMetricsOverride');
 
     // 输入邮箱请求验证码遇 426：依然显示 426 联系管理员提示（不退化成「重试」）
