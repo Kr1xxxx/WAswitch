@@ -308,7 +308,7 @@ app.whenReady().then(async () => {
   assert.strictEqual(sb.listScheme, 'dark', `深炭侧栏列表 color-scheme 应为 dark，实际 ${sb.listScheme}`);
   assert(sb.scrollable && sb.scrolled, `侧栏列表应可正常滚动：${JSON.stringify(sb)}`);
 
-  // 4) 登录锁 + 426 自救页（900x600 不裁、白卡片落暖纸底、侧栏深炭自救卡）
+  // 4) 登录锁 + 426 自救页（900x600 不裁、白卡片落暖纸底、深炭侧栏遥测位琥珀微灯无全宽更新卡）
   w.setContentSize(900, 600);
   await push({
     loginLocked: true,
@@ -321,22 +321,26 @@ app.whenReady().then(async () => {
     const card = document.querySelector('.login-page .login-card');
     const h1 = card && card.querySelector('h1');
     const input = card && card.querySelector('input');
-    const sideCard = document.querySelector('#side .updcard');
+    const sideUpdCard = document.querySelector('#side .updcard');
+    const sideTele = document.querySelector('#side .ob-status-card');
+    const sideWarnLed = sideTele && sideTele.querySelector('.ob-led.dark-warn');
     return {
       hasCard: !!card,
       cardBg: card ? getComputedStyle(card).backgroundColor : '',
       h1Sel: h1 ? getComputedStyle(h1).userSelect : '',
       inputSel: input ? getComputedStyle(input).userSelect : '',
       errSel: card && card.querySelector('.login-err') ? getComputedStyle(card.querySelector('.login-err')).userSelect : '',
-      sideCardBg: sideCard ? getComputedStyle(sideCard).backgroundColor : '',
-      sideCardOk: !!sideCard && sideCard.innerText.includes('这个版本太旧'),
+      hasSideUpdCard: !!sideUpdCard,
+      sideTeleBg: sideTele ? getComputedStyle(sideTele).backgroundColor : '',
+      sideTeleOk: !!sideTele && !!sideWarnLed && sideTele.innerText.includes('需更新'),
     };
   });
   assert(auth.hasCard && auth.cardBg === 'rgb(255, 255, 255)', `登录锁页应为纯白卡片：${JSON.stringify(auth)}`);
   assert.strictEqual(auth.h1Sel, 'none', '登录页标题不可选中');
   assert.strictEqual(auth.inputSel, 'text', '登录页输入框可选中');
   assert.strictEqual(auth.errSel, 'text', '登录页报错文案应可选中复制');
-  assert(auth.sideCardOk && auth.sideCardBg === hexToRgb(RADIX.hexDark('sand', 2)), `深炭侧栏 426 自救卡底色应为 charcoal-2：${JSON.stringify(auth)}`);
+  assert.strictEqual(auth.hasSideUpdCard, false, '426 锁屏左栏不叠加全宽更新卡');
+  assert(auth.sideTeleOk && auth.sideTeleBg === hexToRgb(RADIX.hexDark('sand', 2)), `深炭侧栏 426 遥测卡底色应为 charcoal-2 且含琥珀微灯需更新：${JSON.stringify(auth)}`);
 
   // 5) MCP 独立设置窗：body user-select: none，pre user-select: text，暖纸底
   const mcpWin = new BrowserWindow({

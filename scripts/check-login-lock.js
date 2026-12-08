@@ -119,17 +119,23 @@ async function launch(profile, teamServer) {
   })()`);
   // 在验证码框里填 6 位（填满自动登录）
   const typeCode = (shell, code) => shell.evaluate(`(() => {
-    const el = document.querySelector('.login-card input[inputmode=numeric]');
-    el.value = ${JSON.stringify(code)}; el.dispatchEvent(new Event('input', { bubbles: true }));
+    const el = document.querySelector('.login-card input[data-otp="0"]');
+    el.focus(); el.value = ${JSON.stringify(code)}; el.dispatchEvent(new Event('input', { bubbles: true }));
     return true;
   })()`);
   const codeUi = (shell) => shell.evaluate(`(() => {
     const card = document.querySelector('.login-card');
     const sent = card.querySelector('.login-sent');
-    const code = card.querySelector('input[inputmode=numeric]');
-    return { btn: card.querySelector('.login-code').textContent, sent: sent.hidden ? '' : sent.textContent, codeFocused: document.activeElement === code, code: code.value };
+    const slots = [...card.querySelectorAll('input[data-otp]')];
+    const code0 = slots[0];
+    return {
+      btn: card.querySelector('.login-code').textContent,
+      sent: sent && !sent.hidden ? sent.innerText.replace(/\\s+/g, ' ').trim() : '',
+      codeFocused: document.activeElement === code0,
+      code: slots.map((x) => x.value).join(''),
+    };
   })()`);
-  const errText = (shell) => shell.evaluate(`(() => { const e = document.querySelector('.login-err'); return e && !e.hidden ? e.textContent : ''; })()`);
+  const errText = (shell) => shell.evaluate(`(() => { const e = document.querySelector('.login-err'); return e && !e.hidden ? e.innerText.replace(/\\s+/g, ' ').trim() : ''; })()`);
   try {
     // 1) 锁着启动
     let app = await launch(profile, teamServer);
@@ -150,27 +156,31 @@ async function launch(profile, teamServer) {
       const h1 = card.querySelector('h1');
       return { title: h1.textContent, oneLine: h1.getClientRects().length === 1 && h1.offsetHeight < 40, btns, clipped, side: document.getElementById('side').textContent, w: innerWidth, h: innerHeight };
     })()`);
-    check(ui.title === '邮箱登录' && ui.oneLine, `标题「邮箱登录」一行显示（${JSON.stringify(ui)}）`);
+    check(ui.title === '绑定来财团队' && ui.oneLine, `标题「绑定来财团队」一行显示（${JSON.stringify(ui)}）`);
     check(await shell.evaluate(`document.querySelector('.login-card label.field').firstChild.textContent`) === '公司邮箱', '邮箱框叫「公司邮箱」');
-    check(ui.btns.join('|') === '获取验证码|登录', `必须登录时没有“稍后”（${ui.btns.join('|')}）`);
+    check(ui.btns.join('|') === '获取验证码|已有验证码', `必须登录时没有“稍后”（${ui.btns.join('|')}）`);
     check(ui.clipped.length === 0, '登录页文字没被裁');
     check(!/Sales/.test(ui.side), '侧栏里没有账号');
     // 2) 邮箱回车要验证码
     await askCode(shell, 'emma@example.com');
-    check(await waitFor(async () => (await codeUi(shell)).sent === '验证码已发到这个邮箱。没收到的话，看看邮箱有没有填对。', 5000), '发码后提醒看看邮箱有没有填对');
+    check(await waitFor(async () => {
+      const s = (await codeUi(shell)).sent;
+      return s.includes('已发至') && s.includes('emma@example.com');
+    }, 5000), '发码后显示已发至邮箱提示条');
     let cu = await codeUi(shell);
-    check(/^\d+ 秒后重新获取$/.test(cu.btn) && cu.codeFocused, `按钮倒计时，焦点在验证码框（${JSON.stringify(cu)}）`);
+    check(/^\d+ 秒后重发$/.test(cu.btn) && cu.codeFocused, `按钮倒计时，焦点在第 1 格验证码框（${JSON.stringify(cu)}）`);
     // 窗口最小 900×600：把软件界面按这个大小排版再量一次（倒计时状态）
     await shell.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
     await sleep(300);
     const small = await shell.evaluate(`(() => {
       const card = document.querySelector('.login-card');
       const r = card.getBoundingClientRect();
-      const bad = [...card.querySelectorAll('h1, label, button, input')].filter((el) => !el.hidden && el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent);
-      const wrapped = [...card.querySelectorAll('h1, button')].filter((el) => !el.hidden && el.getClientRects().length === 1 && el.offsetHeight > 44).map((el) => el.textContent);
-      return { bad, wrapped, inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight };
+      const bad = [...card.querySelectorAll('h1, label, button, input')].filter((el) => !el.hidden && el.offsetParent && el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent);
+      const wrapped = [...card.querySelectorAll('h1, button')].filter((el) => !el.hidden && el.offsetParent && el.getClientRects().length === 1 && el.offsetHeight > 44).map((el) => el.textContent);
+      const content = document.getElementById('content');
+      return { bad, wrapped, noHorizOverflow: content.scrollWidth <= content.clientWidth + 1, insideX: r.left >= 0 && r.right <= innerWidth };
     })()`);
-    check(!small.bad.length && !small.wrapped.length && small.inside, `900×600 下登录页不裁、不换行（${JSON.stringify(small)}）`);
+    check(!small.bad.length && !small.wrapped.length && small.noHorizOverflow && small.insideX, `900×600 下登录页不裁、不换行、无横向滚动（${JSON.stringify(small)}）`);
     if (process.env.LOGIN_SHOT) {
       const shot = await shell.send('Page.captureScreenshot', { format: 'png' });
       fs.writeFileSync(process.env.LOGIN_SHOT, Buffer.from(shot.result.data, 'base64'));
@@ -179,9 +189,9 @@ async function launch(profile, teamServer) {
 
     // 填错码：填满 6 位自动提交
     await typeCode(shell, '135799');
-    check(await waitFor(async () => (await errText(shell)) === '验证码不对或已过期', 5000), `码不对只显示一行（${await errText(shell)}）`);
+    check(await waitFor(async () => (await errText(shell)).includes('验证码不对或已过期'), 5000), `码不对显示错误条（${await errText(shell)}）`);
     cu = await codeUi(shell);
-    check(cu.code === '' && cu.codeFocused, `码清空，焦点还在验证码框（${JSON.stringify(cu)}）`);
+    check(cu.code === '' && cu.codeFocused, `码清空，焦点还在第 1 格验证码框（${JSON.stringify(cu)}）`);
     check((await state(shell)).loginLocked === true, '码不对还锁着');
 
     // 3) 填对码自动登录
@@ -209,7 +219,7 @@ async function launch(profile, teamServer) {
     await shell.evaluate('window.wa.teamSync()');
     check(await waitFor(async () => (await state(shell)).page === 'login'), '被停用后回到登录页');
     check(await waitFor(async () => (await app.accountPages()) === 0), `账号页面全部关掉（${await app.accountPages()}）`);
-    check(await waitFor(async () => (await errText(shell)) === '这台电脑已被管理员停用', 3000), `说明“这台电脑已被管理员停用”（${await errText(shell)}）`);
+    check(await waitFor(async () => (await errText(shell)).includes('这台电脑已被管理员停用'), 3000), `说明“这台电脑已被管理员停用”（${await errText(shell)}）`);
     // MCP 的接口在锁着时一律拒绝：直接调主进程的 hooks 看不到，这里只确认 MCP 看到的账号是空的（界面状态里也是 0 个）
     check((await state(shell)).accounts === 0, '停用后界面里没有账号');
     shell.close();

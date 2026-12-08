@@ -56,6 +56,10 @@ const ICONS = {
   translate: '<path d="M4 5h9M8.5 3v2M6 5c.6 3 2.6 5.6 5.5 7M11 5c-.7 3.4-3 6.4-6.5 8"/><path d="M13 21l4-9 4 9M14.5 18h5"/>',
   chat: '<path d="M20.5 12a8.5 8.5 0 0 1-12.6 7.4L3.5 20.5l1.1-4.2A8.5 8.5 0 1 1 20.5 12z"/><path d="M12 8.5v7M8.5 12h7"/>',
   edit: '<path d="M5 19h3.6L18.8 8.8a2.3 2.3 0 0 0-3.6-3.6L5 15.4z"/><path d="M13.6 6.8l3.6 3.6"/>',
+  brand: '<rect x="3" y="5" width="18" height="6" rx="3"/><circle cx="15" cy="8" r="1.5" fill="currentColor" stroke="none"/><rect x="3" y="13" width="18" height="6" rx="3"/><circle cx="9" cy="16" r="1.5" fill="currentColor" stroke="none"/>',
+  crm: '<path d="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M8 8h8M8 12h6M8 16h4"/>',
+  team: '<rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="13" width="7" height="7" rx="1.5"/><rect x="14" y="13" width="7" height="7" rx="1.5"/>',
+  shield: '<path d="M12 3l7 3v5c0 5-3.2 8.4-7 10-3.8-1.6-7-5-7-10V6z"/>',
 };
 
 function icon(name, size = 16) {
@@ -405,6 +409,85 @@ function accountList() {
   return out;
 }
 
+// 0 账号首次启用引导态或强制登录锁屏态：左侧栏切换为方案 A 双阶硬件领航轨
+// 已有账号的正常用户（如从设置页打开登录/换绑）保留原有账号列表侧栏
+function isOnboardingSide() {
+  return !!(s && (s.loginLocked || (!s.accounts.length && (s.page === 'login' || s.page === 'welcome'))));
+}
+function onboardingTelemetry() {
+  const st = (s && s.team) || {};
+  const upgrade = !!(loginForm.upgradeRequired || st.upgradeRequired);
+  const disabled = !!(loginForm.disabled || st.login === 'disabled');
+  const offline = !upgrade && !disabled && !!(loginForm.offline || (st.locked && st.login === 'ok') || st.offline);
+  const led = upgrade ? 'warn' : (disabled || offline) ? 'bad' : 'ok';
+  const label = upgrade ? '需更新' : disabled ? '已停用' : offline ? '后台离线' : '在线';
+  const rawVer = (s && s.about && s.about.version) || (s && s.update && s.update.current) || '';
+  const version = rawVer ? (rawVer.startsWith('v') ? rawVer : `v${rawVer}`) : '';
+  return { upgrade, disabled, offline, led, label, version };
+}
+function teamBadgeInfo(st) {
+  if (!st) return { name: '来财团队', email: '' };
+  const name = st.teamName || st.orgName || st.userName || st.user || '来财团队';
+  return { name, email: st.email || '' };
+}
+function renderOnboardingSide() {
+  const isWelcome = s.page === 'welcome';
+  const st = s.team || {};
+  const step1Done = isWelcome && st.login === 'ok';
+  const skipped = isWelcome && !step1Done;
+  const tele = onboardingTelemetry();
+  const teamInfo = teamBadgeInfo(st);
+  const brandLedCls = tele.led === 'warn' ? ' warn' : tele.led === 'bad' ? ' bad' : '';
+  const step1LedCls = tele.led === 'warn' ? 'dark-warn' : tele.led === 'bad' ? 'dark-bad' : 'dark-ok';
+  const step1Sub = step1Done ? teamInfo.name : skipped ? '稍后绑定' : '邮箱验证身份';
+  const step2Sub = isWelcome ? '起名并扫码上线' : '绑定后开启';
+  const u = s.update;
+  // 426 版本过旧锁屏态严格收口单入口：左栏底不叠加全宽更新卡，仅在遥测位用琥珀微灯提示「需更新」
+  const sideUpd = !tele.upgrade && u && ['downloading', 'downloaded'].includes(u.status) ? updateCard() : null;
+  const showSettingsBtn = isWelcome && !s.loginLocked && !tele.upgrade;
+  $side.append(...kids(
+    h('div', { class: 'ob-head' },
+      h('div', { class: 'ob-brand' },
+        h('span', { class: 'ob-brand-glyph' }, icon('brand', 14), h('span', { class: `ob-brand-led${brandLedCls}`, 'aria-hidden': 'true' })),
+        h('span', { class: 'brand' }, 'WAswitch'))),
+    h('div', { class: 'ob-rail-label' }, '首次启用'),
+    h('div', { class: 'ob-steps' },
+      h('div', { class: `ob-step${!isWelcome ? ' active' : step1Done ? ' done' : ''}` },
+        h('span', { class: 'ob-step-dot' }, step1Done ? icon('check', 11) : h('span', { class: `ob-led ${!isWelcome ? step1LedCls : 'dark-off'}`, 'aria-hidden': 'true' })),
+        h('div', { class: 'ob-step-meta' },
+          h('span', { class: 'ob-step-num' }, '01'),
+          h('span', { class: 'ob-step-title' }, '绑定来财团队'),
+          h('span', { class: 'ob-step-sub' }, step1Sub))),
+      h('div', { class: `ob-step${isWelcome ? ' active' : ''}` },
+        h('span', { class: 'ob-step-dot' }, h('span', { class: `ob-led ${isWelcome ? 'dark-ok' : 'dark-off'}`, 'aria-hidden': 'true' })),
+        h('div', { class: 'ob-step-meta' },
+          h('span', { class: 'ob-step-num' }, '02'),
+          h('span', { class: 'ob-step-title' }, '添加首个账号'),
+          h('span', { class: 'ob-step-sub' }, step2Sub)))),
+    step1Done ? h('div', { class: 'ob-team-badge' },
+      h('div', { class: 'ob-team-top' }, h('span', { class: 'ob-led dark-ok', 'aria-hidden': 'true' }), h('span', { class: 'ob-team-name', title: teamInfo.name }, teamInfo.name)),
+      teamInfo.email ? h('div', { class: 'ob-team-sub', title: teamInfo.email }, teamInfo.email) : null) : null,
+    h('div', { class: 'ob-telemetry' },
+      sideUpd,
+      h('div', { class: 'ob-status-card' },
+        h('div', { class: 'ob-status-row' },
+          h('span', null, '团队服务'),
+          h('span', { class: 'ob-status-val' }, h('span', { class: `ob-led ${step1LedCls}`, 'aria-hidden': 'true' }), h('span', null, tele.label))),
+        tele.version ? h('div', { class: 'ob-status-row' },
+          h('span', null, '客户端'),
+          h('span', { class: 'ob-status-val mono' }, tele.version)) : null),
+      showSettingsBtn ? h('button', {
+        type: 'button',
+        class: 'ob-side-settings',
+        onclick: () => {
+          settingsTab = 'quick';
+          if (typeof window.wa.openSettings === 'function') window.wa.openSettings();
+          else window.wa.showPage('settings');
+          render(true);
+        },
+      }, icon('gear', 14), h('span', null, '设置')) : null)));
+}
+
 function renderSide() {
   if (dragId) { sideStale = true; return; }
   // 正在给分组改名：不重画，免得输入框被换掉
@@ -413,9 +496,8 @@ function renderSide() {
   const mac = s.platform === 'darwin';
   $side.replaceChildren();
   $side.append(h('div', { class: 'win-drag' }));
-  // 锁成登录页：侧栏只留名字和软件更新（更新不看登录）
-  if (s.loginLocked) {
-    $side.append(...kids(h('div', { class: 'head' }, h('span', { class: 'brand' }, 'WAswitch')), h('div', { class: 'grow' }), updateCard()));
+  if (isOnboardingSide()) {
+    renderOnboardingSide();
     document.body.classList.toggle('mac', mac);
     return;
   }
@@ -645,6 +727,16 @@ new ResizeObserver(([e]) => {
 }).observe($top);
 
 function renderTop() {
+  if (s.page === 'login' || s.page === 'welcome') {
+    $top.hidden = false;
+    $top.classList.add('ob-topbar');
+    const title = s.page === 'welcome' ? '步骤 2 首次接入账号' : isOnboardingSide() ? '步骤 1 绑定来财团队' : '绑定来财团队';
+    $top.replaceChildren(...kids(
+      h('span', { class: 'ob-topbar-title' }, title),
+      s.page === 'welcome' ? h('span', { class: 'ob-chip' }, `当前账号 ${s.accounts.length}`) : null));
+    return;
+  }
+  $top.classList.remove('ob-topbar');
   const acc = active();
   $top.hidden = !(s.page === 'account' && acc);
   if ($top.hidden) return;
@@ -1526,129 +1618,377 @@ function renderPanel(force = false) {
   if (tabChanged) fxPlay(scroll, 'fx-fade');
 }
 
-// ---------- 登录页 ----------
+// ---------- 登录页（方案 A 非对称双列工作台） ----------
 // 后台要求必须登录时整个软件只有这一页；“提示登录”时多一个“稍后”。
-// 用来财的公司邮箱收验证码登录：邮箱 + 「获取验证码」，下面验证码 + 登录。
-// 来财不说这个邮箱是不是成员（发码一律成功），所以发完只提醒看看邮箱填对没有
-const loginForm = { busy: false, sending: false, error: '', offline: false, upgradeRequired: false, retry: '', sentTo: '', until: 0 };
+// 用来财的公司邮箱收验证码登录：邮箱 + 「获取验证码」，发码或点「已有验证码」展开 6 格验证码，填满自动绑定。
+const LOGIN_CAPS = [
+  { icon: 'crm', title: '客户档案自动关联', desc: '对话旁自动调出客户档案，无需切窗。' },
+  { icon: 'translate', title: '实时双向翻译与 AI 回复', desc: '收发消息双语原位对照，工作台起草。' },
+  { icon: 'team', title: '团队多号协同', desc: '同窗在线多个网页号，线路独立隔离。' },
+];
+const loginForm = {
+  busy: false, sending: false, error: '', offline: false, upgradeRequired: false,
+  disabled: false, badCode: false, retry: '', sentTo: '', cooldownEmail: '', until: 0, manualOtpOpen: false,
+  digits: ['', '', '', '', '', ''],
+};
 let loginEl = null;
 let loginTick = null;
+let lastSideTeleKey = '';
 function loginPage() {
   if (!loginEl) {
-    const email = h('input', { type: 'email', autocomplete: 'email', spellcheck: 'false', maxlength: '254', 'aria-label': '公司邮箱' });
-    const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '6', 'aria-label': '验证码' });
-    const err = h('div', { class: 'note bad login-err', role: 'alert', hidden: true });
-    const sent = h('span', { class: 'hint login-sent', hidden: true });
+    const email = h('input', {
+      type: 'email', autocomplete: 'email', spellcheck: 'false', maxlength: '254',
+      placeholder: 'name@company.example', 'aria-label': '公司邮箱',
+    });
     const getCode = h('button', { type: 'button', class: 'btn login-code' });
-    const go = h('button', { type: 'button', class: 'btn primary' }, '登录');
-    const later = h('button', { type: 'button', class: 'btn', onclick: () => window.wa.teamLater() }, '稍后');
+    const err = h('div', { class: 'login-err', role: 'alert', hidden: true });
+    const sentEmailEl = h('span', { class: 'otp-sent-email' });
+    const sentStrip = h('div', { class: 'otp-sent-strip login-sent', hidden: true },
+      h('div', { class: 'otp-sent-left' }, h('span', { class: 'ob-led ok', 'aria-hidden': 'true' }), h('span', null, '已发至'), sentEmailEl),
+      h('span', { class: 'otp-sent-meta' }, '6 位数字'));
+    const otpInputs = Array.from({ length: 6 }, (_, idx) => h('input', {
+      class: 'otp-cell', type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code',
+      maxlength: '6', 'data-otp': String(idx), 'aria-label': `验证码第 ${idx + 1} 位`,
+    }));
+    const otpSlots = h('div', { class: 'otp-slots', role: 'group', 'aria-label': '6 位邮箱验证码' },
+      otpInputs[0], otpInputs[1], otpInputs[2], h('span', { class: 'otp-sep', 'aria-hidden': 'true' }), otpInputs[3], otpInputs[4], otpInputs[5]);
+    const otpCounter = h('span', { class: 'mono' }, '0/6');
+    const otpBlock = h('div', { class: 'otp-block', hidden: true },
+      sentStrip,
+      h('div', { class: 'field' },
+        h('div', { class: 'ob-field-head' }, h('span', null, '邮箱验证码'), h('span', { class: 'ob-field-sub' }, '填满 6 位自动绑定')),
+        otpSlots),
+      h('div', { class: 'otp-foot' }, h('span', null, '未收到请核对邮箱拼写或检查垃圾邮件'), otpCounter));
+    const revealOtpBtn = h('button', { type: 'button', class: 'link-btn' }, '已有验证码');
+    const preOtpFoot = h('div', { class: 'otp-foot' }, h('span', null, '发送后输入邮件中的 6 位数字即可完成绑定'), revealOtpBtn);
+    const go = h('button', { type: 'button', class: 'btn primary' }, '验证并绑定');
+    const laterBtn = h('button', { type: 'button', class: 'link-btn', onclick: () => window.wa.teamLater() }, '稍后');
+    const laterRow = h('div', { class: 'ob-later-row', hidden: true }, laterBtn);
+    const actionsWrap = h('div', { class: 'ob-actions' }, go, laterRow);
+    const emailLeft = () => {
+      const cur = email.value.trim().toLowerCase();
+      const changed = !!(loginForm.cooldownEmail && cur !== loginForm.cooldownEmail);
+      return changed ? 0 : Math.ceil((loginForm.until - Date.now()) / 1000);
+    };
+    const joinedCode = () => loginForm.digits.join('');
+    const clearDigits = () => {
+      for (let i = 0; i < 6; i += 1) { loginForm.digits[i] = ''; otpInputs[i].value = ''; }
+    };
+    const clearBadCode = () => {
+      if (!loginForm.badCode) return;
+      loginForm.badCode = false;
+      loginForm.error = '';
+      err.hidden = true;
+      for (const inp of otpInputs) inp.classList.remove('err-shake');
+    };
+    const isBlocked = () => {
+      const st = (s && s.team) || {};
+      return !!(loginForm.upgradeRequired || st.upgradeRequired);
+    };
     const fail = (r, again) => {
       loginForm.error = (r && r.error) || '连不上团队后台';
       loginForm.upgradeRequired = !!(r && r.upgradeRequired);
-      loginForm.offline = !r || (!!r.offline && !loginForm.upgradeRequired); // 主进程那边出错（r 为空）也当连不上，给「重试」
+      loginForm.disabled = !!(r && r.disabled);
+      loginForm.badCode = !!(r && r.badCode);
+      loginForm.offline = !r || (!!r.offline && !loginForm.upgradeRequired && !loginForm.disabled); // 主进程那边出错（r 为空）也当连不上，给「重试」
       loginForm.retry = loginForm.offline ? again : '';
     };
     const requestCode = async () => {
-      if (loginForm.sending || loginForm.busy || Date.now() < loginForm.until) return;
+      if (isBlocked() || loginForm.sending || loginForm.busy || emailLeft() > 0) return;
       if (!email.value.trim()) { email.focus(); return; }
-      loginForm.sending = true; loginForm.error = ''; loginForm.upgradeRequired = false; paint();
+      loginForm.sending = true; loginForm.error = ''; loginForm.offline = false; loginForm.upgradeRequired = false; loginForm.disabled = false; loginForm.badCode = false; paint();
       let r;
       try { r = await window.wa.teamCode({ email: email.value }); } catch { r = null; }
       loginForm.sending = false;
       if (r && r.ok) {
         loginForm.sentTo = email.value.trim();
+        loginForm.cooldownEmail = loginForm.sentTo.toLowerCase();
         loginForm.until = Date.now() + r.resendAfterS * 1000;
-        code.value = '';
-        code.focus();
-      } else {
-        fail(r, 'code');
-        if (r && r.retryAfterS) loginForm.until = Date.now() + r.retryAfterS * 1000;
+        loginForm.manualOtpOpen = false;
+        loginForm.badCode = false;
+        clearDigits();
+        paint();
+        otpInputs[0].focus();
+        return;
+      }
+      fail(r, 'code');
+      if (r && r.retryAfterS) {
+        loginForm.cooldownEmail = email.value.trim().toLowerCase();
+        loginForm.until = Date.now() + r.retryAfterS * 1000;
       }
       paint();
     };
     const submit = async () => {
-      if (loginForm.busy) return;
+      if (isBlocked() || loginForm.busy) return;
       if (!email.value.trim()) { email.focus(); return; }
-      if (!/^\d{6}$/.test(code.value)) { code.focus(); return; }
-      loginForm.busy = true; loginForm.error = ''; loginForm.upgradeRequired = false; paint();
+      const pin = joinedCode();
+      if (!/^\d{6}$/.test(pin)) {
+        const firstEmpty = loginForm.digits.findIndex((d) => !d);
+        otpInputs[firstEmpty >= 0 ? firstEmpty : 0].focus();
+        return;
+      }
+      loginForm.busy = true; loginForm.error = ''; loginForm.offline = false; loginForm.upgradeRequired = false; loginForm.disabled = false; loginForm.badCode = false; paint();
       let r;
-      try { r = await window.wa.teamLogin({ email: email.value, code: code.value }); } catch { r = null; }
+      try { r = await window.wa.teamLogin({ email: email.value, code: pin }); } catch { r = null; }
       loginForm.busy = false;
-      if (r && r.ok) { code.value = ''; loginForm.error = ''; loginForm.upgradeRequired = false; loginForm.sentTo = ''; loginForm.until = 0; } else {
+      if (r && r.ok) {
+        clearDigits();
+        loginForm.error = ''; loginForm.offline = false; loginForm.upgradeRequired = false;
+        loginForm.disabled = false; loginForm.badCode = false; loginForm.retry = '';
+        loginForm.sentTo = ''; loginForm.cooldownEmail = ''; loginForm.until = 0; loginForm.manualOtpOpen = false;
+      } else {
         fail(r, 'login');
-        // 码不对：清空，焦点留在验证码框
-        if (r && r.badCode) { code.value = ''; code.focus(); }
+        // 码不对：清空 6 格，焦点回到第 1 格
+        if (r && r.badCode) { clearDigits(); paint(); otpInputs[0].focus(); return; }
       }
       paint();
     };
-    // 只收数字；填满 6 位自动登录
-    code.addEventListener('input', () => {
-      const digits = code.value.replace(/\D/g, '').slice(0, 6);
-      if (digits !== code.value) code.value = digits;
-      if (digits.length === 6) submit();
+    const fillFrom = (startIdx, digitsStr) => {
+      const start = digitsStr.length >= 6 ? 0 : startIdx;
+      for (let i = 0; i < digitsStr.length && start + i < 6; i += 1) {
+        loginForm.digits[start + i] = digitsStr[i];
+        otpInputs[start + i].value = digitsStr[i];
+      }
+      paint();
+      const nextIdx = Math.min(start + digitsStr.length, 5);
+      otpInputs[nextIdx].focus();
+      if (/^\d{6}$/.test(joinedCode())) submit();
+    };
+    otpInputs.forEach((inp, idx) => {
+      let composing = false;
+      inp.addEventListener('compositionstart', () => { composing = true; });
+      inp.addEventListener('compositionend', () => { composing = false; inp.dispatchEvent(new Event('input', { bubbles: true })); });
+      inp.addEventListener('focus', () => { if (inp.value) inp.select(); });
+      inp.addEventListener('input', () => {
+        if (composing) return;
+        const clean = inp.value.replace(/\D/g, '');
+        if (!clean) {
+          loginForm.digits[idx] = '';
+          inp.value = '';
+          paint();
+          return;
+        }
+        clearBadCode();
+        if (clean.length > 1) {
+          if (clean.length === 2 && loginForm.digits[idx]) {
+            const nextChar = clean[0] === loginForm.digits[idx] ? clean[1] : clean[0];
+            loginForm.digits[idx] = nextChar;
+            inp.value = nextChar;
+            paint();
+            if (idx < 5) otpInputs[idx + 1].focus();
+            if (/^\d{6}$/.test(joinedCode())) submit();
+            return;
+          }
+          fillFrom(idx, clean.slice(0, 6));
+          return;
+        }
+        loginForm.digits[idx] = clean[0];
+        inp.value = clean[0];
+        paint();
+        if (idx < 5) otpInputs[idx + 1].focus();
+        if (/^\d{6}$/.test(joinedCode())) submit();
+      });
+      inp.addEventListener('paste', (e) => {
+        const text = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+        const digits = text.replace(/\D/g, '').slice(0, 6);
+        e.preventDefault();
+        if (!digits) return;
+        clearBadCode();
+        if (digits.length === 6) clearDigits();
+        fillFrom(digits.length === 6 ? 0 : idx, digits);
+      });
+      inp.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Backspace') {
+          e.preventDefault();
+          if (loginForm.digits[idx]) {
+            loginForm.digits[idx] = '';
+            inp.value = '';
+            paint();
+          } else if (idx > 0) {
+            loginForm.digits[idx - 1] = '';
+            otpInputs[idx - 1].value = '';
+            paint();
+            otpInputs[idx - 1].focus();
+          }
+        } else if (e.key === 'ArrowLeft' && idx > 0) {
+          e.preventDefault();
+          otpInputs[idx - 1].focus();
+        } else if (e.key === 'ArrowRight' && idx < 5) {
+          e.preventDefault();
+          otpInputs[idx + 1].focus();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          submit();
+        }
+      });
+    });
+    email.addEventListener('input', () => {
+      if (loginForm.disabled) {
+        loginForm.disabled = false;
+        loginForm.error = '';
+        loginForm.offline = false;
+        loginForm.retry = '';
+      }
+      paint();
     });
     email.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       requestCode();
     });
-    code.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
-      e.preventDefault();
-      submit();
-    });
     getCode.addEventListener('click', requestCode);
     go.addEventListener('click', submit);
+    revealOtpBtn.addEventListener('click', () => {
+      if (isBlocked()) return;
+      loginForm.manualOtpOpen = true;
+      paint();
+      const firstEmpty = loginForm.digits.findIndex((d) => !d);
+      otpInputs[firstEmpty >= 0 ? firstEmpty : 0].focus();
+    });
     // 「重试」：7 天连不上而锁住的先同步一次（令牌还有效就直接解锁）；其它就是把刚才没成功的那一步再做一次
-    const retry = h('button', { type: 'button', class: 'link-btn', onclick: async () => {
+    const retryBtn = h('button', { type: 'button', class: 'btn sm', onclick: async () => {
       if (!loginForm.error && (s.team || {}).login === 'ok') {
         loginForm.busy = true; paint();
         try { await window.wa.teamRetry(); } finally { loginForm.busy = false; paint(); }
       } else if (loginForm.retry === 'code') requestCode();
       else submit();
     } }, '重试');
-    // 已有下好更新时直接安装；未登录遇 426 无本地安装包则提示联系管理员获取最新版
-    const installUpdate = h('button', { type: 'button', class: 'link-btn', onclick: () => window.wa.updateInstall() }, '立即更新');
-    loginEl = h('div', { class: 'center login-page' }, h('div', { class: 'login-card' },
-      h('h1', null, '邮箱登录'),
-      h('label', { class: 'field' }, '公司邮箱', h('div', { class: 'login-row' }, email, getCode)),
-      sent,
-      h('label', { class: 'field' }, '验证码', code),
-      err,
-      h('div', { class: 'btns' }, go, later)));
+    // 已有下好更新时直接安装（426 单入口主钮）；支持自动更新时可触发检查并更新；未登录遇 426 无本地安装包则提示联系管理员获取最新版
+    const installUpdateBtn = h('button', { type: 'button', class: 'btn sm primary', onclick: () => window.wa.updateInstall() }, '立即更新');
+    const checkUpdateBtn426 = h('button', { type: 'button', class: 'btn sm primary', onclick: () => window.wa.updateCheck() }, '检查并更新');
+    const valueCol = h('div', { class: 'ob-value-col' },
+      h('div', { class: 'ob-value-head' }, h('span', null, '绑定后自动解锁'), h('span', { class: 'mono' }, `${LOGIN_CAPS.length} 项能力`)),
+      h('div', { class: 'ob-value-list' }, ...LOGIN_CAPS.map((c) => h('div', { class: 'ob-value-item' },
+        h('span', { class: 'ob-value-ico' }, icon(c.icon, 15)),
+        h('div', { class: 'ob-value-txt' }, h('b', null, c.title), h('span', null, c.desc))))));
+    loginEl = h('div', { class: 'center login-page' },
+      h('div', { class: 'ob-bench' },
+        h('div', { class: 'login-card' },
+          h('div', { class: 'ob-form-head' },
+            h('h1', null, '绑定来财团队'),
+            h('p', null, '使用公司邮箱验证，自动同步团队工作台能力')),
+          err,
+          h('label', { class: 'field' }, '公司邮箱', h('div', { class: 'login-row' }, email, getCode)),
+          otpBlock,
+          preOtpFoot,
+          actionsWrap),
+        valueCol));
     const paint = () => {
-      const st = s.team || {};
+      const st = (s && s.team) || {};
       if (!email.value && st.email && document.activeElement !== email) email.value = st.email;
-      // 不是自己点出的错：版本过旧、被停用、7 天连不上，进来就说明为什么
-      const upgrade = loginForm.upgradeRequired || !!st.upgradeRequired;
-      const downloaded = !!(s.update && s.update.status === 'downloaded');
-      const downloading = !!(s.update && s.update.status === 'downloading');
-      const why = upgrade
-        ? (downloaded || downloading ? (loginForm.error || '这个版本太旧，请更新 WAswitch') : '这个版本太旧，请联系管理员获取最新安装包')
-        : loginForm.error
-          || (st.login === 'disabled' ? '这台电脑已被管理员停用'
-            : st.locked && st.login === 'ok' ? '连不上团队后台' : '');
-      const offline = loginForm.error ? loginForm.offline : !!why && !upgrade && st.login === 'ok';
-      err.hidden = !why;
-      err.replaceChildren(h('span', null, why), upgrade && downloaded ? installUpdate : offline ? retry : '');
-      const left = Math.ceil((loginForm.until - Date.now()) / 1000);
-      getCode.textContent = loginForm.sending ? '发送中' : left > 0 ? `${left} 秒后重新获取` : '获取验证码';
-      getCode.disabled = loginForm.sending || loginForm.busy || left > 0;
-      sent.hidden = !loginForm.sentTo;
-      sent.textContent = loginForm.sentTo ? '验证码已发到这个邮箱。没收到的话，看看邮箱有没有填对。' : '';
-      go.disabled = loginForm.busy;
-      go.textContent = loginForm.busy ? '登录中' : '登录';
-      retry.disabled = loginForm.busy || loginForm.sending;
-      later.hidden = !!s.loginLocked || st.policy !== 'optional';
+      const upgrade = !!(loginForm.upgradeRequired || st.upgradeRequired);
+      const disabled = !!(loginForm.disabled || st.login === 'disabled');
+      // 只有 426 升级锁才锁定输入框与按钮；设备停用态仅显示诊断提示，允许新员工直接改邮箱换人登录接管设备
+      const blocked = upgrade;
+      const u = s && s.update;
+      const downloaded = !!(u && u.status === 'downloaded');
+      const downloading = !!(u && u.status === 'downloading');
+      const canAuto = !!(u && (u.canAuto === true || (st.login === 'ok' && !['dev', 'off'].includes(u.status))));
+      const checking = !!(u && u.status === 'checking');
+      const offline = loginForm.error ? loginForm.offline : (!upgrade && !disabled && !!(st.locked && st.login === 'ok'));
+      let alertTitle = '';
+      let alertSub = '';
+      let alertAction = null;
+      let alertWarn = false;
+      if (upgrade) {
+        alertWarn = true;
+        if (downloaded) {
+          const ver = u.version ? (u.version.startsWith('v') ? u.version : `v${u.version}`) : '';
+          alertTitle = '当前版本过旧，需更新后绑定';
+          alertSub = ver ? `新版本 ${ver} 已就绪，更新后继续绑定。` : '新版本已就绪，更新后继续绑定。';
+          alertAction = installUpdateBtn;
+        } else if (downloading) {
+          const ver = u.version ? (u.version.startsWith('v') ? u.version : `v${u.version}`) : '';
+          alertTitle = '当前版本过旧，正在下载更新';
+          alertSub = `正在下载${ver ? ` ${ver}` : ''}（${u.percent || 0}%），下载完成后即可更新。`;
+        } else if (canAuto) {
+          alertTitle = '当前版本过旧，需更新后绑定';
+          alertSub = '点击检查并更新，完成后即可继续使用。';
+          checkUpdateBtn426.disabled = checking;
+          checkUpdateBtn426.textContent = checking ? '检查中…' : '检查并更新';
+          alertAction = checkUpdateBtn426;
+        } else {
+          alertTitle = '这个版本太旧，请联系管理员获取最新安装包';
+          alertSub = '安装最新版本后即可继续验证并绑定团队。';
+        }
+      } else if (disabled) {
+        alertTitle = '这台电脑已被管理员停用';
+        alertSub = '请联系团队管理员在来财后台重新启用本设备授权。';
+      } else if (loginForm.badCode) {
+        alertTitle = loginForm.error || '验证码不对或已过期';
+        alertSub = '请核对邮件中的 6 位数字后重新输入。';
+      } else if (offline) {
+        alertTitle = loginForm.error || '连不上团队后台';
+        alertSub = '请检查当前网络或代理设置后重试。';
+        alertAction = retryBtn;
+      } else if (loginForm.error) {
+        alertTitle = loginForm.error;
+      }
+      err.hidden = !alertTitle;
+      err.classList.toggle('warn', alertWarn);
+      if (alertTitle) {
+        err.replaceChildren(...kids(
+          h('div', { class: 'diag-body' },
+            h('span', { class: `ob-led ${alertWarn ? 'warn' : 'bad'}`, 'aria-hidden': 'true' }),
+            h('div', { class: 'diag-copy' },
+              h('div', { class: 'diag-title' }, alertTitle),
+              alertSub ? h('div', { class: 'diag-sub' }, alertSub) : null)),
+          alertAction));
+      } else {
+        err.replaceChildren();
+      }
+      const otpVisible = !!(loginForm.sentTo || loginForm.manualOtpOpen || loginForm.badCode);
+      const left = emailLeft();
+      const rawLeft = Math.ceil((loginForm.until - Date.now()) / 1000);
+      email.disabled = blocked || loginForm.busy;
+      getCode.classList.toggle('primary', !otpVisible && !blocked);
+      getCode.replaceChildren(...(loginForm.sending ? [h('span', { class: 'ob-spin', 'aria-hidden': 'true' }), '发送中'] : [left > 0 ? `${left} 秒后重发` : '获取验证码']));
+      getCode.disabled = blocked || loginForm.sending || loginForm.busy || left > 0;
+      otpBlock.hidden = !otpVisible;
+      preOtpFoot.hidden = otpVisible;
+      revealOtpBtn.hidden = blocked || otpVisible;
+      sentStrip.hidden = !loginForm.sentTo;
+      if (loginForm.sentTo) sentEmailEl.textContent = loginForm.sentTo;
+      const filledCount = loginForm.digits.filter((d) => /^\d$/.test(d)).length;
+      otpInputs.forEach((inp, idx) => {
+        const d = loginForm.digits[idx] || '';
+        if (inp.value !== d) inp.value = d;
+        inp.disabled = blocked || loginForm.busy;
+        inp.classList.toggle('filled', !!d);
+        inp.classList.toggle('err-shake', !!loginForm.badCode);
+      });
+      otpCounter.textContent = `${filledCount}/6`;
+      go.hidden = !otpVisible;
+      go.disabled = blocked || loginForm.busy || filledCount < 6;
+      go.replaceChildren(...(loginForm.busy ? [h('span', { class: 'ob-spin', 'aria-hidden': 'true' }), '验证中'] : ['验证并绑定']));
+      retryBtn.disabled = loginForm.busy || loginForm.sending;
+      laterRow.hidden = !!(s && s.loginLocked) || st.policy !== 'optional';
+      laterBtn.hidden = laterRow.hidden;
+      actionsWrap.hidden = go.hidden && laterRow.hidden;
       // 倒计时：每秒刷新按钮，到时停下
-      if (left > 0 && !loginTick) loginTick = setInterval(paint, 1000);
-      if (left <= 0 && loginTick) { clearInterval(loginTick); loginTick = null; }
+      if (rawLeft > 0 && !loginTick) loginTick = setInterval(paint, 1000);
+      if (rawLeft <= 0 && loginTick) { clearInterval(loginTick); loginTick = null; }
+      // 同步左栏遥测微灯状态（426/离线/停用变化时即时刷新）
+      const tele = onboardingTelemetry();
+      const teleKey = `${tele.led}|${tele.label}|${tele.version}`;
+      if (teleKey !== lastSideTeleKey) {
+        lastSideTeleKey = teleKey;
+        if (s && isOnboardingSide()) renderSide();
+      }
     };
     loginEl.paint = paint;
     loginEl.focusFirst = () => requestAnimationFrame(() => {
-      if (loginEl.contains(document.activeElement)) return;
-      // 邮箱已经填好：焦点放到「获取验证码」，按空格或回车就能要码
-      if (email.value && !getCode.disabled) getCode.focus(); else if (email.value) code.focus(); else email.focus();
+      if (loginEl.contains(document.activeElement) || isBlocked()) return;
+      const otpVisible = !!(loginForm.sentTo || loginForm.manualOtpOpen || loginForm.badCode);
+      if (email.value && otpVisible) {
+        const firstEmpty = loginForm.digits.findIndex((d) => !d);
+        otpInputs[firstEmpty >= 0 ? firstEmpty : 0].focus();
+      } else if (email.value && !getCode.disabled) {
+        getCode.focus();
+      } else {
+        email.focus();
+      }
     });
   }
   loginEl.paint();
@@ -1656,29 +1996,53 @@ function loginPage() {
   return loginEl;
 }
 
+let welcomeSig = '';
 function welcomePage() {
-  const step = (n, title, text, extra) => h('li', null, h('span', { class: 'n' }, n), h('span', { class: 'meta' }, h('b', null, title), text ? h('small', null, text) : null, extra || null));
+  const st = (s && s.team) || {};
+  const bound = st.login === 'ok';
+  const showRebind = !bound && st.policy !== 'off' && typeof window.wa.showLogin === 'function';
   const clashGuide = clashGuideBox();
-  clashGuide.style.marginTop = '6px';
   const clashToggle = h('button', {
     type: 'button',
-    class: 'link-btn',
-    style: { fontSize: 'inherit' },
+    class: 'link-btn ob-clash-toggle',
     'aria-expanded': 'false',
     onclick: () => {
       clashGuide.hidden = !clashGuide.hidden;
       clashToggle.setAttribute('aria-expanded', String(!clashGuide.hidden));
     },
-  }, 'Clash 设置说明');
-  return h('div', { class: 'center', style: { background: 'var(--white)' } }, h('div', { class: 'col', style: { maxWidth: '640px', gap: '26px' } },
+  }, h('span', null, '需要多号分 IP？查看 Clash 说明'), h('span', { class: 'ob-chev', 'aria-hidden': 'true' }, icon('down', 13)));
+  return h('div', { class: 'center welcome-page' }, h('div', { class: 'ob-welcome' },
     // D 盘打不开、这次先用 C 盘：账号为什么不见了
     s.dataNote ? h('div', { class: 'note bad' }, s.dataNote) : null,
-    h('h1', null, '一个窗口，同时登录多个 WhatsApp'),
-    h('ol', { class: 'steps' },
-      step(1, '起个名字，选个颜色'),
-      step(2, '选网络线路', ['可以直连（几个号都直连也行，只是出口 IP 相同）；想分开 IP，就在 Clash 里给每个号开一个本地端口（填 socks5://127.0.0.1:端口），点「测试」。详见 ', clashToggle, '。'], clashGuide),
-      step(3, '手机扫码登录', 'WhatsApp › 设置 › 已关联的设备 › 关联新设备。')),
-    h('div', null, h('button', { class: 'btn primary', style: { height: '46px', padding: '0 26px' }, onclick: () => window.wa.add() }, '添加第一个账号'))));
+    h('div', { class: 'ob-welcome-head' },
+      h('div', null,
+        h('h1', null, '添加你的第一个 WhatsApp 账号'),
+        h('p', null, '一个窗口同时在线多个网页号，独立运行互不干扰')),
+      showRebind ? h('button', {
+        type: 'button', class: 'btn sm ob-rebind-btn',
+        onclick: () => window.wa.showLogin(),
+      }, h('span', { class: 'ob-led warn', 'aria-hidden': 'true' }), h('span', null, '去绑定团队')) : null),
+    h('div', { class: 'set-card ob-step-card' },
+      h('div', { class: 'ob-step-row' },
+        h('span', { class: 'ob-step-badge' }, '01'),
+        h('div', { class: 'ob-step-content' },
+          h('div', { class: 'ob-step-head' },
+            h('span', { class: 'ob-step-label' }, '起个名字，选个颜色'),
+            h('span', { class: 'ob-swatch-row', 'aria-hidden': 'true' }, ...COLORS.map((c) => h('span', { class: 'ob-swatch', style: { background: c } })))),
+          h('div', { class: 'ob-step-desc' }, '给第一个 WhatsApp 账号起个好认的备注名和标识色，方便后续快速分辨切换。'))),
+      h('div', { class: 'ob-step-row' },
+        h('span', { class: 'ob-step-badge' }, '02'),
+        h('div', { class: 'ob-step-content' },
+          h('span', { class: 'ob-step-label' }, '手机扫码登录'),
+          h('div', { class: 'ob-step-desc' }, '打开手机 WhatsApp › 设置 › 已关联的设备 › 关联新设备，扫码即可上线。')))),
+    h('div', { class: 'ob-net-wrap' },
+      h('div', { class: 'ob-net-bar' },
+        h('span', { class: 'ob-net-direct' }, h('span', { class: 'ob-led ok', 'aria-hidden': 'true' }), h('span', null, '网络默认直连，无需额外配置')),
+        clashToggle),
+      clashGuide),
+    h('div', { class: 'ob-cta-row' },
+      h('button', { type: 'button', class: 'btn primary ob-add-btn', onclick: () => window.wa.add() }, icon('plus', 15), h('span', null, '添加第一个账号')),
+      h('span', { class: 'ob-cta-note' }, icon('shield', 13), h('span', null, '官方网页版独立运行，各号线路互不串线')))));
 }
 
 // 编辑账号（新建和修改共用）
@@ -1948,12 +2312,40 @@ function editorPage(id) {
       if (res && res.error) error.textContent = res.error;
     };
 
+    // 新建且无代理、且不存在其它直连号时默认收折代理区，避免与下方「出口 IP 相同」提醒冲突；已有代理、已有直连号或编辑已有号默认展开
+    let proxyExpanded = !d.isNew || !!d.proxy || !!(d.otherDirect && d.otherDirect.length) || d.mode === 'lite';
+    let portsProbed = false;
+    const ensurePorts = () => { if (!portsProbed) { portsProbed = true; probePorts(); } };
+    const proxyTitle = h('span', null, proxyExpanded ? '网络线路（代理）' : '网络线路');
+    const proxyToggle = h('button', {
+      type: 'button', class: 'link-btn', 'aria-expanded': String(proxyExpanded),
+      onclick: () => {
+        proxyExpanded = true;
+        syncProxyFold();
+        ensurePorts();
+        proxyInput.focus();
+      },
+    }, '展开配置代理');
+    const proxySummary = h('div', { class: 'ed-proxy-summary', hidden: proxyExpanded },
+      h('span', { class: 'ed-proxy-direct' }, h('span', { class: 'ob-led ok', 'aria-hidden': 'true' }), h('span', null, '默认直连（无需配置）')),
+      proxyToggle);
+    const proxyBody = h('div', { class: 'ed-proxy-body', hidden: !proxyExpanded },
+      clashGuide, presets, portNote, h('div', { class: 'hstack' }, proxyInput, testBtn), result, proxyHint);
+    const syncProxyFold = () => {
+      proxyTitle.textContent = proxyExpanded ? '网络线路（代理）' : '网络线路';
+      clashHelpBtn.hidden = !proxyExpanded;
+      proxySummary.hidden = proxyExpanded;
+      proxyBody.hidden = !proxyExpanded;
+      proxyToggle.setAttribute('aria-expanded', String(proxyExpanded));
+    };
+
     drawSwatches();
     drawEmoji();
     onProxyChange();
-    probePorts();
+    syncProxyFold();
+    if (proxyExpanded) ensurePorts();
     // 去 Clash 里改完配置再切回来：自动重新检测一次（离开编辑页后自己移除）
-    const onFocus = () => { if (!root.isConnected) { window.removeEventListener('focus', onFocus); return; } probePorts(); };
+    const onFocus = () => { if (!root.isConnected) { window.removeEventListener('focus', onFocus); return; } if (proxyExpanded) probePorts(); };
     window.addEventListener('focus', onFocus);
     // 有改动就告诉主进程：离开编辑页（切号、点通知等）前会先问一句
     let dirty = false;
@@ -1974,9 +2366,10 @@ function editorPage(id) {
         modeRow,
         primaryRow,
         h('div', { class: 'field' },
-          h('span', { class: 'field-head' }, '网络线路（代理）', clashHelpBtn),
-          clashGuide,
-          presets, portNote, h('div', { class: 'hstack' }, proxyInput, testBtn), result, proxyHint, liteDirectHint),
+          h('span', { class: 'field-head' }, proxyTitle, clashHelpBtn),
+          proxySummary,
+          proxyBody,
+          liteDirectHint),
         passwordRow,
         callsRow,
         envRow,
@@ -2510,7 +2903,7 @@ function renderLock() {
 }
 
 function render(forceContent = false) {
-  const narrowSide = s.collapsed && s.page !== 'settings' && !s.loginLocked;
+  const narrowSide = s.collapsed && s.page !== 'settings' && !isOnboardingSide();
   document.body.style.setProperty('--side', narrowSide ? '64px' : '200px');
   document.body.classList.toggle('collapsed', narrowSide);
   const acc = active();
@@ -2559,7 +2952,8 @@ function render(forceContent = false) {
     const el = trPage(key !== shown);
     if ($content.firstChild !== el || $content.childNodes.length !== 1) $content.replaceChildren(el);
   } else if (s.page === 'welcome') {
-    if (key !== shown) $content.replaceChildren(welcomePage());
+    const sig = JSON.stringify([!!(s.team && s.team.login === 'ok'), s.team && s.team.policy, s.dataNote || '']);
+    if (forceContent || key !== shown || sig !== welcomeSig) { welcomeSig = sig; $content.replaceChildren(welcomePage()); }
   } else if (s.page === 'login') {
     // 同一个元素原地更新：重画时填了一半的账号密码不丢
     const el = loginPage();
@@ -2585,6 +2979,12 @@ function render(forceContent = false) {
 const WB_TABS = ['customers', 'translate', 'ai'];
 window.wa.onState((state) => {
   if (state && state.panelTab && !WB_TABS.includes(state.panelTab)) state.panelTab = 'translate';
+  if (state && state.team && state.team.upgradeRequired === false && loginForm.upgradeRequired) {
+    loginForm.upgradeRequired = false;
+    loginForm.error = '';
+    loginForm.offline = false;
+    loginForm.retry = '';
+  }
   s = state;
   render();
 });
