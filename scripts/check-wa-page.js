@@ -369,9 +369,18 @@ app.whenReady().then(async () => {
   check(emojiDrawerPeer && emojiDrawerPeer.drawerPhone === '31612345678', `抽屉含嵌套 <span><img></span> 与变体选择符差异时 drawerPhone 准确匹配（${JSON.stringify(emojiDrawerPeer)}）`);
   // 5) 安全红线：真正不同的联系人名（❤️NL Clara Jansen vs ❤️NL Sophia Becker）仍严格返回 title_mismatch，抽屉异名也严格拒绝
   const emojiDiffLook = await waPage.lookupPeerPhone(cw, { chat: '', title: '\u2764\uFE0FNL Sophia Becker', msgIds: ['3EB0EMOJI00000001'] });
-  check(emojiDiffLook.digits === '' && emojiDiffLook.why === 'title_mismatch', `异人校验红线：❤️NL Sophia Becker 对 Clara 消息仍严格返回 title_mismatch（${JSON.stringify(emojiDiffLook)}）`);
+  check(emojiDiffLook.digits === '' && emojiDiffLook.chat === '' && emojiDiffLook.why === 'title_mismatch' && emojiDiffLook.candidate && emojiDiffLook.candidate.digits === '31612345678' && emojiDiffLook.candidate.chat === '31612345678@c.us', `异人校验红线：❤️NL Sophia Becker 对 Clara 消息仍严格返回 title_mismatch 且仅附带 candidate（${JSON.stringify(emojiDiffLook)}）`);
   const emojiDiffFullScan = await waPage.lookupPeerPhone(cw, { chat: '', title: '\u2764\uFE0FNL Sophia Becker', msgIds: ['3EB0EMOJILID00001'] });
-  check(emojiDiffFullScan.digits === '' && emojiDiffFullScan.why === 'title_mismatch', `异人校验红线：❤️NL Sophia Becker 对 Clara @lid 消息仍严格返回 title_mismatch（${JSON.stringify(emojiDiffFullScan)}）`);
+  check(emojiDiffFullScan.digits === '' && emojiDiffFullScan.chat === '' && emojiDiffFullScan.why === 'title_mismatch' && emojiDiffFullScan.candidate && emojiDiffFullScan.candidate.digits === '31612345678' && emojiDiffFullScan.candidate.chat === '55511122233344@lid', `异人校验红线：❤️NL Sophia Becker 对 Clara @lid 消息仍严格返回 title_mismatch 且仅附带 candidate（${JSON.stringify(emojiDiffFullScan)}）`);
+  // 6) 改备注名 + 抽屉号码一致（DRAWER === pn）直接采纳，抽屉号码不一致仍拒认，群聊 title_mismatch 不带 candidate
+  const drawerConfirmPn = await waPage.lookupPeerPhone(cw, { chat: '', title: 'NL Clara Jansen - VIP Order', msgIds: ['3EB0EMOJI00000001'], drawerPhone: '31612345678' });
+  check(drawerConfirmPn.digits === '31612345678' && drawerConfirmPn.chat === '31612345678@c.us' && drawerConfirmPn.why === 'msg:message', `改备注名且抽屉号码与反查一致时直接采纳 msg:message（${JSON.stringify(drawerConfirmPn)}）`);
+  const drawerConfirmLid = await waPage.lookupPeerPhone(cw, { chat: '', title: 'NL Clara Jansen - VIP Order', msgIds: ['3EB0EMOJILID00001'], drawerPhone: '31612345678' });
+  check(drawerConfirmLid.digits === '31612345678' && drawerConfirmLid.chat === '55511122233344@lid' && drawerConfirmLid.why === 'lid:lid-mapping', `改备注名且抽屉号码与 @lid 反查一致时直接采纳 lid:lid-mapping（${JSON.stringify(drawerConfirmLid)}）`);
+  const drawerMismatchPn = await waPage.lookupPeerPhone(cw, { chat: '', title: 'NL Clara Jansen - VIP Order', msgIds: ['3EB0EMOJI00000001'], drawerPhone: '4915198765432' });
+  check(drawerMismatchPn.digits === '' && drawerMismatchPn.why === 'title_mismatch', `抽屉号码与反查不一致时绝不放行（${JSON.stringify(drawerMismatchPn)}）`);
+  const grpMismatch = await waPage.lookupPeerPhone(cw, { chat: '', title: 'Renamed Group Name', msgIds: ['3EB0GRPMSG0000001'] });
+  check(grpMismatch.digits === '' && grpMismatch.why === 'title_mismatch' && !grpMismatch.candidate, `群聊 title_mismatch 绝不附带 candidate（${JSON.stringify(grpMismatch)}）`);
   await cw.executeJavaScript(`document.querySelector('#drawer h2').innerHTML = '<span><img alt="\\u2764\\uFE0F" class="emoji"></span>NL Sophia Becker'; true`);
   check((await waPage.readChatPeer(cw)).drawerPhone === '', '异人校验红线：抽屉显示 ❤️NL Sophia Becker 而顶栏是 ❤️NL Clara Jansen 时严格拒绝');
 

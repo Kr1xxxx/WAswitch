@@ -1384,6 +1384,14 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
           }
           return knownNames.size > 0 && !knownNames.has(t);
         };
+        const rejectMismatch = (candPn, candChat) => {
+          out.why = 'title_mismatch';
+          if (candPn && candChat && !GROUP_RE.test(candChat)) {
+            out.candPn = candPn;
+            out.candChat = candChat;
+          }
+          return out;
+        };
         if (matched.size === 1) {
           const jid = [...matched][0];
           if (GROUP_RE.test(jid)) {
@@ -1394,7 +1402,9 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
           }
           const pm = PN.exec(jid);
           if (pm) {
-            if (await titleContradicts(jid, pm[1])) { out.why = 'title_mismatch'; return out; }
+            if (await titleContradicts(jid, pm[1]) && !(DRAWER && DRAWER === pm[1])) {
+              return rejectMismatch(pm[1], jid);
+            }
             out.chat = jid;
             out.pn = pm[1];
             out.why = 'msg:message';
@@ -1403,7 +1413,9 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
           if (LID_RE.test(jid)) {
             const res = await resolveLid(db, names, jid);
             const resolvedPn = res && res.pn ? res.pn : '';
-            if (await titleContradicts(jid, resolvedPn)) { out.why = 'title_mismatch'; return out; }
+            if (await titleContradicts(jid, resolvedPn) && !(resolvedPn && DRAWER && DRAWER === resolvedPn)) {
+              return rejectMismatch(resolvedPn, jid);
+            }
             out.chat = jid;
             if (resolvedPn) { out.pn = resolvedPn; out.why = res.why; return out; }
             if (res && res.why === 'lid_ambiguous') { out.why = 'lid_ambiguous'; return out; }
@@ -1417,7 +1429,9 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
           if (pn && lv) {
             const res = await resolveLid(db, names, lv);
             if (res && res.pn === pn) {
-              if (await titleContradicts(pn + '@c.us', pn)) { out.why = 'title_mismatch'; return out; }
+              if (await titleContradicts(pn + '@c.us', pn) && !(DRAWER && DRAWER === pn)) {
+                return rejectMismatch(pn, pn + '@c.us');
+              }
               out.pn = pn;
               out.chat = pn + '@c.us';
               out.why = 'lid:pair';
@@ -1487,7 +1501,11 @@ async function lookupPeerPhone(wc, { chat = '', title = '', msgIds = [], pair = 
     const digits = r && typeof r.pn === 'string' && /^\d{7,15}$/.test(r.pn) ? r.pn : '';
     const resolvedChat = r && typeof r.chat === 'string' ? r.chat.slice(0, 100) : '';
     const stores = r && Array.isArray(r.stores) ? r.stores.filter((s) => typeof s === 'string').map((s) => s.slice(0, 40)) : [];
-    return { digits, chat: resolvedChat, why: r && typeof r.why === 'string' ? r.why.slice(0, 60) : 'bad', stores };
+    const why = r && typeof r.why === 'string' ? r.why.slice(0, 60) : 'bad';
+    const candDigits = r && typeof r.candPn === 'string' && /^[1-9]\d{7,14}$/.test(r.candPn) ? r.candPn : '';
+    const candChat = r && typeof r.candChat === 'string' && r.candChat && !/@(?:g\.us|broadcast|newsletter)$/.test(r.candChat) ? r.candChat.slice(0, 100) : '';
+    const candidate = why === 'title_mismatch' && !digits && candDigits && candChat ? { digits: candDigits, chat: candChat } : null;
+    return { digits, chat: resolvedChat, why, stores, ...(candidate ? { candidate } : {}) };
   } catch {
     return { digits: '', chat: '', why: 'error', stores: [] };
   }

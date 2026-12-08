@@ -651,6 +651,122 @@ test('peer-clock [B1/B2/I1]：同名互切、群与同名个人互切、过渡�
   await h.flush();
 });
 
+test('peer-clock：改备注名触发 title_mismatch 时单帧拦截、连续 2 帧同锚点晋升 msg:stable 并通过客户卡信任链，切对话/群/超时/变号清空', async () => {
+  let fakeNow = 1_700_000_000_000;
+  let nextResp = null;
+  let lookupCount = 0;
+  const peers = [];
+  const fakeWaPage = {
+    readChatPeer: async (wc) => wc.page,
+    lookupPeerPhone: async () => {
+      lookupCount += 1;
+      return nextResp;
+    },
+  };
+  const orig = Module._load;
+  Module._load = function (req, parent, ...rest) {
+    if (req === './wa-page' && parent && /peer-clock\.js$/.test(parent.filename)) return fakeWaPage;
+    return orig.call(this, req, parent, ...rest);
+  };
+  delete require.cache[require.resolve('../src/peer-clock')];
+  const { setupPeerClock } = require('../src/peer-clock');
+  Module._load = orig;
+
+  const h = harness();
+  const wcA = { isDestroyed: () => false, page: null };
+  const wcB = { isDestroyed: () => false, page: null };
+  const ctx = {
+    page: 'account', locked: false, activeId: 'a', win: { isVisible: () => true, isMinimized: () => false },
+    shellView: { webContents: { isDestroyed: () => false, send: () => {} } },
+    customerStore: { list: () => [] }, findAcc: (id) => ({ id }), isLite: () => false,
+    views: new Map([['a', { webContents: wcA }], ['b', { webContents: wcB }]]),
+    problems: new Set(), parkedCustomer: () => false,
+    liteChat: () => ({ jid: null, view: null }), liteHost: null,
+    now: () => fakeNow,
+    onPeer: (acc, info) => { peers.push({ acc, info }); h.ipc.onPeer(acc, info); },
+  };
+  const pc = setupPeerClock(ctx);
+  pc.stop();
+
+  // 1) 单帧 title_mismatch（带 candidate）：第 1 拍绝不采纳（彻底拦住切对话瞬时过渡帧）
+  wcA.page = { chat: '', title: 'NL Clara Jansen - Order 99', msgIds: ['3EB0CLARA_0000001', '3EB0CLARA_0000002'], pair: null, drawerPhone: '' };
+  nextResp = { digits: '', chat: '', why: 'title_mismatch', stores: [], candidate: { digits: '31612345678', chat: '31612345678@c.us' } };
+  await pc.tick();
+  assert.equal(h.last().chat, 'unknown', '第 1 帧 title_mismatch 绝不直接采纳');
+  assert.equal(peers.at(-1).info.digits, '');
+
+  // 2) 连续第 2 拍（2s 后，同 accId + 同归一化 title + 共享 msgIds，即便有新消息进入）-> 晋升 msg:stable 并通过客户卡信任链
+  fakeNow += 2000;
+  wcA.page = { chat: '', title: 'nl  clara jansen - order 99', msgIds: ['3EB0CLARA_0000002', '3EB0CLARA_0000003'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(peers.at(-1).info.why, 'msg:stable');
+  assert.equal(peers.at(-1).info.digits, '31612345678');
+  assert.equal(peers.at(-1).info.chat, '31612345678@c.us');
+  assert.equal(h.last().chat, 'peer', 'msg:stable 必须通过 crm/customers.js 的 TRUSTED_WHY 信任链');
+  assert.equal(h.last().peer, '31612345678');
+  const countAfterPromote = lookupCount;
+  fakeNow += 2000;
+  await pc.tick();
+  assert.equal(lookupCount, countAfterPromote, '晋升 msg:stable 后同 msgIds 命中 byMsg 缓存，不重复扫库');
+
+  // 3) 切对话（title 变化）或 msgIds 完全不相交：绝不误晋升
+  fakeNow += 2000;
+  wcA.page = { chat: '', title: 'NL Emma Bakker - Note', msgIds: ['3EB0EMMA_00000001'], pair: null, drawerPhone: '' };
+  nextResp = { digits: '', chat: '', why: 'title_mismatch', stores: [], candidate: { digits: '31687654321', chat: '31687654321@c.us' } };
+  await pc.tick();
+  assert.equal(h.last().chat, 'unknown');
+  // 3a) title 变了但 candidate 相同 -> 不晋升
+  fakeNow += 2000;
+  wcA.page = { chat: '', title: 'NL Sophia Becker - Note', msgIds: ['3EB0EMMA_00000001'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(h.last().chat, 'unknown', 'title 变化时绝不误晋升');
+  // 3b) title 相同但 msgIds 不相交 -> 不晋升
+  fakeNow += 2000;
+  wcA.page = { chat: '', title: 'NL Sophia Becker - Note', msgIds: ['3EB0OTHER_0000002'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(h.last().chat, 'unknown', 'msgIds 无交集时绝不误晋升');
+
+  // 4) 中间插群聊 / mixed_msg_chat -> 清空 pendingPhone，回到原对话仍需重新 2 帧确认
+  fakeNow += 2000;
+  wcA.page = { chat: '', title: 'Team Ops Group', msgIds: ['3EB0GRP_000000001'], pair: null, drawerPhone: '' };
+  nextResp = { digits: '', chat: '120363012345678901@g.us', why: 'group', stores: [] };
+  await pc.tick();
+  assert.equal(h.last().chat, 'group');
+  fakeNow += 2000;
+  wcA.page = { chat: '', title: 'NL Sophia Becker - Note', msgIds: ['3EB0OTHER_0000002'], pair: null, drawerPhone: '' };
+  nextResp = { digits: '', chat: '', why: 'title_mismatch', stores: [], candidate: { digits: '31687654321', chat: '31687654321@c.us' } };
+  await pc.tick();
+  assert.equal(h.last().chat, 'unknown', '经过群聊后旧 pendingPhone 已清空，不得首拍晋升');
+  fakeNow += 2000;
+  nextResp = { digits: '', chat: '', why: 'mixed_msg_chat', stores: [] };
+  await pc.tick();
+  assert.equal(h.last().chat, 'unknown');
+  fakeNow += 2000;
+  nextResp = { digits: '', chat: '', why: 'title_mismatch', stores: [], candidate: { digits: '31687654321', chat: '31687654321@c.us' } };
+  await pc.tick();
+  assert.equal(h.last().chat, 'unknown', '经过 mixed_msg_chat 后旧 pendingPhone 已清空');
+
+  // 5) 超 TTL（>10s）：绝不晋升，仅重记为新第 1 帧
+  fakeNow += 11_000;
+  await pc.tick();
+  assert.equal(h.last().chat, 'unknown', '超过 10s TTL 不得晋升');
+
+  // 6) candidate 手机号或 chat 变化：绝不晋升，重记新 candidate
+  fakeNow += 2000;
+  nextResp = { digits: '', chat: '', why: 'title_mismatch', stores: [], candidate: { digits: '4915198765432', chat: '4915198765432@c.us' } };
+  await pc.tick();
+  assert.equal(h.last().chat, 'unknown', 'candidate 手机号变化时绝不晋升');
+
+  // 7) 切账号（accId 变化）：绝不跨账号晋升
+  ctx.activeId = 'b';
+  fakeNow += 2000;
+  wcB.page = { chat: '', title: 'NL Sophia Becker - Note', msgIds: ['3EB0OTHER_0000002'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(h.last().chat, 'unknown', '切账号后绝不跨账号晋升');
+
+  await h.flush();
+});
+
 test('crm:refresh force：查完才回答（查不到时回 ready + 空，界面才开新建表单）', async () => {
   const h = harness();
   await h.open(`${UK}@c.us`, '+44 7700 900999');
