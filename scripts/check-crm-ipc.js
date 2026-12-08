@@ -709,6 +709,30 @@ test('peer-clock：改备注名触发 title_mismatch 时单帧拦截、连续 2 
   await pc.tick();
   assert.equal(lookupCount, countAfterPromote, '晋升 msg:stable 后同 msgIds 命中 byMsg 缓存，不重复扫库');
 
+  // 2b) [R1 Blocker] 晋升 msg:stable 后对话连续新增消息 M3、M4：命中已校验 byMsg 锚点直接续期，零回退 unknown 闪断
+  fakeNow += 2000;
+  wcA.page = { chat: '', title: 'nl  clara jansen - order 99', msgIds: ['3EB0CLARA_0000002', '3EB0CLARA_0000003', '3EB0CLARA_0000004'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(peers.at(-1).info.why, 'msg:stable', '新增消息 M3 时应由已校验 byMsg 锚点直接续期，绝不闪断');
+  assert.equal(h.last().chat, 'peer');
+  assert.equal(h.last().peer, '31612345678');
+  fakeNow += 2000;
+  wcA.page = { chat: '', title: 'nl  clara jansen - order 99', msgIds: ['3EB0CLARA_0000003', '3EB0CLARA_0000004', '3EB0CLARA_0000005'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(peers.at(-1).info.why, 'msg:stable', '再新增消息 M4 时继续平滑续期，零回退 unknown');
+  assert.equal(h.last().chat, 'peer');
+  assert.equal(h.last().peer, '31612345678');
+  // 2c) 锚点续期防串客护栏：即使带着旧消息 ID，切到不同 title 或 candidate 变号/变 chat 仍严格阻断不续期
+  fakeNow += 2000;
+  wcA.page = { chat: '', title: 'NL Different Title', msgIds: ['3EB0CLARA_0000004', '3EB0CLARA_0000005'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(h.last().chat, 'unknown', '带旧 msgId 但 title 变化时绝不走锚点续期');
+  fakeNow += 2000;
+  wcA.page = { chat: '', title: 'nl  clara jansen - order 99', msgIds: ['3EB0CLARA_0000004', '3EB0CLARA_0000006'], pair: null, drawerPhone: '' };
+  nextResp = { digits: '', chat: '', why: 'title_mismatch', stores: [], candidate: { digits: '4915198765432', chat: '4915198765432@c.us' } };
+  await pc.tick();
+  assert.equal(h.last().chat, 'unknown', '带旧 msgId 但 candidate 变号时绝不走锚点续期');
+
   // 3) 切对话（title 变化）或 msgIds 完全不相交：绝不误晋升
   fakeNow += 2000;
   wcA.page = { chat: '', title: 'NL Emma Bakker - Note', msgIds: ['3EB0EMMA_00000001'], pair: null, drawerPhone: '' };

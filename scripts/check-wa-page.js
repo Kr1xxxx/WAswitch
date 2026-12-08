@@ -379,6 +379,13 @@ app.whenReady().then(async () => {
   check(drawerConfirmLid.digits === '31612345678' && drawerConfirmLid.chat === '55511122233344@lid' && drawerConfirmLid.why === 'lid:lid-mapping', `改备注名且抽屉号码与 @lid 反查一致时直接采纳 lid:lid-mapping（${JSON.stringify(drawerConfirmLid)}）`);
   const drawerMismatchPn = await waPage.lookupPeerPhone(cw, { chat: '', title: 'NL Clara Jansen - VIP Order', msgIds: ['3EB0EMOJI00000001'], drawerPhone: '4915198765432' });
   check(drawerMismatchPn.digits === '' && drawerMismatchPn.why === 'title_mismatch', `抽屉号码与反查不一致时绝不放行（${JSON.stringify(drawerMismatchPn)}）`);
+  // 6b) [R1 Nit] matched.size === 2（lid:pair 路径）触发 titleContradicts：抽屉同号直通，无抽屉/异号拒认且附带 candidate
+  const pairDrawerConfirm = await waPage.lookupPeerPhone(cw, { chat: '', title: 'NL Clara Jansen - VIP Order', msgIds: ['3EB0EMOJI00000001', '3EB0EMOJILID00001'], drawerPhone: '31612345678' });
+  check(pairDrawerConfirm.digits === '31612345678' && pairDrawerConfirm.chat === '31612345678@c.us' && pairDrawerConfirm.why === 'lid:pair', `lid:pair 改备注名且抽屉同号时互证直通（${JSON.stringify(pairDrawerConfirm)}）`);
+  const pairNoDrawer = await waPage.lookupPeerPhone(cw, { chat: '', title: 'NL Clara Jansen - VIP Order', msgIds: ['3EB0EMOJI00000001', '3EB0EMOJILID00001'] });
+  check(pairNoDrawer.digits === '' && pairNoDrawer.chat === '' && pairNoDrawer.why === 'title_mismatch' && pairNoDrawer.candidate && pairNoDrawer.candidate.digits === '31612345678' && pairNoDrawer.candidate.chat === '31612345678@c.us', `lid:pair 无抽屉触发 titleContradicts 时严格拒绝并附带 candidate（${JSON.stringify(pairNoDrawer)}）`);
+  const pairDiffDrawer = await waPage.lookupPeerPhone(cw, { chat: '', title: 'NL Clara Jansen - VIP Order', msgIds: ['3EB0EMOJI00000001', '3EB0EMOJILID00001'], drawerPhone: '4915198765432' });
+  check(pairDiffDrawer.digits === '' && pairDiffDrawer.chat === '' && pairDiffDrawer.why === 'title_mismatch' && pairDiffDrawer.candidate && pairDiffDrawer.candidate.digits === '31612345678' && pairDiffDrawer.candidate.chat === '31612345678@c.us', `lid:pair 抽屉异号时严格拒绝并附带 candidate（${JSON.stringify(pairDiffDrawer)}）`);
   const grpMismatch = await waPage.lookupPeerPhone(cw, { chat: '', title: 'Renamed Group Name', msgIds: ['3EB0GRPMSG0000001'] });
   check(grpMismatch.digits === '' && grpMismatch.why === 'title_mismatch' && !grpMismatch.candidate, `群聊 title_mismatch 绝不附带 candidate（${JSON.stringify(grpMismatch)}）`);
   await cw.executeJavaScript(`document.querySelector('#drawer h2').innerHTML = '<span><img alt="\\u2764\\uFE0F" class="emoji"></span>NL Sophia Becker'; true`);

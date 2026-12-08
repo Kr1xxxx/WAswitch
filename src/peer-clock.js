@@ -199,9 +199,19 @@ function setupPeerClock(ctx) {
     const candChat = candidate && typeof candidate.chat === 'string' && candidate.chat && !/@(?:g\.us|broadcast|newsletter)$/.test(candidate.chat) ? candidate.chat : '';
     if (!liteAcc && why === 'title_mismatch' && !digits && nt && msgIds.length && candDigits && candChat) {
       const now = nowFn();
+      const cacheNow = Date.now();
+      const anchored = msgIds.some((m) => {
+        const b = byMsg.get(`${acc.id}|${m}`);
+        return !!b
+          && b.until > cacheNow
+          && VERIFIED_WHY.test(b.why)
+          && normPendingTitle(b.title) === nt
+          && b.digits === candDigits
+          && b.chat === candChat;
+      });
       const prev = pendingPhone;
       const hasSharedMsg = !!prev && prev.msgIds.some((m) => msgIds.includes(m));
-      if (prev && prev.accId === acc.id && prev.nt === nt && hasSharedMsg && prev.digits === candDigits && prev.chat === candChat && now - prev.at <= PENDING_PHONE_TTL_MS) {
+      if (anchored || (prev && prev.accId === acc.id && prev.nt === nt && hasSharedMsg && prev.digits === candDigits && prev.chat === candChat && now - prev.at <= PENDING_PHONE_TTL_MS)) {
         digits = candDigits;
         chat = candChat;
         why = 'msg:stable';
