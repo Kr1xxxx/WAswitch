@@ -49,6 +49,24 @@ app.whenReady().then(async () => {
   check(!ev.pageQs, '读取在隔离环境里进行，页面自己环境里的 querySelector 没被调用');
   check(await pageEval(win, 'document.documentElement.outerHTML') === before, '读取前后页面 HTML 完全相同');
 
+  // 自定义照片头像的群（带发送人+冒号 span）与私聊带冒号消息（不误判 sender）
+  await pageEval(win, `(() => {
+    const grid = document.querySelector('#pane-side [role=grid]');
+    grid.insertAdjacentHTML('beforeend',
+      '<div role="row"><div role="gridcell"><div><img src="data:," alt=""></div><div><span dir="auto" title="Photo Group">Photo Group</span><div>10:45</div></div><div><span dir="auto" title="Alice: See you tomorrow"><span>Alice</span><span>:</span><span> </span><span>See you tomorrow</span></span><span aria-label="1 条未读消息">1</span></div></div></div>' +
+      '<div role="row"><div role="gridcell"><div><img src="data:," alt=""></div><div><span dir="auto" title="DM Colon">DM Colon</span><div>10:46</div></div><div><span dir="auto" title="Order: 123">Order: 123</span><span aria-label="1 条未读消息">1</span></div></div></div>' +
+      '<div role="row"><div role="gridcell"><div><img src="data:," alt=""></div><div><span dir="auto" title="DM Single Colon">DM Single Colon</span><div>10:47</div></div><div><span dir="auto" title=":">:</span><span aria-label="1 条未读消息">1</span></div></div></div>'
+    );
+    return true;
+  })()`);
+  const pGroup = await waPage.readChatList(wc, { includePreview: true });
+  const pgRow = pGroup.chats.find((x) => x.name === 'Photo Group');
+  const dmColon = pGroup.chats.find((x) => x.name === 'DM Colon');
+  const dmSingle = pGroup.chats.find((x) => x.name === 'DM Single Colon');
+  check(pgRow && pgRow.is_group === null && pgRow.sender === true, '自定义照片头像的群（includePreview）：识别出 sender=true');
+  check(dmColon && dmColon.is_group === null && dmColon.sender === false, '私聊正文带冒号（Order: 123）：不误判为 sender=true');
+  check(dmSingle && dmSingle.is_group === null && dmSingle.sender === false, '私聊正文仅一个冒号（:）：不误判为 sender=true');
+
   // 搜索中 / 筛选中
   await pageEval(win, "document.querySelector('#side [contenteditable]').textContent = '王'");
   check((await waPage.readChatList(wc)).filtered === true, '搜索框有字时 filtered 为 true');

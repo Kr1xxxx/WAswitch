@@ -119,6 +119,7 @@ class PopupWindow {
   show(card) {
     const dnd = this.dnd;
     if (dnd && isMsg(card)) return false;
+    if (this.hooks.settings().popupGroups === false && card.kind === 'msg' && card.group === true) return false;
     this.cancelIdle();
     this.queue.setDuration(this.durationMs());
     this.queue.push(card);
@@ -144,10 +145,16 @@ class PopupWindow {
     if (this.queue.removeWhere((x) => x.key === key)) this.render();
   }
 
-  // 设置或聊天锁变了：重新画（锁上后马上遮住名字和内容；开了勿扰就把新消息的卡收掉）
+  // 收掉群组消息卡片（设置里关掉「群组消息提醒」时调用，不影响私聊和系统提醒）
+  dropGroups() {
+    if (this.queue.removeWhere((x) => x.kind === 'msg' && x.group === true)) this.render();
+  }
+
+  // 设置或聊天锁变了：重新画（锁上后马上遮住名字和内容；开了勿扰就把新消息的卡收掉；关了群组提醒就把群聊的卡收掉）
   refresh() {
     this.queue.setDuration(this.durationMs());
     if (this.dnd) this.queue.removeWhere(isMsg);
+    if (this.hooks.settings().popupGroups === false) this.queue.removeWhere((x) => x.kind === 'msg' && x.group === true);
     this.render();
   }
 

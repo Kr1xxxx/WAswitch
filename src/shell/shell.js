@@ -2215,6 +2215,8 @@ function settingsPage() {
           sw(st.popupSound !== false, '弹窗提示音', (v) => window.wa.setSetting('popupSound', v))),
         setRow('稍后提醒', '',
           sw(st.popupLater !== false, '稍后提醒', (v) => window.wa.setSetting('popupLater', v))),
+        setRow('群组消息提醒', '关闭后，群聊有新消息不再弹窗和响提示音。',
+          sw(st.popupGroups !== false, '群组消息提醒', (v) => window.wa.setSetting('popupGroups', v))),
         setRow('勿扰', '掉线、退出登录、有新版本照样提醒，不响。',
           sw(!!st.popupDnd, '勿扰', (v) => window.wa.setSetting('popupDnd', v))),
         setRow('测试通知', '',

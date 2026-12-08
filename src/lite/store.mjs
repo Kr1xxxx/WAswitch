@@ -21,6 +21,8 @@ export function lidKey(jid) {
 
 // 不显示的对话：状态、广播、频道
 export const ignoredJid = (jid) => !jid || isJidBroadcast(jid) || isJidNewsletter(jid);
+// 群组 / 广播 / 频道 JID（供消息通知过滤等处统一判断）
+export const isGroupJid = (jid) => !!(jid && (isJidGroup(jid) || isJidBroadcast(jid) || isJidNewsletter(jid)));
 
 export const toNumber = (t) => {
   if (t === null || t === undefined) return 0;
@@ -297,7 +299,7 @@ export class ChatStore {
       .filter((c) => c.ts || c.preview)
       .sort((a, b) => b.ts - a.ts)
       .slice(0, limit)
-      .map((c) => ({ jid: c.jid, name: this.nameOf(c.jid) || shortJid(c.jid), unread: c.unread, ts: c.ts, preview: c.preview, group: isJidGroup(c.jid), muted: isMutedChat(c) }));
+      .map((c) => ({ jid: c.jid, name: this.nameOf(c.jid) || shortJid(c.jid), unread: c.unread, ts: c.ts, preview: c.preview, group: isJidGroup(c.jid), is_group: isGroupJid(c.jid), muted: isMutedChat(c) }));
   }
 
   messages(jid, limit = 200) {

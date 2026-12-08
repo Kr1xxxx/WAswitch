@@ -166,21 +166,24 @@ const LIST_CODE = (opts) => `((S, opts) => {
       muted: !!row.querySelector(S.muted),
       is_group: isGroup,
     };
-    if (opts.reply) {
-      // 待回复用：最后一条是不是自己发的（预览前面有发送状态的勾），和这条消息过了多少分钟（只算下限）
-      const icons = [...row.querySelectorAll('[data-icon]')].map((el) => el.getAttribute('data-icon') || '');
-      for (const n of icons) if (n && iconNames.size < 30) iconNames.add(n.slice(0, 40));
-      chat.out = icons.some((n) => TICK.test(n));
-      chat.age = ageOf(time);
+    if (opts.reply || opts.includePreview) {
       // 群里别人发的最后一条，预览前面有「发送人: 」（发送人和冒号是单独的一段；中文界面可能是全角「：」）。头像是照片的群只能这样认出来
+      // 排除整条预览本身就是单个冒号的情况，避免私聊误判
       const prev = titled.slice(1).find((t) => t !== name) || '';
-      chat.sender = texts.some((t) => t === ':' || t === '：' || (t.length > 1 && t.length <= 60 && /[:：]$/.test(t) && t !== name && prev.startsWith(t) && prev.length > t.length));
-      // 预览文字（客户最后一句），待回复页的第二行用，只在本机
-      chat.last = prev.slice(0, 120);
-    }
-    if (opts.includePreview) {
-      const preview = titled.slice(1).find((t) => t !== name) || '';
-      chat.preview = preview.length > 100 ? preview.slice(0, 100) + '…' : preview;
+      chat.sender = texts.some((t) => ((t === ':' || t === '：') && prev !== t)
+        || (t.length > 1 && t.length <= 60 && /[:：]$/.test(t) && t !== name && prev.startsWith(t) && prev.length > t.length));
+      if (opts.reply) {
+        // 待回复用：最后一条是不是自己发的（预览前面有发送状态的勾），和这条消息过了多少分钟（只算下限）
+        const icons = [...row.querySelectorAll('[data-icon]')].map((el) => el.getAttribute('data-icon') || '');
+        for (const n of icons) if (n && iconNames.size < 30) iconNames.add(n.slice(0, 40));
+        chat.out = icons.some((n) => TICK.test(n));
+        chat.age = ageOf(time);
+        // 预览文字（客户最后一句），待回复页的第二行用，只在本机
+        chat.last = prev.slice(0, 120);
+      }
+      if (opts.includePreview) {
+        chat.preview = prev.length > 100 ? prev.slice(0, 100) + '…' : prev;
+      }
     }
     chats.push(chat);
   }
