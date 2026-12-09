@@ -1146,11 +1146,117 @@ test('crm:search：支持云端 404 静默降级、缓存搜索、号码直查�
   assert.equal(h.fake.calls.filter((x) => x.route === 'search').length, 1);
   assert.deepEqual(r.customers.map((c) => c.id), ['c-2', 'c-3']);
 
+  // 3b. 404 后 10 分钟内不再问云端，10 分钟后再试一次（服务端后来上线了 search 也能用上）
+  h.clock += 10 * 60 * 1000 - 1;
+  r = await h.handlers['crm:search']({ query: 'Schneider', accountId: 'a' });
+  assert.equal(h.fake.calls.filter((x) => x.route === 'search').length, 1, '10 分钟内不再发 search');
+  assert.equal(r.cloudSearch, false);
+  h.clock += 1;
+  r = await h.handlers['crm:search']({ query: 'Schneider', accountId: 'a' });
+  assert.equal(h.fake.calls.filter((x) => x.route === 'search').length, 2, '10 分钟后再问一次云端');
+  assert.equal(r.cloudSearch, false, '又是 404：仍按不支持');
+  assert.equal(r.cloudFailed, undefined, '404 不算出错');
+
+  // 3c. 又过 10 分钟，服务端这回支持了：200 解析云端客户，之后每次输入都直接问云端（不再等）
+  h.clock += 10 * 60 * 1000;
+  const origCallCloud = h.ctx.translator.callCloud;
+  h.ctx.translator.callCloud = async (path, body, signal, opts) => {
+    if (path === 'customers/search') {
+      h.fake.calls.push({ route: 'search', body });
+      return { status: 200, json: { ok: true, customers: [h.fake.out(h.fake.customers[1], FR)] } };
+    }
+    return origCallCloud(path, body, signal, opts);
+  };
+  r = await h.handlers['crm:search']({ query: 'Martin', accountId: 'a' });
+  assert.equal(h.fake.calls.filter((x) => x.route === 'search').length, 3, '10 分钟后又问了云端');
+  assert.equal(r.cloudSearch, true, '云端答了：按支持');
+  assert.ok(r.customers.some((c) => c.id === h.fake.customers[1].id), '结果里有云端回来的客户');
+  r = await h.handlers['crm:search']({ query: 'Marti', accountId: 'a' });
+  assert.equal(h.fake.calls.filter((x) => x.route === 'search').length, 4, '支持以后下一次输入马上问云端');
+  assert.equal(r.cloudSearch, true);
+  h.ctx.translator.callCloud = origCallCloud;
+
   // 4. 换成员缓存与搜索池立即清空
   h.key = 'https://cloud.example|tokB';
   r = await h.handlers['crm:search']({ query: '', accountId: 'a' });
   assert.equal(r.ok, true);
   assert.deepEqual(r.customers, []);
+});
+
+test('crm:search：云端出错（429、5xx、断网）标 cloudFailed 并照样给本地结果；200 解析云端客户', async () => {
+  const h = harness();
+  await h.open(`${DE}@c.us`, 'Lena'); // c-1 进缓存
+  const origCallCloud = h.ctx.translator.callCloud;
+  let searchCalls = 0;
+  const failWith = (mk) => {
+    h.ctx.translator.callCloud = async (path, body, signal, opts) => {
+      if (path === 'customers/search') { searchCalls += 1; return mk(); }
+      return origCallCloud(path, body, signal, opts);
+    };
+  };
+  for (const [why, mk] of [
+    ['500', () => ({ status: 500, json: { error: 'server' } })],
+    ['429', () => ({ status: 429, json: { error: 'rate' }, retryAfter: 1000 })],
+    ['断网', () => { throw new Error('net down'); }],
+    ['200 但回答坏了', () => ({ status: 200, json: { ok: false } })],
+  ]) {
+    failWith(mk);
+    const r = await h.handlers['crm:search']({ query: 'Schneider', accountId: 'a' });
+    assert.equal(r.ok, true, why);
+    assert.equal(r.cloudFailed, true, `${why}：cloudFailed`);
+    assert.equal(r.cloudSearch, true, `${why}：不当成不支持`);
+    assert.deepEqual(r.customers.map((c) => c.id), ['c-1'], `${why}：照样给本地命中`);
+    h.clock += 1000; // 过了 429 的等待
+  }
+  // 出错不进 10 分钟冷却：下一次立刻再问
+  const before = searchCalls;
+  failWith(() => ({ status: 200, json: { ok: true, customers: [h.fake.out(h.fake.customers[1], FR)] } }));
+  const r = await h.handlers['crm:search']({ query: 'Martin', accountId: 'a' });
+  assert.equal(searchCalls, before + 1);
+  assert.equal(r.ok, true);
+  assert.equal(r.cloudSearch, true);
+  assert.equal(r.cloudFailed, undefined);
+  assert.deepEqual(r.customers.map((c) => c.id), [h.fake.customers[1].id], '200：用云端回来的客户');
+});
+
+test('crm:search：404 冷却期里换成员，新成员立刻问云端', async () => {
+  const h = harness();
+  await h.open(`${DE}@c.us`, 'Lena');
+  const searches = () => h.fake.calls.filter((x) => x.route === 'search').length;
+  let r = await h.handlers['crm:search']({ query: 'Schneider', accountId: 'a' });
+  assert.equal(r.cloudSearch, false);
+  assert.equal(searches(), 1);
+  r = await h.handlers['crm:search']({ query: 'Schneider', accountId: 'a' });
+  assert.equal(searches(), 1, '同一成员冷却期内不再问');
+  h.key = 'https://cloud.example|tokB';
+  r = await h.handlers['crm:search']({ query: 'Schneider', accountId: 'a' });
+  assert.equal(searches(), 2, '换成员后清掉冷却，马上问云端');
+});
+
+test('crm:search：429 带 retryAfter，等待期内不问云端（cloudFailed，给本地结果），过了再问', async () => {
+  const h = harness();
+  await h.open(`${DE}@c.us`, 'Lena'); // c-1 进缓存
+  const origCallCloud = h.ctx.translator.callCloud;
+  let searchCalls = 0;
+  let reply = () => ({ status: 429, json: { error: 'rate' }, retryAfter: 30_000 });
+  h.ctx.translator.callCloud = async (path, body, signal, opts) => {
+    if (path === 'customers/search') { searchCalls += 1; return reply(); }
+    return origCallCloud(path, body, signal, opts);
+  };
+  let r = await h.handlers['crm:search']({ query: 'Schneider', accountId: 'a' });
+  assert.equal(searchCalls, 1);
+  assert.equal(r.cloudFailed, true);
+  h.clock += 29_999;
+  r = await h.handlers['crm:search']({ query: 'Schneide', accountId: 'a' });
+  assert.equal(searchCalls, 1, '等待期内不再发 search');
+  assert.equal(r.ok, true);
+  assert.equal(r.cloudFailed, true, '等待期内按出错');
+  assert.deepEqual(r.customers.map((c) => c.id), ['c-1'], '等待期内照样给本地命中');
+  h.clock += 1;
+  reply = () => ({ status: 200, json: { ok: true, customers: [] } });
+  r = await h.handlers['crm:search']({ query: 'Schneider', accountId: 'a' });
+  assert.equal(searchCalls, 2, '等待过了再问云端');
+  assert.equal(r.cloudFailed, undefined);
 });
 
 test('状态 C 无号码/群聊：手动关联绝不改来财电话、切聊/切号/锁屏防串客、无前缀对话不按纯标题跨聊复用', async () => {

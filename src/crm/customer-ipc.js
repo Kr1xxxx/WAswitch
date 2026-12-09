@@ -12,11 +12,12 @@ const CALL_TIMEOUT_MS = 30000;
 const EXTRACT_TIMEOUT_MS = 25000;
 const DEBOUNCE_MS = 300; // 换对话后等一下再查，快速翻过的对话不查
 const STALE_TRIES = 2; // 409 stale 没有冲突时最多悄悄再发两次
-const ROUTES = ['lookup', 'save', 'create'];
+const ROUTES = ['lookup', 'save', 'create', 'search'];
 const DEFAULT_CREATE_EDITABLE = ['contact', 'country', 'next_follow', 'email', 'product_type', 'tags', 'note', 'address', 'payment_method', 'payment_email'];
 const MAX_MANUAL_BINDS = 200;
 const MAX_SEARCH_POOL = 200;
 const MAX_SEARCH_RESULTS = 15;
+const SEARCH_RETRY_MS = 10 * 60 * 1000; // customers/search 回 404 后隔多久再试
 
 function setupCustomerIpc(ctx, opts = {}) {
   const now = opts.now || Date.now;
@@ -48,7 +49,7 @@ function setupCustomerIpc(ctx, opts = {}) {
   let lastPaymentMethods = [];
   let lastProductTypes = null;
   let lastProductLine = null;
-  let searchUnsupported = false;
+  let searchRetryAt = 0; // customers/search 回 404 后，到这个时间前不再问云端（10 分钟后再试）
   let until = Object.fromEntries(ROUTES.map((r) => [r, 0])); // 429：每个接口到什么时候为止不再发
   let extractEpoch = 0;
   let extractInflight = null; // { epoch, ac }
@@ -122,7 +123,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     lastPaymentMethods = [];
     lastProductTypes = null;
     lastProductLine = null;
-    searchUnsupported = false;
+    searchRetryAt = 0;
     until = Object.fromEntries(ROUTES.map((r) => [r, 0]));
     relook();
   }
@@ -604,15 +605,20 @@ function setupCustomerIpc(ctx, opts = {}) {
       if (!prev || (Number(cleaned.version) || 0) >= (Number(prev.version) || 0)) byId.set(cleaned.id, cleaned);
     };
 
-    // 1. 若服务端支持 customers/search，直接拉取云端匹配（404 静默记为不支持，绝不触发升级弹窗）
-    if (q && !searchUnsupported && ctx.translator && typeof ctx.translator.callCloud === 'function') {
+    // 1. 若服务端支持 customers/search，直接拉取云端匹配（404 静默记为不支持，10 分钟后再试；绝不触发升级弹窗）
+    //    429、5xx、超时、断网、坏回答：cloudFailed，面板显示出错而不是「没有匹配」
+    //    429、503 带 retryAfter：等到 until.search 之前不再问云端，按 cloudFailed 只给本地结果
+    let cloudFailed = false;
+    if (q && now() >= searchRetryAt && limited('search')) cloudFailed = true;
+    else if (q && now() >= searchRetryAt && ctx.translator && typeof ctx.translator.callCloud === 'function') {
       const ac = new AbortController();
       const timer = setTimeout(() => { try { ac.abort('timeout'); } catch {} }, CALL_TIMEOUT_MS);
       try {
         const res = await ctx.translator.callCloud('customers/search', { q }, ac.signal, { max: ANSWER_MAX, silentUpgrade: true });
         if (cache.memberKey !== snapMember || ctx.locked) return { ok: false, stale: true, customers: [] };
-        if (res && res.status === 404) searchUnsupported = true;
+        if (res && res.status === 404) searchRetryAt = now() + SEARCH_RETRY_MS;
         else if (res && res.status >= 200 && res.status < 300 && isObj(res.json) && res.json.ok === true && Array.isArray(res.json.customers)) {
+          searchRetryAt = 0;
           const hasCan = isObj(res.json.can);
           const hasMethods = Array.isArray(res.json.payment_methods) && res.json.payment_methods.length > 0;
           const hasProductTypes = Array.isArray(res.json.product_types) && res.json.product_types.length > 0;
@@ -627,8 +633,16 @@ function setupCustomerIpc(ctx, opts = {}) {
             }
           }
           for (const c of res.json.customers) addHit(c);
+        } else {
+          cloudFailed = true;
+          if (res && (res.status === 429 || res.status === 503)) {
+            const c = classify(res.status, res.json, res.retryAfter, now());
+            if (c.until) until.search = c.until;
+          }
         }
-      } catch {} finally {
+      } catch {
+        cloudFailed = true;
+      } finally {
         clearTimeout(timer);
       }
     }
@@ -688,7 +702,9 @@ function setupCustomerIpc(ctx, opts = {}) {
     const list = [...byId.values()]
       .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
       .slice(0, q ? MAX_SEARCH_RESULTS : 8);
-    return { ok: true, customers: list, cloudSearch: !searchUnsupported };
+    const out = { ok: true, customers: list, cloudSearch: now() >= searchRetryAt };
+    if (cloudFailed) out.cloudFailed = true;
+    return out;
   }
 
   // 会话级手动关联（仅限无号码 / 群聊状态 C，绝不改写来财电话字段）
@@ -953,7 +969,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     lastPaymentMethods = [];
     lastProductTypes = null;
     lastProductLine = null;
-    searchUnsupported = false;
+    searchRetryAt = 0;
     until = Object.fromEntries(ROUTES.map((r) => [r, 0]));
     relook();
     push();
