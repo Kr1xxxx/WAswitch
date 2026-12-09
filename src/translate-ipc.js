@@ -105,7 +105,9 @@ function setupTranslateIpc(ctx) {
     const acc = findAcc(accountId);
     if (!acc || accountId !== ctx.activeId || !floatCore) return { error: '当前账号变了，请重新点', kind: 'input' };
     const v = floatCore.viewOf(acc.id);
-    if ((v.chatKey || '') !== (typeof chatKey === 'string' ? chatKey : '')) return { error: '对话变了，请重新点', kind: 'input' };
+    const reqChatKey = typeof chatKey === 'string' ? chatKey : '';
+    if ((v.chatKey || '') !== reqChatKey) return { error: '对话变了，请重新点', kind: 'input' };
+    const beforeMeta = typeof floatCore.chatMetaOf === 'function' ? floatCore.chatMetaOf(acc.id) : null;
     const msgs = floatCore.recentOf(acc.id);
     const a = typeof ask === 'string' ? ask : '';
     if (!msgs.length && !a.trim()) return { error: '还没读到这个对话的消息', kind: 'input' };
@@ -132,8 +134,19 @@ function setupTranslateIpc(ctx) {
       });
       if (run.ac.signal.aborted) return { error: '已取消', kind: 'cancel' };
       const c = replyCustomer(acc.id, v.title);
-      const stillSameChat = accountId === ctx.activeId && (floatCore.viewOf(acc.id).chatKey || '') === (typeof chatKey === 'string' ? chatKey : '');
-      const meta = stillSameChat && typeof floatCore.chatMetaOf === 'function' ? floatCore.chatMetaOf(acc.id) : null;
+      const curView = floatCore.viewOf(acc.id);
+      const afterMeta = typeof floatCore.chatMetaOf === 'function' ? floatCore.chatMetaOf(acc.id) : null;
+      let stillSameChat = accountId === ctx.activeId && (curView.chatKey || '') === reqChatKey;
+      if (stillSameChat && !reqChatKey) {
+        const bJid = beforeMeta && typeof beforeMeta.jid === 'string' ? beforeMeta.jid.trim() : '';
+        const bTitle = beforeMeta && typeof beforeMeta.title === 'string' ? beforeMeta.title.trim() : String(v.title || '').trim();
+        const bGroup = !!(beforeMeta && beforeMeta.group);
+        const aJid = afterMeta && typeof afterMeta.jid === 'string' ? afterMeta.jid.trim() : '';
+        const aTitle = afterMeta && typeof afterMeta.title === 'string' ? afterMeta.title.trim() : String(curView.title || '').trim();
+        const aGroup = !!(afterMeta && afterMeta.group);
+        stillSameChat = !!(bJid || bTitle) && bJid === aJid && bTitle === aTitle && bGroup === aGroup;
+      }
+      const meta = stillSameChat ? afterMeta : null;
       const crmCustomer = stillSameChat && typeof ctx.crmMatched === 'function'
         ? ctx.crmMatched(acc.id, meta ? { jid: meta.jid, title: meta.title || v.title, group: meta.group } : { title: v.title })
         : null;

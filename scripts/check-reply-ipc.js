@@ -343,5 +343,29 @@ const chatMsgLines = () => sent.chat.filter((l) => /^(我|客户)：/.test(l));
   await handlers['tr:reply']({ accountId: 'a1', chatKey: fc.viewOf('a1').chatKey, target: '德语', ask: '报价' });
   assert.strictEqual(sent.customer, 'Berlin salon VIP', '切换成员后不注入旧成员 CRM，仅保留本地 c.note');
 
+  // 3g) R1 [Important] 回归：空对话（chatKey === ''）跨 await replyChat 切到另一空对话时绝不把客户 B 注入对话 A
+  crmKey = 'https://cloud.example|tokA';
+  crmIpc.onPeer('a1', { chat: CHAT, title: 'Lukas Becker', digits: '', why: '' });
+  await flushCrm(); // 确保客户 B（Salon Schneider）在缓存中
+  crmIpc.onPeer('a1', { chat: UK_CHAT, title: 'Empty Stranger', digits: '', why: '' });
+  await flushCrm();
+  fc.ingest('a1', { title: 'Empty Stranger', chat: UK_CHAT, group: false, msgs: [] }, { auto: false, dailyCap: 500 });
+  assert.strictEqual(fc.viewOf('a1').chatKey, '', '空对话 A 的 chatKey 为空字符串');
+  ons['ai:prefs']({ msgs: 40 });
+  let releaseEmpty;
+  readPage = () => new Promise((res) => { releaseEmpty = () => res({ ok: false, why: 'empty' }); });
+  sent = null;
+  const emptyReplyPromise = handlers['tr:reply']({ accountId: 'a1', chatKey: '', target: '英语', ask: '帮我打个招呼' });
+  await new Promise((res) => setTimeout(res, 20));
+  // await replyChat 期间从空对话 A 切换到空对话 B（已命中 CRM 客户 Salon Schneider）
+  crmIpc.onPeer('a1', { chat: CHAT, title: 'Lukas Becker', digits: '', why: '' });
+  await flushCrm();
+  fc.ingest('a1', { title: 'Lukas Becker', chat: CHAT, group: false, msgs: [] }, { auto: false, dailyCap: 500 });
+  assert.strictEqual(fc.viewOf('a1').chatKey, '', '空对话 B 的 chatKey 同样为空字符串');
+  releaseEmpty();
+  await emptyReplyPromise;
+  assert.strictEqual('customer' in sent, false, '空对话 A 跨 await 切到空对话 B 时绝不注入客户 B 的 CRM 资料');
+  readPage = async () => ({ ok: true, msgs: page });
+
   console.log('AI 回复 v2 主进程（服务器能力、tr:reply v2 协议、aiCtx）：通过');
 })().catch((e) => { console.error(e); process.exitCode = 1; });

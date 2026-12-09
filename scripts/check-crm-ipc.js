@@ -1349,4 +1349,38 @@ test('matchedOf：单客/手动关联命中、未识别/多客歧义/群聊拦�
   h.ready = true;
   h.ipc.reset();
   assert.equal(h.ipc.matchedOf('a'), null, 'reset 后返回 null');
+
+  // 7. R1 [Blocker] 回归：对象 hint 缺 jid 且标题缺失/空对象时严格 fail-closed，绝不串客；带 jid/peer/chatKey 仍正常命中
+  await h.open(`${DE}@c.us`, '');
+  assert.equal(h.ipc.matchedOf('a', { jid: `${DE}@c.us`, title: '', group: false }).id, 'c-1', '带 jid 空标题（如轻量号）仍正常命中');
+  assert.equal(h.ipc.matchedOf('a', { peer: DE }).id, 'c-1', '带 peer 仍正常命中');
+  assert.equal(h.ipc.matchedOf('a', { chatKey: `${DE}@c.us` }).id, 'c-1', '带 chatKey 仍正常命中');
+  assert.equal(
+    h.ipc.matchedOf('a', { jid: '', title: 'Totally Different Stranger', group: false }),
+    null,
+    'peer 视图 title 为空且对象 hint 无 jid 时必须 fail-closed 返回 null'
+  );
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(
+    h.ipc.matchedOf('a', { jid: '', title: '', group: false }),
+    null,
+    '对象 hint 缺少 jid/title/chatKey/peer 全部锚点时必须 fail-closed 返回 null'
+  );
+  assert.equal(h.ipc.matchedOf('a', {}), null, '空对象 hint 必须 fail-closed 返回 null');
+  assert.equal(h.ipc.matchedOf('a', 123), null, '非法非对象 hint 必须 fail-closed 返回 null');
+
+  await h.open('98765432101234@lid', '');
+  const emptyTitleLidKey = h.last().chatKey;
+  const bindEmptyRes = await h.handlers['crm:bind']({ customerId: 'c-1', accountId: 'a', chatKey: emptyTitleLidKey });
+  assert.equal(bindEmptyRes.ok, true);
+  assert.equal(
+    h.ipc.matchedOf('a', { jid: '', title: 'Different Person', group: false }),
+    null,
+    'unknown 已手动关联但视图 title 为空且 hint 无 jid 时必须 fail-closed 返回 null'
+  );
+  assert.equal(
+    h.ipc.matchedOf('a', { jid: '98765432101234@lid', title: '', group: false }).id,
+    'c-1',
+    'unknown 已手动关联在提供匹配 jid 时仍正常命中'
+  );
 });

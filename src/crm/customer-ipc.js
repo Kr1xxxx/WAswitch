@@ -1026,9 +1026,12 @@ function setupCustomerIpc(ctx, opts = {}) {
           return null;
         }
       } else if (hTitle) {
-        if (vTitle && hTitle !== vTitle) return null;
-        if (v.chat === 'unknown' && !v.jid && !vTitle) return null;
+        if (!vTitle || hTitle !== vTitle) return null;
+      } else if (!hChatKey && !hPeer) {
+        return null;
       }
+    } else if (hint !== null && hint !== undefined) {
+      return null;
     }
 
     if (v.chat === 'peer') {
