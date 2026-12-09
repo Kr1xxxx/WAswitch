@@ -10,6 +10,7 @@ const MSGS_MAX = 40;
 const ITEM_CHARS = 500;
 const CHAT_CHARS = 5000;
 const NOTE_CHARS = 1000;
+const CUSTOMER_MAX_CHARS = NOTE_CHARS; // 适配云端 customerMaxChars: 1000
 const LAST_MAX = 5; // last 最多几条
 const OUT_MAX = 4000;
 const DRAFT_CHARS = 4000; // 历史草稿上限
@@ -24,7 +25,83 @@ const BODY_MAX = 64 * 1024 - 1024;
 // 资料里的 <chat>、</talk> 等标签（不分大小写、带空格的也算）拆开：资料里写的关不掉也开不了标签
 const TAGS = 'chat|last|customer|talk|prices|draft|ask';
 const esc = (t) => String(t).replace(new RegExp(`<(\\s*\\/?\\s*(?:${TAGS})\\b)`, 'gi'), '＜$1');
+// 客户资料专用转义：将所有 < 转为全角 ＜（1:1 等长），防止 </customer>、<script>、< / customer > 等任意标签注入，且裁剪不破坏转义
+const escCustomer = (t) => esc(String(t || '').replace(/</g, '＜'));
 const oneLine = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+const normKey = (t) => oneLine(t).toLowerCase();
+
+function safeSlice(s, maxLen) {
+  const str = String(s || '');
+  if (str.length <= maxLen) return str;
+  let end = maxLen;
+  if (end > 0) {
+    const code = str.charCodeAt(end - 1);
+    if (code >= 0xD800 && code <= 0xDBFF) end -= 1;
+  }
+  return str.slice(0, end);
+}
+
+// 严格白名单构造已识别来财 CRM 客户资料摘要，并与本地备注去重合并。
+// 严禁读取 phone、additional_phones、email、payment_email、address 或任何非白名单字段。
+// 未传入有效 CRM 客户对象时，仅沿用原有本地 note（空则返回 ''）。
+function formatCustomerSummary(crmCustomer, localNote = '') {
+  const cleanStr = (v) => (typeof v === 'string' ? oneLine(v) : '');
+  const local = cleanStr(localNote);
+  if (!crmCustomer || typeof crmCustomer !== 'object' || Array.isArray(crmCustomer)) {
+    return local ? safeSlice(escCustomer(local), CUSTOMER_MAX_CHARS) : '';
+  }
+
+  const name = cleanStr(crmCustomer.name);
+  const contactRaw = cleanStr(crmCustomer.contact);
+  const contact = contactRaw && normKey(contactRaw) !== normKey(name) ? contactRaw : '';
+  const country = cleanStr(crmCustomer.country);
+  const level = cleanStr(crmCustomer.level);
+  const stage = cleanStr(crmCustomer.stage);
+  const productType = cleanStr(crmCustomer.product_type);
+  const paymentMethod = cleanStr(crmCustomer.payment_method);
+
+  const tagSeen = new Set();
+  const tags = [];
+  const rawTags = Array.isArray(crmCustomer.tags)
+    ? crmCustomer.tags
+    : (typeof crmCustomer.tags === 'string' ? crmCustomer.tags.split(/[,，、;\n]/) : []);
+  for (const item of rawTags) {
+    const t = cleanStr(item);
+    if (!t) continue;
+    const k = t.toLowerCase();
+    if (tagSeen.has(k)) continue;
+    tagSeen.add(k);
+    tags.push(t);
+  }
+
+  const pinNote = crmCustomer.card && typeof crmCustomer.card === 'object' && !Array.isArray(crmCustomer.card)
+    ? cleanStr(crmCustomer.card.pin_note)
+    : '';
+  const crmNote = cleanStr(crmCustomer.note);
+  const noteSeen = new Set();
+  const notes = [];
+  for (const candidate of [pinNote, crmNote, local]) {
+    if (!candidate) continue;
+    const k = normKey(candidate);
+    if (noteSeen.has(k)) continue;
+    noteSeen.add(k);
+    notes.push(candidate);
+  }
+
+  const parts = [];
+  if (name) parts.push(`客户：${name}`);
+  if (contact) parts.push(`联系人：${contact}`);
+  if (country) parts.push(`国家：${country}`);
+  if (level) parts.push(`等级：${level}`);
+  if (stage) parts.push(`阶段：${stage}`);
+  if (productType) parts.push(`产品类型：${productType}`);
+  if (paymentMethod) parts.push(`常用付款方式：${paymentMethod}`);
+  if (tags.length) parts.push(`标签：${tags.join('、')}`);
+  if (notes.length) parts.push(`备注：${notes.join('；')}`);
+
+  if (!parts.length) return '';
+  return safeSlice(escCustomer(parts.join('；')), CUSTOMER_MAX_CHARS);
+}
 const pad = (n) => String(n).padStart(2, '0');
 const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -153,16 +230,16 @@ const chars = (ctx) => {
 
 const bodyBytes = (ctx, model) => Buffer.byteLength(JSON.stringify(replyBody(ctx, model)), 'utf8');
 
-// { msgs, note, turns, ask, target, limit, now } -> 发给云端的 v: 2 结构化 replyCtx
+// { msgs, note, crmCustomer, turns, ask, target, limit, now } -> 发给云端的 v: 2 结构化 replyCtx
 // 太长：先从最旧的一轮去掉 talk，再去掉最旧的 chat，直到合计不超过 CONTENT_MAX 且总 JSON 不超过 BODY_MAX（63 KB）
-function buildReplyContext({ msgs, note, turns, ask, target, limit = MSGS, now = Date.now() } = {}) {
+function buildReplyContext({ msgs, note, crmCustomer, turns, ask, target, limit = MSGS, now = Date.now() } = {}) {
   const lang = typeof target === 'string' && target.trim() ? esc(oneLine(target).slice(0, TARGET_CHARS)) : '英语';
   const today = ymd(new Date(now));
   const a = esc(String(ask || '').trim().slice(0, ASK_CHARS));
   const lines = chatLines(msgs, limit);
   const last = lastLines(msgs);
   const rounds = talkRounds(turns);
-  const n = esc(oneLine(note).slice(0, NOTE_CHARS));
+  const n = formatCustomerSummary(crmCustomer, note);
   const make = () => {
     const ctx = { chat: lines.slice(), last: last.slice() };
     if (n) ctx.customer = n;
@@ -223,6 +300,6 @@ function parseReply(text) {
 }
 
 module.exports = {
-  buildReplyContext, replyBody, parseReply, replyChat, chatLines, lastLines, lastTexts, talkRounds, bodyBytes, chars,
-  REPLY_PROTOCOL, REPLY_TEMP, REPLY_MAX_TOKENS, BODY_MAX, CONTENT_MAX, MSGS, MSGS_MAX, CHAT_CHARS, DRAFT_CHARS, ASK_CHARS, LAST_MAX, TALK_TURNS,
+  buildReplyContext, formatCustomerSummary, replyBody, parseReply, replyChat, chatLines, lastLines, lastTexts, talkRounds, bodyBytes, chars,
+  REPLY_PROTOCOL, REPLY_TEMP, REPLY_MAX_TOKENS, BODY_MAX, CONTENT_MAX, CUSTOMER_MAX_CHARS, NOTE_CHARS, MSGS, MSGS_MAX, CHAT_CHARS, DRAFT_CHARS, ASK_CHARS, LAST_MAX, TALK_TURNS,
 };

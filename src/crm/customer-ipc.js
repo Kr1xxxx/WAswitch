@@ -57,6 +57,7 @@ function setupCustomerIpc(ctx, opts = {}) {
 
   const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
   const isGroupJid = (jid) => typeof jid === 'string' && /@(?:g\.us|broadcast|newsletter)$/.test(jid.trim());
+  const normTitle = (t) => String(t || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 
   // 静默调 customers/extract：所有错误（404/426/403/429/5xx/超时/断网/非法响应）一律静默降级，且绝不触发 onUpgradeRequired
   async function extractSilent(mode, chat, signal) {
@@ -999,8 +1000,70 @@ function setupCustomerIpc(ctx, opts = {}) {
     ctx.onShell('crm:extract-abort', () => abortExtract());
   }
 
+  // 纯内存同步读取当前账号 + 当前单聊对话已明确识别的唯一来财 CRM 客户（绝不发网络请求、不阻塞、不写日志）。
+  // hint 可选：string（按 crm chatKey 严格校验）或 { chatKey?, jid?, peer?, title?, group? }。
+  // 群聊、未登录/未开通/锁定、非活跃账号、未识别、查无客户、多客歧义或对话不匹配时一律返回 null。
+  function matchedOf(accId, hint = null) {
+    sync();
+    if (!gate() || ctx.locked) return null;
+    if (typeof accId !== 'string' || !accId) return null;
+    if (ctx.activeId && accId !== ctx.activeId) return null;
+    const v = views.get(accId);
+    if (!v || v.chat === 'none' || v.chat === 'group') return null;
+    if (isGroupJid(v.jid)) return null;
+
+    if (typeof hint === 'string') {
+      if (!hint || v.chatKey !== hint) return null;
+    } else if (isObj(hint)) {
+      if (hint.group === true) return null;
+      const hChatKey = typeof hint.chatKey === 'string' ? hint.chatKey.trim() : '';
+      if (hChatKey && v.chatKey !== hChatKey) return null;
+      const hPeer = typeof hint.peer === 'string' ? hint.peer.trim() : '';
+      if (hPeer && (v.chat !== 'peer' || v.peer !== hPeer)) return null;
+      const hJid = typeof hint.jid === 'string' ? hint.jid.trim() : '';
+      const hTitle = typeof hint.title === 'string' ? normTitle(hint.title) : '';
+      const vTitle = normTitle(v.title);
+      if (hJid) {
+        if (isGroupJid(hJid)) return null;
+        if (v.chat === 'peer') {
+          const sameJid = !!v.jid && !v.jid.startsWith('peer:') && hJid === v.jid;
+          if (!sameJid) {
+            const parsed = fromChatId(hJid);
+            if (parsed.group) return null;
+            if (parsed.digits) {
+              if (parsed.digits !== v.peer) return null;
+            } else if (!hTitle || !vTitle || hTitle !== vTitle) {
+              return null;
+            }
+          }
+        } else if (v.jid) {
+          if (hJid !== v.jid) return null;
+        } else if (!hTitle || !vTitle || hTitle !== vTitle) {
+          return null;
+        }
+      } else if (hTitle) {
+        if (!vTitle || hTitle !== vTitle) return null;
+      } else if (!hChatKey && !hPeer) {
+        return null;
+      }
+    } else if (hint !== null && hint !== undefined) {
+      return null;
+    }
+
+    if (v.chat === 'peer') {
+      if (!v.peer) return null;
+      const entry = entryOf(v.peer);
+      if (!entry || !Array.isArray(entry.customers) || entry.customers.length !== 1) return null;
+      return entry.customers[0];
+    }
+    if (v.chat === 'unknown') {
+      return getManualBind(accId, v.chatKey);
+    }
+    return null;
+  }
+
   return {
-    onPeer, onChat, onAccountChange, onLock, abortExtract, push, reset, stateFor, lookup, save, create, extract, searchCustomers, bindChat, unbindChat, openNewOrder, watch, cache,
+    onPeer, onChat, onAccountChange, onLock, abortExtract, push, reset, stateFor, matchedOf, lookup, save, create, extract, searchCustomers, bindChat, unbindChat, openNewOrder, watch, cache,
     settle: async () => { await Promise.all([...inflight.values()]); await watch.settle(); },
   };
 }

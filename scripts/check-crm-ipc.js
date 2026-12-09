@@ -1382,3 +1382,111 @@ test('R1 [B1/I2]：searchCustomers 保留 productLine/product_types/wig；后续
   assert.equal('product_types' in st, false, 'I2: 完整 lookup 缺失顶层 product_types 时必须清空旧缓存');
   assert.equal('productLine' in st, false, 'I2: 完整 lookup 缺失顶层 productLine 时必须清空旧缓存');
 });
+
+test('matchedOf：单客/手动关联命中、未识别/多客歧义/群聊拦截、切聊/切号/换成员/锁屏/过期防串客且纯内存同步零请求', async () => {
+  const h = harness();
+  // 1. 单客命中（lookup 缓存命中），且 matchedOf 本身绝不发网络请求
+  await h.open(`${DE}@c.us`, 'Lena');
+  const lookupsBefore = h.lookups();
+  const hit1 = h.ipc.matchedOf('a', { jid: `${DE}@c.us`, title: 'Lena', group: false });
+  assert.equal(hit1 && hit1.id, 'c-1', '单聊单客缓存命中应返回唯一客户');
+  assert.equal(h.ipc.matchedOf('a', `${DE}@c.us`).id, 'c-1', '按 crm chatKey 字符串校验命中');
+  assert.equal(h.lookups(), lookupsBefore, 'matchedOf 纯内存同步读取，绝不触发网络请求');
+
+  // 切换对话防串客：float 已切到新对话但 peer-clock 尚未更新时，hint.jid / hint.title 不匹配必须返回 null
+  assert.equal(h.ipc.matchedOf('a', { jid: `${UK}@c.us`, title: 'Stranger', group: false }), null, 'jid 不匹配绝不串客');
+  assert.equal(h.ipc.matchedOf('a', { jid: '', title: 'Other Person', group: false }), null, 'title 不匹配绝不串客');
+  assert.equal(h.ipc.matchedOf('a', { jid: `${DE}@c.us`, title: 'Lena', group: true }), null, 'hint.group=true 一律拒绝');
+  assert.equal(h.ipc.matchedOf('a', { jid: '120363012345678901@g.us', title: 'Lena' }), null, '群 JID 一律拒绝');
+
+  // 切换账号防串客
+  assert.equal(h.ipc.matchedOf('b', { jid: `${DE}@c.us`, title: 'Lena' }), null, '非活跃账号返回 null');
+  h.ctx.activeId = 'b';
+  assert.equal(h.ipc.matchedOf('a', { jid: `${DE}@c.us`, title: 'Lena' }), null, '切走活跃账号后旧账号返回 null');
+  h.ctx.activeId = 'a';
+
+  // 缓存过期（10 分钟）后返回 null，且不发请求
+  h.clock += 10 * 60 * 1000;
+  assert.equal(h.ipc.matchedOf('a', { jid: `${DE}@c.us`, title: 'Lena' }), null, '过期缓存不作为有效匹配注入');
+  assert.equal(h.lookups(), lookupsBefore, '缓存过期时 matchedOf 仍绝不发网络请求');
+
+  // 2. 多客歧义（FR 有 c-2 和 c-3 两位客户）返回 null
+  await h.open(`${FR}@c.us`, 'Claire');
+  assert.equal(h.last().customers.length, 2);
+  assert.equal(h.ipc.matchedOf('a', { jid: `${FR}@c.us`, title: 'Claire', group: false }), null, '多客歧义时不注入');
+
+  // 3. 查无客户（UK）返回 null
+  await h.open(`${UK}@c.us`, '+44 7700 900999');
+  assert.equal(h.last().customers.length, 0);
+  assert.equal(h.ipc.matchedOf('a', { jid: `${UK}@c.us`, title: '+44 7700 900999', group: false }), null, '查无客户时不注入');
+
+  // 4. 无号码单聊（unknown）手动关联 manualBinds 命中
+  await h.open(`${DE}@c.us`, 'Lena'); // 让 c-1 进入当前成员 searchPool
+  await h.open('98765432101234@lid', 'Oliver Brown');
+  const lidKey = h.last().chatKey;
+  assert.equal(h.ipc.matchedOf('a', { jid: '98765432101234@lid', title: 'Oliver Brown', group: false }), null, '未关联前返回 null');
+  const br = await h.handlers['crm:bind']({ customerId: 'c-1', accountId: 'a', chatKey: lidKey });
+  assert.equal(br.ok, true);
+  const hitBind = h.ipc.matchedOf('a', { jid: '98765432101234@lid', title: 'Oliver Brown', group: false });
+  assert.equal(hitBind && hitBind.id, 'c-1', '单聊手动关联 manualBinds 命中');
+  assert.equal(h.ipc.matchedOf('a', { jid: '11111111111111@lid', title: 'Oliver Brown', group: false }), null, '不同 lid JID 不串客');
+
+  // 5. 群聊即便存在手动关联，matchedOf 也一律返回 null
+  await h.open('120363012345678901@g.us', 'Team DACH');
+  const grpKey = h.last().chatKey;
+  const gbr = await h.handlers['crm:bind']({ customerId: 'c-1', accountId: 'a', chatKey: grpKey });
+  assert.equal(gbr.ok, true);
+  assert.equal(h.last().manualBound, true);
+  assert.equal(h.ipc.matchedOf('a', { jid: '120363012345678901@g.us', title: 'Team DACH', group: false }), null, '群聊即使已手动关联也不注入');
+  assert.equal(h.ipc.matchedOf('a'), null, '群聊无 hint 也不注入');
+
+  // 6. 锁屏、换成员、登出 / 未开通一律返回 null
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(h.ipc.matchedOf('a').id, 'c-1');
+  h.ctx.locked = true;
+  assert.equal(h.ipc.matchedOf('a'), null, '锁屏返回 null');
+  h.ctx.locked = false;
+  h.key = 'https://cloud.example|tokB';
+  assert.equal(h.ipc.matchedOf('a'), null, '切换成员立即清空旧缓存并返回 null');
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(h.ipc.matchedOf('a').id, 'c-1');
+  h.ready = false;
+  assert.equal(h.ipc.matchedOf('a'), null, '未开通/登出返回 null');
+  h.ready = true;
+  h.ipc.reset();
+  assert.equal(h.ipc.matchedOf('a'), null, 'reset 后返回 null');
+
+  // 7. R1 [Blocker] 回归：对象 hint 缺 jid 且标题缺失/空对象时严格 fail-closed，绝不串客；带 jid/peer/chatKey 仍正常命中
+  await h.open(`${DE}@c.us`, '');
+  assert.equal(h.ipc.matchedOf('a', { jid: `${DE}@c.us`, title: '', group: false }).id, 'c-1', '带 jid 空标题（如轻量号）仍正常命中');
+  assert.equal(h.ipc.matchedOf('a', { peer: DE }).id, 'c-1', '带 peer 仍正常命中');
+  assert.equal(h.ipc.matchedOf('a', { chatKey: `${DE}@c.us` }).id, 'c-1', '带 chatKey 仍正常命中');
+  assert.equal(
+    h.ipc.matchedOf('a', { jid: '', title: 'Totally Different Stranger', group: false }),
+    null,
+    'peer 视图 title 为空且对象 hint 无 jid 时必须 fail-closed 返回 null'
+  );
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(
+    h.ipc.matchedOf('a', { jid: '', title: '', group: false }),
+    null,
+    '对象 hint 缺少 jid/title/chatKey/peer 全部锚点时必须 fail-closed 返回 null'
+  );
+  assert.equal(h.ipc.matchedOf('a', {}), null, '空对象 hint 必须 fail-closed 返回 null');
+  assert.equal(h.ipc.matchedOf('a', 123), null, '非法非对象 hint 必须 fail-closed 返回 null');
+
+  await h.open('98765432101234@lid', '');
+  const emptyTitleLidKey = h.last().chatKey;
+  const bindEmptyRes = await h.handlers['crm:bind']({ customerId: 'c-1', accountId: 'a', chatKey: emptyTitleLidKey });
+  assert.equal(bindEmptyRes.ok, true);
+  assert.equal(
+    h.ipc.matchedOf('a', { jid: '', title: 'Different Person', group: false }),
+    null,
+    'unknown 已手动关联但视图 title 为空且 hint 无 jid 时必须 fail-closed 返回 null'
+  );
+  assert.equal(
+    h.ipc.matchedOf('a', { jid: '98765432101234@lid', title: '', group: false }).id,
+    'c-1',
+    'unknown 已手动关联在提供匹配 jid 时仍正常命中'
+  );
+});

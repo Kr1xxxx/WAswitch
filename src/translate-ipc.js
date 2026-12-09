@@ -105,7 +105,9 @@ function setupTranslateIpc(ctx) {
     const acc = findAcc(accountId);
     if (!acc || accountId !== ctx.activeId || !floatCore) return { error: '当前账号变了，请重新点', kind: 'input' };
     const v = floatCore.viewOf(acc.id);
-    if ((v.chatKey || '') !== (typeof chatKey === 'string' ? chatKey : '')) return { error: '对话变了，请重新点', kind: 'input' };
+    const reqChatKey = typeof chatKey === 'string' ? chatKey : '';
+    if ((v.chatKey || '') !== reqChatKey) return { error: '对话变了，请重新点', kind: 'input' };
+    const beforeMeta = typeof floatCore.chatMetaOf === 'function' ? floatCore.chatMetaOf(acc.id) : null;
     const msgs = floatCore.recentOf(acc.id);
     const a = typeof ask === 'string' ? ask : '';
     if (!msgs.length && !a.trim()) return { error: '还没读到这个对话的消息', kind: 'input' };
@@ -132,7 +134,23 @@ function setupTranslateIpc(ctx) {
       });
       if (run.ac.signal.aborted) return { error: '已取消', kind: 'cancel' };
       const c = replyCustomer(acc.id, v.title);
-      const replyCtx = buildReplyContext({ msgs: chatMsgs, note: c ? c.note : '', turns: talk, ask: a, target, limit });
+      const curView = floatCore.viewOf(acc.id);
+      const afterMeta = typeof floatCore.chatMetaOf === 'function' ? floatCore.chatMetaOf(acc.id) : null;
+      let stillSameChat = accountId === ctx.activeId && (curView.chatKey || '') === reqChatKey;
+      if (stillSameChat && !reqChatKey) {
+        const bJid = beforeMeta && typeof beforeMeta.jid === 'string' ? beforeMeta.jid.trim() : '';
+        const bTitle = beforeMeta && typeof beforeMeta.title === 'string' ? beforeMeta.title.trim() : String(v.title || '').trim();
+        const bGroup = !!(beforeMeta && beforeMeta.group);
+        const aJid = afterMeta && typeof afterMeta.jid === 'string' ? afterMeta.jid.trim() : '';
+        const aTitle = afterMeta && typeof afterMeta.title === 'string' ? afterMeta.title.trim() : String(curView.title || '').trim();
+        const aGroup = !!(afterMeta && afterMeta.group);
+        stillSameChat = !!(bJid || bTitle) && bJid === aJid && bTitle === aTitle && bGroup === aGroup;
+      }
+      const meta = stillSameChat ? afterMeta : null;
+      const crmCustomer = stillSameChat && typeof ctx.crmMatched === 'function'
+        ? ctx.crmMatched(acc.id, meta ? { jid: meta.jid, title: meta.title || v.title, group: meta.group } : { title: v.title })
+        : null;
+      const replyCtx = buildReplyContext({ msgs: chatMsgs, note: c ? c.note : '', crmCustomer, turns: talk, ask: a, target, limit });
       const raw = effectiveModel !== 'auto'
         ? await ctx.translator.reply(replyCtx, run.ac.signal, { model: effectiveModel })
         : await ctx.translator.reply(replyCtx, run.ac.signal);
@@ -579,7 +597,11 @@ function setupTranslateIpc(ctx) {
         // 「待回复」的待跟进：我们说完话的对话交给 followup.js（不多读页面）
         try { if (ctx.followupSeen) ctx.followupSeen(target.acc.id, target.lite ? liteChat(target.acc.id).jid : null, r); } catch (e) { console.warn('待跟进', e && e.message); }
         const cfg = ctx.translator.load();
-        let changed = floatCore.ingest(target.acc.id, r, { auto: floatAuto(target.acc.id), dailyCap: cfg.dailyCap });
+        const liteJid = target.lite ? String(liteChat(target.acc.id).jid || '') : '';
+        const ingestRead = target.lite
+          ? { ...r, chat: liteJid, group: /@(?:g\.us|broadcast|newsletter)$/.test(liteJid) }
+          : r;
+        let changed = floatCore.ingest(target.acc.id, ingestRead, { auto: floatAuto(target.acc.id), dailyCap: cfg.dailyCap });
         if (changed) changed = rememberDetected(target.acc.id) || changed;
         if (changed || was !== 'ok') pushFloat();
         inlineSoon(); // 每次读到都放一遍：WhatsApp 重画了气泡、译文块被冲掉时补回来（没变就不动页面）
