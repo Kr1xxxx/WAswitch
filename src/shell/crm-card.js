@@ -1590,6 +1590,8 @@ function create(api) {
     if (r && r.ok && Array.isArray(r.customers)) {
       lp.items = r.customers;
       lp.cloudSearch = r.cloudSearch !== false;
+      // 云端搜索出错（429、5xx、超时、断网）又没有本地结果：报错，不说「没有匹配」
+      if (r.cloudFailed && !r.customers.length) lp.err = '没查到客户列表';
     } else if (r && !r.stale) {
       lp.items = [];
       lp.err = (r.error && r.error.text) || '没查到客户列表';
@@ -1695,7 +1697,7 @@ function create(api) {
     if (!lp.items.length) {
       if (out.length) return out;
       const tip = lp.query
-        ? (lp.cloudSearch ? '未找到匹配的在库客户' : '未找到已缓存客户，可输入客户完整电话号查找')
+        ? (lp.cloudSearch ? '你名下没有匹配的客户' : '没有找到，可输入完整电话号码查找')
         : '输入品牌名、客户名或完整电话号查找';
       return [el('div', { class: 'lc-match-empty' }, tip)];
     }

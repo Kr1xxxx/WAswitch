@@ -299,6 +299,30 @@ app.whenReady().then(async () => {
     const linkSave = await calls('save');
     check(linkSave.length === 1 && linkSave[0].id === 'c-9' && JSON.stringify(linkSave[0].fields) === JSON.stringify({ additional_phones: ['+4915123456789'] }), '状态 B 点「关联」通过 save 安全补入 additional_phones');
     check(!(await has('.lc-linking')) && await has('.lc-summary .lc-facts'), '状态 B 关联成功后立即切回状态 A 客户资料卡');
+    // 关联面板搜不到时的提示：云端答了没有、云端还不支持（只查了本机）、云端出错（报错，不说没有匹配）
+    await mk(`${F}.state({ customers: [] })`);
+    await click('.lc-link-btn');
+    await wait(50);
+    const linkTip = async () => ({ tip: (await texts('.lc-link-results .lc-match-empty')).join(), err: (await texts('.lc-link-results .lc-err')).join(), items: (await texts('.lc-link-results .lc-match-item strong')).join() });
+    check(JSON.stringify(await linkTip()) === JSON.stringify({ tip: '输入品牌名、客户名或完整电话号查找', err: '', items: '' }), '关联面板：没输入时提示怎么查');
+    await page(`window.__searchReplies.push({ ok: true, customers: [], cloudSearch: true }); 1`);
+    await type('.lc-link-search', 'Nordic');
+    await wait(300);
+    check(JSON.stringify(await linkTip()) === JSON.stringify({ tip: '你名下没有匹配的客户', err: '', items: '' }), '关联面板：云端答了没有匹配时说「你名下没有匹配的客户」');
+    await page(`window.__searchReplies.push({ ok: true, customers: [], cloudSearch: false }); 1`);
+    await type('.lc-link-search', 'x');
+    await wait(300);
+    check(JSON.stringify(await linkTip()) === JSON.stringify({ tip: '没有找到，可输入完整电话号码查找', err: '', items: '' }), '关联面板：云端还不能按名字搜时提示输入完整电话号码');
+    await page(`window.__searchReplies.push({ ok: true, customers: [], cloudSearch: true, cloudFailed: true }); 1`);
+    await type('.lc-link-search', 'y');
+    await wait(300);
+    check(JSON.stringify(await linkTip()) === JSON.stringify({ tip: '', err: '没查到客户列表', items: '' }), '关联面板：云端出错又没有本机结果时报错，不说没有匹配');
+    await page(`window.__searchReplies.push({ ok: true, customers: [${F}.customer({ id: 'c-9', name: 'Nordic Beauty Lab' })], cloudSearch: true, cloudFailed: true }); 1`);
+    await type('.lc-link-search', 'z');
+    await wait(300);
+    check(JSON.stringify(await linkTip()) === JSON.stringify({ tip: '', err: '', items: 'Nordic Beauty Lab' }), '关联面板：云端出错但本机有结果时照常列出');
+    await click('.lc-link-cancel');
+    await wait(20);
     // 新建流程
     await mk(`${F}.state({ customers: [] })`);
     await click('.lc-create');
