@@ -304,7 +304,7 @@ app.whenReady().then(async () => {
     await click('.lc-link-btn');
     await wait(50);
     const linkTip = async () => ({ tip: (await texts('.lc-link-results .lc-match-empty')).join(), err: (await texts('.lc-link-results .lc-err')).join(), items: (await texts('.lc-link-results .lc-match-item strong')).join() });
-    check(JSON.stringify(await linkTip()) === JSON.stringify({ tip: '输入品牌名、客户名或完整电话号查找', err: '', items: '' }), '关联面板：没输入时提示怎么查');
+    check(JSON.stringify(await linkTip()) === JSON.stringify({ tip: '输入品牌名、客户名或完整电话号码查找', err: '', items: '' }), '关联面板：没输入时提示怎么查');
     await page(`window.__searchReplies.push({ ok: true, customers: [], cloudSearch: true }); 1`);
     await type('.lc-link-search', 'Nordic');
     await wait(300);

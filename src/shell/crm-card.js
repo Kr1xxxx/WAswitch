@@ -1698,7 +1698,7 @@ function create(api) {
       if (out.length) return out;
       const tip = lp.query
         ? (lp.cloudSearch ? '你名下没有匹配的客户' : '没有找到，可输入完整电话号码查找')
-        : '输入品牌名、客户名或完整电话号查找';
+        : '输入品牌名、客户名或完整电话号码查找';
       return [el('div', { class: 'lc-match-empty' }, tip)];
     }
     out.push(el('div', { class: 'lc-match-list' }, ...lp.items.map((c) => {

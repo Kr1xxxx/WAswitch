@@ -12,7 +12,7 @@ const CALL_TIMEOUT_MS = 30000;
 const EXTRACT_TIMEOUT_MS = 25000;
 const DEBOUNCE_MS = 300; // 换对话后等一下再查，快速翻过的对话不查
 const STALE_TRIES = 2; // 409 stale 没有冲突时最多悄悄再发两次
-const ROUTES = ['lookup', 'save', 'create'];
+const ROUTES = ['lookup', 'save', 'create', 'search'];
 const DEFAULT_CREATE_EDITABLE = ['contact', 'country', 'next_follow', 'email', 'product_type', 'tags', 'note', 'address', 'payment_method', 'payment_email'];
 const MAX_MANUAL_BINDS = 200;
 const MAX_SEARCH_POOL = 200;
@@ -607,8 +607,10 @@ function setupCustomerIpc(ctx, opts = {}) {
 
     // 1. 若服务端支持 customers/search，直接拉取云端匹配（404 静默记为不支持，10 分钟后再试；绝不触发升级弹窗）
     //    429、5xx、超时、断网、坏回答：cloudFailed，面板显示出错而不是「没有匹配」
+    //    429、503 带 retryAfter：等到 until.search 之前不再问云端，按 cloudFailed 只给本地结果
     let cloudFailed = false;
-    if (q && now() >= searchRetryAt && ctx.translator && typeof ctx.translator.callCloud === 'function') {
+    if (q && now() >= searchRetryAt && limited('search')) cloudFailed = true;
+    else if (q && now() >= searchRetryAt && ctx.translator && typeof ctx.translator.callCloud === 'function') {
       const ac = new AbortController();
       const timer = setTimeout(() => { try { ac.abort('timeout'); } catch {} }, CALL_TIMEOUT_MS);
       try {
@@ -631,7 +633,13 @@ function setupCustomerIpc(ctx, opts = {}) {
             }
           }
           for (const c of res.json.customers) addHit(c);
-        } else cloudFailed = true;
+        } else {
+          cloudFailed = true;
+          if (res && (res.status === 429 || res.status === 503)) {
+            const c = classify(res.status, res.json, res.retryAfter, now());
+            if (c.until) until.search = c.until;
+          }
+        }
       } catch {
         cloudFailed = true;
       } finally {
