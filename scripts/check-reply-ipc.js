@@ -257,5 +257,91 @@ const chatMsgLines = () => sent.chat.filter((l) => /^(我|客户)：/.test(l));
   const ctxAfter = aiCtx();
   assert.deepStrictEqual(ctxAfter.last, ['q42 more', 'q44 more', 'q46 more']);
   assert(ctxAfter.incomingSig && ctxAfter.incomingSig !== sig0, '客户发新消息后 incomingSig 必须变化');
+
+  // ---- 3) tr:reply + customer-ipc.matchedOf 端到端集成（单客/手动关联/群聊/多客歧义/未识别/切聊/换成员/隐私隔离）----
+  const { setupCustomerIpc } = require('../src/crm/customer-ipc');
+  const { fakeCustomers } = require('./fixtures/fake-customers');
+  const fake = fakeCustomers();
+  const crmHandlers = {};
+  let crmReady = true;
+  let crmKey = 'https://cloud.example|tokA';
+  const crmCtx = {
+    activeId: 'a1',
+    locked: false,
+    shellView: { webContents: { isDestroyed: () => false, send() {} } },
+    translator: { callCloud: async (route, body) => fake.call(route, body) },
+    crmReady: () => crmReady,
+    crmKey: () => (crmReady ? crmKey : ''),
+    crmServer: () => (crmReady ? 'https://cloud.example' : ''),
+    customerStore: { list: () => [] },
+    panelShown: () => true,
+    handleShell: (ch, fn) => { crmHandlers[ch] = fn; },
+  };
+  const crmIpc = setupCustomerIpc(crmCtx, { wait: async () => {}, debounceMs: 0 });
+  const flushCrm = async () => { await new Promise((res) => setTimeout(res, 10)); await crmIpc.settle(); await new Promise((res) => setImmediate(res)); };
+  ctx.crmMatched = (accId, hint) => crmIpc.matchedOf(accId, hint);
+
+  // 3a) 单聊单客命中：注入白名单字段并与本地 c.note 去重合并，绝不泄露 phone/email/payment_email/address，且不触发额外 lookup
+  crmIpc.onPeer('a1', { chat: CHAT, title: 'Lukas Becker', digits: '', why: '' });
+  await flushCrm();
+  const lookupsAfterHit = fake.calls.filter((x) => x.route === 'lookup').length;
+  fc.ingest('a1', { title: 'Lukas Becker', chat: CHAT, group: false, msgs: page.slice(20) }, { auto: false, dailyCap: 500 });
+  const deChatKey = fc.viewOf('a1').chatKey;
+  await handlers['tr:reply']({ accountId: 'a1', chatKey: deChatKey, target: '德语', ask: '报价' });
+  assert.strictEqual(fake.calls.filter((x) => x.route === 'lookup').length, lookupsAfterHit, 'tr:reply 同步读取缓存，绝不发额外网络请求');
+  assert(sent.customer.includes('客户：Salon Schneider'), `应注入 CRM 客户名：${sent.customer}`);
+  assert(sent.customer.includes('联系人：Lena Schneider'), `应注入联系人：${sent.customer}`);
+  assert(sent.customer.includes('国家：德国') && sent.customer.includes('等级：A级钻石客户') && sent.customer.includes('阶段：报价中'), `应注入等级与阶段：${sent.customer}`);
+  assert(sent.customer.includes('常用付款方式：PayPal') && sent.customer.includes('标签：EU、VIP'), `应注入付款方式与标签：${sent.customer}`);
+  assert(sent.customer.includes('Only call after 10:00.') && sent.customer.includes('Likes mink lashes.') && sent.customer.includes('Berlin salon VIP'), `应合并常驻备注与本地备注：${sent.customer}`);
+  const rawCrmSent = JSON.stringify(sent);
+  for (const secret of ['4915112345678', '151 12345678', 'lena@salon-schneider.example', 'pay@salon-schneider.example', 'Hauptstr. 5']) {
+    assert(!rawCrmSent.includes(secret), `tr:reply 严禁泄露敏感字段 ${secret}：${rawCrmSent}`);
+  }
+
+  // 3b) 切换对话但 peer-clock 尚未同步：floatCore 已切到陌生对话，tr:reply 绝不把上一个客户的 CRM 资料串客注入
+  const UK_CHAT = '447700900999@c.us';
+  const ukMsgs = [m(0, UK_CHAT), m(1, UK_CHAT), m(2, UK_CHAT)];
+  fc.ingest('a1', { title: '+44 7700 900999', chat: UK_CHAT, group: false, msgs: ukMsgs }, { auto: false, dailyCap: 500 });
+  const ukChatKey = fc.viewOf('a1').chatKey;
+  await handlers['tr:reply']({ accountId: 'a1', chatKey: ukChatKey, target: '英语', ask: '报价' });
+  assert.strictEqual('customer' in sent, false, '切聊窗口期且无本地备注时不注入旧客户、也不拿标题/号码顶替');
+
+  // 3c) 多客歧义（FR）：不注入 CRM
+  const FR_CHAT = '33612345678@c.us';
+  crmIpc.onPeer('a1', { chat: FR_CHAT, title: 'Claire', digits: '', why: '' });
+  await flushCrm();
+  fc.ingest('a1', { title: 'Claire', chat: FR_CHAT, group: false, msgs: [m(0, FR_CHAT), m(2, FR_CHAT)] }, { auto: false, dailyCap: 500 });
+  await handlers['tr:reply']({ accountId: 'a1', chatKey: fc.viewOf('a1').chatKey, target: '法语', ask: '报价' });
+  assert.strictEqual('customer' in sent, false, '多客歧义时不注入 CRM');
+
+  // 3d) 无号码单聊手动关联（manualBinds）：正确注入
+  const LID_CHAT = '98765432101234@lid';
+  crmIpc.onPeer('a1', { chat: LID_CHAT, title: 'Oliver Brown', digits: '', why: '' });
+  await flushCrm();
+  const bindRes = await crmHandlers['crm:bind']({ customerId: 'c-1', accountId: 'a1', chatKey: crmIpc.stateFor('a1').chatKey });
+  assert.strictEqual(bindRes.ok, true);
+  fc.ingest('a1', { title: 'Oliver Brown', chat: LID_CHAT, group: false, msgs: [m(0, LID_CHAT), m(2, LID_CHAT)] }, { auto: false, dailyCap: 500 });
+  await handlers['tr:reply']({ accountId: 'a1', chatKey: fc.viewOf('a1').chatKey, target: '英语', ask: '报价' });
+  assert(sent.customer && sent.customer.includes('客户：Salon Schneider'), `单聊 manualBinds 应注入：${sent.customer}`);
+
+  // 3e) 群聊（即便手动关联了客户）：绝不注入 CRM
+  const GRP_CHAT = '120363012345678901@g.us';
+  crmIpc.onPeer('a1', { chat: GRP_CHAT, title: 'Team DACH', digits: '', why: '' });
+  await flushCrm();
+  const grpBind = await crmHandlers['crm:bind']({ customerId: 'c-1', accountId: 'a1', chatKey: crmIpc.stateFor('a1').chatKey });
+  assert.strictEqual(grpBind.ok, true);
+  fc.ingest('a1', { title: 'Team DACH', chat: GRP_CHAT, group: true, msgs: [m(0, GRP_CHAT), m(2, GRP_CHAT)] }, { auto: false, dailyCap: 500 });
+  await handlers['tr:reply']({ accountId: 'a1', chatKey: fc.viewOf('a1').chatKey, target: '德语', ask: '报价' });
+  assert.strictEqual('customer' in sent, false, '群聊即使已手动关联也不注入 CRM');
+
+  // 3f) 切换成员（crmKey 变化）后：立即失效不串客，仅保留本地备注
+  crmIpc.onPeer('a1', { chat: CHAT, title: 'Lukas Becker', digits: '', why: '' });
+  await flushCrm();
+  fc.ingest('a1', { title: 'Lukas Becker', chat: CHAT, group: false, msgs: page.slice(20) }, { auto: false, dailyCap: 500 });
+  crmKey = 'https://cloud.example|tokB';
+  await handlers['tr:reply']({ accountId: 'a1', chatKey: fc.viewOf('a1').chatKey, target: '德语', ask: '报价' });
+  assert.strictEqual(sent.customer, 'Berlin salon VIP', '切换成员后不注入旧成员 CRM，仅保留本地 c.note');
+
   console.log('AI 回复 v2 主进程（服务器能力、tr:reply v2 协议、aiCtx）：通过');
 })().catch((e) => { console.error(e); process.exitCode = 1; });

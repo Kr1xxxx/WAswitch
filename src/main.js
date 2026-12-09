@@ -3865,6 +3865,7 @@ const ctx = {
   testOrderBase: !app.isPackaged && process.env.WASWITCH_TEST_TEAM_SERVER ? process.env.WASWITCH_TEST_TEAM_SERVER : '',
   openExternal: (url) => shell.openExternal(url),
   onPeer: (accId, info) => crmIpc?.onPeer(accId, info),
+  crmMatched: (accId, hint) => (crmIpc ? crmIpc.matchedOf(accId, hint) : null),
   readChat: (accId, max) => readChatForExtract(accId, max),
   get editorPrefill() { return editorPrefill; },
   get editorColor() { return editorColor; },

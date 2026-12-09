@@ -132,7 +132,12 @@ function setupTranslateIpc(ctx) {
       });
       if (run.ac.signal.aborted) return { error: '已取消', kind: 'cancel' };
       const c = replyCustomer(acc.id, v.title);
-      const replyCtx = buildReplyContext({ msgs: chatMsgs, note: c ? c.note : '', turns: talk, ask: a, target, limit });
+      const stillSameChat = accountId === ctx.activeId && (floatCore.viewOf(acc.id).chatKey || '') === (typeof chatKey === 'string' ? chatKey : '');
+      const meta = stillSameChat && typeof floatCore.chatMetaOf === 'function' ? floatCore.chatMetaOf(acc.id) : null;
+      const crmCustomer = stillSameChat && typeof ctx.crmMatched === 'function'
+        ? ctx.crmMatched(acc.id, meta ? { jid: meta.jid, title: meta.title || v.title, group: meta.group } : { title: v.title })
+        : null;
+      const replyCtx = buildReplyContext({ msgs: chatMsgs, note: c ? c.note : '', crmCustomer, turns: talk, ask: a, target, limit });
       const raw = effectiveModel !== 'auto'
         ? await ctx.translator.reply(replyCtx, run.ac.signal, { model: effectiveModel })
         : await ctx.translator.reply(replyCtx, run.ac.signal);
@@ -579,7 +584,11 @@ function setupTranslateIpc(ctx) {
         // 「待回复」的待跟进：我们说完话的对话交给 followup.js（不多读页面）
         try { if (ctx.followupSeen) ctx.followupSeen(target.acc.id, target.lite ? liteChat(target.acc.id).jid : null, r); } catch (e) { console.warn('待跟进', e && e.message); }
         const cfg = ctx.translator.load();
-        let changed = floatCore.ingest(target.acc.id, r, { auto: floatAuto(target.acc.id), dailyCap: cfg.dailyCap });
+        const liteJid = target.lite ? String(liteChat(target.acc.id).jid || '') : '';
+        const ingestRead = target.lite
+          ? { ...r, chat: liteJid, group: /@(?:g\.us|broadcast|newsletter)$/.test(liteJid) }
+          : r;
+        let changed = floatCore.ingest(target.acc.id, ingestRead, { auto: floatAuto(target.acc.id), dailyCap: cfg.dailyCap });
         if (changed) changed = rememberDetected(target.acc.id) || changed;
         if (changed || was !== 'ok') pushFloat();
         inlineSoon(); // 每次读到都放一遍：WhatsApp 重画了气泡、译文块被冲掉时补回来（没变就不动页面）

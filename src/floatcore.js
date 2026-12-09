@@ -74,6 +74,8 @@ const idShape = (dataId) => (REAL_ID.test(String(dataId)) ? '带号码' : synth(
 const msgHash = (accId, dataId) => hashOf(accId, msgKey(dataId));
 const chatHash = (accId, dataId) => hashOf(accId, `chat|${chatOf(dataId)}`);
 const PHONE_CHAT = /@(?:c\.us|s\.whatsapp\.net)$/;
+const REAL_JID = /^[^_\s]+@(?:c\.us|s\.whatsapp\.net|g\.us|lid|broadcast|newsletter)$/i;
+const GROUP_JID = /@(?:g\.us|broadcast|newsletter)$/i;
 // 按本机日期算“今天”（北京时间 0 点换天，不是 UTC）
 const today = (now) => { const d = new Date(now); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
 
@@ -264,7 +266,7 @@ class FloatCore {
   acc(accId) {
     let st = this.accs.get(accId);
     if (!st) {
-      st = { chat: '', title: '', items: new Map(), hist: new Map(), view: [], recent: [], seen: [], newest: 0, minute: [], day: { d: '', n: 0 }, paused: '', voiceFails: 0 };
+      st = { chat: '', rawChat: '', group: false, title: '', items: new Map(), hist: new Map(), view: [], recent: [], seen: [], newest: 0, minute: [], day: { d: '', n: 0 }, paused: '', voiceFails: 0 };
       this.accs.set(accId, st);
     }
     return st;
@@ -277,7 +279,7 @@ class FloatCore {
     const title = read && typeof read.title === 'string' ? read.title : '';
     const st = this.accs.get(accId);
     if (!title || (st ? st.title : '') === title) return false;
-    Object.assign(this.acc(accId), { chat: '', title, view: [], recent: [], seen: [], newest: 0 });
+    Object.assign(this.acc(accId), { chat: '', rawChat: '', group: false, title, view: [], recent: [], seen: [], newest: 0 });
     return true;
   }
 
@@ -487,8 +489,14 @@ class FloatCore {
     }
     // 刚打开（切回、重启后）这个对话：读页面只读得到最后 20 条，以前翻译栏上更早的译文按存的记录补在上面
     if (newChat && chat) view = [...this.restore(accId, st, chat, view, msgs), ...view];
+    const readChat = read && typeof read.chat === 'string' ? read.chat.trim() : '';
+    const msgChat = msgs.length ? chatOf(msgs[msgs.length - 1].id) : '';
+    const rawChat = REAL_JID.test(readChat) ? readChat : (REAL_JID.test(msgChat) ? msgChat : '');
+    const group = (read && read.group === true) || GROUP_JID.test(readChat) || GROUP_JID.test(rawChat);
     const changed = newChat || filled || fresh.length > 0 || view.join() !== st.view.join() || st.title !== (read.title || '');
     st.chat = chat;
+    st.rawChat = rawChat;
+    st.group = group;
     st.title = read.title || '';
     st.recent = recent;
     st.view = view;
@@ -1147,6 +1155,13 @@ class FloatCore {
     const saved = store ? store.get(accId, item.ck, item.text) || this.sameMessage(accId, item, views) : null;
     if (saved) Object.assign(item, { state: 'done', tr: saved.edited || this.keepGist(item.text) ? saved.tr : dropGist(saved.tr), edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved) });
     return item;
+  }
+
+  // 仅供主进程内部模块（如 AI 回复核对 CRM 客户）同步读取当前对话原始标识，绝不传给渲染层
+  chatMetaOf(accId) {
+    const st = this.accs.get(accId);
+    if (!st) return { chatKey: '', jid: '', title: '', group: false };
+    return { chatKey: st.chat || '', jid: st.rawChat || '', title: st.title || '', group: !!st.group };
   }
 
   // 给悬浮窗看的：当前对话里收到的消息（不含 data-id）
