@@ -509,6 +509,9 @@ const cleanMsgs = (list, n) => (Array.isArray(list) ? list : []).filter((m) => m
   .map((m) => ({ id: m.id.slice(0, 300), out: m.out === true, text: m.text.slice(0, 4000), t: cleanTime(m.t), ...(m.voice === 0 && m.out !== true ? { voice: 0 } : {}),
     ...(typeof m.raw === 'string' && m.raw ? { raw: m.raw.slice(0, 300) } : {}) }));
 
+const cleanRead = (r, n) => ({ ok: true, title: typeof r.title === 'string' ? r.title.slice(0, 100) : '', chat: typeof r.chat === 'string' ? r.chat.slice(0, 100) : '', group: r.group === true, oneToOne: r.oneToOne === true,
+  msgs: cleanMsgs(r.msgs, n), bottom: typeof r.bottom === 'boolean' ? r.bottom : null });
+
 // max：最多读几条（默认 20，最多 50；CRM 采集读 50 条）。只读页面上已经显示出来的消息，不滚动。
 // vis：另外带回屏幕上看得到的消息（只在默认的 20 条时有，译文显示在消息下面用）
 async function readOpenChat(wc, { max = MAX_MSGS, vis = false } = {}) {
@@ -521,11 +524,108 @@ async function readOpenChat(wc, { max = MAX_MSGS, vis = false } = {}) {
       const title = r && typeof r.title === 'string' ? r.title.slice(0, 100) : '';
       return { ok: false, why: (r && r.why) || 'bad', ...(title ? { title } : {}) };
     }
-    const msgs = cleanMsgs(r.msgs, n);
-    return { ok: true, title: typeof r.title === 'string' ? r.title.slice(0, 100) : '', chat: typeof r.chat === 'string' ? r.chat.slice(0, 100) : '', group: r.group === true, oneToOne: r.oneToOne === true, msgs, bottom: typeof r.bottom === 'boolean' ? r.bottom : null,
-      ...(withVis ? { vis: cleanMsgs(r.vis, MAX_VIS) } : {}) };
+    return { ...cleanRead(r, n), ...(withVis ? { vis: cleanMsgs(r.vis, MAX_VIS) } : {}) };
   } catch {
     return { ok: false, why: 'error' };
+  }
+}
+
+// CRM 采集：网页号只读打开着的那个对话（main.js 的 crmReadWeb，15 秒或 60 秒一次）。发完一条马上切到别的对话，
+// 还没轮到读，切走以后这条在页面上就没有了，再也传不到来财（2026-12-10：回完客户 A 马上去回客户 B，A 的回复没传上去，
+// 来财首页一直挂着 A「等你回复」）。所以在隔离环境里看着 #main，存几份「切走前的样子」：
+//   - 对话里加了消息行（来了新消息、我们发出去一条）或改了消息正文：0.3 秒后读一份（和 CRM 采集一样的最后 50 条）
+//   - 有还没存的变化时，在对话外面按下鼠标（点左边别的对话）、按快捷键或 Esc：马上先读一份，再让页面切走
+// 鼠标悬停、往上翻历史（只加了按钮、图片，没加消息行）、输入框、顶栏和软件自己加的译文的变化都不算，不多读。
+// 没有打开的对话时（刚登录、按 Esc 关掉了）看着整个页面，等 #main 出来马上接着看，不等下一次 CRM 读。
+// 只读：不改页面、不点、不滚动、不拦事件。每个对话只留最新一份，最多 SNAP_MAX 个，每份带一个递增的编号 v。
+// takeChatSnaps 只取比上次确认过的编号新的；主进程收进队列后 done() 确认（超时、出错没确认的下次再取）。
+// 页面重新加载后编号从头来（epoch 换了），主进程跟着从头取。
+const SNAP_MAX = 8;
+const SNAP_DELAY_MS = 300;
+const crmSnapCode = (epoch, since) => `(() => {
+  let w = window.__wsCrmSnap;
+  if (!w) {
+    const SEL = ${JSON.stringify(SELECTORS.chatMain)};
+    const MSG = ${JSON.stringify(SELECTORS.message)};
+    const TEXT = ${JSON.stringify(SELECTORS.messageText.join(', '))};
+    const read = () => ${READ_CHAT_MAX_CODE};
+    w = window.__wsCrmSnap = { epoch: Math.random().toString(36).slice(2, 10), v: 0, main: null, dirty: false, t: 0, snaps: new Map() };
+    w.save = () => {
+      clearTimeout(w.t);
+      w.t = 0;
+      if (!w.dirty) return;
+      w.dirty = false;
+      let r = null;
+      try { r = read(); } catch (_) { r = null; }
+      if (!r || !r.ok || !Array.isArray(r.msgs) || !r.msgs.length) return;
+      const key = (r.chat || '') + '|' + (r.title || '');
+      w.v += 1;
+      r.v = w.v;
+      w.snaps.delete(key);
+      w.snaps.set(key, r);
+      while (w.snaps.size > ${SNAP_MAX}) w.snaps.delete(w.snaps.keys().next().value);
+    };
+    const el = (n) => (n && (n.nodeType === 1 ? n : n.parentElement)) || null;
+    const isTr = (n) => { const e = el(n); return !!(e && e.closest('[data-wasw-tr]')); };
+    const outside = (n) => { const e = el(n); return !e || !e.closest('header, footer'); };
+    // 加了或去掉了消息行（本身或里面带 data-id 的元素）
+    const rowNode = (n) => n.nodeType === 1 && !isTr(n) && (n.matches(MSG) || !!n.querySelector(MSG));
+    // 改了消息正文（客户改了消息、展开「阅读更多」）
+    const inText = (n) => { const e = el(n); return !!(e && !isTr(e) && e.closest(TEXT) && e.closest(MSG)); };
+    const counts = (r) => outside(r.target) && ([...r.addedNodes, ...r.removedNodes].some(rowNode)
+      || (r.type === 'characterData' ? inText(r.target) : [...r.addedNodes].some(inText)));
+    w.inner = new MutationObserver((recs) => {
+      if (!recs.some(counts)) return;
+      w.dirty = true;
+      if (!w.t) w.t = setTimeout(w.save, ${SNAP_DELAY_MS});
+    });
+    // #main 换了（切了对话）：改看新的。换之前没来得及存的，靠下面按下鼠标、按键时先存
+    w.outer = new MutationObserver(() => { if (document.querySelector(SEL) !== w.main) w.bind(); });
+    w.bind = () => {
+      w.inner.disconnect();
+      w.outer.disconnect();
+      clearTimeout(w.t);
+      w.t = 0;
+      w.dirty = false;
+      w.main = document.querySelector(SEL);
+      if (w.main) w.inner.observe(w.main, { childList: true, subtree: true, characterData: true });
+      // 有对话时只看它的父元素有没有换子元素；没有对话时看整个页面，等 #main 出来
+      if (w.main && w.main.parentElement) w.outer.observe(w.main.parentElement, { childList: true });
+      else if (document.body) w.outer.observe(document.body, { childList: true, subtree: true });
+    };
+    const inMain = (e) => { const t = e.target && e.target.nodeType === 1 ? e.target : null; return !!(t && w.main && w.main.contains(t)); };
+    document.addEventListener('pointerdown', (e) => { if (w.dirty && !inMain(e)) w.save(); }, true);
+    document.addEventListener('mousedown', (e) => { if (w.dirty && !inMain(e)) w.save(); }, true);
+    document.addEventListener('keydown', (e) => { if (w.dirty && (!inMain(e) || e.ctrlKey || e.metaKey || e.altKey || e.key === 'Escape')) w.save(); }, true);
+    w.bind();
+  }
+  if (document.querySelector(${JSON.stringify(SELECTORS.chatMain)}) !== w.main) w.bind();
+  const since = w.epoch === ${JSON.stringify(String(epoch))} ? ${Math.max(0, Math.floor(Number(since) || 0))} : 0;
+  return { epoch: w.epoch, snaps: [...w.snaps.values()].filter((r) => r.v > since) };
+})()`;
+
+// 每个页面上次确认收进队列的编号：{ epoch, v }
+const snapSeen = new WeakMap();
+// 取 crmSnapCode 存下的、还没确认过的几份（第一次调用时开始看着），格式和 readOpenChat 读到的一样。
+// 返回 { reads, done }：收进队列以后调 done()，下次就不再给这几份；没调 done（超时、出错）下次照样给。读不了 reads 是 []
+async function takeChatSnaps(wc) {
+  const none = { reads: [], done: () => {} };
+  if (!wc || wc.isDestroyed() || wc.isLoading()) return none;
+  const seen = snapSeen.get(wc) || { epoch: '', v: 0 };
+  try {
+    const got = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: crmSnapCode(seen.epoch, seen.v) }]);
+    if (!got || typeof got !== 'object' || typeof got.epoch !== 'string' || !Array.isArray(got.snaps)) return none;
+    const list = got.snaps.filter((r) => r && typeof r === 'object' && r.ok && Array.isArray(r.msgs) && Number.isSafeInteger(r.v)).slice(-SNAP_MAX);
+    const top = list.reduce((m, r) => Math.max(m, r.v), got.epoch === seen.epoch ? seen.v : 0);
+    return {
+      reads: list.map((r) => cleanRead(r, MAX_MSGS_LIMIT)),
+      done: () => {
+        const cur = snapSeen.get(wc);
+        if (!cur || cur.epoch !== got.epoch || cur.v < top) snapSeen.set(wc, { epoch: got.epoch, v: top });
+      },
+    };
+  } catch {
+    return none;
   }
 }
 
@@ -1647,5 +1747,5 @@ async function readSelection(wc) {
   }
 }
 
-module.exports = { MAX_MSGS_LIMIT, SELECTORS, loginState, pageShown, readChatList, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
+module.exports = { takeChatSnaps, MAX_MSGS_LIMIT, SELECTORS, loginState, pageShown, readChatList, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
 
