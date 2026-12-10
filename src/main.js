@@ -3157,23 +3157,24 @@ async function crmReadWeb(id) {
   crmReading.add(acc.id);
   crmReadAt.set(acc.id, Date.now());
   try {
+    // 先取走切走前存下的几份（wa-page.js 的 takeChatSnaps：发完马上切到别的对话，旧对话的消息页面上已经没有了），
+    // 再读打开着的对话的最后 50 条。同一条消息读到几次只进一次队列
+    const reads = await withTimeout(waPage.takeChatSnaps(wc), CRM_READ_STEP_MS, []);
     const r = await withTimeout(waPage.readOpenChat(wc, { max: waPage.MAX_MSGS_LIMIT }), CRM_READ_STEP_MS, null); // 最后 50 条
-    if (!r || !r.ok || !crmOn(acc)) return;
-    // 对方是隐私编号（@lid）或新版页面的编号里没有对方：按这次读到的对话编号和标题查号码（查到的记一会儿）。
-    // 查不到时这些消息跳过计数，不会没有号码或者用错号码
-    // 编号认不出时，只有断定是和标题那个人的单聊（oneToOne）才按标题找联系人的号码
-    const peer = { chat: r.chat, title: r.title, group: r.group, digits: '' };
-    if (r.msgs.length && !r.group && !crmWeb.phoneOfChat(r.chat)) {
-      peer.digits = await withTimeout(webPeerNumber(wc, acc.id, { ...peer, oneToOne: r.oneToOne }), CRM_READ_STEP_MS, '');
-      if (!crmOn(acc)) return;
-    }
-    const since = crmQueue.since(acc.id);
-    const now = Date.now();
-    const got = crmWebReader.collect(acc.id, r.msgs, since, now, r.title, peer); // 对话标题 = 对方的 WhatsApp 名字
+    if (r && r.ok) reads.push(r);
     let n = 0;
-    for (const item of got.items) if (crmQueue.add(acc.id, item)) n += 1;
-    if (got.nonumber) crmQueue.skip(acc.id, got.nonumber);
-    if (got.notime) crmQueue.skipNoTime(acc.id, got.notime);
+    for (const x of reads) {
+      if (!crmOn(acc)) return;
+      // 对方是隐私编号（@lid）或新版页面的编号里没有对方：按这次读到的对话编号和标题查号码（查到的记一会儿）。
+      // 查不到时这些消息跳过计数，不会没有号码或者用错号码
+      // 编号认不出时，只有断定是和标题那个人的单聊（oneToOne）才按标题找联系人的号码
+      const got = await crmWeb.collectRead({
+        accId: acc.id, r: x, reader: crmWebReader, queue: crmQueue,
+        peerNumber: (peer) => withTimeout(webPeerNumber(wc, acc.id, peer), CRM_READ_STEP_MS, ''),
+        still: () => crmOn(acc),
+      });
+      n += got.n;
+    }
     // 不在看的号读到了新消息：日志里记个数（没有名字、号码和内容），用来确认后台读得到
     if (n && !looking) console.log(`CRM 后台读到 ${acc.id}: ${n} 条进队列`);
   } finally {
