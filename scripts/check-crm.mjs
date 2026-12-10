@@ -12,7 +12,7 @@ import { crmItem, textOf, backfillItems } from '../src/lite/crm.mjs';
 const require = createRequire(import.meta.url);
 const { CrmQueue, MAX_SEEN, MAX_AGE_MS, MAX_BYTES, HELD_RETRY_MS, BAD_RETRY_MS, keyIdOf, cleanName, keepQueue } = require('../src/crm/queue.js');
 const { CrmUploader, pickBatch, BUDGET_TEXT } = require('../src/crm/upload.js');
-const { webItem, timeOf, phoneOfChat, WebReader, dueReads, READ_LOOKING_MS, READ_BG_MS } = require('../src/crm/web.js');
+const { webItem, timeOf, phoneOfChat, WebReader, collectRead, dueReads, READ_LOOKING_MS, READ_BG_MS } = require('../src/crm/web.js');
 const { parsePre, MAX_MSGS_LIMIT } = require('../src/wa-page.js');
 const { webPeerNumber } = require('../src/peer-clock.js');
 
@@ -439,8 +439,24 @@ await test('网页版每个对话读最后 50 条，@lid 和新版编号按对�
   const main = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   const fn = main.slice(main.indexOf('async function crmReadWeb'), main.indexOf('const crmWebReader'));
   assert.ok(fn.includes('readOpenChat(wc, { max: waPage.MAX_MSGS_LIMIT })'), '读 50 条');
-  assert.ok(fn.includes('webPeerNumber(wc, acc.id, { ...peer, oneToOne: r.oneToOne })'), '查这个对话的号码，带上是不是单聊');
-  assert.ok(/collect\(acc\.id, r\.msgs, since, now, r\.title, peer\)/.test(fn), '号码交给 WebReader');
+  assert.ok(fn.includes('webPeerNumber(wc, acc.id, peer)') && fn.includes('crmWeb.collectRead('), '查号码、收进队列都经 collectRead');
+  // collectRead：编号里没有号码时查这个对话的号码，带上是不是单聊；查到的号码交给 WebReader
+  const t = parsePre('[11:00, 2026/10/24] x: ');
+  const q = new CrmQueue({ dir: tmp(), safeStorage: safe(), now: () => t.at - 3600000, timers: noTimers });
+  q.enable('l1');
+  const r = { ok: true, title: 'Lena Weber', chat: '123456789012345@lid', group: false, oneToOne: true,
+    msgs: [{ id: 'false_123456789012345@lid_3EB0L1', out: false, text: 'Hi there', t }] };
+  const asked = [];
+  const got = await collectRead({ accId: 'l1', r, reader: new WebReader(), queue: q, now: () => t.at + 60000, peerNumber: async (p) => { asked.push(p); return '4915123456789'; } });
+  assert.deepEqual(asked, [{ chat: r.chat, title: r.title, group: false, digits: '', oneToOne: true }], '查这个对话的号码，带上是不是单聊');
+  assert.equal(got.n, 1);
+  assert.deepEqual(q.load().get('l1').items.map((x) => [x.peer, x.text]), [['4915123456789', 'Hi there']], '号码交给 WebReader');
+  // 编号里有号码不查；查完号码时采集关了不收
+  const asked2 = [];
+  const r2 = { ...r, chat: '447700900123@c.us', msgs: [{ id: 'false_447700900123@c.us_3EB0L2', out: false, text: 'Yo', t }] };
+  const off = await collectRead({ accId: 'l1', r: r2, reader: new WebReader(), queue: q, now: () => t.at + 60000, peerNumber: async (p) => { asked2.push(p); return ''; }, still: () => false });
+  assert.equal(asked2.length, 0, '编号里有号码不查');
+  assert.equal(off.n, 0, '采集关了不收');
 });
 
 await test('网页版后台号也读打开着的对话：正在看的 15 秒，别的号和窗口藏起来时 60 秒，切换时两边各读一次', async () => {
@@ -467,7 +483,11 @@ await test('网页版后台号也读打开着的对话：正在看的 15 秒，�
     w2: { ok: true, title: 'Anna Müller', chat: '4915112345678@c.us', group: false, oneToOne: true, msgs: [{ id: 'false_4915112345678@c.us_3EB0W2', out: false, text: 'Hallo', t }] },
   };
   let hang = null;
+  let snapHang = null;
   const reads = [];
+  const dones = [];
+  // 切走前存下的几份（wa-page.js 的 takeChatSnaps）：w1 上回过 Oliver、马上切走了
+  const snaps = { w1: [{ ok: true, title: 'Oliver Brown', chat: '447700900123@c.us', group: false, oneToOne: true, msgs: [{ id: 'true_447700900123@c.us_3EB0W9', out: true, text: 'Shipped today', t }] }] };
   const fakeWc = (id) => ({ id, isDestroyed: () => false, isLoading: () => false, getURL: () => 'https://web.whatsapp.com/' });
   const views = new Map([['w1', { webContents: fakeWc('w1') }], ['w2', { webContents: fakeWc('w2') }]]);
   const accs = [{ id: 'w1' }, { id: 'w2' }];
@@ -476,7 +496,8 @@ await test('网页版后台号也读打开着的对话：正在看的 15 秒，�
     findAcc: (id) => accs.find((a) => a.id === id), crmOn: (a) => !!a, isLite: () => false, problems: new Map(), views, pendingLoad: new Set(),
     isWhatsAppUrl: (u) => u.startsWith('https://web.whatsapp.com'), withTimeout, crmWeb: crmWebMod, crmQueue: q, crmWebReader: new WebReader(),
     webPeerNumber: async () => '', CRM_READ_STEP_MS: 50, Date, Set, Map, console: { log: (l) => logs.push(l) },
-    waPage: { MAX_MSGS_LIMIT: waPage.MAX_MSGS_LIMIT, readOpenChat: (wc) => { reads.push(wc.id); return hang && hang.id === wc.id ? hang.p : Promise.resolve(chats[wc.id]); } },
+    waPage: { MAX_MSGS_LIMIT: waPage.MAX_MSGS_LIMIT, readOpenChat: (wc) => { reads.push(wc.id); return hang && hang.id === wc.id ? hang.p : Promise.resolve(chats[wc.id]); },
+      takeChatSnaps: (wc) => (snapHang && snapHang.id === wc.id ? snapHang.p : Promise.resolve({ reads: (snaps[wc.id] || []).slice(), done: () => { dones.push(wc.id); snaps[wc.id] = []; } })) },
     page: 'account', locked: false, activeId: 'w1', win: { isVisible: () => true, isMinimized: () => true },
   };
   const code = main.slice(main.indexOf('// 网页版号：每个号读各自打开着的那个对话'), main.indexOf('// 每个对话读到过哪些消息（只在内存里）'));
@@ -495,12 +516,25 @@ await test('网页版后台号也读打开着的对话：正在看的 15 秒，�
   hang = { id: 'w1', p: new Promise((r) => { release = r; }) };
   const p1 = run.crmReadWeb('w1');
   await run.crmReadWeb('w1');
+  await new Promise((r) => setImmediate(r)); // 第一次先取存下的几份再读页面：等它走到读页面那一步
   assert.deepEqual(reads.filter((x) => x === 'w1'), ['w1'], '上一次没读完不再读');
   await p1;
   hang = null;
   release(chats.w1);
   await run.crmReadWeb('w1');
-  assert.deepEqual(q.load().get('w1').items.map((x) => x.text), ['Any update?'], '超时放开以后照常读');
+  assert.deepEqual(q.load().get('w1').items.map((x) => x.text).sort(), ['Any update?', 'Shipped today'], '超时放开以后照常读；切走前存下的那份也收进队列');
+  assert.ok(dones.includes('w1') && !snaps.w1.length, '收进队列以后确认那几份');
+  // 取存下的几份超时：不确认，下次再给
+  snaps.w1 = [{ ...chats.w1, msgs: [{ id: 'true_447700900123@c.us_3EB0WA', out: true, text: 'Tracking attached', t }] }];
+  let snapRelease;
+  snapHang = { id: 'w1', p: new Promise((r) => { snapRelease = r; }) };
+  const doneN = dones.length;
+  await run.crmReadWeb('w1');
+  assert.equal(dones.length, doneN, '超时没确认');
+  snapHang = null;
+  snapRelease({ reads: [], done: () => dones.push('late') });
+  await run.crmReadWeb('w1');
+  assert.ok(q.load().get('w1').items.some((x) => x.text === 'Tracking attached') && dones.at(-1) === 'w1', '下次再取到并确认');
   // 页面不在 WhatsApp 上（主进程卡过后停在空地址）、还在加载：不读
   const n = reads.length;
   views.get('w2').webContents.getURL = () => 'about:blank';
