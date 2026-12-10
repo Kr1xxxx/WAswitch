@@ -4,7 +4,9 @@
 //   1) 对话里来了新消息、我们发出去一条，过一会儿（不点别处）切到另一个对话：下一次读时两条都进队列
 //   2) 发完马上点左边另一个对话（按下鼠标就切走，不等 0.3 秒）：发出去的那条也进队列
 //   3) 存下的那份取走一次就没了，再读不重复进队列；读的时候页面一点没动（DOM、点击、滚动、焦点）
-//   4) 只在输入框里打字（footer 的变化）不算变化，不多读
+//   4) 只在输入框里打字、鼠标悬停（气泡里多了个按钮）不算变化，不多读
+//   5) 取了没确认（主进程超时）：下次还给；确认过的不再给
+//   6) 按 Esc 关掉对话（没有 #main）后再打开一个对话，发完马上点别的：不用等下一次读也接着看着
 // 用法：xvfb-run -a node scripts/run-check-electron.js scripts/check-crm-switch.js
 const fs = require('fs');
 const os = require('os');
@@ -80,14 +82,16 @@ app.whenReady().then(async () => {
     // 照 main.js 的 crmReadWeb：先取走存下的几份，再读打开着的对话，都收进队列
     const crmRead = async () => {
       const before = await wc.executeJavaScript('document.body.innerHTML');
-      const reads = [...await waPage.takeChatSnaps(wc)];
+      const snaps = await waPage.takeChatSnaps(wc);
+      const reads = [...snaps.reads];
       const r = await waPage.readOpenChat(wc, { max: waPage.MAX_MSGS_LIMIT });
       if (r.ok) reads.push(r);
       const after = await wc.executeJavaScript('document.body.innerHTML');
       check(before === after, '读的时候 DOM 没变');
       let n = 0;
       for (const x of reads) n += (await collectRead({ accId: 'A', r: x, reader, queue })).n;
-      return { n, snaps: reads.length - (r.ok ? 1 : 0) };
+      snaps.done();
+      return { n, snaps: snaps.reads.length };
     };
     const items = () => queue.load().get('A').items.map((x) => `${x.peer}|${x.out ? 'out' : 'in'}|${x.text}`);
     const has = (s) => items().includes(s);
@@ -119,11 +123,35 @@ app.whenReady().then(async () => {
     x = await crmRead();
     check(x.n === 0 && x.snaps === 0 && items().length === count, `再读一遍不重复、没有存着的（${JSON.stringify(x)}）`);
 
-    // ---- 4) 只在输入框打字：不算变化 ----
+    // ---- 4) 只在输入框打字、鼠标悬停：不算变化 ----
     await wc.executeJavaScript("document.querySelector('#main footer p').textContent = 'typing…'");
+    await wc.executeJavaScript("document.querySelector('#main [data-id] .bubble').insertAdjacentHTML('beforeend', '<span data-icon=\"down-context\"></span>')");
     await wait(600);
     x = await crmRead();
-    check(x.snaps === 0, `只在输入框打字不多读（存了 ${x.snaps} 份）`);
+    check(x.snaps === 0, `只在输入框打字、悬停不多读（存了 ${x.snaps} 份）`);
+
+    // ---- 5) 取了没确认：下次还给 ----
+    await wc.executeJavaScript(`__send(${JSON.stringify(row(CHATS.amy.num, false, '3EB0A1000003', 'Thanks! Got it', CHATS.amy.name))})`);
+    await wait(600);
+    const t1 = await waPage.takeChatSnaps(wc); // 不调 done：像主进程等超时了
+    const t2 = await waPage.takeChatSnaps(wc);
+    check(t1.reads.length === 1 && t2.reads.length === 1, `没确认的下次还给（${t1.reads.length}、${t2.reads.length}）`);
+    t2.done();
+    const t3 = await waPage.takeChatSnaps(wc);
+    check(t3.reads.length === 0, `确认过的不再给（${t3.reads.length}）`);
+
+    // ---- 6) 按 Esc 关掉对话后再打开 Eva，发完马上点 Amy ----
+    await wc.executeJavaScript("(() => { const m = document.getElementById('main'); __chats.amy = m.querySelector('[role=application]').innerHTML; window.__parent = m.parentElement; m.remove(); })()");
+    await wait(100);
+    await waPage.takeChatSnaps(wc).then((t) => t.done()); // 主进程这时读了一次：没有对话
+    await wc.executeJavaScript("(() => { const box = document.createElement('div'); box.innerHTML = __mainOf(__C.eva, __chats.eva); __parent.appendChild(box.firstElementChild); })()");
+    await wait(100);
+    await wc.executeJavaScript(`__send(${JSON.stringify(row(CHATS.eva.num, true, '3EB0E1000003', 'Tracking sent by email', 'Shop'))})`);
+    wc.sendInputEvent({ type: 'mouseDown', x: rect.x, y: rect.y, button: 'left', clickCount: 1 });
+    wc.sendInputEvent({ type: 'mouseUp', x: rect.x, y: rect.y, button: 'left', clickCount: 1 });
+    await wait(200);
+    x = await crmRead();
+    check(has(`${CHATS.eva.num}|out|Tracking sent by email`), `关掉对话再打开、发完马上切走：这条也进了队列（${JSON.stringify(items())}）`);
     const ev = await wc.executeJavaScript('window.__events');
     check(ev.scrolls === 0, `没有滚动（${JSON.stringify(ev)}）`);
     win.destroy();

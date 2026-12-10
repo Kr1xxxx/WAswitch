@@ -533,18 +533,23 @@ async function readOpenChat(wc, { max = MAX_MSGS, vis = false } = {}) {
 // CRM 采集：网页号只读打开着的那个对话（main.js 的 crmReadWeb，15 秒或 60 秒一次）。发完一条马上切到别的对话，
 // 还没轮到读，切走以后这条在页面上就没有了，再也传不到来财（2026-12-10：回完客户 A 马上去回客户 B，A 的回复没传上去，
 // 来财首页一直挂着 A「等你回复」）。所以在隔离环境里看着 #main，存几份「切走前的样子」：
-//   - 对话里有变化（来了新消息、我们发出去一条）：0.3 秒后读一份（和 CRM 采集一样的最后 50 条）
+//   - 对话里加了消息行（来了新消息、我们发出去一条）或改了消息正文：0.3 秒后读一份（和 CRM 采集一样的最后 50 条）
 //   - 有还没存的变化时，在对话外面按下鼠标（点左边别的对话）、按快捷键或 Esc：马上先读一份，再让页面切走
-// 输入框（footer）、顶栏（「正在输入…」）和软件自己加的译文的变化不算。只读：不改页面、不点、不滚动。
-// 每个对话只留最新一份，最多 SNAP_MAX 个；主进程每次读 CRM 时取走（takeChatSnaps），取走就清掉。
+// 鼠标悬停、往上翻历史（只加了按钮、图片，没加消息行）、输入框、顶栏和软件自己加的译文的变化都不算，不多读。
+// 没有打开的对话时（刚登录、按 Esc 关掉了）看着整个页面，等 #main 出来马上接着看，不等下一次 CRM 读。
+// 只读：不改页面、不点、不滚动、不拦事件。每个对话只留最新一份，最多 SNAP_MAX 个，每份带一个递增的编号 v。
+// takeChatSnaps 只取比上次确认过的编号新的；主进程收进队列后 done() 确认（超时、出错没确认的下次再取）。
+// 页面重新加载后编号从头来（epoch 换了），主进程跟着从头取。
 const SNAP_MAX = 8;
 const SNAP_DELAY_MS = 300;
-const CRM_SNAP_CODE = `(() => {
+const crmSnapCode = (epoch, since) => `(() => {
   let w = window.__wsCrmSnap;
   if (!w) {
     const SEL = ${JSON.stringify(SELECTORS.chatMain)};
+    const MSG = ${JSON.stringify(SELECTORS.message)};
+    const TEXT = ${JSON.stringify(SELECTORS.messageText.join(', '))};
     const read = () => ${READ_CHAT_MAX_CODE};
-    w = window.__wsCrmSnap = { main: null, dirty: false, t: 0, snaps: new Map() };
+    w = window.__wsCrmSnap = { epoch: Math.random().toString(36).slice(2, 10), v: 0, main: null, dirty: false, t: 0, snaps: new Map() };
     w.save = () => {
       clearTimeout(w.t);
       w.t = 0;
@@ -554,20 +559,23 @@ const CRM_SNAP_CODE = `(() => {
       try { r = read(); } catch (_) { r = null; }
       if (!r || !r.ok || !Array.isArray(r.msgs) || !r.msgs.length) return;
       const key = (r.chat || '') + '|' + (r.title || '');
+      w.v += 1;
+      r.v = w.v;
       w.snaps.delete(key);
       w.snaps.set(key, r);
       while (w.snaps.size > ${SNAP_MAX}) w.snaps.delete(w.snaps.keys().next().value);
     };
-    const outside = (n) => { const el = n && (n.nodeType === 1 ? n : n.parentElement); return !el || !el.closest('header, footer'); };
-    const isTr = (n) => n.nodeType === 1 && n.hasAttribute('data-wasw-tr');
-    const ours = (r) => {
-      const el = r.target.nodeType === 1 ? r.target : r.target.parentElement;
-      if (el && el.closest('[data-wasw-tr]')) return true;
-      const nodes = [...r.addedNodes, ...r.removedNodes];
-      return nodes.length > 0 && nodes.every(isTr);
-    };
+    const el = (n) => (n && (n.nodeType === 1 ? n : n.parentElement)) || null;
+    const isTr = (n) => { const e = el(n); return !!(e && e.closest('[data-wasw-tr]')); };
+    const outside = (n) => { const e = el(n); return !e || !e.closest('header, footer'); };
+    // 加了或去掉了消息行（本身或里面带 data-id 的元素）
+    const rowNode = (n) => n.nodeType === 1 && !isTr(n) && (n.matches(MSG) || !!n.querySelector(MSG));
+    // 改了消息正文（客户改了消息、展开「阅读更多」）
+    const inText = (n) => { const e = el(n); return !!(e && !isTr(e) && e.closest(TEXT) && e.closest(MSG)); };
+    const counts = (r) => outside(r.target) && ([...r.addedNodes, ...r.removedNodes].some(rowNode)
+      || (r.type === 'characterData' ? inText(r.target) : [...r.addedNodes].some(inText)));
     w.inner = new MutationObserver((recs) => {
-      if (!recs.some((r) => outside(r.target) && !ours(r))) return;
+      if (!recs.some(counts)) return;
       w.dirty = true;
       if (!w.t) w.t = setTimeout(w.save, ${SNAP_DELAY_MS});
     });
@@ -580,29 +588,44 @@ const CRM_SNAP_CODE = `(() => {
       w.t = 0;
       w.dirty = false;
       w.main = document.querySelector(SEL);
-      if (!w.main) return;
-      w.inner.observe(w.main, { childList: true, subtree: true, characterData: true });
-      if (w.main.parentElement) w.outer.observe(w.main.parentElement, { childList: true });
+      if (w.main) w.inner.observe(w.main, { childList: true, subtree: true, characterData: true });
+      // 有对话时只看它的父元素有没有换子元素；没有对话时看整个页面，等 #main 出来
+      if (w.main && w.main.parentElement) w.outer.observe(w.main.parentElement, { childList: true });
+      else if (document.body) w.outer.observe(document.body, { childList: true, subtree: true });
     };
-    const inMain = (e) => { const el = e.target && e.target.nodeType === 1 ? e.target : null; return !!(el && w.main && w.main.contains(el)); };
+    const inMain = (e) => { const t = e.target && e.target.nodeType === 1 ? e.target : null; return !!(t && w.main && w.main.contains(t)); };
     document.addEventListener('pointerdown', (e) => { if (w.dirty && !inMain(e)) w.save(); }, true);
     document.addEventListener('mousedown', (e) => { if (w.dirty && !inMain(e)) w.save(); }, true);
     document.addEventListener('keydown', (e) => { if (w.dirty && (!inMain(e) || e.ctrlKey || e.metaKey || e.altKey || e.key === 'Escape')) w.save(); }, true);
+    w.bind();
   }
   if (document.querySelector(${JSON.stringify(SELECTORS.chatMain)}) !== w.main) w.bind();
-  const out = [...w.snaps.values()];
-  w.snaps.clear();
-  return out;
+  const since = w.epoch === ${JSON.stringify(String(epoch))} ? ${Math.max(0, Math.floor(Number(since) || 0))} : 0;
+  return { epoch: w.epoch, snaps: [...w.snaps.values()].filter((r) => r.v > since) };
 })()`;
 
-// 取走 CRM_SNAP_CODE 存下的几份（第一次调用时开始看着），格式和 readOpenChat 读到的一样。读不了返回 []
+// 每个页面上次确认收进队列的编号：{ epoch, v }
+const snapSeen = new WeakMap();
+// 取 crmSnapCode 存下的、还没确认过的几份（第一次调用时开始看着），格式和 readOpenChat 读到的一样。
+// 返回 { reads, done }：收进队列以后调 done()，下次就不再给这几份；没调 done（超时、出错）下次照样给。读不了 reads 是 []
 async function takeChatSnaps(wc) {
-  if (!wc || wc.isDestroyed() || wc.isLoading()) return [];
+  const none = { reads: [], done: () => {} };
+  if (!wc || wc.isDestroyed() || wc.isLoading()) return none;
+  const seen = snapSeen.get(wc) || { epoch: '', v: 0 };
   try {
-    const list = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CRM_SNAP_CODE }]);
-    return (Array.isArray(list) ? list : []).slice(-SNAP_MAX).filter((r) => r && typeof r === 'object' && r.ok && Array.isArray(r.msgs)).map((r) => cleanRead(r, MAX_MSGS_LIMIT));
+    const got = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: crmSnapCode(seen.epoch, seen.v) }]);
+    if (!got || typeof got !== 'object' || typeof got.epoch !== 'string' || !Array.isArray(got.snaps)) return none;
+    const list = got.snaps.filter((r) => r && typeof r === 'object' && r.ok && Array.isArray(r.msgs) && Number.isSafeInteger(r.v)).slice(-SNAP_MAX);
+    const top = list.reduce((m, r) => Math.max(m, r.v), got.epoch === seen.epoch ? seen.v : 0);
+    return {
+      reads: list.map((r) => cleanRead(r, MAX_MSGS_LIMIT)),
+      done: () => {
+        const cur = snapSeen.get(wc);
+        if (!cur || cur.epoch !== got.epoch || cur.v < top) snapSeen.set(wc, { epoch: got.epoch, v: top });
+      },
+    };
   } catch {
-    return [];
+    return none;
   }
 }
 

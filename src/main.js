@@ -3159,7 +3159,9 @@ async function crmReadWeb(id) {
   try {
     // 先取走切走前存下的几份（wa-page.js 的 takeChatSnaps：发完马上切到别的对话，旧对话的消息页面上已经没有了），
     // 再读打开着的对话的最后 50 条。同一条消息读到几次只进一次队列
-    const reads = await withTimeout(waPage.takeChatSnaps(wc), CRM_READ_STEP_MS, []);
+    // 超时、出错时这几份没确认（done），下次再取
+    const snaps = await withTimeout(waPage.takeChatSnaps(wc), CRM_READ_STEP_MS, null);
+    const reads = snaps ? [...snaps.reads] : [];
     const r = await withTimeout(waPage.readOpenChat(wc, { max: waPage.MAX_MSGS_LIMIT }), CRM_READ_STEP_MS, null); // 最后 50 条
     if (r && r.ok) reads.push(r);
     let n = 0;
@@ -3175,6 +3177,7 @@ async function crmReadWeb(id) {
       });
       n += got.n;
     }
+    if (snaps) snaps.done();
     // 不在看的号读到了新消息：日志里记个数（没有名字、号码和内容），用来确认后台读得到
     if (n && !looking) console.log(`CRM 后台读到 ${acc.id}: ${n} 条进队列`);
   } finally {
