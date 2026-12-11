@@ -101,7 +101,7 @@ function setupTranslateIpc(ctx) {
   handleShell('tr:reply', async ({ accountId, chatKey, target, turns, ask, model } = {}) => {
     if (typeof target !== 'string' || target.length > 20) target = '';
     if (!ctx.aiReplyReady()) return { error: '来财还没开通 AI 回复', kind: 'config' };
-    if (ctx.aiReplyOver()) return { error: '本月额度用完了，请找管理员', kind: 'quota' };
+    if (ctx.aiReplyOver()) return { error: '本月 AI 回复额度已用完，请找管理员', kind: 'quota' };
     const acc = findAcc(accountId);
     if (!acc || accountId !== ctx.activeId || !floatCore) return { error: '当前账号变了，请重新点', kind: 'input' };
     const v = floatCore.viewOf(acc.id);
@@ -598,10 +598,15 @@ function setupTranslateIpc(ctx) {
         try { if (ctx.followupSeen) ctx.followupSeen(target.acc.id, target.lite ? liteChat(target.acc.id).jid : null, r); } catch (e) { console.warn('待跟进', e && e.message); }
         const cfg = ctx.translator.load();
         const liteJid = target.lite ? String(liteChat(target.acc.id).jid || '') : '';
+        const prevChatKey = floatCore.viewOf(target.acc.id).chatKey;
         const ingestRead = target.lite
           ? { ...r, chat: liteJid, group: /@(?:g\.us|broadcast|newsletter)$/.test(liteJid) }
           : r;
         let changed = floatCore.ingest(target.acc.id, ingestRead, { auto: floatAuto(target.acc.id), dailyCap: cfg.dailyCap });
+        const nextChatKey = floatCore.viewOf(target.acc.id).chatKey;
+        if (prevChatKey && nextChatKey && prevChatKey !== nextChatKey && typeof ctx.onChatSwitch === 'function') {
+          try { ctx.onChatSwitch(target.acc.id, { chat: ingestRead.chat || '', title: ingestRead.title || '', chatKey: nextChatKey }); } catch {}
+        }
         if (changed) changed = rememberDetected(target.acc.id) || changed;
         if (changed || was !== 'ok') pushFloat();
         inlineSoon(); // 每次读到都放一遍：WhatsApp 重画了气泡、译文块被冲掉时补回来（没变就不动页面）

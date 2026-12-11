@@ -194,3 +194,42 @@ test('产品类型选项顺序、假发权限过滤、旧值睫毛归一与编�
   assert.deepStrictEqual(C.diff({ product_type: '睫毛' }, { product_type: '对毛' }, ['product_type']), { product_type: '对毛' });
   assert.deepStrictEqual(C.diff({ product_type: '睫毛' }, { product_type: '' }, ['product_type']), { product_type: '' });
 });
+
+test('社交账号多平台拆分（parseSocialRows）与多行地址保留换行', () => {
+  assert.deepStrictEqual(C.parseSocialRows({
+    key: 'socialAccount',
+    label: '社交账号',
+    text: 'Instagram @salonschneider_berlin、Facebook https://facebook.com/salonschneider\nTikTok: @schneider_lashes',
+  }), [
+    { platform: 'Instagram', account: '@salonschneider_berlin', url: '' },
+    { platform: 'Facebook', account: 'https://facebook.com/salonschneider', url: 'https://facebook.com/salonschneider' },
+    { platform: 'TikTok', account: '@schneider_lashes', url: '' },
+  ]);
+  assert.deepStrictEqual(C.parseSocialRows({
+    key: 'social',
+    label: '社交账号',
+    items: [
+      { platform: 'LinkedIn', account: 'emma-schneider', url: 'https://linkedin.com/in/emma-schneider' },
+      { platform: '微信', account: 'salon_berlin' },
+      { platform: 'X', account: '@salon_x', url: 'javascript:alert(1)' },
+    ],
+  }), [
+    { platform: 'LinkedIn', account: 'emma-schneider', url: 'https://linkedin.com/in/emma-schneider' },
+    { platform: '微信', account: 'salon_berlin', url: '' },
+    { platform: 'X', account: '@salon_x', url: '' },
+  ]);
+  assert.deepStrictEqual(C.validate({ address: 'Friedrichstr. 88\nSuite 4B\nBerlin' }), {});
+  // Nit 4：嵌套对象不拼成 "[object Object]"
+  assert.deepStrictEqual(C.parseSocialRows({
+    key: 'social',
+    label: '社交账号',
+    items: [
+      { platform: { bad: 1 }, account: { bad: 2 } },
+      { platform: { bad: 1 }, account: '@clean_handle' },
+      { platform: 'Instagram', account: 123456 },
+    ],
+  }), [
+    { platform: '社交账号', account: '@clean_handle', url: '' },
+    { platform: 'Instagram', account: '123456', url: '' },
+  ]);
+});

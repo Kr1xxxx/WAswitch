@@ -30,6 +30,12 @@ function pickBatch(items) {
 }
 
 const errorOf = (d) => (d && typeof d.error === 'string' ? d.error : '');
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+function cleanMinVersion(v) {
+  if (typeof v !== 'string') return '';
+  const s = v.trim().replace(/^v/i, '');
+  return SEMVER_RE.test(s) ? s : '';
+}
 
 class CrmUploader {
   // deps: { queue, team, accounts: () => [...], crmOn: (acc) => bool, now }
@@ -109,9 +115,40 @@ class CrmUploader {
             this.last = { at: this.now(), error: BUDGET_TEXT };
             return { budget: true, sent, held };
           }
+          if (r.status === 401) {
+            const hasHandler = typeof this.team.handleAuthFailure === 'function';
+            const handled = hasHandler ? this.team.handleAuthFailure(401, d, token) : { loggedOut: true };
+            if (hasHandler && !handled) return { skipped: true, stale: true, sent, held };
+            this.last = { at: this.now(), error: '登录已失效，请重新登录' };
+            return { loggedOut: true, auth: true, status: 401, sent, held };
+          }
+          if (r.status === 403) {
+            const hasHandler = typeof this.team.handleAuthFailure === 'function';
+            const handled = hasHandler ? this.team.handleAuthFailure(403, d, token) : null;
+            if (handled && handled.revoked) {
+              this.last = { at: this.now(), error: '这台电脑已被管理员停用' };
+              return { revoked: true, auth: true, status: 403, sent, held };
+            }
+            if (handled && handled.disabled) {
+              this.last = { at: this.now(), error: '这个账号已停用' };
+              return { disabled: true, auth: true, status: 403, sent, held };
+            }
+            if (!hasHandler && d.revoked === true) {
+              this.last = { at: this.now(), error: '这台电脑已被管理员停用' };
+              return { revoked: true, auth: true, status: 403, sent, held };
+            }
+            if (!hasHandler && (d.disabled === true || errorOf(d) === 'disabled')) {
+              this.last = { at: this.now(), error: '这个账号已停用' };
+              return { disabled: true, auth: true, status: 403, sent, held };
+            }
+            this.last = { at: this.now(), error: '没有上传权限，请联系管理员' };
+            calls = PER_ACCOUNT;
+            break;
+          }
           if (r.status === 426) {
-            this.last = { at: this.now(), error: '这个版本太旧，请更新 WAswitch' };
-            return { upgradeRequired: true, status: 426, sent, held };
+            const mv = cleanMinVersion(d.min_version);
+            this.last = { at: this.now(), error: mv ? `这个版本太旧，请更新到 v${mv} 或更高版本` : '这个版本太旧，请更新 WAswitch' };
+            return { upgradeRequired: true, status: 426, ...(mv ? { minVersion: mv } : {}), sent, held };
           }
           // 409 这个号没开（坐席同步会关掉本机开关并清队列）、429 太频繁、其它错误：这个号下一轮再传
           this.last = { at: this.now(), error: r.status === 429 || errorOf(d) === 'rate' ? '太频繁，稍后再传' : `上传失败（${r.status}）` };

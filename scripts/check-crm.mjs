@@ -784,6 +784,103 @@ await test('第 2 步上传：每次最多约 200 KB，一个号一轮最多传 
   assert.ok(q.stats('1').queued > 0, '剩下的下一轮再传');
 });
 
+await test('聊天上传收到 401/403 对齐团队同步触发登录失效或停用，不展示生硬状态码', async () => {
+  const q = new CrmQueue({ dir: tmp(), safeStorage: safe(), now: () => T0, timers: noTimers });
+  const accs = [{ id: '1', teamId: 't1' }, { id: '2', teamId: 't2' }];
+  for (const a of accs) { q.enable(a.id); q.add(a.id, { mid: `3EB0AUTH${a.id}`, peer: '447700900123', at: T0 + 1, text: 'hello' }); }
+
+  // 401：立即调用 handleAuthFailure(401) 退出登录并停掉后续账号，队列完整保留
+  const authCalls = [];
+  let team = {
+    ...fakeTeam([{ status: 401, data: { ok: false, error: 'login_required' } }]),
+    handleAuthFailure(status, data) { authCalls.push({ status, data }); return { loggedOut: true }; },
+  };
+  let up = new CrmUploader({ queue: q, team, accounts: () => accs, crmOn: () => true, now: () => T0 });
+  let r = await up.run();
+  assert.equal(r.loggedOut, true);
+  assert.equal(r.status, 401);
+  assert.equal(authCalls.length, 1);
+  assert.equal(authCalls[0].status, 401);
+  assert.equal(team.calls.length, 1, '401 后立即停传，不继续传第二个号');
+  assert.equal(up.last.error, '登录已失效，请重新登录');
+  assert.deepEqual([q.stats('1').queued, q.stats('2').queued], [1, 1], '队列完整保留');
+
+  // 403 revoked：立即调用 handleAuthFailure(403, revoked) 停用设备并说人话
+  authCalls.length = 0;
+  team = {
+    ...fakeTeam([{ status: 403, data: { ok: false, error: 'revoked', revoked: true, device_id: 'dev-1' } }]),
+    handleAuthFailure(status, data) { authCalls.push({ status, data }); return { revoked: true }; },
+  };
+  up = new CrmUploader({ queue: q, team, accounts: () => accs, crmOn: () => true, now: () => T0 });
+  r = await up.run();
+  assert.equal(r.revoked, true);
+  assert.equal(r.status, 403);
+  assert.equal(authCalls.length, 1);
+  assert.equal(up.last.error, '这台电脑已被管理员停用');
+
+  // 403 普通无权限：说人话，不显示「上传失败（403）」
+  team = {
+    ...fakeTeam([{ status: 403, data: { ok: false, error: 'forbidden' } }, { status: 403, data: { ok: false, error: 'forbidden' } }]),
+    handleAuthFailure() { return null; },
+  };
+  up = new CrmUploader({ queue: q, team, accounts: () => accs, crmOn: () => true, now: () => T0 });
+  await up.run();
+  assert.equal(up.last.error, '没有上传权限，请联系管理员');
+
+  // R1 Important 1 + Nit 3：真实 TeamSync 验证旧 token 迟到 401 不误踢新会话、幂等不重复 refresh、device_id 校验不绕过、426 min_version 严格校验
+  const { TeamSync } = await import('../src/team/index.js');
+  let refreshes = 0;
+  const realTeam = new TeamSync({
+    dir: tmp(),
+    safeStorage: safe(),
+    appVersion: '1.0.39',
+    platform: 'darwin',
+    server: 'https://team.example.com',
+    timers: noTimers,
+    fetchImpl: async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }),
+    hooks: {
+      accounts: () => accs,
+      save: () => {},
+      statusOf: () => ({ state: 'ready', unread: 0 }),
+      deviceInfo: () => ({ mem_mb: 100, low_mem: false }),
+      park: () => {},
+      unpark: () => {},
+      createSeat: () => null,
+      refresh: () => { refreshes += 1; },
+    },
+  });
+  realTeam.state.deviceId = '11111111-2222-4333-8444-555555555555';
+  realTeam.state.token = safe().encryptString('tok-new').toString('base64');
+  // 1) 旧 token 迟到 401：绝不误踢 tok-new 新会话
+  assert.equal(realTeam.handleAuthFailure(401, { error: 'login_required' }, 'tok-old'), null);
+  assert.equal(realTeam.enrolled(), true, '旧 token 迟到 401 不得踢掉新登录会话');
+  assert.equal(refreshes, 0);
+  // 2) 403 revoked 但 device_id 不匹配本机：不误停本机，CrmUploader 不得绕过 handleAuthFailure
+  realTeam.post = async () => ({ status: 403, data: { ok: false, error: 'revoked', revoked: true, device_id: 'other-device' } });
+  const upMismatch = new CrmUploader({ queue: q, team: realTeam, accounts: () => [accs[0]], crmOn: () => true, now: () => T0 });
+  const rMis = await upMismatch.run();
+  assert.notEqual(rMis.revoked, true, 'device_id 不匹配时上传层不得绕过校验误报停用');
+  assert.equal(realTeam.state.revoked, false);
+  // 3) 403 revoked 匹配本机：首次停用 + 再次调用幂等不重复 refresh
+  assert.equal(realTeam.handleAuthFailure(403, { revoked: true, device_id: realTeam.state.deviceId }, 'tok-new').revoked, true);
+  const refAfterRevoke = refreshes;
+  assert.equal(realTeam.handleAuthFailure(403, { revoked: true, device_id: realTeam.state.deviceId }, 'tok-new').revoked, true);
+  assert.equal(refreshes, refAfterRevoke, '已 revoked 后重复调用 handleAuthFailure 幂等不重复 refresh');
+  // 4) 401 匹配当前 token 退出登录 + 再次调用幂等
+  realTeam.state.revoked = false;
+  assert.equal(realTeam.handleAuthFailure(401, { error: 'login_required' }, 'tok-new').loggedOut, true);
+  const refAfter401 = refreshes;
+  assert.equal(realTeam.handleAuthFailure(401, { error: 'login_required' }, '').loggedOut, true);
+  assert.equal(refreshes, refAfter401, '已登出后重复 401 幂等不重复 refresh');
+  // 5) Nit 3：426 非法 min_version 过滤不拼入文案
+  const bad426Team = fakeTeam([{ status: 426, data: { ok: false, error: 'old_version', min_version: '../evil<script>' } }]);
+  const upBad426 = new CrmUploader({ queue: q, team: bad426Team, accounts: () => [accs[0]], crmOn: () => true, now: () => T0 });
+  const rBad426 = await upBad426.run();
+  assert.equal(rBad426.upgradeRequired, true);
+  assert.equal(rBad426.minVersion, undefined);
+  assert.equal(upBad426.last.error, '这个版本太旧，请更新 WAswitch');
+});
+
 await test('代码里不把队列内容写进日志', async () => {
   for (const f of ['src/crm/queue.js', 'src/crm/web.js', 'src/lite/crm.mjs', 'src/crm/upload.js', 'server/src/crm.js']) {
     const src = fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');

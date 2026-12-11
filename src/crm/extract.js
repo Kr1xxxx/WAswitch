@@ -45,13 +45,13 @@ const DEFAULT_PAYMENT_METHODS = ['阿里信保', 'PayPal', '电汇', 'Stripe', '
 
 const FIELD_LABELS = {
   name: '品牌名',
-  contact: '客户名',
+  contact: '联系人',
   email: '邮箱',
   payment_email: '付款邮箱',
   country: '国家地区',
   address: '地址',
-  payment_method: '客户付款方式',
-  product_type: '产品类型',
+  payment_method: '常用收款方式',
+  product_type: '主营产品',
   note: '客户备注',
 };
 
@@ -245,9 +245,10 @@ function normalizeFieldValue(key, raw, opts = {}) {
   const max = FIELD_LIMITS[key];
   if (!max || v.length > max) return '';
 
-  if (key === 'note') {
-    if (CONTROL_RE.test(v)) return '';
-    return v;
+  if (key === 'note' || key === 'address') {
+    const clean = v.replace(/\r\n?/g, '\n');
+    if (CONTROL_RE.test(clean)) return '';
+    return clean;
   }
   if (SINGLE_LINE_CONTROL_RE.test(v)) return '';
   if (key === 'name' && v === '__proto__') return '';

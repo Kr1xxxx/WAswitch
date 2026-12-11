@@ -291,13 +291,13 @@ function stripInfo(state, now) {
 const EXTRACT_ORDER = ['name', 'contact', 'email', 'payment_email', 'country', 'address', 'payment_method', 'product_type', 'note'];
 const EXTRACT_LABELS = {
   name: '品牌名',
-  contact: '客户名',
+  contact: '联系人',
   email: '邮箱',
   payment_email: '付款邮箱',
   country: '国家地区',
   address: '地址',
-  payment_method: '客户付款方式',
-  product_type: '产品类型',
+  payment_method: '常用收款方式',
+  product_type: '主营产品',
   note: '客户备注',
 };
 const CREATE_MORE_SET = new Set(['email', 'product_type', 'tags', 'note', 'address', 'payment_method', 'payment_email']);
@@ -311,7 +311,10 @@ function cleanExtractVal(key, raw, paymentMethods, productTypes) {
   if (!v) return '';
   const max = LIMITS[key];
   if (!max || v.length > max) return '';
-  if (key === 'note') return NOTE_CTRL.test(v) ? '' : v;
+  if (key === 'note' || key === 'address') {
+    const clean = v.replace(/\r\n?/g, '\n');
+    return NOTE_CTRL.test(clean) ? '' : clean;
+  }
   if (CONTROL.test(v)) return '';
   if (key === 'name' && v === '__proto__') return '';
   if (key === 'email' || key === 'payment_email') return EMAIL.test(v) ? v : '';
@@ -368,7 +371,64 @@ function applyPrefill(formState, extractedFields, dirtyFields, paymentMethods, p
   return { appliedKeys, expandedMore };
 }
 
-const helpers = { clock, scheduleTag, daysFromToday, shortDay, followOptions, levelStyle, countryName, countryGroups, countryList, normalizeCountry, validate, diff, tagList, stripInfo, diffFill, applyPrefill, PRODUCT_TYPES, DEFAULT_PRODUCT_TYPE, normalizeProductType, productTypesFor };
+const SOCIAL_PLATFORMS = [
+  'Instagram', 'Facebook', 'LinkedIn', 'TikTok', 'WhatsApp', 'Messenger',
+  'Alibaba', 'YouTube', 'Telegram', 'Twitter', 'Pinterest', 'Snapchat',
+  'WeChat', 'LINE', 'Website', '微信', '官网', 'X', '其他',
+];
+const SOCIAL_PLATFORM_RE = new RegExp(`^(${SOCIAL_PLATFORMS.join('|')})(?:\\s*[:：]\\s*|\\s+)(.+)$`, 'i');
+function safeHttpUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const u = raw.trim();
+  return /^https?:\/\/\S+$/i.test(u) ? u : '';
+}
+function canonicalPlatform(raw) {
+  const s = textOf(raw);
+  if (!s) return '';
+  const hit = SOCIAL_PLATFORMS.find((p) => p.toLowerCase() === s.toLowerCase());
+  return hit || s;
+}
+const scalarText = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+function parseSocialEntry(entry, fallbackLabel) {
+  if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+    const platform = canonicalPlatform(scalarText(entry.platform) || scalarText(entry.label) || scalarText(entry.type)) || fallbackLabel;
+    const url = safeHttpUrl(entry.url || entry.link || '');
+    const account = scalarText(entry.account) || scalarText(entry.handle) || scalarText(entry.value) || scalarText(entry.text) || url;
+    if (!account) return null;
+    return { platform, account, url: url || safeHttpUrl(account) };
+  }
+  const raw = scalarText(entry);
+  if (!raw) return null;
+  const m = SOCIAL_PLATFORM_RE.exec(raw);
+  if (m) {
+    const platform = canonicalPlatform(m[1]);
+    const account = textOf(m[2]);
+    if (account) return { platform, account, url: safeHttpUrl(account) };
+  }
+  return { platform: fallbackLabel, account: raw, url: safeHttpUrl(raw) };
+}
+function parseSocialRows(row) {
+  if (!row || typeof row !== 'object') return [];
+  const fallbackLabel = textOf(row.label) || '社交账号';
+  const out = [];
+  if (Array.isArray(row.items) && row.items.length) {
+    for (const item of row.items) {
+      const parsed = parseSocialEntry(item, fallbackLabel);
+      if (parsed) out.push(parsed);
+    }
+    return out;
+  }
+  const text = textOf(row.text);
+  if (!text) return out;
+  const parts = text.split(/[\n、；]+/).map((s) => s.trim()).filter(Boolean);
+  for (const part of parts) {
+    const parsed = parseSocialEntry(part, fallbackLabel);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+const helpers = { clock, scheduleTag, daysFromToday, shortDay, followOptions, levelStyle, countryName, countryGroups, countryList, normalizeCountry, validate, diff, tagList, stripInfo, diffFill, applyPrefill, parseSocialRows, PRODUCT_TYPES, DEFAULT_PRODUCT_TYPE, normalizeProductType, productTypesFor };
 
 // ---------- 画 ----------
 
@@ -387,10 +447,11 @@ const ICONS = {
   x: 'M7 7l10 10M17 7 7 17',
   userPlus: 'M15 20v-1.5a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4V20M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM19 8v6M16 11h6',
   link: 'M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L10.9 5M14 11a5 5 0 0 0-7.07 0L4.8 13.12a5 5 0 0 0 7.07 7.07L13.1 19',
+  social: 'M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z',
   spark: 'M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6-5.6-1.9 5.6-1.9z',
   cardOff: 'M3 5h18v14H3zM7 10h4M7 14h6M16.5 13a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z',
 };
-const ROW_ICON = { email: 'mail', phone: 'phone', address: 'place', contactTitle: 'case' };
+const ROW_ICON = { email: 'mail', phone: 'phone', address: 'place', contactTitle: 'case', socialAccount: 'social', social: 'social' };
 
 function icon(name, size = 14) {
   const s = document.createElementNS(SVG_NS, 'svg');
@@ -464,6 +525,8 @@ function create(api) {
   let host = null;
   let rootEl = null;
   let state = null;
+  let switching = null;
+  let actionEpoch = 0;
   let form = null;          // 打开的编辑或新建表单
   let linkPanel = null;     // 打开的「关联已有客户」轻搜索面板
   let linkEpoch = 0;        // 关联搜索代次，切聊/取消/登出立即作废
@@ -565,6 +628,7 @@ function create(api) {
   const can = () => (state && state.can) || {};
   const editable = () => (Array.isArray(can().editable) ? can().editable : []);
   const mayEdit = (key) => !!can().save && editable().includes(key);
+  const loading = () => !!switching || !!(state && (state.phase === 'loading' || state.chat === 'switching'));
   const offline = () => !!(state && state.error && state.error.kind === 'offline');
   const rateUntil = () => { const e = state && state.error; return e && e.kind === 'rate' && e.until ? e.until : 0; };
   const rateLeft = () => { const u = rateUntil(); return u ? u - now() : 0; };
@@ -634,12 +698,24 @@ function create(api) {
       dd.append(el('a', { href: row.url, class: 'lc-link', onclick: (e) => { e.preventDefault(); if (api.openLink) api.openLink(row.url); } }, row.text + cut));
     } else if (Array.isArray(row.items) && row.key === 'tags') {
       dd.append(tagsRow(row));
+    } else if (row.key === 'social' || row.key === 'socialAccount') {
+      dd.classList.add('lc-items', 'lc-social-list');
+      const items = parseSocialRows(row);
+      for (const item of items) {
+        const valEl = item.url
+          ? el('a', { href: item.url, class: 'lc-link lc-social-val', onclick: (e) => { e.preventDefault(); if (api.openLink) api.openLink(item.url); } }, item.account)
+          : el('span', { class: 'lc-social-val' }, item.account);
+        const tag = item.platform && item.platform !== (row.label || '社交账号') ? el('span', { class: 'lc-social-plat' }, item.platform) : null;
+        dd.append(el('span', { class: 'lc-copyrow lc-copyrow-wrap lc-social-item' }, tag, valEl, copyBtn(item.account)));
+      }
+      if (cut) dd.append(el('span', null, cut));
     } else if (Array.isArray(row.items)) {
       dd.classList.add('lc-items');
-      for (const item of row.items) dd.append(copyRow(item));
+      for (const item of row.items) dd.append(copyRow(typeof item === 'string' ? item : textOf(item && (item.account || item.text || item.value))));
       if (cut) dd.append(el('span', null, cut));
     } else {
-      dd.append(el('span', null, row.text + cut));
+      const multiline = row.key === 'address' || String(row.text || '').includes('\n');
+      dd.append(el('span', { class: multiline ? 'lc-addr-text' : null }, row.text + cut));
       if (row.by) dd.append(el('span', { class: 'lc-muted' }, `（${row.by}）`));
       if (row.copy) dd.append(copyBtn(row.text));
       if (row.copy || row.by) dd.classList.add('lc-inline-dd');
@@ -665,12 +741,14 @@ function create(api) {
     });
     return b;
   }
-  function copyRow(text) { return el('span', { class: 'lc-copyrow' }, el('span', null, text), copyBtn(text)); }
+  function copyRow(text, wrap = false, spanClass = '') {
+    return el('span', { class: wrap ? 'lc-copyrow lc-copyrow-wrap' : 'lc-copyrow' }, el('span', { class: spanClass || null }, text), copyBtn(text));
+  }
   function tagsRow(row) {
     const box = el('div', { class: 'lc-tags' }, ...row.items.map((t) => el('span', { class: 'lc-tag' }, t)));
     if (row.cut) box.append(el('span', null, '…'));
     const c = current();
-    if (!c || !mayEdit('tags') || offline() || rateLeft() > 0) return box;
+    if (!c || !mayEdit('tags') || offline() || loading() || rateLeft() > 0) return box;
     if (addingTag) {
       const input = el('input', { class: 'lc-in lc-tagin', 'aria-label': '加标签', maxlength: String(LIMITS.tag), disabled: quick });
       const done = (keep) => {
@@ -717,14 +795,15 @@ function create(api) {
   function summary(c) {
     const card = c.card;
     const list = customers();
+    const isLoading = loading();
     const acts = el('div', { class: 'lc-head-acts' });
-    if (list.length > 1) acts.append(el('button', { class: 'lc-ghost lc-switch', type: 'button', onclick: () => { pick += 1; schedOpen = false; addingTag = false; cancelFillState(); render(); } }, `${list.length} 位客户`));
+    if (list.length > 1) acts.append(el('button', { class: 'lc-ghost lc-switch', type: 'button', disabled: isLoading, onclick: () => { pick += 1; schedOpen = false; addingTag = false; cancelFillState(); render(); } }, `${list.length} 位客户`));
     if (openOrderFn() && (!state || state.canOrder !== false)) {
       const hasId = !!(c && typeof c.id === 'string' && c.id.trim());
       acts.append(el('button', {
         class: 'lc-ghost lc-order',
         type: 'button',
-        disabled: !hasId,
+        disabled: isLoading || !hasId,
         onclick: () => openNewOrder(c),
       }, '新建订单'));
     }
@@ -732,12 +811,12 @@ function create(api) {
       acts.append(el('button', {
         class: 'lc-ghost lc-fill',
         type: 'button',
-        disabled: offline() || quick || fillBusy || isWatchSaving(c) || rateLeft() > 0,
+        disabled: isLoading || offline() || quick || fillBusy || isWatchSaving(c) || rateLeft() > 0,
         onclick: () => startFill(c),
       }, fillBusy ? '识别中…' : '从聊天补全'));
     }
     if (can().save) {
-      const b = el('button', { class: 'lc-ghost lc-edit', type: 'button', disabled: offline() || quick || fillBusy || isWatchSaving(c) || rateLeft() > 0, onclick: () => openEdit(c) }, '编辑');
+      const b = el('button', { class: 'lc-ghost lc-edit', type: 'button', disabled: isLoading || offline() || quick || fillBusy || isWatchSaving(c) || rateLeft() > 0, onclick: () => openEdit(c) }, '编辑');
       acts.append(b);
     }
     const head = el('div', { class: 'lc-head' }, el('h3', null, '客户资料'), acts.childNodes.length ? acts : null);
@@ -902,8 +981,8 @@ function create(api) {
       el('span', { class: 'lc-watch-tag' }, item.hintTitle || item.label),
       el('span', { class: 'lc-watch-val' }, item.value)));
     const acts = el('div', { class: 'lc-acts lc-watch-acts' },
-      el('button', { class: 'lc-ghost lc-watch-dismiss', type: 'button', disabled: quick || busy, onclick: () => dismissWatch(w) }, '忽略'),
-      el('button', { class: 'lc-primary lc-watch-adopt', type: 'button', disabled: quick || busy, onclick: () => adoptWatch(w) }, busy ? [el('span', { class: 'lc-spin', 'aria-hidden': 'true' }), '采纳中…'] : '一键采纳'));
+      el('button', { class: 'lc-ghost lc-watch-dismiss', type: 'button', disabled: loading() || quick || busy, onclick: () => dismissWatch(w) }, '忽略'),
+      el('button', { class: 'lc-primary lc-watch-adopt', type: 'button', disabled: loading() || quick || busy, onclick: () => adoptWatch(w) }, busy ? [el('span', { class: 'lc-spin', 'aria-hidden': 'true' }), '采纳中…'] : '一键采纳'));
     return el('div', { class: 'lc-watch', role: 'status', 'aria-label': '发现新的客户资料' },
       el('div', { class: 'lc-watch-list' }, ...rows),
       acts);
@@ -927,7 +1006,7 @@ function create(api) {
     const date = textOf(c.next_follow);
     const editOk = mayEdit('next_follow') && !offline() && rateLeft() <= 0;
     const head = el('div', { class: 'lc-sec-head' }, el('h3', null, `计划日程（${date ? 1 : 0}）`));
-    if (editOk) head.append(el('button', { class: 'lc-ghost lc-sched-act', type: 'button', disabled: quick, 'aria-expanded': schedOpen ? 'true' : 'false', onclick: () => { schedOpen = !schedOpen; render(); } }, date ? '修改' : '添加'));
+    if (editOk) head.append(el('button', { class: 'lc-ghost lc-sched-act', type: 'button', disabled: quick || loading(), 'aria-expanded': schedOpen ? 'true' : 'false', onclick: () => { schedOpen = !schedOpen; render(); } }, date ? '修改' : '添加'));
     const box = el('section', { class: 'lc-card lc-sec lc-schedule', 'aria-label': '计划日程' }, head);
     if (date) {
       const tag = scheduleTag(date, now());
@@ -947,13 +1026,40 @@ function create(api) {
     const box = el('section', { class: `lc-card lc-sec lc-contacts${open ? '' : ' shut'}`, 'aria-label': '联系人' }, head);
     if (!open) return box;
     for (const p of list) {
-      const rows = (p.rows || []).map((r) => {
+      const rows = [];
+      for (const r of (p.rows || [])) {
+        if (r.key === 'socialAccount' || r.key === 'social') {
+          const socials = parseSocialRows(r);
+          if (socials.length) {
+            socials.forEach((item, idx) => {
+              const dd = el('dd', null);
+              const valNode = item.url
+                ? el('a', { href: item.url, class: 'lc-link lc-social-val', onclick: (e) => { e.preventDefault(); if (api.openLink) api.openLink(item.url); } }, item.account + (r.cut && idx === socials.length - 1 ? '…' : ''))
+                : el('span', { class: 'lc-social-val' }, item.account + (r.cut && idx === socials.length - 1 ? '…' : ''));
+              dd.append(el('span', { class: 'lc-copyrow lc-copyrow-wrap' }, valNode, copyBtn(item.account)));
+              rows.push(el('div', { class: 'lc-cfield lc-cfield-social', 'data-key': r.key },
+                el('span', null, ROW_ICON[r.key] ? icon(ROW_ICON[r.key], 14) : null),
+                el('dt', null, item.platform || r.label || '社交账号'),
+                dd));
+            });
+            continue;
+          }
+        }
         const dd = el('dd', null);
-        if (Array.isArray(r.items) && (r.key === 'email' || r.key === 'phone')) for (const item of r.items) dd.append(copyRow(item));
-        else dd.append(el('span', null, (Array.isArray(r.items) ? r.items.join('、') : r.text) + (r.cut ? '…' : '')));
-        if (Array.isArray(r.items) && r.cut) dd.append(el('span', null, '…'));
-        return el('div', { class: 'lc-cfield', 'data-key': r.key }, el('span', null, ROW_ICON[r.key] ? icon(ROW_ICON[r.key], 14) : null), el('dt', null, r.label), dd);
-      });
+        if (Array.isArray(r.items) && (r.key === 'email' || r.key === 'phone')) {
+          for (const item of r.items) dd.append(copyRow(item));
+          if (r.cut) dd.append(el('span', null, '…'));
+        } else if (r.key === 'address') {
+          const addr = (Array.isArray(r.items) ? r.items.join('\n') : String(r.text || '')).replace(/\r\n?/g, '\n');
+          dd.append(el('span', { class: 'lc-copyrow lc-copyrow-wrap' },
+            el('span', { class: 'lc-addr-text' }, addr + (r.cut ? '…' : '')),
+            copyBtn(addr)));
+        } else {
+          const txt = (Array.isArray(r.items) ? r.items.join('、') : String(r.text || '')) + (r.cut ? '…' : '');
+          dd.append(el('span', { class: txt.includes('\n') ? 'lc-addr-text' : null }, txt));
+        }
+        rows.push(el('div', { class: 'lc-cfield', 'data-key': r.key }, el('span', null, ROW_ICON[r.key] ? icon(ROW_ICON[r.key], 14) : null), el('dt', null, r.label), dd));
+      }
       box.append(el('div', { class: 'lc-contact' },
         el('div', { class: 'lc-contact-title' }, el('strong', null, (p.name || '') + (p.cut ? '…' : '')), p.main ? el('span', { class: 'lc-main' }, '主') : null),
         rows.length ? el('dl', { class: 'lc-cfields' }, ...rows) : null));
@@ -965,16 +1071,18 @@ function create(api) {
   // ---- 标签「+」、计划日程：点了马上存 ----
   async function quickSave(fields) {
     const c = current();
-    if (!c || !api.save) return;
+    if (!c || !api.save || loading()) return;
     const base = {};
     for (const k of Object.keys(fields)) base[k] = c[k];
     const acc = accOf(state);
     const peer = state && state.peer;
     const ck = chatIdOf(state);
+    const myEpoch = actionEpoch;
     quick = true;
     render();
     let r;
     try { r = await api.save({ id: c.id, version: c.version, fields, base, peer }); } catch (_) { r = { error: { text: '保存没成功' } }; }
+    if (myEpoch !== actionEpoch) return;
     quick = false;
     afterQuick(r || {}, peer, ck, acc);
   }
@@ -1025,7 +1133,7 @@ function create(api) {
     const list = (state && Array.isArray(state.payment_methods) && state.payment_methods.length) ? state.payment_methods : DEFAULT_PAY;
     const legacy = textOf(f.base.payment_method);
     const all = legacy && !list.includes(legacy) ? [...list, legacy] : list;
-    const box = el('div', { class: 'lc-pills', role: 'group', 'aria-label': '客户付款方式' });
+    const box = el('div', { class: 'lc-pills', role: 'group', 'aria-label': '常用收款方式' });
     const draw = () => {
       box.textContent = '';
       for (const m of all) {
@@ -1040,7 +1148,7 @@ function create(api) {
   function productPills(f) {
     const list = Array.isArray(f.productTypes) && f.productTypes.length ? f.productTypes : productTypesFor(state);
     const legacy = normalizeProductType(f.base.product_type) || textOf(f.base.product_type);
-    const box = el('div', { class: 'lc-pills', role: 'group', 'aria-label': '产品类型' });
+    const box = el('div', { class: 'lc-pills', role: 'group', 'aria-label': '主营产品' });
     const draw = () => {
       box.textContent = '';
       const cur = normalizeProductType(f.val.product_type) || textOf(f.val.product_type);
@@ -1106,7 +1214,7 @@ function create(api) {
       const plus = f.keys.includes('additional_phones') && (f.val.additional_phones || []).length < LIMITS.phones;
       rows.forEach(([key, i, v], n) => {
         const ro = isPeer(v);
-        const inp = el('input', { class: `lc-in${f.errs[key] ? ' bad' : ''}`, value: v, readonly: ro, 'aria-label': i < 0 ? '联系电话' : '其他电话', inputmode: 'tel', 'data-peer': ro ? '1' : null });
+        const inp = el('input', { class: `lc-in${f.errs[key] ? ' bad' : ''}`, value: v, readonly: ro, 'aria-label': i < 0 ? '电话' : '其他电话', inputmode: 'tel', 'data-peer': ro ? '1' : null });
         inp.addEventListener('input', () => {
           if (key === 'phone') f.val.phone = inp.value;
           else { const a = [...f.val.additional_phones]; a[i] = inp.value; f.val.additional_phones = a; }
@@ -1193,9 +1301,9 @@ function create(api) {
     const top = el('div', { class: 'lc-group' }, el('div', { class: 'lc-ce', 'data-key': 'name' }, el('div', { class: 'lc-label' }, '品牌名'), el('div', { class: 'lc-ro' }, f.name)));
     const has = (k) => f.keys.includes(k);
     if (has('country')) top.append(field('国家地区', countrySelect(f), 'country', f));
-    if (has('product_type')) top.append(field('产品类型', productPills(f), 'product_type', f));
+    if (has('product_type')) top.append(field('主营产品', productPills(f), 'product_type', f));
     if (has('payment_email')) top.append(field('付款邮箱', input(f, 'payment_email', { type: 'email', 'aria-label': '付款邮箱' }), 'payment_email', f));
-    if (has('payment_method')) top.append(field('客户付款方式', pills(f), 'payment_method', f));
+    if (has('payment_method')) top.append(field('常用收款方式', pills(f), 'payment_method', f));
     if (has('tags')) top.append(field('标签', tagEditor(f), 'tags', f));
     if (has('next_follow')) top.append(field('下次跟进', followField(f, true), 'next_follow', f));
     if (has('note')) {
@@ -1206,17 +1314,22 @@ function create(api) {
     }
     const groups = [top];
     if (EDIT_CONTACT.some(has)) {
-      const g = el('div', { class: 'lc-group' }, el('div', { class: 'lc-group-title' }, '客户与联系方式'));
-      if (has('contact')) g.append(field('客户名', input(f, 'contact', { 'aria-label': '客户名' }), 'contact', f));
+      const g = el('div', { class: 'lc-group' }, el('div', { class: 'lc-group-title' }, '联系人与联系方式'));
+      if (has('contact')) g.append(field('联系人', input(f, 'contact', { 'aria-label': '联系人' }), 'contact', f));
       if (has('phone') || has('additional_phones')) {
         const key = f.errs.phone ? 'phone' : 'additional_phones';
         const fake = { conflicts: f.conflicts, errs: f.errs };
-        const box = field('联系电话', phonesField(f), key, fake);
+        const box = field('电话', phonesField(f), key, fake);
         if (key === 'additional_phones' && Object.prototype.hasOwnProperty.call(f.conflicts, 'phone')) box.prepend(el('div', { class: 'lc-conf' }, '来财里刚改成：', el('span', null, shownValue(f.conflicts.phone))));
         g.append(box);
       }
       if (has('email')) g.append(field('邮箱', input(f, 'email', { type: 'email', 'aria-label': '邮箱' }), 'email', f));
-      if (has('address')) g.append(field('地址', input(f, 'address', { 'aria-label': '地址' }), 'address', f));
+      if (has('address')) {
+        const ta = el('textarea', { class: `lc-ta lc-ta-addr${f.errs.address ? ' bad' : ''}`, 'aria-label': '地址', rows: '3' });
+        ta.value = f.val.address || '';
+        ta.addEventListener('input', () => { f.val.address = ta.value; changed(); });
+        g.append(field('地址', ta, 'address', f));
+      }
       groups.push(g);
     }
     const fs = el('fieldset', { class: 'lc-fs lc-form', disabled: f.saving }, ...groups);
@@ -1398,14 +1511,14 @@ function create(api) {
     let peerEl;
     let peerIn = null;
     if (f.manualPeer) {
-      peerIn = el('input', { class: `lc-in${f.errs.peer ? ' bad' : ''}`, value: f.peerInput || '', 'aria-label': '联系电话', inputmode: 'tel', maxlength: String(LIMITS.phone), 'aria-required': 'true' });
+      peerIn = el('input', { class: `lc-in${f.errs.peer ? ' bad' : ''}`, value: f.peerInput || '', 'aria-label': '电话', inputmode: 'tel', maxlength: String(LIMITS.phone), 'aria-required': 'true' });
       peerIn.addEventListener('input', () => { f.peerInput = peerIn.value; if (f.errs.peer) delete f.errs.peer; changed(); });
-      peerEl = field('联系电话', peerIn, 'peer', f);
+      peerEl = field('电话', peerIn, 'peer', f);
     } else {
       peerEl = el('div', { class: 'lc-ce', 'data-key': 'peer' }, el('div', { class: 'lc-label' }, '号码'), el('div', { class: 'lc-ro' }, f.peerShown));
     }
     const g = el('div', { class: 'lc-group' }, peerEl, field('品牌名', nameIn, 'name', f));
-    if (has('contact')) g.append(field('客户名', input(f, 'contact', { 'aria-label': '客户名' }), 'contact', f));
+    if (has('contact')) g.append(field('联系人', input(f, 'contact', { 'aria-label': '联系人' }), 'contact', f));
     if (has('country')) g.append(field('国家地区', countrySelect(f), 'country', f));
     if (has('next_follow')) g.append(field('下次跟进', followField(f, false), 'next_follow', f));
     const moreKeys = ['email', 'product_type', 'tags', 'note', 'address', 'payment_method', 'payment_email'].filter(has);
@@ -1413,7 +1526,7 @@ function create(api) {
       g.append(el('button', { class: 'lc-foldbtn', type: 'button', 'aria-expanded': f.more ? 'true' : 'false', onclick: () => { f.more = !f.more; render(); } }, caret(), '更多'));
       if (f.more) {
         if (has('email')) g.append(field('邮箱', input(f, 'email', { type: 'email', 'aria-label': '邮箱' }), 'email', f));
-        if (has('product_type')) g.append(field('产品类型', productPills(f), 'product_type', f));
+        if (has('product_type')) g.append(field('主营产品', productPills(f), 'product_type', f));
         if (has('tags')) g.append(field('标签', tagEditor(f), 'tags', f));
         if (has('note')) {
           const ta = el('textarea', { class: 'lc-ta', 'aria-label': '客户备注', rows: '4' });
@@ -1421,8 +1534,13 @@ function create(api) {
           ta.addEventListener('input', () => { f.val.note = ta.value; if (f.dirty) f.dirty.add('note'); });
           g.append(field('客户备注', ta, 'note', f));
         }
-        if (has('address')) g.append(field('地址', input(f, 'address', { 'aria-label': '地址' }), 'address', f));
-        if (has('payment_method')) g.append(field('客户付款方式', pills(f), 'payment_method', f));
+        if (has('address')) {
+          const ta = el('textarea', { class: `lc-ta lc-ta-addr${f.errs.address ? ' bad' : ''}`, 'aria-label': '地址', rows: '3' });
+          ta.value = f.val.address || '';
+          ta.addEventListener('input', () => { f.val.address = ta.value; if (f.dirty) f.dirty.add('address'); changed(); });
+          g.append(field('地址', ta, 'address', f));
+        }
+        if (has('payment_method')) g.append(field('常用收款方式', pills(f), 'payment_method', f));
         if (has('payment_email')) g.append(field('付款邮箱', input(f, 'payment_email', { type: 'email', 'aria-label': '付款邮箱' }), 'payment_email', f));
       }
     }
@@ -1604,7 +1722,7 @@ function create(api) {
     if (!s || !s.on || (s.accountId || '') !== lp.accountId) { cancelLinkPanel(); render(); return; }
     if (lp.mode === 'peer') {
       if (s.chat !== 'peer' || s.peer !== lp.peer || (s.jid || '') !== lp.jid) { cancelLinkPanel(); render(); return; }
-      if (!can().save || !editable().includes('additional_phones')) { lp.err = '当前角色没有修改联系电话的权限'; render(); return; }
+      if (!can().save || !editable().includes('additional_phones')) { lp.err = '当前角色没有修改电话的权限'; render(); return; }
       const existingNums = [c.phone, ...(Array.isArray(c.additional_phones) ? c.additional_phones : [])].map(digitsOf);
       if (existingNums.includes(lp.peer)) {
         lp.busyId = c.id;
@@ -1639,7 +1757,7 @@ function create(api) {
         return;
       }
       const others = listOf(c.additional_phones);
-      if (others.length >= LIMITS.phones) { lp.err = '该客户联系电话数量已达上限'; render(); return; }
+      if (others.length >= LIMITS.phones) { lp.err = '该客户电话数量已达上限'; render(); return; }
       lp.busyId = c.id;
       lp.err = '';
       render();
@@ -1698,7 +1816,7 @@ function create(api) {
       if (out.length) return out;
       const tip = lp.query
         ? (lp.cloudSearch ? '你名下没有匹配的客户' : '没有找到，可输入完整电话号码查找')
-        : '输入品牌名、客户名或完整电话号码查找';
+        : '输入品牌名、联系人或完整电话号码查找';
       return [el('div', { class: 'lc-match-empty' }, tip)];
     }
     out.push(el('div', { class: 'lc-match-list' }, ...lp.items.map((c) => {
@@ -1722,7 +1840,7 @@ function create(api) {
       class: 'lc-in lc-link-search',
       type: 'search',
       value: lp.query,
-      placeholder: '输入品牌名、客户名或电话',
+      placeholder: '输入品牌名、联系人或电话',
       'aria-label': '搜索在库客户',
       disabled: !!lp.busyId,
     });
@@ -1831,6 +1949,12 @@ function create(api) {
       out.push(emptyCard('暂未开启来财客户资料', '登录团队并开启客户资料功能后即可在此查看', false));
       return out;
     }
+    if (switching || s.chat === 'switching') {
+      out.push(el('section', { class: 'lc-card lc-loading-card', role: 'status', 'aria-label': '正在加载客户资料' },
+        el('span', { class: 'lc-spin', 'aria-hidden': 'true' }),
+        el('span', { class: 'lc-loading-text' }, '正在加载客户资料…')));
+      return out;
+    }
     if (s.chat === 'none') {
       out.push(emptyCard('当前未打开对话', '在左侧选择一个对话后查看来财客户资料', false));
       return out;
@@ -1863,7 +1987,12 @@ function create(api) {
       out.push(emptyCard('当前对话未关联客户资料', '群聊或无手机号对话暂不匹配来财档案', true));
       return out;
     }
-    if (s.phase === 'loading' || waitCreate === s.peer) { out.push(note('读取中…', 'plain')); return out; }
+    if (s.phase === 'loading' || waitCreate === s.peer) {
+      out.push(el('section', { class: 'lc-card lc-loading-card', role: 'status', 'aria-label': '正在加载客户资料' },
+        el('span', { class: 'lc-spin', 'aria-hidden': 'true' }),
+        el('span', { class: 'lc-loading-text' }, '读取中…')));
+      return out;
+    }
     const taken = (s.taken && s.taken.text) || (flashMatches(flash, s) && flash.taken ? flash.text : '');
     if (taken) { out.push(el('div', { class: 'lc-card lc-summary lc-taken' }, el('div', { class: 'lc-num' }, s.peerShown || `+${s.peer}`), el('div', { class: 'lc-say' }, taken))); return out; }
     if (s.phase === 'ready') {
@@ -1937,6 +2066,31 @@ function create(api) {
     }
   }
 
+  function resetTransientForSwitch() {
+    actionEpoch += 1;
+    quick = false;
+    form = null;
+    waitCreate = '';
+    schedOpen = false;
+    addingTag = false;
+    override = null;
+    flash = null;
+    cancelFillState();
+    cancelLinkPanel();
+    abortClientExtract();
+  }
+
+  function onChatSwitching(nextCtx) {
+    if (!state || !state.on) return;
+    const nextAcc = nextCtx && typeof nextCtx.accountId === 'string' ? nextCtx.accountId : accOf(state);
+    const nextKey = nextCtx && typeof nextCtx.chatKey === 'string' ? nextCtx.chatKey : '';
+    const nextTitle = nextCtx && typeof nextCtx.title === 'string' ? nextCtx.title : '';
+    if (nextAcc === accOf(state) && nextKey && nextKey === (state.chatKey || state.jid || '')) return;
+    switching = { accountId: nextAcc, chatKey: nextKey, title: nextTitle };
+    resetTransientForSwitch();
+    render(true);
+  }
+
   function update(s) {
     const prevPeer = state && state.peer;
     const prevAcc = state && state.accountId;
@@ -1958,34 +2112,21 @@ function create(api) {
       watchInflight.clear();
       watchSaveEpoch += 1;
       clueCache = null;
-      override = null;
-      flash = null;
-      form = null;
-      waitCreate = '';
-      schedOpen = false;
-      addingTag = false;
-      cancelFillState();
-      cancelLinkPanel();
-      abortClientExtract();
+      switching = null;
+      resetTransientForSwitch();
     }
     if (nextSession !== null) watchSessionEpoch = nextSession;
     const contextChanged = peer !== prevPeer || acc !== prevAcc || jid !== prevJid || chat !== prevChat || chatKey !== prevChatKey || !on;
+    if (switching) {
+      if (contextChanged || !on || chat === 'switching' || (state && (state.phase === 'loading' || (state.phase === 'ready' && acc === switching.accountId))) || (switching.accountId === acc && (!switching.chatKey || switching.chatKey === chatKey || switching.chatKey === jid))) {
+        switching = null;
+      }
+    }
     if (contextChanged) {
       const nextPickKey = `${acc || ''}|${peer || ''}`;
       if (pickPeer !== nextPickKey) { pick = 0; pickPeer = nextPickKey; }
-      schedOpen = false; addingTag = false;
-      cancelFillState();
-      cancelLinkPanel();
       if (clueCache && (clueCache.accountId !== (acc || '') || clueCache.peer !== (peer || '') || clueCache.jid !== (jid || ''))) clueCache = null;
-      if (form && form.kind === 'create' && form.extracting) {
-        form.extracting = false;
-        abortClientExtract();
-        renderPreserveFocus();
-        return;
-      } else if (!form) {
-        abortClientExtract();
-      }
-      if (waitCreate && waitCreate !== peer) waitCreate = '';
+      resetTransientForSwitch();
     }
     if (override) {
       const keep = !!(state && overrideMatches(override, state));
@@ -2001,8 +2142,8 @@ function create(api) {
         if (same && (Number(same.version) || 0) >= (Number(override.customer.version) || 0)) override = null;
       }
     }
-    // 表单开着时不换掉它（换对话也不丢他填的）；保存或取消后再画最新的
-    if (form) { syncWatchTabDot(); return; }
+    // 同一对话的后台推送不打断编辑/新建表单；一旦切换对话或账号，上方已立即安全关闭表单防串客
+    if (!contextChanged && form) { syncWatchTabDot(); return; }
     render(contextChanged);
   }
 
@@ -2019,6 +2160,7 @@ function create(api) {
       render(true);
     },
     update,
+    onChatSwitching,
     busy() { return !!form; },
     tick,
   };

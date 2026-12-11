@@ -1015,7 +1015,7 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.prefsChange, [{ msgs: 40 }]);
 
   // 额度用完与恢复
-  assert.strictEqual(r.over.overText, '本月额度用完了，请找管理员');
+  assert.strictEqual(r.over.overText, '本月 AI 回复额度已用完，请找管理员');
   assert.strictEqual(r.over.selDisabled, true);
   assert.strictEqual(r.over.putStillEnabled, true);
   assert.strictEqual(r.over.regenDisabled, true, '额度用完时换一版禁用');

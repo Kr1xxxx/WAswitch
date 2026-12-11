@@ -143,35 +143,34 @@ app.whenReady().then(async () => {
     check(await js(() => document.querySelector('.lc-save').disabled), '没改的时候「保存」不能点');
     check(await js(() => [...document.querySelectorAll('.lc-sel optgroup')].map((g) => g.label).join() === '亚洲,北美洲,南美洲,欧洲,非洲,大洋洲' && document.querySelector('.lc-sel').value === '德国'), '国家地区按洲分组，选中德国');
     check(JSON.stringify(await texts('.lc-editing .lc-seg button')) === JSON.stringify(['明天', '3 天后', '1 周后', '2 周后', '选日期', '清掉']) && (await texts('.lc-editing .lc-seg button.on')).join() === '明天', '下次跟进：等于明天就选中「明天」');
-    await key('.lc-editing .lc-in[aria-label=客户名]', { key: 'Escape' });
+    await key('.lc-editing .lc-in[aria-label=联系人]', { key: 'Escape' });
     check(!(await has('.lc-editing')) && await has('.lc-summary .lc-facts') && !(await page('card.busy()')), 'Esc 等于取消，回到卡');
     await click('.lc-edit');
-    await setVal('.lc-editing .lc-in[aria-label=客户名]', '');
-    await type('.lc-editing .lc-in[aria-label=客户名]', 'Emma S.');
+    await setVal('.lc-editing .lc-in[aria-label=联系人]', '');
+    await type('.lc-editing .lc-in[aria-label=联系人]', 'Emma S.');
     check(!(await js(() => document.querySelector('.lc-save').disabled)), '改了以后「保存」能点');
-    await key('.lc-editing .lc-in[aria-label=客户名]', { key: 'Enter', isComposing: true });
-    await key('.lc-editing .lc-in[aria-label=客户名]', { key: 'Enter', keyCode: 229 });
+    await key('.lc-editing .lc-in[aria-label=联系人]', { key: 'Enter', isComposing: true });
+    await key('.lc-editing .lc-in[aria-label=联系人]', { key: 'Enter', keyCode: 229 });
     await wait();
     check((await calls('save')).length === 0, '输入法选字时的回车（isComposing、keyCode 229）不保存');
     await key('.lc-editing .lc-ta', { key: 'Enter' });
     await wait();
     check((await calls('save')).length === 0, '客户备注里回车是换行，不保存');
-    // 存的时候：转圈、只读；回答的 card 写的是来财算好的，不是框里的字
+    // 存的时候：转圈、只读；保存途中换对话立即关闭表单防串客（B3），旧请求晚到不覆写新对话
     await page(`window.__hold = null; window.__replies.push((req) => new Promise((r) => { window.__hold = () => { const c = ${F}.customer({ version: 4, contact: 'Emma Schneider-Weber' }); c.card.facts.find((x) => x.key === 'contact').text = 'Emma Schneider-Weber'; r({ ok: true, customer: c }); }; })); 1`);
-    await key('.lc-editing .lc-in[aria-label=客户名]', { key: 'Enter' });
+    await key('.lc-editing .lc-in[aria-label=联系人]', { key: 'Enter' });
     await wait();
     const ec = await calls('save');
-    check(ec.length === 1 && JSON.stringify(ec[0].fields) === JSON.stringify({ contact: 'Emma S.' }) && JSON.stringify(ec[0].base) === JSON.stringify({ contact: 'Emma Schneider' }) && ec[0].version === 3 && ec[0].peer === '4915123456789', '回车保存：只发改了的客户名，带打开时的旧值');
+    check(ec.length === 1 && JSON.stringify(ec[0].fields) === JSON.stringify({ contact: 'Emma S.' }) && JSON.stringify(ec[0].base) === JSON.stringify({ contact: 'Emma Schneider' }) && ec[0].version === 3 && ec[0].peer === '4915123456789', '回车保存：只发改了的联系人，带打开时的旧值');
     check(await has('.lc-save .lc-spin') && await js(() => document.querySelector('.lc-editing fieldset').disabled), '保存中：按钮转圈，表单只读');
     await page(`card.update(${F}.state({ seq: 2, peer: '33612345678', peerShown: '+33 6 12 34 56 78', customers: [] })); 1`);
-    check(await has('.lc-editing'), '保存中换了对话：表单还在，不被换掉');
+    check(!(await has('.lc-editing')) && !(await page('card.busy()')) && await has('.lc-create'), 'B3：保存中换了对话立即安全关闭表单并展示新对话状态');
     await page('window.__hold(); 1');
     await wait();
-    check(!(await has('.lc-editing')) && !(await page('card.busy()')), '存好了关掉表单');
-    check(await has('.lc-create'), '关掉以后画现在这个对话的最新状态');
+    check(!(await has('.lc-editing')) && await has('.lc-create'), '旧对话保存回包晚到不覆写新对话');
     await mk(`${F}.state()`);
     await click('.lc-edit');
-    await setVal('.lc-editing .lc-in[aria-label=客户名]', 'Emma S.');
+    await setVal('.lc-editing .lc-in[aria-label=联系人]', 'Emma S.');
     await page(`window.__replies.push((req) => { const c = ${F}.customer({ version: 4, contact: 'Emma Schneider-Weber' }); c.card.facts.find((x) => x.key === 'contact').text = 'Emma Schneider-Weber'; return Promise.resolve({ ok: true, customer: c }); }); 1`);
     await click('.lc-save');
     await wait();
@@ -220,22 +219,25 @@ app.whenReady().then(async () => {
     check(pc.length === 1 && JSON.stringify(pc[0].fields) === JSON.stringify({ tags: ['假发', '批发', '回头客', '样品'], additional_phones: ['+49 30 1234 5678', '+33 6 12 34 56 78'] }), '一次请求发电话和标签');
     check((await texts('.lc-formerr')).join() === '格式不对' && await has('.lc-editing'), '服务器回 bad_input：保存上面「格式不对」，表单不关');
 
-    // 审计 917970c：在 A 对话开的表单，换到 B 对话再重画，A 的号码还是只读
+    // B3：打开编辑表单后切换对话，立即关闭表单防串客；同对话后台推送重画时号码保持只读
     await mk(`${F}.state()`);
     await click('.lc-edit');
     await page(`card.update(${F}.state({ seq: 2, peer: '33612345678', peerShown: '+33 6 12 34 56 78', customers: [] })); 1`);
+    check(!(await has('.lc-editing')) && !(await page('card.busy()')) && await has('.lc-create'), 'B3：编辑表单打开时切换对话必须立即安全关闭并重置');
+    await mk(`${F}.state()`);
+    await click('.lc-edit');
     await click('.lc-editing .lc-ce[data-key=additional_phones] .lc-ghost');
     await wait();
     await type('.lc-editing .lc-ce[data-key=additional_phones] .lc-row2:last-child input', 'abc');
     await click('.lc-save');
     await wait();
-    check(await has('.lc-editing .lc-ce[data-key=additional_phones] .lc-err') && await js(() => { const i = document.querySelector('.lc-editing input[aria-label=联系电话]'); return !!i && i.value === '+49 151 2345 6789' && i.readOnly && i.dataset.peer === '1'; }), '换了对话、重画后：打开表单时那个对话的号码还是只读');
+    check(await has('.lc-editing .lc-ce[data-key=additional_phones] .lc-err') && await js(() => { const i = document.querySelector('.lc-editing input[aria-label=电话]'); return !!i && i.value === '+49 151 2345 6789' && i.readOnly && i.dataset.peer === '1'; }), '同对话表单重画后：当前对话的号码仍是只读');
     // 标签框没有占位提示（AGENTS 第 7 节）
     check(await js(() => [...document.querySelectorAll('.lc-editing input, .lc-editing textarea')].every((i) => !i.placeholder)), '表单里的框没有占位提示');
     // 保存的 429：保存按钮上倒计时 m:ss，时间到了恢复
     await mk(`${F}.state()`);
     await click('.lc-edit');
-    await setVal('.lc-editing .lc-in[aria-label=客户名]', 'Emma S.');
+    await setVal('.lc-editing .lc-in[aria-label=联系人]', 'Emma S.');
     await page(`window.__replies.push(() => { card.update(${F}.state({ seq: 3, wait: { save: ${F}.NOW + 90000, create: 0 } })); return Promise.resolve({ error: { kind: 'rate', text: '操作太频繁，2 分钟后再试', until: ${F}.NOW + 90000 } }); }); 1`);
     await click('.lc-save');
     await wait();
@@ -261,7 +263,7 @@ app.whenReady().then(async () => {
     await wait();
     check((await texts('.lc-ce[data-key=note] .lc-conf')).join() === '来财里刚改成：来财里的新备注', '冲突：备注上面「来财里刚改成：…」');
     check(await has('.lc-editing') && (await page('document.querySelector(".lc-editing .lc-ta").value')) === '我的备注', '他的输入留在框里，表单不关');
-    check((await page('document.querySelector(".lc-editing .lc-in[aria-label=地址]").value')) === 'Unter den Linden 1, 10117 Berlin', '他没改的地址换成最新的');
+    check((await page('document.querySelector(".lc-editing .lc-ta[aria-label=地址]").value')) === 'Unter den Linden 1, 10117 Berlin', '他没改的地址换成最新的');
     await click('.lc-save');
     await wait();
     const cc = await calls('save');
@@ -304,7 +306,7 @@ app.whenReady().then(async () => {
     await click('.lc-link-btn');
     await wait(50);
     const linkTip = async () => ({ tip: (await texts('.lc-link-results .lc-match-empty')).join(), err: (await texts('.lc-link-results .lc-err')).join(), items: (await texts('.lc-link-results .lc-match-item strong')).join() });
-    check(JSON.stringify(await linkTip()) === JSON.stringify({ tip: '输入品牌名、客户名或完整电话号码查找', err: '', items: '' }), '关联面板：没输入时提示怎么查');
+    check(JSON.stringify(await linkTip()) === JSON.stringify({ tip: '输入品牌名、联系人或完整电话号码查找', err: '', items: '' }), '关联面板：没输入时提示怎么查');
     await page(`window.__searchReplies.push({ ok: true, customers: [], cloudSearch: true }); 1`);
     await type('.lc-link-search', 'Nordic');
     await wait(300);
@@ -397,8 +399,8 @@ app.whenReady().then(async () => {
     // 状态 C 点「新建客户」：允许手动输入联系电话并校验
     await click('.lc-create');
     await wait(40);
-    check(await has('.lc-creating .lc-in[aria-label="联系电话"]'), '状态 C 新建表单允许手动输入联系电话');
-    await type('.lc-creating .lc-in[aria-label="联系电话"]', '+49 170 5550194');
+    check(await has('.lc-creating .lc-in[aria-label="电话"]'), '状态 C 新建表单允许手动输入电话');
+    await type('.lc-creating .lc-in[aria-label="电话"]', '+49 170 5550194');
     await type('.lc-creating .lc-in[aria-label="品牌名"]', 'Atelier Nord');
     await page(`window.__replies.push({ ok: true, created: true, customer: ${F}.customer({ id: 'c-new-c', name: 'Atelier Nord' }) }); 1`);
     await click('.lc-creating .lc-save');
@@ -488,7 +490,7 @@ app.whenReady().then(async () => {
     await mk(`${F}.state({ chat: 'none', peer: '', customers: [] })`);
     check(await has('.lc-empty-card') && !(await has('.lc-create')) && !(await has('.lc-link-btn')), 'chat=none：只展示克制提示，不展示关联按钮');
     await mk(`${F}.state({ phase: 'loading', customers: [] })`);
-    check((await texts('#host .lc-note')).join() === '读取中…', '没缓存时「读取中…」');
+    check((await texts('#host .lc-loading-card')).join() === '读取中…', '没缓存时「读取中…」');
     await mk(`${F}.state({ phase: 'loading', customers: [${F}.customer({ card: null, card_cut: true })] })`);
     check((await texts('#host .lc-note')).join() === '读取中…', 'card_cut：在查的时候「读取中…」');
     await mk(`${F}.state({ customers: [${F}.customer({ card: null, card_cut: true })] })`);
@@ -553,6 +555,50 @@ app.whenReady().then(async () => {
     await page('getSelection().removeAllRanges(); 1');
     await wait(80);
     check((await texts('.lc-field[data-key=name] dd'))[0] === 'Salon Updated', '客户卡选区清掉后自动补画最新资料');
+
+    // 新增验收：多行地址展示 + 清晰多行社交账号 + 切聊瞬间清空旧客户与禁按钮（Item 1 & Item 2）
+    await page(`(() => {
+      const c = ${F}.customer();
+      c.card.contacts[0].rows = [
+        { key: 'email', label: '邮箱', items: ['emma@salon-schneider.example'] },
+        { key: 'phone', label: '电话', items: ['+49 151 2345 6789'] },
+        { key: 'address', label: '地址', text: 'Friedrichstr. 88\\nSuite 4B, 10117 Berlin\\nGermany' },
+        { key: 'socialAccount', label: '社交账号', text: 'Instagram @salonschneider_berlin、Facebook https://facebook.com/salonschneider、TikTok @schneider_lashes' },
+      ];
+      card.update(${F}.state({ seq: 30, customers: [c] }));
+      return 1;
+    })()`);
+    await wait(40);
+    const addrPre = await js(() => {
+      const el = document.querySelector('.lc-cfield[data-key=address] .lc-addr-text');
+      return !!el && getComputedStyle(el).whiteSpace === 'pre-line' && el.textContent.includes('\n');
+    });
+    const socials = await js(() => [...document.querySelectorAll('.lc-cfield-social')].map((r) => [r.querySelector('dt').textContent.trim(), r.querySelector('.lc-social-val').textContent.trim()]));
+    check(addrPre, '联系人地址支持按换行清晰分段展示（white-space: pre-line）');
+    check(JSON.stringify(socials) === JSON.stringify([['Instagram', '@salonschneider_berlin'], ['Facebook', 'https://facebook.com/salonschneider'], ['TikTok', '@schneider_lashes']]), `社交账号按平台清晰多行展示（${JSON.stringify(socials)}）`);
+    check((await oneCharLines()).length === 0, '多行地址与社交账号行无一字一行挤压');
+    // 切聊瞬间 onChatSwitching 立即清空旧客户进入加载态
+    await page(`card.onChatSwitching({ accountId: 'acc-1', chatKey: '33612345678@c.us', title: 'Claire' }); 1`);
+    await wait(20);
+    check(await has('.lc-loading-card') && !(await has('.lc-summary')) && !(await has('.lc-edit')), 'B2：onChatSwitching 立即清空旧客户并进入加载态，旧按钮彻底不可点');
+    // loading 态带缓存时所有操作按钮禁用（含 watchBanner 的忽略/一键采纳）
+    await mk(`${F}.state({ seq: 31, phase: 'loading', cached: true, watch: { accountId: 'acc-1', peer: '4915123456789', jid: '4915123456789@c.us', customerId: 'c-1001', customerVersion: 3, items: [{ key: 'email', label: '邮箱', hintTitle: '聊到新邮箱', current: '', value: 'new@salon-schneider.example' }] } })`);
+    check(await js(() => [...document.querySelectorAll('.lc-summary .lc-head-acts button, .lc-sched-act, .lc-watch-dismiss, .lc-watch-adopt')].every((b) => b.disabled)), 'B2 + Nit 4：loading 态下所有客户操作按钮与 watchBanner 按钮均禁用');
+
+    // R1 Important 2：quickSave 在途切换对话后，新对话上的按钮必须恢复可点（不被 quick=true 卡死），旧回包迟到不覆写
+    await mk(`${F}.state({ seq: 32, peer: '4915123456789' })`);
+    await page(`window.__holdQuick = null; window.__replies.push(() => new Promise((r) => { window.__holdQuick = () => r({ ok: true, customer: ${F}.customer({ version: 5, next_follow: '2026-12-20' }) }); })); 1`);
+    await click('.lc-sched-act');
+    await wait(20);
+    await clickText('.lc-seg button', '明天');
+    await wait(20);
+    check(await js(() => document.querySelector('.lc-edit').disabled), 'quickSave 在途时旧对话编辑按钮暂时禁用');
+    await page(`card.update(${F}.state({ seq: 33, peer: '33612345678', peerShown: '+33 6 12 34 56 78', customers: [${F}.customer({ id: 'c-2002', name: 'Beauté Martin', peer: '33612345678' })] })); 1`);
+    await wait(20);
+    check(!(await js(() => document.querySelector('.lc-edit').disabled)) && !(await js(() => document.querySelector('.lc-sched-act').disabled)), 'Important 2：quickSave 在途切到新对话后，新对话操作按钮必须立刻可用（不被 quick=true 卡死）');
+    await page('window.__holdQuick(); 1');
+    await wait(30);
+    check(!(await js(() => document.querySelector('.lc-edit').disabled)) && (await texts('.lc-field[data-key=name] dd')).join() === 'Salon Schneider', '旧对话 quickSave 迟到回包不破坏新对话按钮状态');
 
     if (process.env.SHOT_DIR) fs.writeFileSync(path.join(process.env.SHOT_DIR, 'crm-card.png'), (await wc.capturePage()).toPNG());
   } catch (e) {

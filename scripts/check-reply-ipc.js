@@ -52,7 +52,10 @@ assert.notStrictEqual(
   '模型列表变化时 capsSig 必须变化以触发推送'
 );
 assert.strictEqual(C.capsAfterPoll(q, key, ok, now).over, false);
-assert.strictEqual(C.capsAfterPoll(q, key, { ...ok, overBudget: true }, now).over, true);
+assert.strictEqual(C.capsAfterPoll(q, key, { ...ok, overBudget: true }, now).over, false, '翻译超额不再误锁 AI 回复');
+assert.strictEqual(C.capsAfterPoll(q, key, { ...ok, replyOver: true }, now).over, true, 'reply_over 为 true 才锁定 AI 回复');
+assert.strictEqual(C.capsAfterPoll(C.NO_CAPS, key, { ready: true, reply: false, replyOver: true }, now).reply, true, 'reply_over 为 true 时保留 AI 回复页签可见');
+assert.strictEqual(C.capsAfterPoll(C.NO_CAPS, key, { ready: true, reply: false, replyOver: true }, now).over, true);
 assert.strictEqual(C.capsAfterPoll(q, key, { ...ok, ready: false }, now).reply, false);
 assert.deepStrictEqual(C.capsAfterPoll(q, key, { ...ok, ready: false }, now).replyModels, []);
 assert(C.capsSig(q, key).startsWith('true|true|'));
@@ -213,7 +216,7 @@ const chatMsgLines = () => sent.chat.filter((l) => /^(我|客户)：/.test(l));
   reads = [];
   sent = null;
   ctx.translator.reply = async (replyCtx) => { sent = replyCtx; return '{"reply":"x"}'; };
-  assert.deepStrictEqual(await reply({ ask: 'x' }), { error: '本月额度用完了，请找管理员', kind: 'quota' });
+  assert.deepStrictEqual(await reply({ ask: 'x' }), { error: '本月 AI 回复额度已用完，请找管理员', kind: 'quota' });
   assert.deepStrictEqual([reads.length, sent], [0, null]);
   over = false;
   assert.strictEqual((await reply({ ask: 'x', chatKey: 'ffffffffffffffff' })).kind, 'input');

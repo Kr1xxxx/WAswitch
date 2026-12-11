@@ -494,6 +494,8 @@ function renderSide() {
   const editing = document.activeElement && document.activeElement.classList.contains('group-name');
   if (editing && s.editGroupId) return;
   const mac = s.platform === 'darwin';
+  const upgLocked = isUpgradePage();
+  $side.classList.toggle('upgrade-locked', upgLocked);
   $side.replaceChildren();
   $side.append(h('div', { class: 'win-drag' }));
   if (isOnboardingSide()) {
@@ -501,7 +503,7 @@ function renderSide() {
     document.body.classList.toggle('mac', mac);
     return;
   }
-  if (s.page === 'settings') {
+  if (s.page === 'settings' && !upgLocked) {
     $side.append(
       h('button', { class: 'back', onclick: () => window.wa.showPage('account') }, icon('back', 14), '返回账号'),
       h('div', { class: 'list' }, settingsGroups().map(([title, tabs], i) => [
@@ -538,11 +540,15 @@ function renderSide() {
   const totalUnread = s.accounts.reduce((n, a) => n + (a.unread || 0), 0);
   const bell = h('button', { class: `icon-btn bell${s.page === 'overview' ? ' on' : ''}`, title: `未读总览和通知记录${totalUnread ? `\n共 ${totalUnread} 个未读对话` : ''}`, 'aria-label': '未读总览', onclick: () => window.wa.showPage('overview') }, icon('bell', 17));
   if (totalUnread) bell.append(h('span', { class: 'dot' }, totalUnread > 99 ? '99+' : totalUnread));
+  const showUpdDot = updateReady() && !upgLocked;
   $side.append(h('div', { class: 'foot' },
-    h('button', { class: 'icon-btn', title: updateReady() ? `设置\n新版本 ${s.update.version} 已就绪` : '设置', 'aria-label': '设置', onclick: () => { settingsTab = 'quick'; window.wa.showPage('settings'); render(true); } }, icon('gear', 17),
-      updateReady() ? h('span', { class: 'dot new', 'aria-hidden': 'true' }) : null),
-    s.settings?.showUpdateButton ? checkUpdateBtn() : null,
+    h('button', { class: 'icon-btn', title: showUpdDot ? `设置\n新版本 ${s.update.version} 已就绪` : '设置', 'aria-label': '设置', onclick: () => { if (isUpgradePage()) return; settingsTab = 'quick'; window.wa.showPage('settings'); render(true); } }, icon('gear', 17),
+      showUpdDot ? h('span', { class: 'dot new', 'aria-hidden': 'true' }) : null),
+    !upgLocked && s.settings?.showUpdateButton ? checkUpdateBtn() : null,
     bell));
+  if (upgLocked) {
+    for (const b of $side.querySelectorAll('button')) { b.disabled = true; b.tabIndex = -1; }
+  }
   document.body.classList.toggle('mac', mac);
 }
 
@@ -594,6 +600,7 @@ function updateWaitLine(u) {
 }
 function openAbout() { settingsTab = 'about'; window.wa.showPage('settings'); render(true); }
 function updateCard() {
+  if (isUpgradePage()) return null;
   const u = s.update;
   if (s.collapsed) return null;
   if (u && ['downloading', 'downloaded'].includes(u.status)) {
@@ -726,7 +733,16 @@ new ResizeObserver(([e]) => {
   if (w && w !== topW) { topW = w; fitTop(); }
 }).observe($top);
 
+function isUpgradePage() {
+  return !!(s && s.team && s.team.upgradeRequired && s.team.login === 'ok' && !(s.loginLocked && s.page === 'login'));
+}
+
 function renderTop() {
+  if (isUpgradePage()) {
+    $top.classList.remove('ob-topbar');
+    $top.hidden = true;
+    return;
+  }
   if (s.page === 'login' || s.page === 'welcome') {
     $top.hidden = false;
     $top.classList.add('ob-topbar');
@@ -1313,6 +1329,16 @@ async function crmFetch() {
   try { st = await window.wa.crmGet(); } catch { return; }
   if (crmTake(st)) crmShow();
 }
+// 切聊瞬时进入 switching 后向主进程拉一次最新权威状态：仅接受严格更新的 seq（避免旧桩回滚，真实环境必解开 switching）
+async function crmSyncAfterSwitch() {
+  if (!crmFn('crmGet')) return;
+  let st = null;
+  try { st = await window.wa.crmGet(); } catch { return; }
+  if (!st || typeof st !== 'object' || !('phase' in st)) return;
+  const n = Number.isFinite(st.seq) ? st.seq : 0;
+  if (n <= crm.seq) return;
+  if (crmTake(st)) crmShow();
+}
 function crmShow() {
   if (crmCard()) crm.card.update(crm.st);
   syncCrmDot();
@@ -1578,7 +1604,7 @@ function translatePage(page) {
 // force：用户在面板里操作了；不 force 时，面板里正在输入就不重画
 function renderPanel(force = false) {
   const wasHidden = $panel.hidden;
-  const show = !!s.panelOpen && !s.locked && s.page === 'account';
+  const show = !!s.panelOpen && !s.locked && !isUpgradePage() && s.page === 'account';
   $panel.hidden = !show;
   if (!show) { dk.info = null; if (typeof arCloseModelMenu === 'function') arCloseModelMenu(false); return; }
   const tab = s.panelTab || 'translate';
@@ -1627,7 +1653,7 @@ const LOGIN_CAPS = [
   { icon: 'team', title: '团队多号协同', desc: '同窗在线多个网页号，线路独立隔离。' },
 ];
 const loginForm = {
-  busy: false, sending: false, error: '', offline: false, upgradeRequired: false,
+  busy: false, sending: false, error: '', offline: false, upgradeRequired: false, minVersion: '',
   disabled: false, badCode: false, retry: '', sentTo: '', cooldownEmail: '', until: 0, manualOtpOpen: false,
   digits: ['', '', '', '', '', ''],
 };
@@ -1688,6 +1714,7 @@ function loginPage() {
     const fail = (r, again) => {
       loginForm.error = (r && r.error) || '连不上团队后台';
       loginForm.upgradeRequired = !!(r && r.upgradeRequired);
+      loginForm.minVersion = (r && typeof r.minVersion === 'string' && r.minVersion) || '';
       loginForm.disabled = !!(r && r.disabled);
       loginForm.badCode = !!(r && r.badCode);
       loginForm.offline = !r || (!!r.offline && !loginForm.upgradeRequired && !loginForm.disabled); // 主进程那边出错（r 为空）也当连不上，给「重试」
@@ -1890,27 +1917,35 @@ function loginPage() {
       let alertTitle = '';
       let alertSub = '';
       let alertAction = null;
+      let alertProgress = null;
       let alertWarn = false;
       if (upgrade) {
         alertWarn = true;
+        const minVer = (st.minVersion || loginForm.minVersion || '').replace(/^v/i, '');
+        const minHint = minVer ? `最低要求 v${minVer}，` : '';
         if (downloaded) {
           const ver = u.version ? (u.version.startsWith('v') ? u.version : `v${u.version}`) : '';
           alertTitle = '当前版本过旧，需更新后绑定';
-          alertSub = ver ? `新版本 ${ver} 已就绪，更新后继续绑定。` : '新版本已就绪，更新后继续绑定。';
+          alertSub = ver ? `${minHint}新版本 ${ver} 已就绪，更新后继续绑定。` : `${minHint}新版本已就绪，更新后继续绑定。`;
           alertAction = installUpdateBtn;
         } else if (downloading) {
           const ver = u.version ? (u.version.startsWith('v') ? u.version : `v${u.version}`) : '';
+          const pct = Math.max(0, Math.min(100, Number(u.percent) || 0));
           alertTitle = '当前版本过旧，正在下载更新';
-          alertSub = `正在下载${ver ? ` ${ver}` : ''}（${u.percent || 0}%），下载完成后即可更新。`;
+          alertSub = `${minHint}正在下载${ver ? ` ${ver}` : ''}（${pct}%），下载完成后即可更新。`;
+          alertProgress = h('div', { class: 'upg-bar-row' },
+            h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' },
+              h('span', { style: { width: `${pct}%` } })),
+            h('span', { class: 'pct' }, `${pct}%`));
         } else if (canAuto) {
           alertTitle = '当前版本过旧，需更新后绑定';
-          alertSub = '点击检查并更新，完成后即可继续使用。';
+          alertSub = `${minHint}点击检查并更新，完成后即可继续使用。`;
           checkUpdateBtn426.disabled = checking;
           checkUpdateBtn426.textContent = checking ? '检查中…' : '检查并更新';
           alertAction = checkUpdateBtn426;
         } else {
           alertTitle = '这个版本太旧，请联系管理员获取最新安装包';
-          alertSub = '安装最新版本后即可继续验证并绑定团队。';
+          alertSub = `${minHint}安装最新版本后即可继续验证并绑定团队。`;
         }
       } else if (disabled) {
         alertTitle = '这台电脑已被管理员停用';
@@ -1933,7 +1968,8 @@ function loginPage() {
             h('span', { class: `ob-led ${alertWarn ? 'warn' : 'bad'}`, 'aria-hidden': 'true' }),
             h('div', { class: 'diag-copy' },
               h('div', { class: 'diag-title' }, alertTitle),
-              alertSub ? h('div', { class: 'diag-sub' }, alertSub) : null)),
+              alertSub ? h('div', { class: 'diag-sub' }, alertSub) : null,
+              alertProgress)),
           alertAction));
       } else {
         err.replaceChildren();
@@ -2886,12 +2922,92 @@ function lockPage() {
   return lockEl;
 }
 
+// HTTP 426「版本太旧」整页必更新引导页（克制极简工具卡片：版本对比、实时下载进度、「立即更新」与「退出登录」）
+function upgradePage() {
+  const st = (s && s.team) || {};
+  const u = (s && s.update) || {};
+  const curRaw = String(u.current || s.version || '').replace(/^v/i, '');
+  const minRaw = String(st.minVersion || '').replace(/^v/i, '');
+  const targetRaw = String(u.version || '').replace(/^v/i, '');
+  const status = u.status || 'idle';
+  const manual = !!u.manual;
+  const pct = Math.max(0, Math.min(100, Number(u.percent) || 0));
+  const canAuto = !['dev', 'off'].includes(status);
+
+  const cells = [];
+  if (curRaw) cells.push(h('div', { class: 'upg-ver-cell' }, h('span', { class: 'upg-ver-k' }, '当前版本'), h('span', { class: 'upg-ver-v' }, `v${curRaw}`)));
+  if (minRaw) cells.push(h('div', { class: 'upg-ver-cell req' }, h('span', { class: 'upg-ver-k' }, '最低要求'), h('span', { class: 'upg-ver-v' }, `v${minRaw}`)));
+  else if (targetRaw) cells.push(h('div', { class: 'upg-ver-cell req' }, h('span', { class: 'upg-ver-k' }, '最新可用'), h('span', { class: 'upg-ver-v' }, `v${targetRaw}`)));
+
+  let statusNote = '';
+  let progressEl = null;
+  let primaryBtn = null;
+  if (status === 'downloading') {
+    const doneHint = manual ? '完成后将打开安装包。' : '完成后将自动安装。';
+    statusNote = targetRaw ? `正在下载 v${targetRaw}，${doneHint}` : `正在下载新版本，${doneHint}`;
+    progressEl = h('div', { class: 'upg-prog' },
+      h('div', { class: 'upg-bar-row' },
+        h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' },
+          h('span', { style: { width: `${pct}%` } })),
+        h('span', { class: 'pct' }, `${pct}%`)));
+    primaryBtn = h('button', { type: 'button', class: 'btn primary upg-primary', disabled: true }, `正在下载 ${pct}%`);
+  } else if (status === 'downloaded') {
+    statusNote = manual
+      ? `新版本${targetRaw ? ` v${targetRaw}` : ''}已就绪，请打开安装包替换旧版。`
+      : `新版本${targetRaw ? ` v${targetRaw}` : ''}已就绪，点击立即安装并重启。`;
+    primaryBtn = h('button', { type: 'button', class: 'btn primary upg-primary', onclick: () => window.wa.updateInstall() }, manual ? '打开安装包' : '立即更新');
+  } else if (status === 'checking') {
+    statusNote = '正在检查可用更新，请稍候。';
+    primaryBtn = h('button', { type: 'button', class: 'btn primary upg-primary', disabled: true }, '正在检查更新…');
+  } else if (!canAuto) {
+    statusNote = '当前安装方式不支持自动更新，请联系管理员获取最新安装包。';
+  } else {
+    statusNote = status === 'error'
+      ? (u.errorText || '检查更新失败，请点击重试。')
+      : '请立即更新到最新版本，更新完成后即可继续使用。';
+    primaryBtn = h('button', { type: 'button', class: 'btn primary upg-primary', onclick: () => window.wa.updateCheck() }, '立即更新');
+  }
+
+  const logoutBtn = st.login === 'ok'
+    ? h('button', {
+      type: 'button',
+      class: 'btn upg-logout',
+      onclick: async () => {
+        loginForm.upgradeRequired = false;
+        loginForm.minVersion = '';
+        await window.wa.teamLogout();
+        render(true);
+      },
+    }, '退出登录')
+    : null;
+
+  return h('div', { class: 'lockpage upgrade-page' },
+    h('section', { class: 'lock-card upgrade-card', role: 'dialog', 'aria-modal': 'true', 'aria-label': '必须更新 WAswitch' },
+      h('div', { class: 'upg-badge' }, h('span', { class: 'ob-led warn', 'aria-hidden': 'true' }), h('span', null, '需更新')),
+      h('h1', null, '必须更新 WAswitch'),
+      h('p', { class: 'lead upg-lead' }, '当前版本过旧，已低于团队后台要求。'),
+      cells.length ? h('div', { class: 'upg-versions' }, ...cells) : null,
+      progressEl,
+      statusNote ? h('div', { class: `upg-status${status === 'error' ? ' bad' : ''}`, role: status === 'error' ? 'alert' : 'status' }, statusNote) : null,
+      (primaryBtn || logoutBtn) ? h('div', { class: 'upg-acts' }, ...kids(primaryBtn, logoutBtn)) : null));
+}
+
 // 锁着时只盖住账号页面（网页版和轻量模式的聊天）和翻译页，设置、编辑、总览这些页面照常能打开使用。
-// 锁定状态一直保留：从设置页切回任何账号，看到的还是锁屏卡片，要右滑解锁才能看聊天
+// 锁定状态一直保留：从设置页切回任何账号，看到的还是锁屏卡片，要右滑解锁才能看聊天。
+// 收到 426 必须更新时优先整页展示「必须更新」锁屏引导页。
 function renderLock() {
+  if (isUpgradePage()) {
+    const was = !$lock.hidden && $lock.firstElementChild?.classList.contains('upgrade-page');
+    $lock.hidden = false;
+    $content.hidden = true;
+    const el = upgradePage();
+    $lock.replaceChildren(el);
+    if (!was) fxPlay(el, 'fx-fade');
+    return;
+  }
   // 翻译页也盖住：译文和最近记录里有客户原话
   const on = !!s.locked && (s.page === 'account' || s.page === 'translate');
-  const was = !$lock.hidden;
+  const was = !$lock.hidden && $lock.firstElementChild?.classList.contains('lockpage') && !$lock.firstElementChild?.classList.contains('upgrade-page');
   $lock.hidden = !on;
   $content.hidden = on;
   if (on && !was) {
@@ -2981,6 +3097,7 @@ window.wa.onState((state) => {
   if (state && state.panelTab && !WB_TABS.includes(state.panelTab)) state.panelTab = 'translate';
   if (state && state.team && state.team.upgradeRequired === false && loginForm.upgradeRequired) {
     loginForm.upgradeRequired = false;
+    loginForm.minVersion = '';
     loginForm.error = '';
     loginForm.offline = false;
     loginForm.retry = '';

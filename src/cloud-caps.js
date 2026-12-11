@@ -66,13 +66,15 @@ function nextPanelTabOnCaps({ panelTab, userPickedTab, replyReady }) {
 // todo 照旧当 false（待回复分析这次不做、排着的清掉）；换了团队登录全当 false
 function capsAfterPoll(prev, key, r, now = Date.now()) {
   if (r && !r.error) {
-    const reply = r.reply === true && r.ready === true;
+    const replyOver = r.replyOver === true || r.reply_over === true;
+    // reply_over 为 true 时保留「AI 回复」页签可见，由页签内展示超额提示；翻译 over_budget 不再误锁 AI 回复
+    const reply = replyOver || (r.reply === true && r.ready === true);
     return {
       at: now,
       key,
       todo: r.todo === true,
       reply,
-      over: r.overBudget === true,
+      over: replyOver,
       customers: r.customers === true,
       replyModels: reply ? cleanReplyModels(r.replyModels) : [],
       replyDefaultModel: reply ? cleanReplyModelId(r.replyDefaultModel) : '',

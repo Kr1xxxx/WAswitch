@@ -195,6 +195,58 @@ const account = (id, name, proxyPort, seed) => ({
       })()`);
       check(codeHits >= 1 && afterCode.text.includes('这个版本太旧，请联系管理员获取最新安装包') && afterCode.btn === '' && !afterCode.hasDiagCode && afterCode.emailDisabled && afterCode.codeBtnDisabled,
         `真实发码遇 426（codeHits=${codeHits}）后切换联系管理员升级提示且锁定表单、不退化成重试（${JSON.stringify(afterCode)}）`);
+
+      // 阶段 3：已登录状态下收到 426，展示整页「必须更新 WAswitch」锁屏界面（min_version + 实时下载进度 + 立即更新 + 退出登录）
+      const fullPage = await shell.evaluate(`(() => {
+        s = {
+          ...s,
+          page: 'account',
+          loginLocked: false,
+          panelOpen: true,
+          team: { ...(s.team || {}), login: 'ok', upgradeRequired: true, minVersion: '1.0.45' },
+          update: { status: 'downloading', current: '1.0.39', version: '1.0.45', percent: 64, manual: false },
+        };
+        render(true);
+        const card = document.querySelector('.upgrade-card');
+        const prog = card && card.querySelector('[role=progressbar]');
+        const dlBtn = card && card.querySelector('.upg-primary');
+        const logoutBtn = card && card.querySelector('.upg-logout');
+        const dlSnap = {
+          shown: !!card && !document.getElementById('lock').hidden && document.getElementById('topbar').hidden && document.getElementById('panel').hidden,
+          title: card ? card.querySelector('h1')?.textContent.trim() : '',
+          text: card ? card.innerText.replace(/\\s+/g, ' ').trim() : '',
+          pct: prog ? prog.getAttribute('aria-valuenow') : '',
+          dlBtnText: dlBtn ? dlBtn.textContent.trim() : '',
+          dlBtnDisabled: !!(dlBtn && dlBtn.disabled),
+          hasLogout: !!logoutBtn,
+          sideHasUpdCard: !!document.querySelector('#side .updcard'),
+          sideAllDisabled: [...document.querySelectorAll('#side button')].every((b) => b.disabled),
+        };
+        // manual=true 下载文案区分
+        s = { ...s, update: { status: 'downloading', current: '1.0.39', version: '1.0.45', percent: 64, manual: true } };
+        render(true);
+        const manualText = document.querySelector('.upgrade-card .upg-status')?.textContent.trim() || '';
+        // downloaded 就绪态：左栏无绿底更新卡、无设置绿点、侧栏点设置不切入设置列表
+        s = { ...s, update: { status: 'downloaded', current: '1.0.39', version: '1.0.45', percent: 100, manual: false } };
+        render(true);
+        const readyBtn = document.querySelector('.upgrade-card .upg-primary');
+        const gearBtn = document.querySelector('#side button[aria-label="设置"]');
+        if (gearBtn) gearBtn.click();
+        const readySnap = {
+          readyBtnText: readyBtn ? readyBtn.textContent.trim() : '',
+          readyBtnDisabled: !!(readyBtn && readyBtn.disabled),
+          readySideHasUpdCard: !!document.querySelector('#side .updcard'),
+          readySideHasDot: !!document.querySelector('#side .foot .dot.new'),
+          stayedOutOfSettings: !document.querySelector('#side .back'),
+        };
+        return { ...dlSnap, manualText, ...readySnap };
+      })()`);
+      check(fullPage.shown && fullPage.title === '必须更新 WAswitch' && fullPage.text.includes('v1.0.45') && fullPage.pct === '64' && fullPage.dlBtnDisabled && fullPage.hasLogout && fullPage.readyBtnText === '立即更新' && !fullPage.readyBtnDisabled,
+        `已登录 426 展示整页必更新界面（min_version、下载进度、立即更新与退出登录，${JSON.stringify(fullPage)}）`);
+      check(!fullPage.sideHasUpdCard && fullPage.sideAllDisabled && !fullPage.readySideHasUpdCard && !fullPage.readySideHasDot && fullPage.stayedOutOfSettings,
+        `设计 P1 #1：426 锁屏态左栏无重复更新卡与设置绿点，所有侧栏按钮禁用且无法切入设置列表（${JSON.stringify(fullPage)}）`);
+      check(fullPage.manualText.includes('完成后将打开安装包'),
+        `设计 P2 #4：manual=true 下载态提示「完成后将打开安装包」（${fullPage.manualText}）`);
     } finally {
       await p2.cleanup();
     }

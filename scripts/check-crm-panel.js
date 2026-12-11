@@ -197,7 +197,8 @@ app.whenReady().then(async () => {
     await page('window.__panelTabs = []; __pushDock({ chatKey: "cccccccccccccccc", title: "Lucas Martin" }); 1');
     await sleep(50);
     check(JSON.stringify(await page('window.__panelTabs')) === '[]', '没在编辑：换对话也保持当前页签不踢回翻译');
-    await page(`__app({ panelTab: 'customers' }); 1`);
+    check(await page('!!__q("#panel .lc-loading-card") && !__q("#panel .lc-edit")'), 'B2：没在编辑时换对话立即清空旧客户并进入加载态，旧按钮不可误点');
+    await page(`__pushCrm({ peer: '4915123456789', jid: '4915123456789@c.us', chatKey: 'cccccccccccccccc', title: 'Lucas Martin', customers: [CrmFake.customer({ next_follow: __tomorrow() })] }); __app({ panelTab: 'customers' }); 1`);
     await sleep(100);
     await page('__q("#panel .lc-edit").click(); 1');
     await sleep(50);
@@ -205,14 +206,13 @@ app.whenReady().then(async () => {
     await page(`(() => { const t = __q('.lc-editing textarea'); t.focus(); for (const c of ' Ruft Freitag an.') { t.value += c; t.dispatchEvent(new Event('input', { bubbles: true })); } return 1; })()`);
     const typed = await page('__q(".lc-editing textarea").value');
     await page('window.__panelTabs = []; __pushDock({ chatKey: "bbbbbbbbbbbbbbbb", title: "Claire Martin" }); 1');
+    await sleep(30);
+    check(!(await page('!!__q("#panel .cc-scroll .lc-editing")')) && (await page('!!__q("#panel .cc-scroll .lc-loading-card")')), 'B2 & B3：切聊天瞬间立即关闭编辑表单、清空旧客户并进入加载态');
     await page(`(() => { const c = CrmFake.customer({ id: 'c-2002', peer: '33612345678', name: 'Beauté Martin', stage: '新客户', next_follow: '' }); c.card.facts[0].text = 'Beauté Martin'; __pushCrm({ peer: '33612345678', peerShown: '+33 6 12 34 56 78', region: 'FR', title: 'Claire Martin', customers: [c] }); return 1; })()`);
     await page(`__app({ panelTab: 'customers', accounts: [{ id: 'a1', name: 'Shop ', color: '#3b82f6' }] }); 1`); // 主进程推了新状态（sig 变了，会重画工作台）
     await sleep(150);
     check(!(await page('(window.__panelTabs || []).includes("translate")')), '编辑时换对话：不跳回翻译（不调 panelTab("translate")）');
-    check(await page('!!__q("#panel .cc-scroll .lc-editing")') && (await page('__q(".lc-editing textarea").value')) === typed, '表单还在，填的字还在');
-    await page('__q(".lc-editing .lc-cancel").click(); 1');
-    await sleep(50);
-    check(await page('__text("#panel .lc-field[data-key=name] dd")') === 'Beauté Martin', `取消后显示新对话的卡（${await page('__text("#panel .lc-field[data-key=name] dd")')}）`);
+    check(!(await page('!!__q("#panel .cc-scroll .lc-editing")')) && (await page('__text("#panel .lc-field[data-key=name] dd")')) === 'Beauté Martin', `换对话后旧表单已关闭且直接显示新对话客户（${await page('__text("#panel .lc-field[data-key=name] dd")')}）`);
     await page('window.__panelTabs = []; __pushDock({ chatKey: "dddddddddddddddd", title: "Oliver Brown" }); 1');
     await sleep(50);
     check(JSON.stringify(await page('window.__panelTabs')) === '[]', '表单关了以后换对话仍保持当前页签不踢回翻译');
@@ -230,6 +230,42 @@ app.whenReady().then(async () => {
     check(JSON.stringify(wired.copies) === '["C2026-0211"]' && JSON.stringify(wired.links) === '["https://salon-schneider.example/"]' && JSON.stringify(wired.orders) === '["c-1001"]', '复制走 panelCopy、网址走 openLink、「新建订单」走 crmOpenOrder');
     const sv = wired.calls && wired.calls.at(-1);
     check(!!sv && sv[0] === 'crmSave' && sv[1].id === 'c-1001' && sv[1].version === 3 && Object.keys(sv[1].fields).join() === 'next_follow' && 'next_follow' in sv[1].base && sv[1].peer === '4915123456789', `保存走 crmSave，带 id、version、改了的字段、base、peer（${JSON.stringify(sv)}）`);
+
+    // ---------- R1 Blocker 2：crm:state 先于 dock:state 到达（切账号 / 轻量切聊 / peerClock 抢先），绝不永久卡死 loading ----------
+    // 1) 切账号：crm:state 先到 a2，dock:state 后到 a2
+    await page(`(() => {
+      const c2 = CrmFake.customer({ id: 'c-a2', peer: '33612345678', name: 'Atelier Lyon' });
+      c2.card.facts[0].text = 'Atelier Lyon';
+      __app({ accounts: [{ id: 'a1', name: 'Shop', color: '#3b82f6' }, { id: 'a2', name: 'Paris', color: '#10b981' }], activeId: 'a2', panelTab: 'customers' });
+      __pushCrm({ accountId: 'a2', peer: '33612345678', jid: '33612345678@c.us', chatKey: '33612345678@c.us', title: 'Claire Martin', phase: 'ready', customers: [c2] });
+      __pushDock({ accountId: 'a2', chatKey: 'hash-lyon-01', title: 'Claire Martin' });
+      return 1;
+    })()`);
+    await sleep(60);
+    check(!(await page('!!__q("#panel .lc-loading-card")')) && (await page('__text("#panel .lc-field[data-key=name] dd")')) === 'Atelier Lyon', 'Blocker 2（切账号）：crm:state 先于 dock:state 到达时绝不误锁 loading');
+
+    // 2) peerClock 抢先于 floatTick：同账号切聊 crm:state 已 ready 到达，随后迟到的 dock:state 不误锁
+    await page(`(() => {
+      const c3 = CrmFake.customer({ id: 'c-a3', peer: '447700900111', name: 'London Hair Co' });
+      c3.card.facts[0].text = 'London Hair Co';
+      __pushCrm({ accountId: 'a2', peer: '447700900111', jid: '447700900111@c.us', chatKey: '447700900111@c.us', title: 'Oliver Brown', phase: 'ready', customers: [c3] });
+      __pushDock({ accountId: 'a2', chatKey: 'hash-london-02', title: 'Oliver Brown' });
+      return 1;
+    })()`);
+    await sleep(60);
+    check(!(await page('!!__q("#panel .lc-loading-card")')) && (await page('__text("#panel .lc-field[data-key=name] dd")')) === 'London Hair Co', 'Blocker 2（peerClock 抢先）：crm:state 先到 ready 后 dock:state 迟到不误锁');
+
+    // 3) 轻量切聊：即使标题不一致触发了瞬时 switching，crmSyncAfterSwitch 拉到主进程更大 seq 的 ready 权威态必立即解开
+    await page(`(() => {
+      const c4 = CrmFake.customer({ id: 'c-a4', peer: '491709998888', name: 'Munich Studio' });
+      c4.card.facts[0].text = 'Munich Studio';
+      window.__cs += 5;
+      window.__crm = CrmFake.state({ seq: window.__cs, accountId: 'a2', peer: '491709998888', jid: '491709998888@c.us', chatKey: '491709998888@c.us', title: 'Hannah', phase: 'ready', customers: [c4] });
+      __pushDock({ accountId: 'a2', chatKey: 'hash-munich-03', title: 'Hannah M.' });
+      return 1;
+    })()`);
+    await sleep(80);
+    check(!(await page('!!__q("#panel .lc-loading-card")')) && (await page('__text("#panel .lc-field[data-key=name] dd")')) === 'Munich Studio', 'Blocker 2（轻量切聊兜底）：crmSyncAfterSwitch 拉回权威 ready 态后立即解开 switching');
 
     check(!errs.length, `页面没有报错（${errs.join(' | ')}）`);
   } catch (e) {

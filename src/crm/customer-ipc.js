@@ -271,6 +271,10 @@ function setupCustomerIpc(ctx, opts = {}) {
       }
       return s;
     }
+    if (v.chat === 'switching') {
+      Object.assign(s, { phase: 'loading' });
+      return s;
+    }
     if (v.chat !== 'peer') return s;
     const p = parsePhone(`+${v.peer}`);
     Object.assign(s, { peer: v.peer, jid: v.jid, peerShown: p.formatted || `+${v.peer}`, region: p.region || '', phase: v.phase, error: v.error });
@@ -315,6 +319,8 @@ function setupCustomerIpc(ctx, opts = {}) {
       const entry = c.kind === 'ok' ? readLookup(r.json) : null;
       if (c.kind === 'ok' && !entry) c = classify(200, { ok: false }, null, now(), 'lookup');
       if (cache.key(peer) !== key) return { c: { kind: 'gone_member', text: '' }, entry: null }; // 中途换了成员：丢掉
+      // force: true 取代了旧 inflight 时丢弃旧回包，避免旧结果覆写新查；快切 A->B->A 或多号同客复用同一 run 时照常落盘
+      if (inflight.get(key) !== run) return { c: { kind: 'superseded', text: '' }, entry: null };
       if (c.kind === 'rate') until.lookup = c.until;
       if (entry) {
         rememberEntry(entry);
@@ -762,10 +768,16 @@ function setupCustomerIpc(ctx, opts = {}) {
     }
   }
 
-  // 界面要卡时：缓存里没有、也没在查，就在后台查一次
+  // 界面要卡时：已有新鲜缓存且不在查则立即自愈成 ready；否则缓存里没有、也没在查，就在后台查一次
   function ensure(accId) {
     const v = view(accId);
-    if (gate() && v.chat === 'peer' && !entryOf(v.peer) && !inflight.has(cache.key(v.peer)) && !v.timer) lookup(accId);
+    if (!gate() || v.chat !== 'peer') return;
+    if (v.phase === 'loading' && entryOf(v.peer) && !inflight.has(cache.key(v.peer))) {
+      v.phase = 'ready';
+      v.error = null;
+      return;
+    }
+    if (!entryOf(v.peer) && !inflight.has(cache.key(v.peer)) && !v.timer) lookup(accId);
   }
   // 开关后来才打开（ai/status 晚回）、换了成员、缓存清了：没换对话也要去查，不然一直「读取中…」。
   // 出错（phase error）的不自己重查，等用户点「重试」；工作台没开时等 crm:get
@@ -775,6 +787,11 @@ function setupCustomerIpc(ctx, opts = {}) {
     sync();
     const v = view(accId);
     if (v.chat !== 'peer' || v.phase === 'error') return;
+    if (v.phase === 'loading' && entryOf(v.peer) && !inflight.has(cache.key(v.peer))) {
+      v.phase = 'ready';
+      v.error = null;
+      return;
+    }
     kicking = true;
     try { ensure(accId); } finally { kicking = false; }
   }
@@ -843,6 +860,29 @@ function setupCustomerIpc(ctx, opts = {}) {
     });
   }
 
+  // floatTick 检测到对话切换时立即通知客户卡清空旧客户并进入加载态（防切聊 2 秒窗口串客误点）
+  function onChatSwitch(accId, info = {}) {
+    if (!accId || accId !== ctx.activeId) return false;
+    sync();
+    const v = view(accId);
+    const chatJid = typeof info.chat === 'string' ? info.chat.trim().slice(0, 120) : '';
+    const title = typeof info.title === 'string' ? info.title.trim().slice(0, 200) : '';
+    const jidDigits = chatJid ? chatJid.replace(/@.*$/, '').replace(/\D/g, '') : '';
+    if (chatJid && ((v.jid && chatJid === v.jid) || (!isGroupJid(chatJid) && v.peer && jidDigits && jidDigits === v.peer))) return false;
+    if (v.chat === 'none' && !chatJid && !title) return false;
+    abortExtract();
+    watch.clearForChatChange(accId);
+    lastChats.delete(accId);
+    clearTimeout(v.timer);
+    const nextSwitchKey = chatJid ? `switch:${chatJid}` : (typeof info.chatKey === 'string' && info.chatKey ? `switch:${info.chatKey}` : `switch:${++chatSeq}`);
+    Object.assign(v, { chat: 'switching', peer: '', jid: chatJid, chatKey: nextSwitchKey, title, phase: 'loading', error: null, notice: '', timer: null });
+    push(accId);
+    if (typeof ctx.pokePeer === 'function') {
+      try { ctx.pokePeer(accId); } catch {}
+    }
+    return true;
+  }
+
   // floatTick 每次读到当前对话消息时喂给客户卡，用于后台静默发现新邮箱/付款邮箱/地址
   function onChat(accId, jid, r) {
     if (!accId || !r || !r.ok || r.group === true) return;
@@ -866,6 +906,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     const accId = (isObj(req) && typeof req.accountId === 'string' && req.accountId) || ctx.activeId;
     if (!accId || accId !== ctx.activeId) return { ok: false, stale: true, fields: {} };
     const v = view(accId);
+    if (v.chat === 'switching') return { ok: false, stale: true, fields: {} };
     if (v.chat !== 'peer' || !v.peer) return { ok: false, silent: true, fields: {} };
     if (isObj(req) && typeof req.peer === 'string' && req.peer && req.peer !== v.peer) return { ok: false, stale: true, fields: {} };
     if (isObj(req) && typeof req.jid === 'string' && req.jid && v.jid && req.jid !== v.jid) return { ok: false, stale: true, fields: {} };
@@ -1063,7 +1104,7 @@ function setupCustomerIpc(ctx, opts = {}) {
   }
 
   return {
-    onPeer, onChat, onAccountChange, onLock, abortExtract, push, reset, stateFor, matchedOf, lookup, save, create, extract, searchCustomers, bindChat, unbindChat, openNewOrder, watch, cache,
+    onPeer, onChat, onChatSwitch, onAccountChange, onLock, abortExtract, push, reset, stateFor, matchedOf, lookup, save, create, extract, searchCustomers, bindChat, unbindChat, openNewOrder, watch, cache,
     settle: async () => { await Promise.all([...inflight.values()]); await watch.settle(); },
   };
 }
