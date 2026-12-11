@@ -304,6 +304,13 @@ function extraContacts(source, output) {
   return [...pick(output)].filter((x) => !src.has(x));
 }
 
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+function cleanMinVersion(v) {
+  if (typeof v !== 'string') return '';
+  const s = v.trim().replace(/^v/i, '');
+  return SEMVER_RE.test(s) ? s : '';
+}
+
 // 来财回答的错误 -> { kind, text, retryAfter? }。kind 决定界面怎么处理（auth/config/quota 重试没用；overload 原地等一下再试）
 // j：来财回答的 JSON（{ ok:false, error, retry_after_s? }）；after：响应头 Retry-After（毫秒）
 // j.provider：出错的是哪家（智谱、腾讯混元、DeepL、DeepSeek）；旧的来财没给就说「翻译服务」
@@ -313,9 +320,17 @@ function cloudError(status, j, after = null) {
   const wait = j && Number.isFinite(j.retry_after_s) && j.retry_after_s > 0 ? Math.round(j.retry_after_s * 1000) : after;
   if (status === 403 && j && j.revoked === true) return { kind: 'auth', text: '这台电脑已被管理员停用' };
   if (status === 401 || status === 403) return { kind: 'auth', text: '团队登录失效，请重新登录' };
-  if (status === 426) return { kind: 'config', text: '这个版本太旧，请更新 WAswitch' };
+  if (status === 426) {
+    const minVersion = cleanMinVersion(j && j.min_version);
+    return minVersion
+      ? { kind: 'config', text: `这个版本太旧，请更新 WAswitch 到 v${minVersion} 或更高版本`, minVersion }
+      : { kind: 'config', text: '这个版本太旧，请更新 WAswitch' };
+  }
+  if (status === 409 && code === 'disabled') return { kind: 'config', text: '翻译服务已被管理员停用，请找管理员' };
+  if (status === 409 && code === 'region') return { kind: 'config', text: '当前地区暂不支持翻译服务，请找管理员' };
+  if (status === 409 && code === 'model_offline') return { kind: 'config', text: '当前翻译模型暂不可用，请稍后再试' };
   if (status === 409) return { kind: 'config', text: '翻译还没开通，请找管理员在来财 设置 › WAswitch 填密钥' };
-  // quota 分两种（code）：no_balance = 那家服务的账户没钱了；budget = 团队这个月的额度用完了（AI 回复页据此变黄、不能再写）
+  // quota 分两种（code）：no_balance = 那家服务的账户没钱了；budget = 团队这个月的额度用完了
   if (status === 402 && code === 'no_balance') return { kind: 'quota', code: 'no_balance', text: `${who}余额不足，请找管理员` };
   if (status === 402) return { kind: 'quota', code: 'budget', text: '本月翻译额度用完了，请找管理员' };
   if (status === 422) return { kind: 'config', text: `来财的${who}密钥不对，请找管理员` };
@@ -360,14 +375,28 @@ function serviceText(row) {
   const t = Object.prototype.hasOwnProperty.call(SERVICE_TEXT, state) ? SERVICE_TEXT[state] : null;
   return t ? { text: t[0], time: '', tone: t[1] } : { text: '不能用', time: '', tone: 'bad' };
 }
-// 「AI 回复」v2 老服务端降级报错：老服务端尚未上线 v: 2 时会返回 400（非 upstream_rejected）或无 min_version 的 426，
-// 给用户清晰中文报错，不误判为客户端版本太旧。
+// 「AI 回复」专属错误处理：409 / 402 等一律输出 AI 回复直白文案，不串到翻译报错；
+// 老服务端尚未上线 v: 2 时返回 400（非 upstream_rejected）或无 min_version 的 426，不误判为客户端版本太旧。
 function replyCloudError(status, j, after = null) {
   const code = j && typeof j.error === 'string' ? j.error : '';
+  const who = j && typeof j.provider === 'string' && j.provider.trim() ? j.provider.trim().slice(0, 40) : 'AI 回复服务';
   const hasMinVer = !!(j && typeof j.min_version === 'string' && j.min_version);
   if ((status === 400 && code !== 'upstream_rejected') || (status === 426 && !hasMinVer)) {
     return { kind: 'server', text: '云端服务正在更新，请稍后再试' };
   }
+  if (status === 409) {
+    if (code === 'disabled') return { kind: 'config', text: 'AI 回复已被管理员停用' };
+    if (code === 'off') return { kind: 'config', text: 'AI 回复未开启，请找管理员在来财开启' };
+    if (code === 'region') return { kind: 'config', text: '当前地区暂不支持 AI 回复，请找管理员' };
+    if (code === 'model_offline') return { kind: 'config', text: '当前模型暂不可用，请切换其他模型或稍后再试' };
+    return { kind: 'config', text: 'AI 回复未开启，请找管理员在来财配置' };
+  }
+  if (status === 402 && code === 'no_balance') return { kind: 'quota', code: 'no_balance', text: `${who}余额不足，请找管理员` };
+  if (status === 402) return { kind: 'quota', code: 'budget', text: '本月 AI 回复额度已用完，请找管理员' };
+  if (status === 422) return { kind: 'config', text: `来财的${who}密钥不对，请找管理员` };
+  if (status === 413) return { kind: 'bad', text: '对话内容太长，请减少读取条数后重试' };
+  if (status === 502 && code === 'empty') return { kind: 'empty', text: 'AI 没有返回回复内容' };
+  if (status === 502) return { kind: 'server', text: `来财连不上${who}，请稍后再试` };
   return cloudError(status, j, after);
 }
 // 语音转文字的错误：大部分和翻译一样，语音专有的几种单独说
@@ -704,7 +733,7 @@ class Translator {
       { 'Content-Type': 'application/json', Authorization: `Bearer ${c.token}` }, { v: PROTOCOL, ...body }, signal, Number.isFinite(max) && max > 0 ? max : MAX_BODY);
     const serverNoV2 = reqV > PROTOCOL && res.status === 426 && !(res.json && typeof res.json.min_version === 'string' && res.json.min_version);
     if (!silentUpgrade && res.status === 426 && !serverNoV2 && typeof this.deps.onUpgradeRequired === 'function') {
-      try { this.deps.onUpgradeRequired(); } catch {}
+      try { this.deps.onUpgradeRequired(cleanMinVersion(res.json && res.json.min_version)); } catch {}
     }
     return res;
   }
@@ -737,6 +766,7 @@ class Translator {
       return {
         ready: j.ready === true,
         overBudget: j.over_budget === true,
+        replyOver: j.reply_over === true,
         todo: j.todo === true,
         reply: j.reply === true,
         customers: j.customers === true,
@@ -769,7 +799,7 @@ class Translator {
   // 工作台的「AI 回复」（reply-ai.js 组装的 v2 结构化上下文 replyCtx）：v: 2、purpose: 'reply'、temperature: 0.4、max_tokens: 900，不重试，最多等 45 秒。
   // 返回模型的原话（由 reply-ai.js 解析）；失败抛出 { kind, text }。不占翻译的通道（this.busy）。signal：用户点了取消
   async reply(replyCtx, signal, opts = {}) {
-    if (!this.cloud()) throw { ...NO_LOGIN };
+    if (!this.cloud()) throw { kind: 'auth', text: '先登录团队才能使用 AI 回复' };
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort('timeout'), REPLY_TIMEOUT_MS);
     const stop = () => ac.abort('cancel');

@@ -283,6 +283,70 @@ const fakeSafe = {
     }
   }
 
+  // 7) 426 透传 min_version + 退出登录立即解锁（即使 /logout 也回 426 不再卡锁 30 分钟）+ 强更下好后不等空闲直接安装
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-p0-426-unlock-'));
+    let minVerSeen = '';
+    const team = new TeamSync({
+      dir,
+      safeStorage: fakeSafe,
+      appVersion: '1.0.38',
+      platform: 'darwin',
+      server: 'https://team.example.com',
+      timers: { setTimeout: () => ({ unref() {} }), clearTimeout: () => {} },
+      fetchImpl: async (url) => {
+        if (url.endsWith('/api/device/sync') || url.endsWith('/api/device/logout')) {
+          return new Response(JSON.stringify({ ok: false, error: 'old_version', min_version: '1.0.45' }), { status: 426, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+      hooks: {
+        accounts: () => [],
+        save: () => {},
+        statusOf: () => ({ state: 'ready', unread: 0 }),
+        deviceInfo: () => ({ mem_mb: 100, low_mem: false }),
+        park: () => {},
+        unpark: () => {},
+        createSeat: () => null,
+        refresh: () => {},
+        onUpgradeRequired: (mv) => { minVerSeen = mv || ''; },
+      },
+    });
+    team.state.token = fakeSafe.encryptString('tok-426').toString('base64');
+    team.state.deviceId = '11111111-2222-4333-8444-555555555555';
+    const sr = await team.syncNow();
+    check(sr.upgradeRequired === true && sr.minVersion === '1.0.45' && team.snapshot().minVersion === '1.0.45' && minVerSeen === '1.0.45',
+      `426 返回的 min_version 透传到 snapshot 与回调（sr=${JSON.stringify(sr)}, snap=${team.snapshot().minVersion}, seen=${minVerSeen}）`);
+    await team.logout();
+    check(team.snapshot().upgradeRequired === false && team.snapshot().minVersion === '',
+      `426 后退出登录立即解除升级锁且不被 /logout 的 426 重新卡锁（snap=${JSON.stringify(team.snapshot())}）`);
+
+    // Updater 强更下载完成后绕过 idleReason / busyReason 立即安装
+    let installed = 0;
+    const u = new Updater({
+      onChange: () => {},
+      idleReason: () => '用户正在操作',
+      busyReason: () => '用户正在打字',
+      beforeInstall: async () => {},
+      installFailed: async () => {},
+      notify: () => {},
+      deviceToken: () => 'tok-forced',
+      now: () => 50000,
+    });
+    u.state.manual = false;
+    u.state.status = 'downloading';
+    u.install = async () => { installed += 1; };
+    u.checkForUpgrade(); // 下载中收到 426：记下 forced: true
+    check(u.state.forced === true && installed === 0, '下载中触发 checkForUpgrade 标记 forced=true');
+    u.state.status = 'downloaded';
+    u.state.version = '1.0.45';
+    u.maybeAutoInstall();
+    check(installed === 1, `强更下载完成后不等空闲/停手直接安装（installed=${installed}）`);
+    u.clearForcedUpgrade();
+    check(u.state.forced === false, 'clearForcedUpgrade 清除强更标记');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
   fs.rmSync(home, { recursive: true, force: true });
   console.log(failures ? `\n${failures} 项失败` : '\n全部通过');
   process.exit(failures ? 1 : 0);

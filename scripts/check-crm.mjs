@@ -784,6 +784,50 @@ await test('第 2 步上传：每次最多约 200 KB，一个号一轮最多传 
   assert.ok(q.stats('1').queued > 0, '剩下的下一轮再传');
 });
 
+await test('聊天上传收到 401/403 对齐团队同步触发登录失效或停用，不展示生硬状态码', async () => {
+  const q = new CrmQueue({ dir: tmp(), safeStorage: safe(), now: () => T0, timers: noTimers });
+  const accs = [{ id: '1', teamId: 't1' }, { id: '2', teamId: 't2' }];
+  for (const a of accs) { q.enable(a.id); q.add(a.id, { mid: `3EB0AUTH${a.id}`, peer: '447700900123', at: T0 + 1, text: 'hello' }); }
+
+  // 401：立即调用 handleAuthFailure(401) 退出登录并停掉后续账号，队列完整保留
+  const authCalls = [];
+  let team = {
+    ...fakeTeam([{ status: 401, data: { ok: false, error: 'login_required' } }]),
+    handleAuthFailure(status, data) { authCalls.push({ status, data }); return { loggedOut: true }; },
+  };
+  let up = new CrmUploader({ queue: q, team, accounts: () => accs, crmOn: () => true, now: () => T0 });
+  let r = await up.run();
+  assert.equal(r.loggedOut, true);
+  assert.equal(r.status, 401);
+  assert.equal(authCalls.length, 1);
+  assert.equal(authCalls[0].status, 401);
+  assert.equal(team.calls.length, 1, '401 后立即停传，不继续传第二个号');
+  assert.equal(up.last.error, '登录已失效，请重新登录');
+  assert.deepEqual([q.stats('1').queued, q.stats('2').queued], [1, 1], '队列完整保留');
+
+  // 403 revoked：立即调用 handleAuthFailure(403, revoked) 停用设备并说人话
+  authCalls.length = 0;
+  team = {
+    ...fakeTeam([{ status: 403, data: { ok: false, error: 'revoked', revoked: true, device_id: 'dev-1' } }]),
+    handleAuthFailure(status, data) { authCalls.push({ status, data }); return { revoked: true }; },
+  };
+  up = new CrmUploader({ queue: q, team, accounts: () => accs, crmOn: () => true, now: () => T0 });
+  r = await up.run();
+  assert.equal(r.revoked, true);
+  assert.equal(r.status, 403);
+  assert.equal(authCalls.length, 1);
+  assert.equal(up.last.error, '这台电脑已被管理员停用');
+
+  // 403 普通无权限：说人话，不显示「上传失败（403）」
+  team = {
+    ...fakeTeam([{ status: 403, data: { ok: false, error: 'forbidden' } }, { status: 403, data: { ok: false, error: 'forbidden' } }]),
+    handleAuthFailure() { return null; },
+  };
+  up = new CrmUploader({ queue: q, team, accounts: () => accs, crmOn: () => true, now: () => T0 });
+  await up.run();
+  assert.equal(up.last.error, '没有上传权限，请联系管理员');
+});
+
 await test('代码里不把队列内容写进日志', async () => {
   for (const f of ['src/crm/queue.js', 'src/crm/web.js', 'src/lite/crm.mjs', 'src/crm/upload.js', 'server/src/crm.js']) {
     const src = fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');

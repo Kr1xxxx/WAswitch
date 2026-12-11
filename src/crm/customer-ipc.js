@@ -271,6 +271,10 @@ function setupCustomerIpc(ctx, opts = {}) {
       }
       return s;
     }
+    if (v.chat === 'switching') {
+      Object.assign(s, { phase: 'loading' });
+      return s;
+    }
     if (v.chat !== 'peer') return s;
     const p = parsePhone(`+${v.peer}`);
     Object.assign(s, { peer: v.peer, jid: v.jid, peerShown: p.formatted || `+${v.peer}`, region: p.region || '', phase: v.phase, error: v.error });
@@ -304,10 +308,12 @@ function setupCustomerIpc(ctx, opts = {}) {
   const forPeer = (peer, fn) => { for (const [id, v] of views) if (v.chat === 'peer' && v.peer === peer) fn(v, id); };
   const pushPeer = (peer) => forPeer(peer, (_v, id) => push(id));
 
+  let lookupSeq = 0;
   // 问来财这个号码。同一个成员|号码同时只问一次。卡没发全（card_cut）：再单独问一次这个号码
   function fetchPeer(peer) {
     const key = cache.key(peer);
     if (inflight.has(key)) return inflight.get(key);
+    const myLookup = ++lookupSeq;
     const run = (async () => {
       // 只查这一个号码：来财保证第一位客户带卡，再查一次也一样，所以 card_cut 不再重查（进 live，不进缓存）
       const r = await client.lookup([peer]);
@@ -322,6 +328,7 @@ function setupCustomerIpc(ctx, opts = {}) {
         else liveSet(key, entry);
       }
       forPeer(peer, (v, id) => {
+        if (v.lookupSeq && v.lookupSeq > myLookup) return;
         v.phase = entry ? 'ready' : 'error';
         v.error = entry ? null : errOf(c);
         if (id === ctx.activeId) {
@@ -382,7 +389,8 @@ function setupCustomerIpc(ctx, opts = {}) {
     }
     lastChats.delete(accId);
     clearTimeout(v.timer);
-    Object.assign(v, { chat: p.chat, peer: p.peer, jid, chatKey: nextChatKey, title, error: null, notice: '', timer: null });
+    const nextLookupSeq = ++lookupSeq;
+    Object.assign(v, { chat: p.chat, peer: p.peer, jid, chatKey: nextChatKey, title, error: null, notice: '', timer: null, lookupSeq: nextLookupSeq });
     v.phase = p.peer && !entryOf(p.peer) ? 'loading' : 'ready';
     if (p.peer && gate() && panelOn() && !entryOf(p.peer)) {
       v.timer = setTimeout(() => { v.timer = null; if (v.peer === p.peer) lookup(accId); }, debounceMs);
@@ -843,6 +851,28 @@ function setupCustomerIpc(ctx, opts = {}) {
     });
   }
 
+  // floatTick 检测到对话切换时立即通知客户卡清空旧客户并进入加载态（防切聊 2 秒窗口串客误点）
+  function onChatSwitch(accId, info = {}) {
+    if (!accId || accId !== ctx.activeId) return;
+    sync();
+    const v = view(accId);
+    const chatJid = typeof info.chat === 'string' ? info.chat.trim().slice(0, 120) : '';
+    const title = typeof info.title === 'string' ? info.title.trim().slice(0, 200) : '';
+    const jidDigits = chatJid ? chatJid.replace(/@.*$/, '').replace(/\D/g, '') : '';
+    if (chatJid && ((v.jid && chatJid === v.jid) || (v.peer && jidDigits && jidDigits === v.peer))) return;
+    if (v.chat === 'none' && !chatJid && !title) return;
+    abortExtract();
+    watch.clearForChatChange(accId);
+    lastChats.delete(accId);
+    clearTimeout(v.timer);
+    const nextSwitchKey = chatJid ? `switch:${chatJid}` : (typeof info.chatKey === 'string' && info.chatKey ? `switch:${info.chatKey}` : `switch:${++chatSeq}`);
+    Object.assign(v, { chat: 'switching', peer: '', jid: chatJid, chatKey: nextSwitchKey, title, phase: 'loading', error: null, notice: '', timer: null, lookupSeq: ++lookupSeq });
+    push(accId);
+    if (typeof ctx.pokePeer === 'function') {
+      try { ctx.pokePeer(accId); } catch {}
+    }
+  }
+
   // floatTick 每次读到当前对话消息时喂给客户卡，用于后台静默发现新邮箱/付款邮箱/地址
   function onChat(accId, jid, r) {
     if (!accId || !r || !r.ok || r.group === true) return;
@@ -866,6 +896,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     const accId = (isObj(req) && typeof req.accountId === 'string' && req.accountId) || ctx.activeId;
     if (!accId || accId !== ctx.activeId) return { ok: false, stale: true, fields: {} };
     const v = view(accId);
+    if (v.chat === 'switching') return { ok: false, stale: true, fields: {} };
     if (v.chat !== 'peer' || !v.peer) return { ok: false, silent: true, fields: {} };
     if (isObj(req) && typeof req.peer === 'string' && req.peer && req.peer !== v.peer) return { ok: false, stale: true, fields: {} };
     if (isObj(req) && typeof req.jid === 'string' && req.jid && v.jid && req.jid !== v.jid) return { ok: false, stale: true, fields: {} };
@@ -1063,7 +1094,7 @@ function setupCustomerIpc(ctx, opts = {}) {
   }
 
   return {
-    onPeer, onChat, onAccountChange, onLock, abortExtract, push, reset, stateFor, matchedOf, lookup, save, create, extract, searchCustomers, bindChat, unbindChat, openNewOrder, watch, cache,
+    onPeer, onChat, onChatSwitch, onAccountChange, onLock, abortExtract, push, reset, stateFor, matchedOf, lookup, save, create, extract, searchCustomers, bindChat, unbindChat, openNewOrder, watch, cache,
     settle: async () => { await Promise.all([...inflight.values()]); await watch.settle(); },
   };
 }

@@ -250,11 +250,14 @@ function setupPeerClock(ctx) {
     return { ...r, chat: r.chat || l.chat || '', lookedUp: l.digits, why: l.why };
   }
 
+  let pokePending = false;
   async function tick() {
-    if (busy || ctx.page !== 'account' || ctx.locked || !ctx.win || !ctx.win.isVisible() || ctx.win.isMinimized()) return;
+    if (busy) { pokePending = true; return; }
+    if (ctx.page !== 'account' || ctx.locked || !ctx.win || !ctx.win.isVisible() || ctx.win.isMinimized()) return;
     const acc = findAcc(ctx.activeId);
     if (!acc || problems.has(acc.id)) { pendingPhone = null; return; }
     busy = true;
+    pokePending = false;
     try {
       const r = await read(acc);
       if (acc.id !== ctx.activeId) { pendingPhone = null; return; }
@@ -269,12 +272,22 @@ function setupPeerClock(ctx) {
       // 读不到就保持上次的结果，下一轮再看
     } finally {
       busy = false;
+      if (pokePending) {
+        pokePending = false;
+        setTimeout(() => tick(), 0);
+      }
     }
   }
 
   // 每半秒看一下换没换号：换了马上读，没换就 2 秒读一次
   let readAt = 0;
   let readFor = '';
+  const poke = (accId) => {
+    if (accId && accId !== ctx.activeId) return;
+    readAt = Date.now();
+    readFor = ctx.activeId;
+    tick();
+  };
   const timer = setInterval(() => {
     const now = Date.now();
     if (ctx.activeId === readFor && now - readAt < EVERY) return;
@@ -282,7 +295,7 @@ function setupPeerClock(ctx) {
     readFor = ctx.activeId;
     tick();
   }, 500);
-  return { tick, stop: () => { clearInterval(timer); pendingPhone = null; } };
+  return { tick, poke, stop: () => { clearInterval(timer); pendingPhone = null; pokePending = false; } };
 }
 
 module.exports = { setupPeerClock, webPeerNumber };

@@ -628,6 +628,7 @@ let crmIpc = null; // 客户资料卡（crm/customer-ipc.js），在 ctx 建好�
 const isParked = (acc) => !!(team && acc && team.isParked(acc));
 // 后台要求必须登录、而这台电脑没登录（或被停用、7 天连不上）：所有号停着，只显示登录页。自动更新不看这个
 const loginLocked = () => !!(team && team.locked());
+const upgradeLocked = () => !!(team && team.upgradeRequired && !loginLocked());
 let loginWasLocked = false;
 let loginPrompted = false; // 后台是“提示登录”时，这次打开软件已经提示过（或点了“稍后”）
 let loginAsked = false; // 用户自己从设置里点了“登录”
@@ -1341,7 +1342,7 @@ let modeStore = null; // 翻译模式
 let translator = null;
 // 窗口窄时工作台默认收起，用户点开才显示
 const panelWanted = () => panelOpen && (!narrowPanel() || narrowOpen.panel);
-const panelShown = () => panelWanted() && page === 'account' && !locked && visibleAccounts().length > 0;
+const panelShown = () => panelWanted() && page === 'account' && !locked && !upgradeLocked() && visibleAccounts().length > 0;
 function togglePanel(on = !panelWanted()) {
   const was = panelWanted();
   panelOpen = !!on;
@@ -2596,6 +2597,7 @@ function activate(id, { focus = false } = {}) {
   }
   activeId = id;
   crmIpc?.onAccountChange(id);
+  peerClock?.poke(id);
   // 记住在看哪个号，下次启动直接打开它
   if (id && settings.lastAccountId !== id) { settings.lastAccountId = id; memory.saveSettings(settings); }
   if (!visibleAccounts().length) page = 'welcome';
@@ -2603,9 +2605,9 @@ function activate(id, { focus = false } = {}) {
   if (focus) focusActive();
 }
 
-// 账号页面现在是不是显示着：当前号、在账号页、没出问题、没锁（layout() 按这个显示或藏起）
+// 账号页面现在是不是显示着：当前号、在账号页、没出问题、没锁、未进入 426 必更新页（layout() 按这个显示或藏起）
 function viewShown(id) {
-  return page === 'account' && id === activeId && !problems.has(id) && !locked;
+  return page === 'account' && id === activeId && !problems.has(id) && !locked && !upgradeLocked();
 }
 
 // 藏着的账号页面一加载就会抢走键盘焦点（Cmd/Ctrl+C、打字都落到它上面），马上还回去（focus-guard.js）
@@ -3450,7 +3452,7 @@ app.whenReady().then(async () => {
   translator = new Translator({ dir: app.getPath('userData'), fetch: cloudNet.fetch,
     cloud: () => (team && team.enrolled() ? { server: team.server, token: team.tokenPlain() } : null),
     ready: () => (team ? team.whenSynced(10000) : Promise.resolve()),
-    onUpgradeRequired: () => { if (team) team.noteUpgrade(); else onUpgradeRequired(); } });
+    onUpgradeRequired: (minVersion) => { if (team) team.noteUpgrade(minVersion); else onUpgradeRequired(); } });
   trIpc.setupFloatCore();
   setInterval(checkFollowUps, 60 * 1000);
   setTimeout(checkFollowUps, 15 * 1000);
@@ -3878,6 +3880,8 @@ const ctx = {
   get liteHost() { return liteHost; },
   offerUndo,
   followupSeen,
+  onChatSwitch: (id, info) => { crmIpc?.onChatSwitch(id, info); peerClock?.poke(id); },
+  pokePeer: (id) => peerClock?.poke(id),
   handleShell, onShell, findAcc, isParked, isLite, visibleAccounts, parkedCustomer, panelShown,
   // 轻量号正在看的对话和后台进程推来的内容（翻译页用）
   liteChat: (id) => ({ status: liteStates.get(id)?.status || '', jid: liteOpen.get(id) || null, view: liteViews.get(id) || null }),
@@ -3907,9 +3911,10 @@ const selTr = createSelTranslate({
 });
 trIpc.useSelTr(selTr);
 // ---- 客户资料卡：来财的客户（在 crm/customer-ipc.js）；当前对话的号码由 peer-clock 报 ----
+let peerClock = null;
 crmIpc = setupCustomerIpc(ctx);
 // ---- 顶栏“客户当地时间”（在 peer-clock.js） ----
-setupPeerClock(ctx);
+peerClock = setupPeerClock(ctx);
 onShell('collapse', () => toggleSide());
 onShell('lock', (on) => setLocked(on === true));
 onShell('setting', ({ key, value } = {}) => setSetting(key, value));
@@ -3939,6 +3944,7 @@ handleShell('team:logout', async () => {
   const tabChanged = panelTab === 'ai';
   if (tabChanged) panelTab = 'translate';
   const r = await team.logout();
+  updater?.clearForcedUpgrade();
   crmIpc?.reset(); // 客户资料卡的缓存只属于这个成员
   if (crmQueue && liteHost) for (const id of crmQueue.enabledIds()) liteHost.setCrm(id, 0);
   checkLoginLock();
@@ -3988,6 +3994,8 @@ onShell('lite:open', ({ id, jid } = {}) => {
   syncLiteWatch();
   liteHost.read(id, jid); // 用户点开了这个对话，发已读回执
   trIpc.liteChanged(id);
+  crmIpc?.onChatSwitch(id, { chat: jid, chatKey: jid });
+  peerClock?.poke(id);
   pushState();
 });
 handleShell('lite:send', async ({ id, jid, text } = {}) => {

@@ -222,10 +222,11 @@ const chats=()=>cloud.calls.filter((c)=>c.route==='ai/chat');
   const pr=tr.raceFree({text:'a',mode},{signal:ac.signal}); setTimeout(()=>ac.abort(),20);
   assert.equal((await pr).kind,'cancel');
   // 设置页：来财开通了没有
-  cloud.reset(); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:false,todo:false,reply:false,customers:false,replyModels:[],replyDefaultModel:''});
+  cloud.reset(); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:false,replyOver:false,todo:false,reply:false,customers:false,replyModels:[],replyDefaultModel:''});
   assert.equal(cloud.calls[0].route,'ai/status'); assert.deepEqual(cloud.calls[0].body,{v:1});
-  cloud.next({status:200,body:{ok:true,ready:false,over_budget:false}}); assert.deepEqual(await tr.cloudStatus(),{ready:false,overBudget:false,todo:false,reply:false,customers:false,replyModels:[],replyDefaultModel:''});
-  cloud.next({status:200,body:{ok:true,ready:true,over_budget:true}}); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:true,todo:false,reply:false,customers:false,replyModels:[],replyDefaultModel:''});
+  cloud.next({status:200,body:{ok:true,ready:false,over_budget:false}}); assert.deepEqual(await tr.cloudStatus(),{ready:false,overBudget:false,replyOver:false,todo:false,reply:false,customers:false,replyModels:[],replyDefaultModel:''});
+  cloud.next({status:200,body:{ok:true,ready:true,over_budget:true}}); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:true,replyOver:false,todo:false,reply:false,customers:false,replyModels:[],replyDefaultModel:''});
+  cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,reply:true,reply_over:true}}); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:false,replyOver:true,todo:false,reply:true,customers:false,replyModels:[],replyDefaultModel:''});
   // 来财能做待跟进分析：ai/status 带 todo: true（只认 true）
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,todo:true}}); assert.equal((await tr.cloudStatus()).todo,true);
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,todo:'yes'}}); assert.equal((await tr.cloudStatus()).todo,false);
@@ -261,11 +262,19 @@ const chats=()=>cloud.calls.filter((c)=>c.route==='ai/chat');
   let upgraded=0; tr.deps.onUpgradeRequired=()=>{ upgraded+=1; };
   cloud.next({status:426,error:'old_version'}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='server'&&e.text==='云端服务正在更新，请稍后再试');
   assert.equal(upgraded,0,'老服务端拒 v2 回无 min_version 的 426 时不误触发客户端升级');
-  cloud.next({status:426,error:'old_version',extra:{min_version:'1.0.99'}}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='config'&&e.text.includes('更新 WAswitch'));
+  cloud.next({status:426,error:'old_version',extra:{min_version:'1.0.99'}}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='config'&&e.text.includes('更新 WAswitch')&&e.minVersion==='1.0.99');
   assert.equal(upgraded,1,'真旧客户端带 min_version 的 426 仍触发升级');
   tr.deps.onUpgradeRequired=null;
+  // AI 回复专属 409/402 报错与翻译 409 disabled 修正（#1417 & #1313）
+  cloud.next({status:409,error:'disabled'}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='config'&&e.text==='AI 回复已被管理员停用');
+  cloud.next({status:409,error:'off'}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='config'&&e.text.includes('AI 回复未开启')&&!e.text.includes('翻译'));
+  cloud.next({status:409,error:'region'}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='config'&&e.text.includes('地区')&&e.text.includes('AI 回复'));
+  cloud.next({status:409,error:'model_offline'}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='config'&&e.text.includes('模型暂不可用'));
+  cloud.next({status:402,error:'over_budget'}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='quota'&&e.code==='budget'&&e.text==='本月 AI 回复额度已用完，请找管理员');
+  cloud.next({status:409,error:'disabled'});
+  { const trDis = await tr.translate({text:'hello',mode}); assert.equal(trDis.kind,'config'); assert.equal(trDis.error,'翻译服务已被管理员停用，请找管理员'); }
   cloud.next({status:429,error:'busy'}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='overload');
-  assert.equal(cloud.calls.length,8,'AI 回复失败不重试');
+  assert.equal(cloud.calls.length,14,'AI 回复失败不重试');
   { const ac2=new AbortController(); cloud.next('hang'); const pr2=tr.reply(replyCtx,ac2.signal); setTimeout(()=>ac2.abort(),20); await assert.rejects(pr2,(e)=>e.kind==='cancel'); }
   { const ac3=new AbortController(); ac3.abort(); cloud.next('hang'); await assert.rejects(tr.reply(replyCtx,ac3.signal),(e)=>e.kind==='cancel'); }
   cloud.logout(); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='auth'); cloud.loginAgain();

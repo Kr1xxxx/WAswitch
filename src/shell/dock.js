@@ -206,6 +206,15 @@ if (window.wa.onTrWait) window.wa.onTrWait((w) => { if (w && w.lane === 'dock') 
 const dockStale = (st) => !!(st && dk.st && st.seq < dk.st.seq);
 function dockOnState(st) {
   if (dockStale(st)) return;
+  const prevAcc = dk.st ? dk.st.accountId : '';
+  const prevChat = dk.st ? (dk.st.chatKey || dk.st.title || '') : '';
+  const nextAcc = st ? st.accountId : '';
+  const nextChat = st ? (st.chatKey || st.title || '') : '';
+  if (prevAcc && nextAcc && (prevAcc !== nextAcc || (prevChat && nextChat && prevChat !== nextChat))) {
+    if (typeof crm !== 'undefined' && crm.card && typeof crm.card.onChatSwitching === 'function') {
+      crm.card.onChatSwitching({ accountId: nextAcc, chatKey: nextChat, title: (st && st.title) || '' });
+    }
+  }
   const fresh = dockHasNew(dk.st, st); // 和上一次的状态比（换号时 dockAdopt 会清掉）
   dockAdopt(st);
   arAdopt(st); // AI 回复页（ai-reply.js）：换了对话就换成那个对话存的几轮

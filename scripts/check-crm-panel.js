@@ -197,7 +197,8 @@ app.whenReady().then(async () => {
     await page('window.__panelTabs = []; __pushDock({ chatKey: "cccccccccccccccc", title: "Lucas Martin" }); 1');
     await sleep(50);
     check(JSON.stringify(await page('window.__panelTabs')) === '[]', '没在编辑：换对话也保持当前页签不踢回翻译');
-    await page(`__app({ panelTab: 'customers' }); 1`);
+    check(await page('!!__q("#panel .lc-loading-card") && !__q("#panel .lc-edit")'), 'B2：没在编辑时换对话立即清空旧客户并进入加载态，旧按钮不可误点');
+    await page(`__pushCrm({ peer: '4915123456789', jid: '4915123456789@c.us', chatKey: 'cccccccccccccccc', title: 'Lucas Martin', customers: [CrmFake.customer({ next_follow: __tomorrow() })] }); __app({ panelTab: 'customers' }); 1`);
     await sleep(100);
     await page('__q("#panel .lc-edit").click(); 1');
     await sleep(50);
@@ -205,14 +206,13 @@ app.whenReady().then(async () => {
     await page(`(() => { const t = __q('.lc-editing textarea'); t.focus(); for (const c of ' Ruft Freitag an.') { t.value += c; t.dispatchEvent(new Event('input', { bubbles: true })); } return 1; })()`);
     const typed = await page('__q(".lc-editing textarea").value');
     await page('window.__panelTabs = []; __pushDock({ chatKey: "bbbbbbbbbbbbbbbb", title: "Claire Martin" }); 1');
+    await sleep(30);
+    check(!(await page('!!__q("#panel .cc-scroll .lc-editing")')) && (await page('!!__q("#panel .cc-scroll .lc-loading-card")')), 'B2 & B3：切聊天瞬间立即关闭编辑表单、清空旧客户并进入加载态');
     await page(`(() => { const c = CrmFake.customer({ id: 'c-2002', peer: '33612345678', name: 'Beauté Martin', stage: '新客户', next_follow: '' }); c.card.facts[0].text = 'Beauté Martin'; __pushCrm({ peer: '33612345678', peerShown: '+33 6 12 34 56 78', region: 'FR', title: 'Claire Martin', customers: [c] }); return 1; })()`);
     await page(`__app({ panelTab: 'customers', accounts: [{ id: 'a1', name: 'Shop ', color: '#3b82f6' }] }); 1`); // 主进程推了新状态（sig 变了，会重画工作台）
     await sleep(150);
     check(!(await page('(window.__panelTabs || []).includes("translate")')), '编辑时换对话：不跳回翻译（不调 panelTab("translate")）');
-    check(await page('!!__q("#panel .cc-scroll .lc-editing")') && (await page('__q(".lc-editing textarea").value')) === typed, '表单还在，填的字还在');
-    await page('__q(".lc-editing .lc-cancel").click(); 1');
-    await sleep(50);
-    check(await page('__text("#panel .lc-field[data-key=name] dd")') === 'Beauté Martin', `取消后显示新对话的卡（${await page('__text("#panel .lc-field[data-key=name] dd")')}）`);
+    check(!(await page('!!__q("#panel .cc-scroll .lc-editing")')) && (await page('__text("#panel .lc-field[data-key=name] dd")')) === 'Beauté Martin', `换对话后旧表单已关闭且直接显示新对话客户（${await page('__text("#panel .lc-field[data-key=name] dd")')}）`);
     await page('window.__panelTabs = []; __pushDock({ chatKey: "dddddddddddddddd", title: "Oliver Brown" }); 1');
     await sleep(50);
     check(JSON.stringify(await page('window.__panelTabs')) === '[]', '表单关了以后换对话仍保持当前页签不踢回翻译');

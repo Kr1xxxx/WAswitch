@@ -138,13 +138,20 @@
 .lc-contact-title { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; min-height: 28px; }
 .lc-contact-title strong { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .lc-main { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--r-s); background: var(--lai-main-bg); color: var(--lai-main-fg); font-size: var(--fs-s); font-weight: 550; flex: none; }
-.lc-cfields { margin: 0; display: flex; flex-direction: column; gap: 6px; }
-.lc-cfield { display: grid; grid-template-columns: 16px 58px minmax(0, 1fr); column-gap: 6px; align-items: start; }
+.lc-cfields { margin: 0; display: grid; grid-template-columns: 16px minmax(58px, auto) minmax(0, 1fr); column-gap: 6px; row-gap: 6px; align-items: start; }
+.lc-cfield { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: start; }
 .lc-cfield > span:first-child { display: flex; align-items: center; height: 20px; color: var(--lai-text-2); }
 .lc-cfield dt { color: var(--lai-dt); white-space: nowrap; }
 .lc-cfield dd { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .lc-copyrow { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .lc-copyrow > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-copyrow.lc-copyrow-wrap { align-items: flex-start; }
+.lc-copyrow.lc-copyrow-wrap > span, .lc-copyrow.lc-copyrow-wrap > a { flex: 1 1 auto; min-width: 0; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+.lc-copyrow.lc-copyrow-wrap .lc-addr-text { white-space: pre-line; }
+.lc-copyrow.lc-copyrow-wrap .lc-copy { flex: none; margin-top: 1px; }
+.lc-addr-text { white-space: pre-line; overflow-wrap: anywhere; }
+.lc-social-plat { flex: none !important; display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-top: 1px; border-radius: var(--r-s); background: var(--lai-hover); color: var(--lai-text-2); font-size: var(--fs-s); white-space: nowrap !important; user-select: none; }
+.lc-social-val { overflow-wrap: anywhere; user-select: text; }
 
 /* ---------- 编辑（来财编辑页 customer-editor 的 ce-field / k-input / 付款方式胶囊） ---------- */
 .lc-form { display: flex; flex-direction: column; gap: 12px; }
@@ -160,6 +167,7 @@
 .lc-in.bad { border-color: var(--lai-danger); }
 .lc-sel { -webkit-appearance: none; appearance: none; padding-right: 30px; background: var(--lai-surface) var(--icon-chevron) no-repeat right 10px center / 12px 12px; }
 .lc-ta { min-height: 88px; padding: 6px 12px; line-height: 1.5; resize: vertical; display: block; }
+.lc-ta.lc-ta-addr { min-height: 54px; }
 /* 焦点环全软件一种（AGENTS.md 第 1 节） */
 .lc-in:focus-visible, .lc-sel:focus-visible, .lc-ta:focus-visible, .lc-chipedit:focus-within { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }
 .lc-chipedit input:focus-visible { outline: 0; }
@@ -216,9 +224,13 @@
 .cc-strip > span:last-child { color: var(--sand-11); }
 
 /* ---------- WAswitch 加的 ---------- */
-.cc-card { flex: none; }
+.cc-card { flex: none; user-select: none; }
+.lc-card button, .lc-card dt, .lc-card .lc-label, .lc-card h3, .lc-card h4, .lc-copy { user-select: none; }
+.lc-in, .lc-ta, .lc-sel { user-select: text; }
 /* 卡上的字可以选中复制（壳默认禁选） */
-.lc-field dd, .lc-cfield dd, .lc-pin p, .lc-contact-title strong, .lc-ro, .lc-say, .lc-note, .lc-taken .lc-num, .lc-unlinked-phone > span, .lc-unlinked-nick, .lc-match-info strong, .lc-match-info span { user-select: text; }
+.lc-field dd, .lc-cfield dd, .lc-pin p, .lc-contact-title strong, .lc-ro, .lc-say, .lc-note, .lc-taken .lc-num, .lc-unlinked-phone > span, .lc-unlinked-nick, .lc-match-info strong, .lc-match-info span, .lc-addr-text, .lc-social-val { user-select: text; }
+.lc-loading-card { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 20px 14px; color: var(--lai-text-2); font-size: var(--fs-s); }
+.lc-loading-text { user-select: none; }
 .lc-field dd.lc-inline-dd { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .lc-field dd.lc-items { display: flex; flex-direction: column; gap: 2px; }
 .lc-link { color: var(--lai-primary); text-decoration: none; overflow-wrap: anywhere; }

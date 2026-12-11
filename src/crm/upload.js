@@ -109,9 +109,29 @@ class CrmUploader {
             this.last = { at: this.now(), error: BUDGET_TEXT };
             return { budget: true, sent, held };
           }
+          if (r.status === 401) {
+            if (typeof this.team.handleAuthFailure === 'function') this.team.handleAuthFailure(401, d);
+            this.last = { at: this.now(), error: '登录已失效，请重新登录' };
+            return { loggedOut: true, auth: true, status: 401, sent, held };
+          }
+          if (r.status === 403) {
+            const handled = typeof this.team.handleAuthFailure === 'function' ? this.team.handleAuthFailure(403, d) : null;
+            if ((handled && handled.revoked) || d.revoked === true) {
+              this.last = { at: this.now(), error: '这台电脑已被管理员停用' };
+              return { revoked: true, auth: true, status: 403, sent, held };
+            }
+            if ((handled && handled.disabled) || d.disabled === true || errorOf(d) === 'disabled') {
+              this.last = { at: this.now(), error: '这个账号已停用' };
+              return { disabled: true, auth: true, status: 403, sent, held };
+            }
+            this.last = { at: this.now(), error: '没有上传权限，请联系管理员' };
+            calls = PER_ACCOUNT;
+            break;
+          }
           if (r.status === 426) {
-            this.last = { at: this.now(), error: '这个版本太旧，请更新 WAswitch' };
-            return { upgradeRequired: true, status: 426, sent, held };
+            const mv = typeof d.min_version === 'string' && d.min_version.trim() ? d.min_version.trim().replace(/^v/i, '') : '';
+            this.last = { at: this.now(), error: mv ? `这个版本太旧，请更新到 v${mv} 或更高版本` : '这个版本太旧，请更新 WAswitch' };
+            return { upgradeRequired: true, status: 426, ...(mv ? { minVersion: mv } : {}), sent, held };
           }
           // 409 这个号没开（坐席同步会关掉本机开关并清队列）、429 太频繁、其它错误：这个号下一轮再传
           this.last = { at: this.now(), error: r.status === 429 || errorOf(d) === 'rate' ? '太频繁，稍后再传' : `上传失败（${r.status}）` };

@@ -866,7 +866,7 @@ function arBox() {
     arModelMenu(active),
     h('div', { class: 'ar-shell' },
       h('div', { class: 'ar-box' },
-        over ? h('div', { class: 'ar-over' }, '本月额度用完了，请找管理员') : ask,
+        over ? h('div', { class: 'ar-over' }, '本月 AI 回复额度已用完，请找管理员') : ask,
         h('div', { class: 'ar-box-bar' },
           h('div', { class: 'ar-box-left' }, trig),
           h('div', { class: 'ar-box-right' }, quick, send)))));

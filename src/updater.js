@@ -256,6 +256,7 @@ class Updater {
       mac: this.mac,
       manual: this.mac, // Mac 只能手动安装（打开 Finder 把新版拖进「应用程序」）
       userAsked: false, // 用户点了“检查并更新”：下好后不等空闲就安装并重新打开，不用再点一次（只等用户停手）
+      forced: false, // 后台 426 强制升级触发：下好后不等空闲也不等停手，直接安装
       waitReason: '', // 用户点了更新、已经下好，但还在打字：等停手再更新
       needLogin: false, // 没登录团队，这次没检查（来财要设备令牌）
       pending: false, // 新版本已发布、安装包还在上传
@@ -347,17 +348,28 @@ class Updater {
     this.set({ userAsked: false, waitReason: '' });
   }
 
-  // 接口返回 426（版本过旧）时立刻检查更新；做好节流防多路并发风暴。
+  // 接口返回 426（版本过旧）时立刻检查更新并标记强更（下好直接安装，不等空闲）；做好节流防多路并发风暴。
   // 没登录团队（没有设备令牌）时不发请求，不绕过登录鉴权
   checkForUpgrade() {
     const s = this.state.status;
-    if (s === 'dev' || s === 'off' || s === 'checking' || s === 'downloading' || s === 'downloaded') return false;
+    if (s === 'dev' || s === 'off') return false;
     if (!this.token()) return false;
+    if (!this.state.forced) this.set({ forced: true });
+    if (s === 'downloaded') {
+      if (!this.state.manual) this.install();
+      return false;
+    }
+    if (s === 'checking' || s === 'downloading') return false;
     const now = this.now();
     if (this.lastUpgradeCheckAt && now - this.lastUpgradeCheckAt < this.upgradeGapMs) return false;
     this.lastUpgradeCheckAt = now;
     this.check();
     return true;
+  }
+
+  // 退出登录或 426 解除时清掉强更标记
+  clearForcedUpgrade() {
+    if (this.state.forced) this.set({ forced: false });
   }
 
   async check() {
@@ -447,6 +459,12 @@ class Updater {
     this.waitTimer = null;
     if (this.state.manual || this.state.status !== 'downloaded' || this.installing) {
       if (this.state.waitReason) this.set({ waitReason: '' });
+      return;
+    }
+    if (this.state.forced) {
+      if (this.state.waitReason) this.set({ waitReason: '' });
+      console.log(`强制更新已就绪，立即安装新版本 ${this.state.version}`);
+      this.install();
       return;
     }
     if (this.state.userAsked) {
@@ -653,7 +671,7 @@ class Updater {
     this.macApp = await this.stageMac(version, zip);
     this.succeed('downloaded', `新版本 ${version} 已下载并校验通过`, { version, percent: 100 });
     if (this.macAuto) { this.maybeAutoInstall(); return; }
-    if (this.state.userAsked) { this.set({ userAsked: false }); this.openMacInstaller(); return; } // 不能自动替换：直接打开安装包
+    if (this.state.userAsked || this.state.forced) { this.set({ userAsked: false, forced: false }); this.openMacInstaller(); return; } // 不能自动替换：直接打开安装包
     this.hooks.notify('WAswitch 有新版本', `${version} 已下载。点这里打开，把新的 WAswitch 拖进「应用程序」替换旧版。`, () => this.openMacInstaller());
   }
 
