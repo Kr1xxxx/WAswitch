@@ -324,11 +324,11 @@ class Updater {
     const msg = String(e && e.message ? e.message : e).split('\n')[0].slice(0, 200);
     console.warn(`检查更新失败：${msg}`);
     const { text, detail } = updateErrorText(e, msg);
-    this.set({ status: 'error', lastCheckAt: Date.now(), lastResult: `失败：${text}`, errorText: text, lastDetail: detail, failures: this.state.failures + 1, percent: 0, userAsked: false, waitReason: '' });
+    this.set({ status: 'error', lastCheckAt: Date.now(), lastResult: `失败：${text}`, errorText: text, lastDetail: detail, failures: this.state.failures + 1, percent: 0, userAsked: false, forced: false, waitReason: '' });
   }
 
   succeed(status, lastResult, patch = {}) {
-    this.set({ status, lastCheckAt: Date.now(), lastResult, lastDetail: '', errorText: '', pending: false, failures: 0, ...(status === 'none' ? { userAsked: false } : {}), ...patch });
+    this.set({ status, lastCheckAt: Date.now(), lastResult, lastDetail: '', errorText: '', pending: false, failures: 0, ...(status === 'none' ? { userAsked: false, forced: false } : {}), ...patch });
   }
 
   // 用户点“检查并更新”“立即更新”：下好后马上安装
@@ -461,7 +461,7 @@ class Updater {
       if (this.state.waitReason) this.set({ waitReason: '' });
       return;
     }
-    if (this.state.forced) {
+    if (this.state.forced && (!this.hooks.upgradeRequired || this.hooks.upgradeRequired())) {
       if (this.state.waitReason) this.set({ waitReason: '' });
       console.log(`强制更新已就绪，立即安装新版本 ${this.state.version}`);
       this.install();

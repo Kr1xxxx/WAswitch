@@ -219,14 +219,34 @@ const account = (id, name, proxyPort, seed) => ({
           dlBtnText: dlBtn ? dlBtn.textContent.trim() : '',
           dlBtnDisabled: !!(dlBtn && dlBtn.disabled),
           hasLogout: !!logoutBtn,
+          sideHasUpdCard: !!document.querySelector('#side .updcard'),
+          sideAllDisabled: [...document.querySelectorAll('#side button')].every((b) => b.disabled),
         };
+        // manual=true 下载文案区分
+        s = { ...s, update: { status: 'downloading', current: '1.0.39', version: '1.0.45', percent: 64, manual: true } };
+        render(true);
+        const manualText = document.querySelector('.upgrade-card .upg-status')?.textContent.trim() || '';
+        // downloaded 就绪态：左栏无绿底更新卡、无设置绿点、侧栏点设置不切入设置列表
         s = { ...s, update: { status: 'downloaded', current: '1.0.39', version: '1.0.45', percent: 100, manual: false } };
         render(true);
         const readyBtn = document.querySelector('.upgrade-card .upg-primary');
-        return { ...dlSnap, readyBtnText: readyBtn ? readyBtn.textContent.trim() : '', readyBtnDisabled: !!(readyBtn && readyBtn.disabled) };
+        const gearBtn = document.querySelector('#side button[aria-label="设置"]');
+        if (gearBtn) gearBtn.click();
+        const readySnap = {
+          readyBtnText: readyBtn ? readyBtn.textContent.trim() : '',
+          readyBtnDisabled: !!(readyBtn && readyBtn.disabled),
+          readySideHasUpdCard: !!document.querySelector('#side .updcard'),
+          readySideHasDot: !!document.querySelector('#side .foot .dot.new'),
+          stayedOutOfSettings: !document.querySelector('#side .back'),
+        };
+        return { ...dlSnap, manualText, ...readySnap };
       })()`);
       check(fullPage.shown && fullPage.title === '必须更新 WAswitch' && fullPage.text.includes('v1.0.45') && fullPage.pct === '64' && fullPage.dlBtnDisabled && fullPage.hasLogout && fullPage.readyBtnText === '立即更新' && !fullPage.readyBtnDisabled,
         `已登录 426 展示整页必更新界面（min_version、下载进度、立即更新与退出登录，${JSON.stringify(fullPage)}）`);
+      check(!fullPage.sideHasUpdCard && fullPage.sideAllDisabled && !fullPage.readySideHasUpdCard && !fullPage.readySideHasDot && fullPage.stayedOutOfSettings,
+        `设计 P1 #1：426 锁屏态左栏无重复更新卡与设置绿点，所有侧栏按钮禁用且无法切入设置列表（${JSON.stringify(fullPage)}）`);
+      check(fullPage.manualText.includes('完成后将打开安装包'),
+        `设计 P2 #4：manual=true 下载态提示「完成后将打开安装包」（${fullPage.manualText}）`);
     } finally {
       await p2.cleanup();
     }

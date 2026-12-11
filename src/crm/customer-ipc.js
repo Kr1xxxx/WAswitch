@@ -308,12 +308,10 @@ function setupCustomerIpc(ctx, opts = {}) {
   const forPeer = (peer, fn) => { for (const [id, v] of views) if (v.chat === 'peer' && v.peer === peer) fn(v, id); };
   const pushPeer = (peer) => forPeer(peer, (_v, id) => push(id));
 
-  let lookupSeq = 0;
   // 问来财这个号码。同一个成员|号码同时只问一次。卡没发全（card_cut）：再单独问一次这个号码
   function fetchPeer(peer) {
     const key = cache.key(peer);
     if (inflight.has(key)) return inflight.get(key);
-    const myLookup = ++lookupSeq;
     const run = (async () => {
       // 只查这一个号码：来财保证第一位客户带卡，再查一次也一样，所以 card_cut 不再重查（进 live，不进缓存）
       const r = await client.lookup([peer]);
@@ -321,6 +319,8 @@ function setupCustomerIpc(ctx, opts = {}) {
       const entry = c.kind === 'ok' ? readLookup(r.json) : null;
       if (c.kind === 'ok' && !entry) c = classify(200, { ok: false }, null, now(), 'lookup');
       if (cache.key(peer) !== key) return { c: { kind: 'gone_member', text: '' }, entry: null }; // 中途换了成员：丢掉
+      // force: true 取代了旧 inflight 时丢弃旧回包，避免旧结果覆写新查；快切 A->B->A 或多号同客复用同一 run 时照常落盘
+      if (inflight.get(key) !== run) return { c: { kind: 'superseded', text: '' }, entry: null };
       if (c.kind === 'rate') until.lookup = c.until;
       if (entry) {
         rememberEntry(entry);
@@ -328,7 +328,6 @@ function setupCustomerIpc(ctx, opts = {}) {
         else liveSet(key, entry);
       }
       forPeer(peer, (v, id) => {
-        if (v.lookupSeq && v.lookupSeq > myLookup) return;
         v.phase = entry ? 'ready' : 'error';
         v.error = entry ? null : errOf(c);
         if (id === ctx.activeId) {
@@ -389,8 +388,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     }
     lastChats.delete(accId);
     clearTimeout(v.timer);
-    const nextLookupSeq = ++lookupSeq;
-    Object.assign(v, { chat: p.chat, peer: p.peer, jid, chatKey: nextChatKey, title, error: null, notice: '', timer: null, lookupSeq: nextLookupSeq });
+    Object.assign(v, { chat: p.chat, peer: p.peer, jid, chatKey: nextChatKey, title, error: null, notice: '', timer: null });
     v.phase = p.peer && !entryOf(p.peer) ? 'loading' : 'ready';
     if (p.peer && gate() && panelOn() && !entryOf(p.peer)) {
       v.timer = setTimeout(() => { v.timer = null; if (v.peer === p.peer) lookup(accId); }, debounceMs);
@@ -770,10 +768,16 @@ function setupCustomerIpc(ctx, opts = {}) {
     }
   }
 
-  // 界面要卡时：缓存里没有、也没在查，就在后台查一次
+  // 界面要卡时：已有新鲜缓存且不在查则立即自愈成 ready；否则缓存里没有、也没在查，就在后台查一次
   function ensure(accId) {
     const v = view(accId);
-    if (gate() && v.chat === 'peer' && !entryOf(v.peer) && !inflight.has(cache.key(v.peer)) && !v.timer) lookup(accId);
+    if (!gate() || v.chat !== 'peer') return;
+    if (v.phase === 'loading' && entryOf(v.peer) && !inflight.has(cache.key(v.peer))) {
+      v.phase = 'ready';
+      v.error = null;
+      return;
+    }
+    if (!entryOf(v.peer) && !inflight.has(cache.key(v.peer)) && !v.timer) lookup(accId);
   }
   // 开关后来才打开（ai/status 晚回）、换了成员、缓存清了：没换对话也要去查，不然一直「读取中…」。
   // 出错（phase error）的不自己重查，等用户点「重试」；工作台没开时等 crm:get
@@ -783,6 +787,11 @@ function setupCustomerIpc(ctx, opts = {}) {
     sync();
     const v = view(accId);
     if (v.chat !== 'peer' || v.phase === 'error') return;
+    if (v.phase === 'loading' && entryOf(v.peer) && !inflight.has(cache.key(v.peer))) {
+      v.phase = 'ready';
+      v.error = null;
+      return;
+    }
     kicking = true;
     try { ensure(accId); } finally { kicking = false; }
   }
@@ -853,24 +862,25 @@ function setupCustomerIpc(ctx, opts = {}) {
 
   // floatTick 检测到对话切换时立即通知客户卡清空旧客户并进入加载态（防切聊 2 秒窗口串客误点）
   function onChatSwitch(accId, info = {}) {
-    if (!accId || accId !== ctx.activeId) return;
+    if (!accId || accId !== ctx.activeId) return false;
     sync();
     const v = view(accId);
     const chatJid = typeof info.chat === 'string' ? info.chat.trim().slice(0, 120) : '';
     const title = typeof info.title === 'string' ? info.title.trim().slice(0, 200) : '';
     const jidDigits = chatJid ? chatJid.replace(/@.*$/, '').replace(/\D/g, '') : '';
-    if (chatJid && ((v.jid && chatJid === v.jid) || (v.peer && jidDigits && jidDigits === v.peer))) return;
-    if (v.chat === 'none' && !chatJid && !title) return;
+    if (chatJid && ((v.jid && chatJid === v.jid) || (!isGroupJid(chatJid) && v.peer && jidDigits && jidDigits === v.peer))) return false;
+    if (v.chat === 'none' && !chatJid && !title) return false;
     abortExtract();
     watch.clearForChatChange(accId);
     lastChats.delete(accId);
     clearTimeout(v.timer);
     const nextSwitchKey = chatJid ? `switch:${chatJid}` : (typeof info.chatKey === 'string' && info.chatKey ? `switch:${info.chatKey}` : `switch:${++chatSeq}`);
-    Object.assign(v, { chat: 'switching', peer: '', jid: chatJid, chatKey: nextSwitchKey, title, phase: 'loading', error: null, notice: '', timer: null, lookupSeq: ++lookupSeq });
+    Object.assign(v, { chat: 'switching', peer: '', jid: chatJid, chatKey: nextSwitchKey, title, phase: 'loading', error: null, notice: '', timer: null });
     push(accId);
     if (typeof ctx.pokePeer === 'function') {
       try { ctx.pokePeer(accId); } catch {}
     }
+    return true;
   }
 
   // floatTick 每次读到当前对话消息时喂给客户卡，用于后台静默发现新邮箱/付款邮箱/地址

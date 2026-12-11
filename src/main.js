@@ -628,7 +628,8 @@ let crmIpc = null; // 客户资料卡（crm/customer-ipc.js），在 ctx 建好�
 const isParked = (acc) => !!(team && acc && team.isParked(acc));
 // 后台要求必须登录、而这台电脑没登录（或被停用、7 天连不上）：所有号停着，只显示登录页。自动更新不看这个
 const loginLocked = () => !!(team && team.locked());
-const upgradeLocked = () => !!(team && team.upgradeRequired && !loginLocked());
+const upgradeLocked = () => !!(team && team.upgradeRequired && team.enrolled() && !loginLocked());
+let upgradeWasLocked = false;
 let loginWasLocked = false;
 let loginPrompted = false; // 后台是“提示登录”时，这次打开软件已经提示过（或点了“稍后”）
 let loginAsked = false; // 用户自己从设置里点了“登录”
@@ -1627,8 +1628,11 @@ function builtDateTaipei() {
 }
 
 function refresh() {
+  const upgNow = upgradeLocked();
   layout();
   pushState();
+  if (upgNow && !upgradeWasLocked) focusActive();
+  upgradeWasLocked = upgNow;
 }
 
 // 第一次登录成功时记下来（存进 accounts.json）：之后再要扫码才算掉线，标红
@@ -2624,8 +2628,8 @@ const focusGuard = createFocusGuard({
 function focusActive() {
   const acc = findAcc(activeId);
   const view = views.get(activeId);
-  // 锁着时只把焦点给界面（锁屏卡片），绝不给藏起来的账号页面
-  if (!locked && page === 'account' && acc && !isLite(acc) && view && !problems.has(acc.id) && !view.webContents.isDestroyed()) view.webContents.focus();
+  // 锁着或进入 426 必更新页时只把焦点给界面（锁屏卡片），绝不给藏起来的账号页面
+  if (!locked && !upgradeLocked() && page === 'account' && acc && !isLite(acc) && view && !problems.has(acc.id) && !view.webContents.isDestroyed()) view.webContents.focus();
   else if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.focus();
 }
 
@@ -3051,6 +3055,7 @@ function setupUpdater() {
     notify: (title, body, onClick) => notifier.notifyApp(title, body, onClick),
     // 更新从来财下，带团队登录的设备令牌；没登录团队时是空的，不检查
     deviceToken: () => (team ? team.tokenPlain() : ''),
+    upgradeRequired: () => !!(team && team.upgradeRequired),
   });
   updater.start();
   setInterval(maybeMoveData, 10 * 60 * 1000).unref?.();
@@ -3289,7 +3294,9 @@ function setupTeam() {
       // 换了人登录：上一个人解不开的旧队列文件也删（还在的队列由 crmReconcile 按 keepQueue 删）；清空收款通知状态
       personChanged: () => { crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); },
       onUpgradeRequired,
+      onUpgradeCleared: () => updater?.clearForcedUpgrade(),
       refresh: () => {
+        if (team && !team.upgradeRequired) updater?.clearForcedUpgrade();
         // 第一次问到后台是“提示登录”：用户在账号页或欢迎页时换成登录页
         if (!loginLocked() && ['account', 'welcome'].includes(page) && promptLogin()) page = 'login';
         refresh();
@@ -3880,7 +3887,7 @@ const ctx = {
   get liteHost() { return liteHost; },
   offerUndo,
   followupSeen,
-  onChatSwitch: (id, info) => { crmIpc?.onChatSwitch(id, info); peerClock?.poke(id); },
+  onChatSwitch: (id, info) => { if (!crmIpc?.onChatSwitch(id, info)) peerClock?.poke(id); },
   pokePeer: (id) => peerClock?.poke(id),
   handleShell, onShell, findAcc, isParked, isLite, visibleAccounts, parkedCustomer, panelShown,
   // 轻量号正在看的对话和后台进程推来的内容（翻译页用）
@@ -3943,8 +3950,8 @@ handleShell('team:logout', async () => {
   userPickedTab = false;
   const tabChanged = panelTab === 'ai';
   if (tabChanged) panelTab = 'translate';
-  const r = await team.logout();
   updater?.clearForcedUpgrade();
+  const r = await team.logout();
   crmIpc?.reset(); // 客户资料卡的缓存只属于这个成员
   if (crmQueue && liteHost) for (const id of crmQueue.enabledIds()) liteHost.setCrm(id, 0);
   checkLoginLock();
@@ -3994,8 +4001,7 @@ onShell('lite:open', ({ id, jid } = {}) => {
   syncLiteWatch();
   liteHost.read(id, jid); // 用户点开了这个对话，发已读回执
   trIpc.liteChanged(id);
-  crmIpc?.onChatSwitch(id, { chat: jid, chatKey: jid });
-  peerClock?.poke(id);
+  if (!crmIpc?.onChatSwitch(id, { chat: jid, chatKey: jid })) peerClock?.poke(id);
   pushState();
 });
 handleShell('lite:send', async ({ id, jid, text } = {}) => {

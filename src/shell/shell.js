@@ -494,6 +494,8 @@ function renderSide() {
   const editing = document.activeElement && document.activeElement.classList.contains('group-name');
   if (editing && s.editGroupId) return;
   const mac = s.platform === 'darwin';
+  const upgLocked = isUpgradePage();
+  $side.classList.toggle('upgrade-locked', upgLocked);
   $side.replaceChildren();
   $side.append(h('div', { class: 'win-drag' }));
   if (isOnboardingSide()) {
@@ -501,7 +503,7 @@ function renderSide() {
     document.body.classList.toggle('mac', mac);
     return;
   }
-  if (s.page === 'settings') {
+  if (s.page === 'settings' && !upgLocked) {
     $side.append(
       h('button', { class: 'back', onclick: () => window.wa.showPage('account') }, icon('back', 14), '返回账号'),
       h('div', { class: 'list' }, settingsGroups().map(([title, tabs], i) => [
@@ -538,11 +540,15 @@ function renderSide() {
   const totalUnread = s.accounts.reduce((n, a) => n + (a.unread || 0), 0);
   const bell = h('button', { class: `icon-btn bell${s.page === 'overview' ? ' on' : ''}`, title: `未读总览和通知记录${totalUnread ? `\n共 ${totalUnread} 个未读对话` : ''}`, 'aria-label': '未读总览', onclick: () => window.wa.showPage('overview') }, icon('bell', 17));
   if (totalUnread) bell.append(h('span', { class: 'dot' }, totalUnread > 99 ? '99+' : totalUnread));
+  const showUpdDot = updateReady() && !upgLocked;
   $side.append(h('div', { class: 'foot' },
-    h('button', { class: 'icon-btn', title: updateReady() ? `设置\n新版本 ${s.update.version} 已就绪` : '设置', 'aria-label': '设置', onclick: () => { settingsTab = 'quick'; window.wa.showPage('settings'); render(true); } }, icon('gear', 17),
-      updateReady() ? h('span', { class: 'dot new', 'aria-hidden': 'true' }) : null),
-    s.settings?.showUpdateButton ? checkUpdateBtn() : null,
+    h('button', { class: 'icon-btn', title: showUpdDot ? `设置\n新版本 ${s.update.version} 已就绪` : '设置', 'aria-label': '设置', onclick: () => { if (isUpgradePage()) return; settingsTab = 'quick'; window.wa.showPage('settings'); render(true); } }, icon('gear', 17),
+      showUpdDot ? h('span', { class: 'dot new', 'aria-hidden': 'true' }) : null),
+    !upgLocked && s.settings?.showUpdateButton ? checkUpdateBtn() : null,
     bell));
+  if (upgLocked) {
+    for (const b of $side.querySelectorAll('button')) { b.disabled = true; b.tabIndex = -1; }
+  }
   document.body.classList.toggle('mac', mac);
 }
 
@@ -594,6 +600,7 @@ function updateWaitLine(u) {
 }
 function openAbout() { settingsTab = 'about'; window.wa.showPage('settings'); render(true); }
 function updateCard() {
+  if (isUpgradePage()) return null;
   const u = s.update;
   if (s.collapsed) return null;
   if (u && ['downloading', 'downloaded'].includes(u.status)) {
@@ -727,7 +734,7 @@ new ResizeObserver(([e]) => {
 }).observe($top);
 
 function isUpgradePage() {
-  return !!(s && s.team && s.team.upgradeRequired && !(s.loginLocked && s.page === 'login'));
+  return !!(s && s.team && s.team.upgradeRequired && s.team.login === 'ok' && !(s.loginLocked && s.page === 'login'));
 }
 
 function renderTop() {
@@ -1320,6 +1327,16 @@ async function crmFetch() {
   if (!crmFn('crmGet')) return;
   let st = null;
   try { st = await window.wa.crmGet(); } catch { return; }
+  if (crmTake(st)) crmShow();
+}
+// 切聊瞬时进入 switching 后向主进程拉一次最新权威状态：仅接受严格更新的 seq（避免旧桩回滚，真实环境必解开 switching）
+async function crmSyncAfterSwitch() {
+  if (!crmFn('crmGet')) return;
+  let st = null;
+  try { st = await window.wa.crmGet(); } catch { return; }
+  if (!st || typeof st !== 'object' || !('phase' in st)) return;
+  const n = Number.isFinite(st.seq) ? st.seq : 0;
+  if (n <= crm.seq) return;
   if (crmTake(st)) crmShow();
 }
 function crmShow() {
@@ -2926,7 +2943,8 @@ function upgradePage() {
   let progressEl = null;
   let primaryBtn = null;
   if (status === 'downloading') {
-    statusNote = targetRaw ? `正在下载 v${targetRaw}，完成后将自动安装。` : '正在下载新版本，完成后将自动安装。';
+    const doneHint = manual ? '完成后将打开安装包。' : '完成后将自动安装。';
+    statusNote = targetRaw ? `正在下载 v${targetRaw}，${doneHint}` : `正在下载新版本，${doneHint}`;
     progressEl = h('div', { class: 'upg-prog' },
       h('div', { class: 'upg-bar-row' },
         h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' },

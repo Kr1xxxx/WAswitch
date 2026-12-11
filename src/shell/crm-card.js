@@ -388,15 +388,16 @@ function canonicalPlatform(raw) {
   const hit = SOCIAL_PLATFORMS.find((p) => p.toLowerCase() === s.toLowerCase());
   return hit || s;
 }
+const scalarText = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
 function parseSocialEntry(entry, fallbackLabel) {
   if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-    const platform = canonicalPlatform(entry.platform || entry.label || entry.type || '') || fallbackLabel;
+    const platform = canonicalPlatform(scalarText(entry.platform) || scalarText(entry.label) || scalarText(entry.type)) || fallbackLabel;
     const url = safeHttpUrl(entry.url || entry.link || '');
-    const account = textOf(entry.account || entry.handle || entry.value || entry.text || url);
+    const account = scalarText(entry.account) || scalarText(entry.handle) || scalarText(entry.value) || scalarText(entry.text) || url;
     if (!account) return null;
     return { platform, account, url: url || safeHttpUrl(account) };
   }
-  const raw = textOf(entry);
+  const raw = scalarText(entry);
   if (!raw) return null;
   const m = SOCIAL_PLATFORM_RE.exec(raw);
   if (m) {
@@ -980,8 +981,8 @@ function create(api) {
       el('span', { class: 'lc-watch-tag' }, item.hintTitle || item.label),
       el('span', { class: 'lc-watch-val' }, item.value)));
     const acts = el('div', { class: 'lc-acts lc-watch-acts' },
-      el('button', { class: 'lc-ghost lc-watch-dismiss', type: 'button', disabled: quick || busy, onclick: () => dismissWatch(w) }, '忽略'),
-      el('button', { class: 'lc-primary lc-watch-adopt', type: 'button', disabled: quick || busy, onclick: () => adoptWatch(w) }, busy ? [el('span', { class: 'lc-spin', 'aria-hidden': 'true' }), '采纳中…'] : '一键采纳'));
+      el('button', { class: 'lc-ghost lc-watch-dismiss', type: 'button', disabled: loading() || quick || busy, onclick: () => dismissWatch(w) }, '忽略'),
+      el('button', { class: 'lc-primary lc-watch-adopt', type: 'button', disabled: loading() || quick || busy, onclick: () => adoptWatch(w) }, busy ? [el('span', { class: 'lc-spin', 'aria-hidden': 'true' }), '采纳中…'] : '一键采纳'));
     return el('div', { class: 'lc-watch', role: 'status', 'aria-label': '发现新的客户资料' },
       el('div', { class: 'lc-watch-list' }, ...rows),
       acts);
@@ -1081,8 +1082,8 @@ function create(api) {
     render();
     let r;
     try { r = await api.save({ id: c.id, version: c.version, fields, base, peer }); } catch (_) { r = { error: { text: '保存没成功' } }; }
-    quick = false;
     if (myEpoch !== actionEpoch) return;
+    quick = false;
     afterQuick(r || {}, peer, ck, acc);
   }
   function afterQuick(r, peer, ck, acc) {
@@ -1324,7 +1325,7 @@ function create(api) {
       }
       if (has('email')) g.append(field('邮箱', input(f, 'email', { type: 'email', 'aria-label': '邮箱' }), 'email', f));
       if (has('address')) {
-        const ta = el('textarea', { class: `lc-ta lc-ta-addr${f.errs.address ? ' bad' : ''}`, 'aria-label': '地址', rows: '2' });
+        const ta = el('textarea', { class: `lc-ta lc-ta-addr${f.errs.address ? ' bad' : ''}`, 'aria-label': '地址', rows: '3' });
         ta.value = f.val.address || '';
         ta.addEventListener('input', () => { f.val.address = ta.value; changed(); });
         g.append(field('地址', ta, 'address', f));
@@ -1534,7 +1535,7 @@ function create(api) {
           g.append(field('客户备注', ta, 'note', f));
         }
         if (has('address')) {
-          const ta = el('textarea', { class: `lc-ta lc-ta-addr${f.errs.address ? ' bad' : ''}`, 'aria-label': '地址', rows: '2' });
+          const ta = el('textarea', { class: `lc-ta lc-ta-addr${f.errs.address ? ' bad' : ''}`, 'aria-label': '地址', rows: '3' });
           ta.value = f.val.address || '';
           ta.addEventListener('input', () => { f.val.address = ta.value; if (f.dirty) f.dirty.add('address'); changed(); });
           g.append(field('地址', ta, 'address', f));
@@ -2067,6 +2068,7 @@ function create(api) {
 
   function resetTransientForSwitch() {
     actionEpoch += 1;
+    quick = false;
     form = null;
     waitCreate = '';
     schedOpen = false;
@@ -2116,7 +2118,7 @@ function create(api) {
     if (nextSession !== null) watchSessionEpoch = nextSession;
     const contextChanged = peer !== prevPeer || acc !== prevAcc || jid !== prevJid || chat !== prevChat || chatKey !== prevChatKey || !on;
     if (switching) {
-      if (contextChanged || !on || chat === 'switching' || (state && state.phase === 'loading') || (switching.accountId === acc && (!switching.chatKey || switching.chatKey === chatKey || switching.chatKey === jid))) {
+      if (contextChanged || !on || chat === 'switching' || (state && (state.phase === 'loading' || (state.phase === 'ready' && acc === switching.accountId))) || (switching.accountId === acc && (!switching.chatKey || switching.chatKey === chatKey || switching.chatKey === jid))) {
         switching = null;
       }
     }

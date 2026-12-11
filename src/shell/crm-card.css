@@ -145,6 +145,7 @@
 .lc-cfield dd { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .lc-copyrow { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .lc-copyrow > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-cfield .lc-copyrow > span { flex: 1 1 auto; }
 .lc-copyrow.lc-copyrow-wrap { align-items: flex-start; }
 .lc-copyrow.lc-copyrow-wrap > span, .lc-copyrow.lc-copyrow-wrap > a { flex: 1 1 auto; min-width: 0; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .lc-copyrow.lc-copyrow-wrap .lc-addr-text { white-space: pre-line; }
@@ -164,10 +165,10 @@
 .lc-in, .lc-sel, .lc-ta { width: 100%; min-width: 0; border: var(--hair) solid var(--lai-field); border-radius: var(--r-m); background: var(--lai-surface); font: inherit; font-size: var(--fs-m); color: var(--lai-text); }
 .lc-in, .lc-sel { height: 32px; padding: 0 10px 0 12px; }
 .lc-in[readonly] { background: var(--lai-hover); color: var(--lai-text-2); }
-.lc-in.bad { border-color: var(--lai-danger); }
+.lc-in.bad, .lc-ta.bad { border-color: var(--lai-danger); }
 .lc-sel { -webkit-appearance: none; appearance: none; padding-right: 30px; background: var(--lai-surface) var(--icon-chevron) no-repeat right 10px center / 12px 12px; }
 .lc-ta { min-height: 88px; padding: 6px 12px; line-height: 1.5; resize: vertical; display: block; }
-.lc-ta.lc-ta-addr { min-height: 54px; }
+.lc-ta.lc-ta-addr { min-height: 78px; }
 /* 焦点环全软件一种（AGENTS.md 第 1 节） */
 .lc-in:focus-visible, .lc-sel:focus-visible, .lc-ta:focus-visible, .lc-chipedit:focus-within { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }
 .lc-chipedit input:focus-visible { outline: 0; }
@@ -226,7 +227,7 @@
 /* ---------- WAswitch 加的 ---------- */
 .cc-card { flex: none; user-select: none; }
 .lc-card button, .lc-card dt, .lc-card .lc-label, .lc-card h3, .lc-card h4, .lc-copy { user-select: none; }
-.lc-in, .lc-ta, .lc-sel { user-select: text; }
+.lc-in, .lc-ta { user-select: text; }
 /* 卡上的字可以选中复制（壳默认禁选） */
 .lc-field dd, .lc-cfield dd, .lc-pin p, .lc-contact-title strong, .lc-ro, .lc-say, .lc-note, .lc-taken .lc-num, .lc-unlinked-phone > span, .lc-unlinked-nick, .lc-match-info strong, .lc-match-info span, .lc-addr-text, .lc-social-val { user-select: text; }
 .lc-loading-card { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 20px 14px; color: var(--lai-text-2); font-size: var(--fs-s); }

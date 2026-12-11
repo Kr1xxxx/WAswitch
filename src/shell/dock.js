@@ -210,9 +210,19 @@ function dockOnState(st) {
   const prevChat = dk.st ? (dk.st.chatKey || dk.st.title || '') : '';
   const nextAcc = st ? st.accountId : '';
   const nextChat = st ? (st.chatKey || st.title || '') : '';
-  if (prevAcc && nextAcc && (prevAcc !== nextAcc || (prevChat && nextChat && prevChat !== nextChat))) {
-    if (typeof crm !== 'undefined' && crm.card && typeof crm.card.onChatSwitching === 'function') {
+  const accChanged = !!(prevAcc && nextAcc && prevAcc !== nextAcc);
+  const chatChanged = !!(prevAcc && nextAcc && prevAcc === nextAcc && prevChat && nextChat && prevChat !== nextChat);
+  if ((accChanged || chatChanged) && typeof crm !== 'undefined' && crm.card && typeof crm.card.onChatSwitching === 'function') {
+    const curCrm = crm.st;
+    // 主进程 crm:state（按 seq 下发）可能先于 dock:state 到达：
+    // 1) 切账号时 crm.st 已切到 nextAcc 则不再误锁 loading；
+    // 2) 同账号切聊时 crm.st 已是对得上新标题的 ready 态也不误锁；
+    // 3) 触发瞬时 switching 后主动调用 crmSyncAfterSwitch() 拉取主进程最新权威态兜底解开。
+    const alreadyOnAcc = accChanged && !!(curCrm && curCrm.accountId === nextAcc);
+    const alreadyOnChat = chatChanged && !!(curCrm && curCrm.accountId === nextAcc && st.title && curCrm.title === st.title && curCrm.phase === 'ready');
+    if (!alreadyOnAcc && !alreadyOnChat) {
       crm.card.onChatSwitching({ accountId: nextAcc, chatKey: nextChat, title: (st && st.title) || '' });
+      if (typeof crmSyncAfterSwitch === 'function') crmSyncAfterSwitch();
     }
   }
   const fresh = dockHasNew(dk.st, st); // 和上一次的状态比（换号时 dockAdopt 会清掉）

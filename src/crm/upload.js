@@ -30,6 +30,12 @@ function pickBatch(items) {
 }
 
 const errorOf = (d) => (d && typeof d.error === 'string' ? d.error : '');
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+function cleanMinVersion(v) {
+  if (typeof v !== 'string') return '';
+  const s = v.trim().replace(/^v/i, '');
+  return SEMVER_RE.test(s) ? s : '';
+}
 
 class CrmUploader {
   // deps: { queue, team, accounts: () => [...], crmOn: (acc) => bool, now }
@@ -110,17 +116,28 @@ class CrmUploader {
             return { budget: true, sent, held };
           }
           if (r.status === 401) {
-            if (typeof this.team.handleAuthFailure === 'function') this.team.handleAuthFailure(401, d);
+            const hasHandler = typeof this.team.handleAuthFailure === 'function';
+            const handled = hasHandler ? this.team.handleAuthFailure(401, d, token) : { loggedOut: true };
+            if (hasHandler && !handled) return { skipped: true, stale: true, sent, held };
             this.last = { at: this.now(), error: '登录已失效，请重新登录' };
             return { loggedOut: true, auth: true, status: 401, sent, held };
           }
           if (r.status === 403) {
-            const handled = typeof this.team.handleAuthFailure === 'function' ? this.team.handleAuthFailure(403, d) : null;
-            if ((handled && handled.revoked) || d.revoked === true) {
+            const hasHandler = typeof this.team.handleAuthFailure === 'function';
+            const handled = hasHandler ? this.team.handleAuthFailure(403, d, token) : null;
+            if (handled && handled.revoked) {
               this.last = { at: this.now(), error: '这台电脑已被管理员停用' };
               return { revoked: true, auth: true, status: 403, sent, held };
             }
-            if ((handled && handled.disabled) || d.disabled === true || errorOf(d) === 'disabled') {
+            if (handled && handled.disabled) {
+              this.last = { at: this.now(), error: '这个账号已停用' };
+              return { disabled: true, auth: true, status: 403, sent, held };
+            }
+            if (!hasHandler && d.revoked === true) {
+              this.last = { at: this.now(), error: '这台电脑已被管理员停用' };
+              return { revoked: true, auth: true, status: 403, sent, held };
+            }
+            if (!hasHandler && (d.disabled === true || errorOf(d) === 'disabled')) {
               this.last = { at: this.now(), error: '这个账号已停用' };
               return { disabled: true, auth: true, status: 403, sent, held };
             }
@@ -129,7 +146,7 @@ class CrmUploader {
             break;
           }
           if (r.status === 426) {
-            const mv = typeof d.min_version === 'string' && d.min_version.trim() ? d.min_version.trim().replace(/^v/i, '') : '';
+            const mv = cleanMinVersion(d.min_version);
             this.last = { at: this.now(), error: mv ? `这个版本太旧，请更新到 v${mv} 或更高版本` : '这个版本太旧，请更新 WAswitch' };
             return { upgradeRequired: true, status: 426, ...(mv ? { minVersion: mv } : {}), sent, held };
           }

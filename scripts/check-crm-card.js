@@ -581,9 +581,24 @@ app.whenReady().then(async () => {
     await page(`card.onChatSwitching({ accountId: 'acc-1', chatKey: '33612345678@c.us', title: 'Claire' }); 1`);
     await wait(20);
     check(await has('.lc-loading-card') && !(await has('.lc-summary')) && !(await has('.lc-edit')), 'B2：onChatSwitching 立即清空旧客户并进入加载态，旧按钮彻底不可点');
-    // loading 态带缓存时所有操作按钮禁用
-    await mk(`${F}.state({ seq: 31, phase: 'loading', cached: true })`);
-    check(await js(() => [...document.querySelectorAll('.lc-summary .lc-head-acts button, .lc-sched-act')].every((b) => b.disabled)), 'B2：loading 态下所有客户操作按钮禁用');
+    // loading 态带缓存时所有操作按钮禁用（含 watchBanner 的忽略/一键采纳）
+    await mk(`${F}.state({ seq: 31, phase: 'loading', cached: true, watch: { accountId: 'acc-1', peer: '4915123456789', jid: '4915123456789@c.us', customerId: 'c-1001', customerVersion: 3, items: [{ key: 'email', label: '邮箱', hintTitle: '聊到新邮箱', current: '', value: 'new@salon-schneider.example' }] } })`);
+    check(await js(() => [...document.querySelectorAll('.lc-summary .lc-head-acts button, .lc-sched-act, .lc-watch-dismiss, .lc-watch-adopt')].every((b) => b.disabled)), 'B2 + Nit 4：loading 态下所有客户操作按钮与 watchBanner 按钮均禁用');
+
+    // R1 Important 2：quickSave 在途切换对话后，新对话上的按钮必须恢复可点（不被 quick=true 卡死），旧回包迟到不覆写
+    await mk(`${F}.state({ seq: 32, peer: '4915123456789' })`);
+    await page(`window.__holdQuick = null; window.__replies.push(() => new Promise((r) => { window.__holdQuick = () => r({ ok: true, customer: ${F}.customer({ version: 5, next_follow: '2026-12-20' }) }); })); 1`);
+    await click('.lc-sched-act');
+    await wait(20);
+    await clickText('.lc-seg button', '明天');
+    await wait(20);
+    check(await js(() => document.querySelector('.lc-edit').disabled), 'quickSave 在途时旧对话编辑按钮暂时禁用');
+    await page(`card.update(${F}.state({ seq: 33, peer: '33612345678', peerShown: '+33 6 12 34 56 78', customers: [${F}.customer({ id: 'c-2002', name: 'Beauté Martin', peer: '33612345678' })] })); 1`);
+    await wait(20);
+    check(!(await js(() => document.querySelector('.lc-edit').disabled)) && !(await js(() => document.querySelector('.lc-sched-act').disabled)), 'Important 2：quickSave 在途切到新对话后，新对话操作按钮必须立刻可用（不被 quick=true 卡死）');
+    await page('window.__holdQuick(); 1');
+    await wait(30);
+    check(!(await js(() => document.querySelector('.lc-edit').disabled)) && (await texts('.lc-field[data-key=name] dd')).join() === 'Salon Schneider', '旧对话 quickSave 迟到回包不破坏新对话按钮状态');
 
     if (process.env.SHOT_DIR) fs.writeFileSync(path.join(process.env.SHOT_DIR, 'crm-card.png'), (await wc.capturePage()).toPNG());
   } catch (e) {

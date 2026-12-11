@@ -647,7 +647,8 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: 700; letter-spacing: -.01e
 .upg-bar-row .progress { flex: 1; }
 .upg-bar-row .pct { flex: none; min-width: 36px; text-align: right; font-size: var(--fs-s); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--soft); }
 .upg-status { font-size: var(--fs-s); color: var(--soft); line-height: 1.5; }
-.upg-status.bad { padding: 8px 10px; border-radius: var(--r-m); background: var(--red-3); color: var(--danger); }
+.upg-status.bad { padding: 8px 10px; border-radius: var(--r-m); background: var(--red-3); color: var(--danger); user-select: text; }
+#side.upgrade-locked button { opacity: .55; cursor: default; pointer-events: none; }
 .upg-acts { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
 .upg-acts .upg-primary { flex: 1; justify-content: center; }
 .upg-acts .upg-logout { flex: none; white-space: nowrap; }
@@ -1269,13 +1270,13 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   --sb-thumb-h: var(--charcoal-a6);
 }
 @supports not selector(::-webkit-scrollbar) {
-  #side .list, #content, .dk-list, .ar-talk, .ar-zh, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
+  #side .list, #content, .dk-list, .ar-talk, .ar-zh, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, .lc-ta, pre {
     scrollbar-width: thin;
     scrollbar-color: var(--sb-thumb) transparent;
   }
 }
 @supports selector(::-webkit-scrollbar) {
-  #side .list, #content, .dk-list, .ar-talk, .ar-zh, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, pre {
+  #side .list, #content, .dk-list, .ar-talk, .ar-zh, .lite-list, .lite-msgs, .tp-text, .tp-hist-list, .dk-card .dk-in, .dk-card .dk-out, .lc-ta, pre {
     scrollbar-width: auto;
     scrollbar-color: auto;
   }
@@ -1289,6 +1290,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   .tp-text::-webkit-scrollbar,
   .dk-card .dk-in::-webkit-scrollbar,
   .dk-card .dk-out::-webkit-scrollbar,
+  .lc-ta::-webkit-scrollbar,
   pre::-webkit-scrollbar { width: 6px; height: 6px; }
   .tp-hist-list::-webkit-scrollbar { width: 8px; height: 8px; }
   #side .list::-webkit-scrollbar-button,
@@ -1302,6 +1304,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   .tp-hist-list::-webkit-scrollbar-button,
   .dk-card .dk-in::-webkit-scrollbar-button,
   .dk-card .dk-out::-webkit-scrollbar-button,
+  .lc-ta::-webkit-scrollbar-button,
   pre::-webkit-scrollbar-button { display: none; }
   #side .list::-webkit-scrollbar-track,
   #content::-webkit-scrollbar-track,
@@ -1314,6 +1317,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   .tp-hist-list::-webkit-scrollbar-track,
   .dk-card .dk-in::-webkit-scrollbar-track,
   .dk-card .dk-out::-webkit-scrollbar-track,
+  .lc-ta::-webkit-scrollbar-track,
   pre::-webkit-scrollbar-track { background: transparent; }
   #side .list::-webkit-scrollbar-thumb,
   #content::-webkit-scrollbar-thumb,
@@ -1326,6 +1330,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   .tp-hist-list::-webkit-scrollbar-thumb,
   .dk-card .dk-in::-webkit-scrollbar-thumb,
   .dk-card .dk-out::-webkit-scrollbar-thumb,
+  .lc-ta::-webkit-scrollbar-thumb,
   pre::-webkit-scrollbar-thumb { background: var(--sb-thumb); border-radius: var(--r-full); }
   #side .list::-webkit-scrollbar-thumb:hover,
   #content::-webkit-scrollbar-thumb:hover,
@@ -1338,5 +1343,6 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   .tp-hist-list::-webkit-scrollbar-thumb:hover,
   .dk-card .dk-in::-webkit-scrollbar-thumb:hover,
   .dk-card .dk-out::-webkit-scrollbar-thumb:hover,
+  .lc-ta::-webkit-scrollbar-thumb:hover,
   pre::-webkit-scrollbar-thumb:hover { background: var(--sb-thumb-h); }
 }

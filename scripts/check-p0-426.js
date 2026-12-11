@@ -344,6 +344,53 @@ const fakeSafe = {
     check(installed === 1, `强更下载完成后不等空闲/停手直接安装（installed=${installed}）`);
     u.clearForcedUpgrade();
     check(u.state.forced === false, 'clearForcedUpgrade 清除强更标记');
+
+    // R1 Important 3 & 4：fail()/succeed('none') 同步复位 forced；policy=optional 下 426 后 401 tokenGone 自动 clearUpgrade；main.js 焦点与 logout 顺序守卫
+    u.state.forced = true;
+    u.fail(new Error('network fail'));
+    check(u.state.forced === false, 'Updater.fail() 同步复位 forced=false');
+    u.state.forced = true;
+    u.succeed('none', '已是最新版本');
+    check(u.state.forced === false, 'Updater.succeed(none) 同步复位 forced=false');
+
+    let clearedHits = 0;
+    const teamOpt = new TeamSync({
+      dir,
+      safeStorage: fakeSafe,
+      appVersion: '1.0.38',
+      platform: 'darwin',
+      server: 'https://team.example.com',
+      timers: { setTimeout: () => ({ unref() {} }), clearTimeout: () => {} },
+      fetchImpl: async () => new Response(JSON.stringify({ ok: false, error: 'old_version', min_version: '1.0.45' }), { status: 426, headers: { 'content-type': 'application/json' } }),
+      hooks: {
+        accounts: () => [],
+        save: () => {},
+        statusOf: () => ({ state: 'ready', unread: 0 }),
+        deviceInfo: () => ({ mem_mb: 100, low_mem: false }),
+        park: () => {},
+        unpark: () => {},
+        createSeat: () => null,
+        refresh: () => {},
+        onUpgradeCleared: () => { clearedHits += 1; },
+      },
+    });
+    teamOpt.state.policy = 'optional';
+    teamOpt.state.token = fakeSafe.encryptString('tok-opt').toString('base64');
+    teamOpt.state.deviceId = '11111111-2222-4333-8444-555555555556';
+    teamOpt.noteUpgrade('1.0.45');
+    check(teamOpt.snapshot().upgradeRequired === true, 'optional 策略登录态收到 426 置位 upgradeRequired');
+    teamOpt.tokenGone('登录已失效，请重新登录');
+    check(teamOpt.snapshot().upgradeRequired === false && teamOpt.snapshot().minVersion === '' && clearedHits === 1,
+      `policy=optional 下 401 tokenGone 必须清掉 upgradeRequired 并触发 onUpgradeCleared（hits=${clearedHits}）`);
+
+    const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+    check(/const upgradeLocked = \(\) => !!\(team && team\.upgradeRequired && team\.enrolled\(\) && !loginLocked\(\)\);/.test(mainSrc),
+      'main.js upgradeLocked 严格要求 team.enrolled()，未登录态不锁死整页');
+    check(/!locked && !upgradeLocked\(\) && page === 'account'/.test(mainSrc),
+      'main.js focusActive 校验 !upgradeLocked()，426 锁屏时焦点切回 shellView');
+    const logoutBlock = mainSrc.slice(mainSrc.indexOf("handleShell('team:logout'"), mainSrc.indexOf("onShell('team:later'"));
+    check(logoutBlock.indexOf('clearForcedUpgrade()') > 0 && logoutBlock.indexOf('clearForcedUpgrade()') < logoutBlock.indexOf('await team.logout()'),
+      'main.js team:logout 在 await team.logout() 之前先清 forced 强更标记');
     fs.rmSync(dir, { recursive: true, force: true });
   }
 

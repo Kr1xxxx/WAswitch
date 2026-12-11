@@ -1490,3 +1490,56 @@ test('matchedOf：单客/手动关联命中、未识别/多客歧义/群聊拦�
     'unknown 已手动关联在提供匹配 jid 时仍正常命中'
   );
 });
+
+test('R1 Blocker 1 + Nit 2：快切 A->B->A 复用 inflight、多号同客、ensure/kick 自愈及群聊 JID 守卫', async () => {
+  const h = harness({ debounceMs: 0 });
+  let releaseA;
+  const holdA = new Promise((r) => { releaseA = r; });
+  const origCall = h.fake.call.bind(h.fake);
+  h.ctx.translator.callCloud = async (route, body) => {
+    if (route.includes('lookup') && Array.isArray(body.peers) && body.peers[0] === DE) {
+      await holdA;
+    }
+    return origCall(route, body);
+  };
+
+  // 1) 快切 A -> B -> A（A 在途未返回时切走又切回，复用同一个 inflight Promise）
+  h.ipc.onPeer('a', { chat: `${DE}@c.us`, title: 'Lena' });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(h.last().phase, 'loading', 'A 正在查询');
+  h.ipc.onPeer('a', { chat: `${FR}@c.us`, title: 'Claire' });
+  await new Promise((r) => setTimeout(r, 10));
+  h.ipc.onPeer('a', { chat: `${DE}@c.us`, title: 'Lena' });
+  await new Promise((r) => setTimeout(r, 10));
+  releaseA();
+  await h.flush();
+  assert.equal(h.last().peer, DE);
+  assert.equal(h.last().phase, 'ready', 'A->B->A 复用 inflight 完成后必须恢复 ready，绝不卡死 loading');
+  assert.equal(h.last().customers[0].name, 'Salon Schneider');
+
+  // 2) 多号同客：账号 a 与账号 b 同时查询同一个号码，共享 inflight
+  const h2 = harness({ debounceMs: 0 });
+  let releaseMulti;
+  const holdMulti = new Promise((r) => { releaseMulti = r; });
+  const origCall2 = h2.fake.call.bind(h2.fake);
+  h2.ctx.translator.callCloud = async (route, body) => {
+    if (route.includes('lookup') && Array.isArray(body.peers) && body.peers[0] === DE) await holdMulti;
+    return origCall2(route, body);
+  };
+  h2.ipc.onPeer('a', { chat: `${DE}@c.us`, title: 'Lena' });
+  await new Promise((r) => setTimeout(r, 10));
+  h2.ctx.activeId = 'b';
+  h2.ipc.onAccountChange('b');
+  h2.ipc.onPeer('b', { chat: `${DE}@c.us`, title: 'Lena' });
+  await new Promise((r) => setTimeout(r, 10));
+  releaseMulti();
+  await h2.flush();
+  assert.equal(h2.last().accountId, 'b');
+  assert.equal(h2.last().phase, 'ready', '多号同客共享 inflight 回包后第二个号必须恢复 ready');
+  assert.equal(h2.last().customers[0].name, 'Salon Schneider');
+
+  // 3) Nit 2：群聊 JID 即使数字部分与当前 peer 相同也不能被 onChatSwitch 误早退
+  const switched = h.ipc.onChatSwitch('a', { chat: `${DE}@g.us`, title: 'Group Same Digits' });
+  assert.equal(switched, true, '群聊 JID 不得因数字前缀与 peer 相同而早退');
+  assert.equal(h.last().chat, 'switching');
+});

@@ -219,4 +219,17 @@ test('社交账号多平台拆分（parseSocialRows）与多行地址保留换�
     { platform: 'X', account: '@salon_x', url: '' },
   ]);
   assert.deepStrictEqual(C.validate({ address: 'Friedrichstr. 88\nSuite 4B\nBerlin' }), {});
+  // Nit 4：嵌套对象不拼成 "[object Object]"
+  assert.deepStrictEqual(C.parseSocialRows({
+    key: 'social',
+    label: '社交账号',
+    items: [
+      { platform: { bad: 1 }, account: { bad: 2 } },
+      { platform: { bad: 1 }, account: '@clean_handle' },
+      { platform: 'Instagram', account: 123456 },
+    ],
+  }), [
+    { platform: '社交账号', account: '@clean_handle', url: '' },
+    { platform: 'Instagram', account: '123456', url: '' },
+  ]);
 });

@@ -231,6 +231,42 @@ app.whenReady().then(async () => {
     const sv = wired.calls && wired.calls.at(-1);
     check(!!sv && sv[0] === 'crmSave' && sv[1].id === 'c-1001' && sv[1].version === 3 && Object.keys(sv[1].fields).join() === 'next_follow' && 'next_follow' in sv[1].base && sv[1].peer === '4915123456789', `保存走 crmSave，带 id、version、改了的字段、base、peer（${JSON.stringify(sv)}）`);
 
+    // ---------- R1 Blocker 2：crm:state 先于 dock:state 到达（切账号 / 轻量切聊 / peerClock 抢先），绝不永久卡死 loading ----------
+    // 1) 切账号：crm:state 先到 a2，dock:state 后到 a2
+    await page(`(() => {
+      const c2 = CrmFake.customer({ id: 'c-a2', peer: '33612345678', name: 'Atelier Lyon' });
+      c2.card.facts[0].text = 'Atelier Lyon';
+      __app({ accounts: [{ id: 'a1', name: 'Shop', color: '#3b82f6' }, { id: 'a2', name: 'Paris', color: '#10b981' }], activeId: 'a2', panelTab: 'customers' });
+      __pushCrm({ accountId: 'a2', peer: '33612345678', jid: '33612345678@c.us', chatKey: '33612345678@c.us', title: 'Claire Martin', phase: 'ready', customers: [c2] });
+      __pushDock({ accountId: 'a2', chatKey: 'hash-lyon-01', title: 'Claire Martin' });
+      return 1;
+    })()`);
+    await sleep(60);
+    check(!(await page('!!__q("#panel .lc-loading-card")')) && (await page('__text("#panel .lc-field[data-key=name] dd")')) === 'Atelier Lyon', 'Blocker 2（切账号）：crm:state 先于 dock:state 到达时绝不误锁 loading');
+
+    // 2) peerClock 抢先于 floatTick：同账号切聊 crm:state 已 ready 到达，随后迟到的 dock:state 不误锁
+    await page(`(() => {
+      const c3 = CrmFake.customer({ id: 'c-a3', peer: '447700900111', name: 'London Hair Co' });
+      c3.card.facts[0].text = 'London Hair Co';
+      __pushCrm({ accountId: 'a2', peer: '447700900111', jid: '447700900111@c.us', chatKey: '447700900111@c.us', title: 'Oliver Brown', phase: 'ready', customers: [c3] });
+      __pushDock({ accountId: 'a2', chatKey: 'hash-london-02', title: 'Oliver Brown' });
+      return 1;
+    })()`);
+    await sleep(60);
+    check(!(await page('!!__q("#panel .lc-loading-card")')) && (await page('__text("#panel .lc-field[data-key=name] dd")')) === 'London Hair Co', 'Blocker 2（peerClock 抢先）：crm:state 先到 ready 后 dock:state 迟到不误锁');
+
+    // 3) 轻量切聊：即使标题不一致触发了瞬时 switching，crmSyncAfterSwitch 拉到主进程更大 seq 的 ready 权威态必立即解开
+    await page(`(() => {
+      const c4 = CrmFake.customer({ id: 'c-a4', peer: '491709998888', name: 'Munich Studio' });
+      c4.card.facts[0].text = 'Munich Studio';
+      window.__cs += 5;
+      window.__crm = CrmFake.state({ seq: window.__cs, accountId: 'a2', peer: '491709998888', jid: '491709998888@c.us', chatKey: '491709998888@c.us', title: 'Hannah', phase: 'ready', customers: [c4] });
+      __pushDock({ accountId: 'a2', chatKey: 'hash-munich-03', title: 'Hannah M.' });
+      return 1;
+    })()`);
+    await sleep(80);
+    check(!(await page('!!__q("#panel .lc-loading-card")')) && (await page('__text("#panel .lc-field[data-key=name] dd")')) === 'Munich Studio', 'Blocker 2（轻量切聊兜底）：crmSyncAfterSwitch 拉回权威 ready 态后立即解开 switching');
+
     check(!errs.length, `页面没有报错（${errs.join(' | ')}）`);
   } catch (e) {
     failures += 1;

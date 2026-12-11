@@ -262,6 +262,9 @@ class TeamSync {
     if (!this.upgradeRequired && !this.minVersion) return false;
     this.upgradeRequired = false;
     this.minVersion = '';
+    if (this.hooks.onUpgradeCleared) {
+      try { this.hooks.onUpgradeCleared(); } catch {}
+    }
     return true;
   }
 
@@ -681,11 +684,17 @@ class TeamSync {
     return { ok: true };
   }
 
-  // 给同设备令牌的其它后台接口（如聊天上传）复用：收到 401/403 立即与团队同步一致处理登录失效或设备停用
-  handleAuthFailure(status, data) {
-    if (status === 401) return this.tokenGone('登录已失效，请重新登录');
+  // 给同设备令牌的其它后台接口（如聊天上传）复用：收到 401/403 立即与团队同步一致处理登录失效或设备停用。
+  // 校验发起请求时的 token（防止旧会话在途请求误踢新登录会话），且对已登出/已停用做幂等守卫。
+  handleAuthFailure(status, data, token = '') {
+    if (typeof token === 'string' && token && token !== this.tokenPlain()) return null;
+    if (status === 401) {
+      if (!this.joined()) return { loggedOut: true, error: '登录已失效，请重新登录' };
+      return this.tokenGone('登录已失效，请重新登录');
+    }
     if (status === 403 && data && data.revoked === true && (!data.device_id || data.device_id === this.state.deviceId)) {
-      if (!this.state.revoked) this.state.revoked = true;
+      if (this.state.revoked) return { revoked: true, error: '这台电脑已被管理员停用' };
+      this.state.revoked = true;
       this.state.lastError = '这台电脑已被管理员停用';
       this.state.lastErrorDetail = '';
       this.persist();
@@ -695,6 +704,7 @@ class TeamSync {
       return { revoked: true, error: '这台电脑已被管理员停用' };
     }
     if (status === 403 && data && (data.disabled === true || data.error === 'disabled')) {
+      if (!this.joined()) return { loggedOut: true, disabled: true, error: '这个账号已停用' };
       return { ...this.tokenGone('这个账号已停用'), disabled: true };
     }
     return null;
@@ -703,6 +713,7 @@ class TeamSync {
   tokenGone(why) {
     this.state = { ...this.state, token: '', revoked: false, userName: '', held: [], lastError: why, lastErrorDetail: '' };
     this.failures = 0;
+    this.clearUpgrade();
     this.persist();
     this.applyParking();
     this.hooks.refresh();
