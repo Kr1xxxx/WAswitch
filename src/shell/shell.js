@@ -1211,8 +1211,8 @@ function opHistory() {
     }));
 }
 function openNumPage(entering) {
-  const page = h('div', { class: 'page narrow' }, h('h1', null, '开聊'),
-    h('p', { class: 'lead' }, '不用先存进通讯录，填上客户的号码就能直接打开对话。号码和名字会记进客户资料。'));
+  // 标题下不再加说明（2026-12-13）：号码框的示例和「名字，可不填」已经说清楚
+  const page = h('div', { class: 'page narrow' }, h('h1', null, '开聊'));
   const list = webAccs();
   if (entering) { opPickDefault(); if (!op.busy) { op.msg = ''; op.force = false; } } // 上次的提示（多半是在账号页上没看到的）不留到这次
   else if (!list.some((a) => a.id === op.acc)) opPickDefault();

@@ -15,13 +15,12 @@
   --lai-field-hover: #b0aea5;   /* 次按钮悬停边 */
   --lai-chip: #e8e6dc;          /* 标签底 */
   --lai-hover: #f5f4ee;         /* 悬停、分段选择底 */
-  --lai-primary: #2f6396;       /* --primary：「展开更多资料」「新建订单」 */
+  --lai-primary: #2f6396;       /* --primary：「展开更多资料」 */
   --lai-primary-hover: #234d76; /* --primary 悬停 */
   --lai-accent: #d97757;        /* 主按钮「保存」「新建客户」 */
   --lai-accent-hover: #d27050;  /* 主按钮悬停 */
   --lai-danger: #c5280c;        /* --danger */
   --lai-warn: #7a5a12;          /* --warning：永久备注标题 */
-  --lai-warn-bar: #a87b12;      /* 永久备注左边条 */
   --lai-warn-line: rgba(168, 123, 18, .26);
   --lai-warn-bg: #faf2da;       /* --warning-bg */
   --lai-main-bg: #dde8f3;       /* 「主」 */
@@ -60,7 +59,7 @@
 .cc-wrap { padding: 12px 12px 20px; display: flex; flex-direction: column; gap: 12px; }
 
 /* ---------- 永久备注（来财 lcd-pin-note） ---------- */
-.lc-pin { padding: 11px 12px; border: var(--hair) solid var(--lai-warn-line); border-left: 3px solid var(--lai-warn-bar); border-radius: var(--r-m); background: var(--lai-warn-bg); }
+.lc-pin { padding: 11px 12px; border: var(--hair) solid var(--lai-warn-line); border-radius: var(--r-m); background: var(--lai-warn-bg); }
 .lc-pin-head { display: flex; align-items: center; gap: 5px; margin-bottom: 4px; font-size: var(--fs-s); font-weight: 600; line-height: 18px; color: var(--lai-warn); }
 .lc-pin p { margin: 0; font-size: var(--fs-m); line-height: 1.5; color: var(--lai-text); white-space: pre-line; overflow-wrap: anywhere; }
 
@@ -73,9 +72,11 @@
 .lc-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 9px; border: var(--hair) solid transparent; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); font-weight: 550; line-height: 14px; color: var(--lai-text-2); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
 .lc-ghost:hover:not(:disabled) { background: var(--lai-hover); color: var(--lai-text); }
 .lc-ghost:disabled { opacity: .45; cursor: default; }
-.lc-head .lc-order { color: var(--lai-primary); padding: 0 7px; }
-.lc-head .lc-order:hover:not(:disabled) { color: var(--lai-primary-hover); background: var(--lai-hover); }
-.lc-head .lc-fill, .lc-head .lc-edit, .lc-head .lc-switch { padding: 0 7px; }
+/* 标题行的按钮一种样子：灰字，悬停深一点（2026-12-13） */
+.lc-head .lc-fill, .lc-head .lc-edit, .lc-head .lc-switch { padding: 0 7px; color: var(--sand-11); }
+.lc-head .lc-fill:hover:not(:disabled), .lc-head .lc-edit:hover:not(:disabled), .lc-head .lc-switch:hover:not(:disabled) { color: var(--sand-12); }
+/* 「新建订单」在客户资料卡最下面，一整行普通按钮 */
+.lc-summary > .lc-order { margin-top: 12px; }
 .lc-ic { width: 28px; padding: 0; }
 .lc-primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 14px; border: var(--hair) solid var(--lai-accent); border-radius: var(--r-m); background: var(--lai-accent); font: inherit; font-size: var(--fs-m); font-weight: 600; color: var(--lai-text); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
 .lc-primary:hover:not(:disabled) { background: var(--lai-accent-hover); }
@@ -202,7 +203,7 @@
 .lc-acts .lc-primary.grow-ok { display: block; line-height: 32px; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* 冲突：来财里刚改成（来财的提醒色） */
-.lc-conf { padding: 8px 10px; border: var(--hair) solid var(--lai-warn-line); border-left: 3px solid var(--lai-warn-bar); border-radius: var(--r-m); background: var(--lai-warn-bg); font-size: var(--fs-s); line-height: 18px; color: var(--lai-warn); overflow-wrap: anywhere; }
+.lc-conf { padding: 8px 10px; border: var(--hair) solid var(--lai-warn-line); border-radius: var(--r-m); background: var(--lai-warn-bg); font-size: var(--fs-s); line-height: 18px; color: var(--lai-warn); overflow-wrap: anywhere; }
 .lc-conf span { color: var(--lai-text); }
 .lc-conf .lc-acts { margin-top: 6px; justify-content: flex-start; }
 .lc-conf .lc-ghost, .lc-conf .lc-primary { height: 26px; font-size: var(--fs-s); padding: 0 10px; }

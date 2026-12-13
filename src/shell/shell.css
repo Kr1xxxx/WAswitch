@@ -208,15 +208,16 @@ body.collapsed .foot .upd-check { display: none; }
 #topbar > .who { flex-shrink: 1; min-width: 0; }
 #topbar.fitting > .who { flex-shrink: 0; }
 #topbar > .fit-off { display: none; }
-/* 键帽微立体遥测胶囊（代理/时区），窄屏由 fitTop 整块藏起 */
-.chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border: var(--hair) solid var(--gold-5); border-radius: var(--r-s); background: var(--white); box-shadow: inset 0 1px 0 var(--white), 0 1px 0 var(--gold-4); font-size: var(--fs-s); color: var(--soft); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.chip.bad { background: var(--red-3); border-color: var(--red-6); color: var(--danger); box-shadow: none; }
-.chip.night { background: var(--amber-3); border-color: var(--amber-7); color: var(--amber-11); box-shadow: none; }
+/* 线路和时钟（2026-12-13）：常态只有圆点或图标加字，不加框、底色和阴影；线路有问题、深夜这些告警状态才用告警色和底。
+   只有「出口 IP 变了」是按钮（点一下表示知道了），只有它有手型和悬停；窄屏由 fitTop 整块藏起 */
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border: var(--hair) solid transparent; border-radius: var(--r-s); background: transparent; font-size: var(--fs-s); color: var(--sand-11); white-space: nowrap; font-variant-numeric: tabular-nums; cursor: default; }
+.chip.bad { background: var(--red-3); border-color: var(--red-6); color: var(--danger); }
+.chip.night { background: var(--amber-3); border-color: var(--amber-7); color: var(--amber-11); }
 .chip-led { width: 6px; height: 6px; border-radius: var(--r-full); background: var(--green-9); flex: none; }
 .chip-led.warn { background: var(--amber-9); }
 .chip-led.bad { background: var(--red-9); }
 button.chip { font: inherit; font-size: var(--fs-s); cursor: pointer; }
-button.chip:hover { background: var(--well); border-color: var(--sand-7); }
+button.chip:hover { background: var(--amber-4); border-color: var(--amber-8); }
 #content { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 #content[hidden], #lock[hidden] { display: none; }
 #lock { flex: 1; min-height: 0; }
@@ -1127,8 +1128,11 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
   --s11: var(--sand-11); --s12: var(--sand-12); --b9: var(--blue-9); --g3: var(--green-3); --g9: var(--green-9); --g11: var(--green-11); --r9: var(--red-9); --r11: var(--red-11); --a9: var(--amber-9);
   height: 100%; display: flex; flex-direction: column; background: var(--s1); color: var(--s12); font-size: var(--fs-m); line-height: 1.5;
 }
-.tp-head { flex: none; height: 64px; display: flex; align-items: center; padding: 16px 24px 0; -webkit-app-region: drag; }
-.tp-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 16px; padding: 20px 24px 24px; }
+/* 居中一栏（2026-12-13）：和其他页面（.page，最宽 820、左右内边 32、顶上 36）同一套算法，只是这一栏最宽 1080，两栏并排不挤。
+   卡片比 1080 宽时两边留白，窄时左右各 32。左右内边按 .tp 的宽算（百分比内边距看的是父元素宽），顶栏整行仍能拖窗口 */
+.tp { --tp-pad: max(32px, calc((100% - 1080px) / 2 + 32px)); }
+.tp-head { flex: none; display: flex; align-items: center; padding: 36px var(--tp-pad) 0; -webkit-app-region: drag; }
+.tp-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 16px; padding: 20px var(--tp-pad) 24px; }
 .tp-bar { flex: none; display: flex; align-items: center; gap: 4px; }
 .tp select.tp-lang { height: 32px; max-width: 220px; padding: 0 28px 0 12px; border: var(--hair) solid var(--s6); border-radius: var(--r-m); background-color: var(--s2); font-size: var(--fs-m); color: var(--s12); }
 .tp select.tp-lang:hover { background-color: var(--s3); }

@@ -145,12 +145,12 @@ app.whenReady().then(async () => {
       const hasLegacy = !!(panel.querySelector('.pn-tools') || panel.querySelector('.pn-list') || panel.querySelector('.pn-foot'));
       const text = panel.textContent || '';
       const hasLegacyText = /显示所有号的客户|还没有客户|导入|导出/.test(text);
-      return { scrollers, kids, hasLegacy, hasLegacyText, hasOrder: !!panel.querySelector('.lc-order') };
+      return { scrollers, kids, hasLegacy, hasLegacyText, hasOrder: !!panel.querySelector('.lc-summary > .lc-order:last-child') && !panel.querySelector('.lc-head .lc-order') };
     })()`);
     check(JSON.stringify(sc.scrollers) === '["cc-scroll"]' || sc.scrollers.length === 0, `只有一个滚动区（${JSON.stringify(sc.scrollers)}）`);
     check(JSON.stringify(sc.kids) === '["cc-host"]', `滚动区里只有来财客户卡，干净收尾（${sc.kids.join(' ')}）`);
     check(!sc.hasLegacy && !sc.hasLegacyText, '彻底清除底部搜索、勾选、本地列表与导入导出');
-    check(sc.hasOrder, '状态 A 卡片顶部提供「新建订单」按钮');
+    check(sc.hasOrder, '状态 A 客户资料卡最下面提供「新建订单」按钮（不在标题行）');
     // 状态 C：群聊空态卡片 350px 布局校验
     await page(`__pushCrm({ chat: 'group', peer: '', jid: '120363@g.us', chatKey: 'jid:120363@g.us', customers: [] }); 1`);
     await sleep(80);
