@@ -2570,10 +2570,10 @@ function settingsPage() {
             h('label', { class: 'inline' }, '所有账号加起来超过', capSelect, '时刷新占用最多的'),
             st.capMB > 0 && s.capAdvice ? h('span', { class: 'inline', role: 'status' },
               h('span', { class: 'bad-text' }, '账号多，总上限够不着，现在不起作用。'),
-              h('button', { class: 'btn', style: { height: '28px', padding: '0 12px' }, onclick: () => window.wa.setSetting('capMB', 0) }, '改为不限')) : null) : null),
+              h('button', { class: 'btn', style: { height: 'var(--h-s)', padding: '0 12px' }, onclick: () => window.wa.setSetting('capMB', 0) }, '改为不限')) : null) : null),
         setRow(h('span', null, '省内存模式 ', h('span', { class: 'badge-warn' }, '重启后生效')), '滚动可能变慢。',
           h('span', { class: 'hstack', style: { gap: '10px' } },
-            s.restartNeeded ? h('button', { class: 'btn primary', style: { height: '32px', padding: '0 14px' }, onclick: () => window.wa.restart() }, '立即重启') : null,
+            s.restartNeeded ? h('button', { class: 'btn primary', style: { height: 'var(--h-m)', padding: '0 14px' }, onclick: () => window.wa.restart() }, '立即重启') : null,
             sw(st.lowMemoryMode, '省内存模式', (v) => window.wa.setSetting('lowMemoryMode', v)))),
         setRow('磁盘缓存',
           `${cacheInfo.mb === null ? '' : `约 ${mb(cacheInfo.mb)}。`}不退出登录，不删聊天记录。`,
@@ -2654,7 +2654,7 @@ function settingsPage() {
       page.append(h('div', { class: 'checks' }, checkResult.items.map((c) => h('div', { class: 'check' },
         h('span', { class: `mark${c.level === 'bad' ? ' bad' : c.level === 'warn' ? ' warn' : ''}` }, c.level === 'ok' ? '✓' : '!'),
         h('span', { class: 'meta' }, h('span', null, c.title), c.detail ? h('span', { class: 'hint' }, c.detail) : null, rawDetail(c.raw),
-          c.logs ? h('span', null, h('button', { class: 'btn', style: { height: '30px', padding: '0 14px', marginTop: '4px' }, onclick: () => window.wa.openLogs() }, '打开日志文件夹')) : null)))),
+          c.logs ? h('span', null, h('button', { class: 'btn', style: { height: 'var(--h-m)', padding: '0 14px', marginTop: '4px' }, onclick: () => window.wa.openLogs() }, '打开日志文件夹')) : null)))),
       h('span', { class: 'hint' }, `检查时间：${checkResult.time}`));
     }
   } else {

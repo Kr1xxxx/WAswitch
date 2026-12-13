@@ -413,9 +413,9 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: var(--fw-strong); letter-s
 .emoji-btn { width: var(--h-m); height: var(--h-m); padding: 0; border: var(--hair) solid var(--field); border-radius: var(--r-m); background: var(--white); display: flex; align-items: center; justify-content: center; }
 .emoji-btn:hover, .emoji-btn.on { background: var(--well); }
 /* 外圆角 14 − 内边距 8 = 格子 6，同心 */
-.emoji-grid { display: grid; grid-template-columns: repeat(8, 36px); gap: 4px; padding: 8px; width: max-content; max-width: 100%; border: var(--hair) solid var(--field); border-radius: var(--r-l); background: var(--white); }
+.emoji-grid { display: grid; grid-template-columns: repeat(8, var(--h-m)); gap: 4px; padding: 8px; width: max-content; max-width: 100%; border: var(--hair) solid var(--field); border-radius: var(--r-l); background: var(--white); }
 .emoji-grid[hidden] { display: none; }
-.emoji-cell { width: 36px; height: 36px; padding: 0; border: none; border-radius: var(--r-s); background: transparent; display: flex; align-items: center; justify-content: center; }
+.emoji-cell { width: var(--h-m); height: var(--h-m); padding: 0; border: none; border-radius: var(--r-s); background: transparent; display: flex; align-items: center; justify-content: center; }
 .emoji-cell:hover { background: var(--well); }
 .emoji-cell.on { background: var(--well-hover); }
 .swatch { width: 26px; height: 26px; border-radius: var(--r-s); border: none; padding: 0; }
@@ -438,6 +438,8 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: var(--fw-strong); letter-s
 .preset.on .pst { color: var(--white-a10); }
 .hstack { display: flex; gap: 8px; align-items: center; }
 .hstack > input { flex: 1; }
+/* 和输入框、下拉框（32）挨在一排的普通按钮也是 32，一排一样高（代理地址后面的「测试」、连接记录的「清空记录」）；主按钮不变 */
+.hstack:has(> input, > select) > .btn:not(.primary) { height: var(--h-m); }
 .note { padding: 10px 12px; border-radius: var(--r-m); font-size: var(--fs-m); font-weight: var(--fw-regular); line-height: 1.55; }
 .note.ok { background: var(--green-2); color: var(--ok); }
 .note.bad { background: var(--red-3); color: var(--danger); }

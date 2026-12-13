@@ -73,11 +73,11 @@
 .lc-ghost:hover:not(:disabled) { background: var(--lai-hover); color: var(--lai-text); }
 .lc-ghost:disabled { opacity: .45; cursor: default; }
 /* 标题行的按钮一种样子：灰字，悬停深一点（2026-12-13） */
-.lc-head .lc-fill, .lc-head .lc-edit, .lc-head .lc-switch { padding: 0 7px; color: var(--sand-11); }
+.lc-head .lc-fill, .lc-head .lc-edit, .lc-head .lc-switch { padding: 0 7px; font-weight: var(--fw-regular); color: var(--sand-11); }
 .lc-head .lc-fill:hover:not(:disabled), .lc-head .lc-edit:hover:not(:disabled), .lc-head .lc-switch:hover:not(:disabled) { color: var(--sand-12); }
 /* 「新建订单」在客户资料卡最下面，一整行普通按钮 */
 .lc-summary > .lc-order { margin-top: 12px; }
-.lc-ic { width: 28px; padding: 0; }
+.lc-ic { width: var(--h-s); padding: 0; }
 .lc-primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--h-m); padding: 0 14px; border: var(--hair) solid var(--lai-accent); border-radius: var(--r-m); background: var(--lai-accent); font: inherit; font-size: var(--fs-m); font-weight: var(--fw-strong); color: var(--lai-text); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
 .lc-primary:hover:not(:disabled) { background: var(--lai-accent-hover); }
 .lc-primary:disabled { opacity: .5; cursor: default; }
@@ -108,7 +108,7 @@
 .lc-copy.ok, .lc-copy.ok:hover { color: var(--green-11); }
 .lc-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 24px; margin-top: -2px; }
 .lc-tag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--r-s); background: var(--lai-chip); font-size: var(--fs-s); font-weight: var(--fw-strong); color: var(--lai-text); white-space: nowrap; }
-.lc-addtag { width: 24px; height: var(--h-s); }
+.lc-addtag { width: var(--h-s); height: var(--h-s); }
 
 /* 展开更多资料（来财 lcd-facts-more） */
 .lc-more-wrap { margin-top: 12px; padding-top: 8px; border-top: var(--hair) solid var(--lai-border); }
@@ -271,7 +271,7 @@
 .lc-fill-vals { min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-s); line-height: 18px; user-select: text; overflow-wrap: anywhere; }
 .lc-fill-old { color: var(--lai-text-2); }
 .lc-fill-new { color: var(--lai-text); font-weight: var(--fw-strong); }
-.lc-fill-box .lc-ghost, .lc-fill-box .lc-primary { height: var(--h-m); padding: 0 10px; font-size: var(--fs-s); }
+.lc-fill-box .lc-ghost, .lc-fill-box .lc-primary { height: var(--h-s); padding: 0 10px; font-size: var(--fs-s); }
 .lc-watch { padding: 10px 12px; border: var(--hair) solid var(--lai-warn-line); border-radius: var(--r-m); background: var(--lai-warn-bg); display: flex; flex-direction: column; gap: 8px; }
 .lc-watch-list { display: flex; flex-direction: column; gap: 6px; }
 .lc-watch-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

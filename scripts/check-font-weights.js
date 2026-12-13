@@ -1,7 +1,7 @@
 // 字重检查（2026-12-13，AGENTS.md 第 2 节「字重：两档」）：Windows 的微软雅黑只有常规和粗体两种粗细，
 // 中文写 450、500 落到常规，写 550 以上落到粗体，同一行里的英文（Inter 每一档都有）却跟着变，中英文粗细对不上。
 // 所以全软件只用两档：var(--fw-regular)（400）和 var(--fw-strong)（600），也可以直接写 400、600、normal、inherit。
-// 查 src/ 下所有 .css、.html 的 <style> 和 style=""，以及 .js 里拼的 CSS 字符串、fontWeight 的值。
+// 查 src/ 和团队后台 server/public/admin 下所有 .css、.html 的 <style> 和 style=""，以及 .js 里拼的 CSS 字符串、fontWeight 的值。
 const fs = require('fs');
 const path = require('path');
 
@@ -48,7 +48,7 @@ function checkText(text, isJs) {
 }
 
 const rel = (p) => path.relative(ROOT, p).split(path.sep).join('/');
-const files = walk(SRC);
+const files = [...walk(SRC), ...walk(path.join(ROOT, 'server', 'public', 'admin'))];
 for (const f of files) for (const x of checkText(fs.readFileSync(f, 'utf8'), /\.(m?js)$/.test(f))) bad.push(`${rel(f)}:${x.line} ${x.what}（字重只能用 var(--fw-regular) 400 或 var(--fw-strong) 600）`);
 
 // 2. 故意违规的样例，确认抓得到；合规的不报

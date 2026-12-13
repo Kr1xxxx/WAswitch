@@ -76,6 +76,10 @@ app.whenReady().then(async () => {
       return !b.closest('.lc-head') && box.lastElementChild === b && Math.abs(b.getBoundingClientRect().width - (box.clientWidth - parseFloat(getComputedStyle(box).paddingLeft) - parseFloat(getComputedStyle(box).paddingRight))) < 1;
     }), '「新建订单」不在标题行，在客户资料卡最下面，占满一整行');
     check(JSON.stringify(await texts('.lc-summary .lc-head-acts button')) === JSON.stringify(['编辑']) || JSON.stringify(await texts('.lc-summary .lc-head-acts button')) === JSON.stringify(['从聊天补全', '编辑']), `标题行只有「从聊天补全」「编辑」（${(await texts('.lc-summary .lc-head-acts button')).join('、')}）`);
+    check(await js(() => [...document.querySelectorAll('.lc-summary .lc-head-acts button')].every((b) => {
+      const st = getComputedStyle(b);
+      return st.fontWeight === '400' && st.color === getComputedStyle(document.documentElement).getPropertyValue('--sand-11').trim().replace(/^#(..)(..)(..)$/, (_, r, g, bb) => `rgb(${parseInt(r, 16)}, ${parseInt(g, 16)}, ${parseInt(bb, 16)})`);
+    })), '标题行按钮是常规字重（400）的灰字');
     await click('.lc-order');
     check(JSON.stringify(await calls()) === JSON.stringify(['C2026-0211', 'https://salon-schneider.example/', 'c-1001']), '客户编号复制、网址打开、「新建订单」传 customer.id');
     await page(`(() => { const s = ${F}.state(); s.customers[0].id = ''; card.update(s); return 1; })()`);
