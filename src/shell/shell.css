@@ -687,7 +687,7 @@ body.wa-view #panel { border-left-color: transparent; }
 .pn-tools { display: flex; gap: 6px; padding: 8px 10px; align-items: center; }
 .pn-tools .pn-btn { height: var(--h-m); }
 .pn-tools input[type=search] { flex: 1; min-width: 0; height: var(--h-m); border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 0 8px; font: inherit; background: var(--white); }
-.pn-btn { white-space: nowrap; border: var(--hair) solid var(--field); background: var(--white); border-radius: var(--r-s); padding: 2px 8px; font: inherit; font-size: var(--fs-s); color: var(--soft); cursor: pointer; }
+.pn-btn { display: inline-flex; align-items: center; justify-content: center; height: var(--h-s); white-space: nowrap; border: var(--hair) solid var(--field); background: var(--white); border-radius: var(--r-s); padding: 0 8px; font: inherit; font-size: var(--fs-s); color: var(--soft); cursor: pointer; }
 .pn-btn:hover { color: var(--text); border-color: var(--sand-8); background: var(--well); }
 .pn-btn:disabled, .pn-btn:disabled:hover { color: var(--sand-8); border-color: var(--line); background: var(--white); cursor: default; }
 .pn-btn.primary { background: var(--text); color: var(--white); border-color: var(--text); }
@@ -699,6 +699,7 @@ body.wa-view #panel { border-left-color: transparent; }
 .pn-msg + .pn-form { padding-top: 0; }
 .pn-form select { width: 100%; height: var(--h-m); border-radius: var(--r-m); font-size: var(--fs-m); }
 .pn-form input, .pn-form textarea { width: 100%; box-sizing: border-box; border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 6px 8px; font: inherit; background: var(--white); }
+.pn-form input { height: var(--h-m); }
 .pn-form textarea { min-height: 90px; resize: vertical; }
 .pn-msg { padding: 0 10px 6px; font-size: var(--fs-s); color: var(--muted); }
 .pn-msg.bad { color: var(--danger); }
@@ -736,6 +737,7 @@ body.wa-view #panel { border-left-color: transparent; }
 .tr-prow > :first-child { flex: none; max-width: 40%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tr-form select { height: var(--h-m); border-radius: var(--r-m); font-size: var(--fs-m); }
 .tr-form input, .tr-form textarea { border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 6px 8px; font: inherit; background: var(--white); box-sizing: border-box; }
+.tr-form input { height: var(--h-m); }
 .tr-form textarea { width: 100%; resize: vertical; }
 
 /* 右侧工作台顶部的切页：客户资料 / 翻译 / AI 回复，等分的分段按钮。
@@ -1023,7 +1025,7 @@ body.wa-view #panel { border-left-color: transparent; }
 
 /* 复制成功的小对勾：原位置弹出并描出对勾，1.5 秒后图标淡回 */
 .copy-ok, .copy-ok:hover { color: var(--green-11); opacity: 1; }
-.pn-btn.copy-ok { border-color: var(--green-6); background: var(--green-2); display: inline-flex; justify-content: center; align-items: center; vertical-align: middle; }
+.pn-btn.copy-ok { border-color: var(--green-6); background: var(--green-2); vertical-align: middle; }
 /* 复制对勾：放大淡入和描线同时进行，都是 --fx ease-out，不回弹 */
 .copy-ok svg { animation: copy-pop var(--fx) var(--fx-ease); }
 .copy-ok svg path { stroke-dasharray: 23; stroke-dashoffset: 23; /* 对勾（Lucide check）全长约 22.6 */ animation: copy-draw var(--fx) var(--fx-ease) forwards; }

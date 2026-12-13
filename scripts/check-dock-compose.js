@@ -164,7 +164,7 @@ const run = async () => {
   window.__trRun = async () => ({ text: 'Hallo Emma, gern.', warn: [] });
   btn('纠错').click();
   await wait(100);
-  out.suggest = { ...state(), box: !!q('.dk-compose .dk-suggest') };
+  out.suggest = { ...state(), box: !!q('.dk-compose .dk-suggest'), btnH: [...document.querySelectorAll('.dk-compose .dk-suggest button')].map((b) => b.getBoundingClientRect().height) };
   btn('不用').click();
   await wait(80);
   out.suggestDrop = { ...state(), box: !!q('.dk-compose .dk-suggest') };
@@ -231,6 +231,7 @@ app.whenReady().then(async () => {
   one(r.errorWithOut, '放进输入框', false, '重新翻译出错（旧译文还在）');
   one(r.suggest, '采用', false, '纠错建议等着选');
   assert.strictEqual(r.suggest.box, true, '纠错建议出来了');
+  assert.deepStrictEqual(r.suggest.btnH, [26, 26], `纠错建议里「采用」「不用」是 26px 高的小按钮（${r.suggest.btnH.join(' / ')}）`);
   one(r.suggestDrop, '放进输入框', false, '纠错建议点了不用');
   assert.strictEqual(r.suggestDrop.box, false);
   one(r.suggestTake, '放进输入框', false, '纠错建议点了采用');
