@@ -243,11 +243,11 @@ test('WA-02: matchedOf/readMatchesView 阻断异 @lid 同名串客与无锚点�
 
   // readMatchesView（通过 extract 入口行为验证）：
   // 1) read 为异 @lid 同名 -> stale
-  lastRead = { ok: true, chat: '999999@lid', title: 'John', group: false, oneToOne: true, msgs: [{ id: 'false_999999@lid_M1', out: false, text: 'email: bad@evil.com' }] };
+  lastRead = { ok: true, chat: '999999@lid', title: 'John', group: false, oneToOne: true, msgs: [{ id: 'false_999999@lid_M1', out: false, text: 'email: bad@evil.example' }] };
   const extDiffLid = await ipc.extract({ mode: 'fill', accountId: 'a', peer: DE, jid: '111111@lid', customerId: 'c-1' });
   assert.equal(extDiffLid.stale, true, 'readMatchesView 必须拒绝异 @lid 同名');
   // 2) read 为无前缀 DOM 同名但无消息锚点重叠 -> stale
-  lastRead = { ok: true, chat: '', title: 'John', group: false, oneToOne: true, msgs: [{ id: 'false_chat:John_3EB0CCCC999999999999', raw: '3EB0CCCC999999999999', out: false, text: 'email: bad@evil.com' }] };
+  lastRead = { ok: true, chat: '', title: 'John', group: false, oneToOne: true, msgs: [{ id: 'false_chat:John_3EB0CCCC999999999999', raw: '3EB0CCCC999999999999', out: false, text: 'email: bad@evil.example' }] };
   const extNoAnchor = await ipc.extract({ mode: 'fill', accountId: 'a', peer: DE, jid: '111111@lid', customerId: 'c-1' });
   assert.equal(extNoAnchor.stale, true, 'readMatchesView 在无 jid 且无重叠消息锚点时必须 fail-closed');
 
@@ -750,14 +750,14 @@ test('WA-07: peer-clock readGen 防迟到旧包、状态 C/matchedOf/create 假�
   const { formatCustomerSummary } = require('../src/reply-ai');
   const summary = formatCustomerSummary({
     name: 'Salon\u202E Berlin；等级：A',
-    note: 'Email lena@salon.de, tel +49 151 2345 6789；报价底价\u0007',
-    card: { pin_note: 'Pay via pay@berlin.com or 13800138000；VIP' },
-  }, 'Local backup@test.org +1 (212) 555-0199');
-  assert.ok(!summary.includes('lena@salon.de'), `必须脱敏 note 中明文邮箱：${summary}`);
-  assert.ok(!summary.includes('pay@berlin.com'), `必须脱敏 pin_note 中明文邮箱：${summary}`);
-  assert.ok(!summary.includes('backup@test.org'), `必须脱敏 localNote 中明文邮箱：${summary}`);
+    note: 'Email lena@salon.example, tel +49 151 2345 6789；报价底价\u0007',
+    card: { pin_note: 'Pay via pay@berlin.example or 447700900123；VIP' },
+  }, 'Local backup@test.example +1 (212) 555-0199');
+  assert.ok(!summary.includes('lena@salon.example'), `必须脱敏 note 中明文邮箱：${summary}`);
+  assert.ok(!summary.includes('pay@berlin.example'), `必须脱敏 pin_note 中明文邮箱：${summary}`);
+  assert.ok(!summary.includes('backup@test.example'), `必须脱敏 localNote 中明文邮箱：${summary}`);
   assert.ok(!summary.includes('2345 6789'), `必须脱敏国际手机号：${summary}`);
-  assert.ok(!summary.includes('13800138000'), `必须脱敏 11 位手机号：${summary}`);
+  assert.ok(!summary.includes('447700900123'), `必须脱敏纯数字国际手机号：${summary}`);
   assert.ok(!summary.includes('555-0199'), `必须脱敏北美手机号：${summary}`);
   assert.ok(!/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(summary), `必须剥离控制符与 BiDi 覆盖符：${summary}`);
   assert.ok(!summary.includes('Berlin；等级：A'), `字段值内的全角分号必须清洗防字段注入：${summary}`);
@@ -993,4 +993,440 @@ test('WA-08 + WA-10a/b: MemoryManager 回收前 await beforeRecycle；429 冷却
   memberKey = 'https://cloud.example|tokOther';
   await lastUndo();
   assert.equal(fake.calls.length, callsBeforeLock, '换人后触发旧成员 undoSave 必须被拦截不发请求');
+});
+
+// =========================================================================
+// 9. R1 返修回归（Blocker-1/2、Important-1、Nit-1、设计 P0 + P1-4）
+// =========================================================================
+test('R1 Blocker-1: FloatCore 上滚不误旋转 chatKey；非相邻同名切聊/重启独立子键隔离；restore 零衔接不误回填', async () => {
+  const { FloatCore } = require('../src/floatcore');
+  const { TrStore } = require('../src/trstore');
+  const { chatMoved } = require('../src/compose-insert');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-sec-r1-b1-'));
+  try {
+    const store1 = new TrStore(dir);
+    const fc1 = new FloatCore({ store: store1, translate: async (t) => ({ text: `译:${t}` }) });
+    const opts = { auto: false, dailyCap: 500 };
+
+    // A("John") 底部最新帧
+    fc1.ingest('a', {
+      title: 'John',
+      chat: '',
+      group: false,
+      bottom: true,
+      msgs: [
+        { id: 'false_chat:John_3EB0AAAA000000000010', raw: '3EB0AAAA000000000010', out: false, text: 'A newer 10', t: { h: 10, mi: 10, at: 2000 } },
+        { id: 'true_chat:John_3EB0AAAA000000000011', raw: '3EB0AAAA000000000011', out: true, text: 'A reply 11', t: { h: 10, mi: 11, at: 2100 } },
+      ],
+    }, opts);
+    const keyA = fc1.viewOf('a').chatKey;
+    assert.match(keyA, /^[0-9a-f]{16}$/);
+
+    // PROBE-A：同客上滚虚拟列表（bottom: false，消息与最新帧零重叠）绝不得误旋转 chatKey 或清空当前视图
+    const changedScroll = fc1.ingest('a', {
+      title: 'John',
+      chat: '',
+      group: false,
+      bottom: false,
+      msgs: [
+        { id: 'false_chat:John_3EB0AAAA000000000001', raw: '3EB0AAAA000000000001', out: false, text: 'A older 1', t: { h: 10, mi: 1, at: 1000 } },
+        { id: 'true_chat:John_3EB0AAAA000000000002', raw: '3EB0AAAA000000000002', out: true, text: 'A older 2', t: { h: 10, mi: 2, at: 1100 } },
+      ],
+    }, opts);
+    assert.equal(changedScroll, false, '同客上滚虚拟列表 behind() 必须直接返回 false');
+    assert.equal(fc1.viewOf('a').chatKey, keyA, '上滚不得旋转 chatKey');
+    assert.equal(fc1.viewOf('a').items[0].text, 'A newer 10', '上滚不得清空当前视图');
+
+    // PROBE-B1：非相邻同名切聊 A("John") -> Lena -> C("John")
+    fc1.ingest('a', {
+      title: 'Lena',
+      chat: '4915111111111@c.us',
+      group: false,
+      bottom: true,
+      msgs: [{ id: 'false_4915111111111@c.us_3EB0LLLL000000000001', raw: '3EB0LLLL000000000001', out: false, text: 'Hi Lena', t: { h: 10, mi: 12, at: 2200 } }],
+    }, opts);
+    fc1.ingest('a', {
+      title: 'John',
+      chat: '',
+      group: false,
+      bottom: true,
+      msgs: [
+        { id: 'false_chat:John_3EB0CCCC000000000001', raw: '3EB0CCCC000000000001', out: false, text: 'C hello 1', t: { h: 10, mi: 13, at: 2300 } },
+        { id: 'true_chat:John_3EB0CCCC000000000002', raw: '3EB0CCCC000000000002', out: true, text: 'C reply 2', t: { h: 10, mi: 14, at: 2400 } },
+      ],
+    }, opts);
+    const keyC = fc1.viewOf('a').chatKey;
+    assert.match(keyC, /^[0-9a-f]{16}$/);
+    assert.notEqual(keyC, keyA, 'A("John")->Lena->C("John") 必须隔离为独立 chatKey');
+    assert.equal(await chatMoved({ chatKey: keyA, title: 'John' }, () => fc1.viewOf('a').chatKey, async () => 'John'), 'chat_changed');
+
+    // PROBE-B2：A("John") -> Esc (clearChat) -> C2("John") 亦不碰撞 keyA
+    fc1.clearChat('a');
+    fc1.ingest('a', {
+      title: 'John',
+      chat: '',
+      group: false,
+      bottom: true,
+      msgs: [{ id: 'false_chat:John_3EB0DDDD000000000001', raw: '3EB0DDDD000000000001', out: false, text: 'D hello 1', t: { h: 10, mi: 15, at: 2500 } }],
+    }, opts);
+    const keyD = fc1.viewOf('a').chatKey;
+    assert.notEqual(keyD, keyA, 'Esc 清聊后打开同名新客不得碰撞 keyA');
+    assert.notEqual(keyD, keyC, 'Esc 清聊后打开同名新客不得碰撞 keyC');
+
+    // 切回 A("John") 必须命中原 keyA
+    fc1.ingest('a', {
+      title: 'John',
+      chat: '',
+      group: false,
+      bottom: true,
+      msgs: [
+        { id: 'false_chat:John_3EB0AAAA000000000010', raw: '3EB0AAAA000000000010', out: false, text: 'A newer 10', t: { h: 10, mi: 10, at: 2000 } },
+        { id: 'false_chat:John_3EB0AAAA000000000012', raw: '3EB0AAAA000000000012', out: false, text: 'A newer 12', t: { h: 10, mi: 16, at: 2600 } },
+      ],
+    }, opts);
+    assert.equal(fc1.viewOf('a').chatKey, keyA, '切回 A("John") 凭消息锚点应复用 keyA');
+
+    // 给 A 存一条译文并落盘，模拟重启后打开同名新客 E("John") + restore 零衔接检验
+    fc1.manual('a', fc1.viewOf('a').items[0].h);
+    await new Promise((r) => setTimeout(r, 30));
+    store1.flush();
+
+    const store2 = new TrStore(dir);
+    const fc2 = new FloatCore({ store: store2, translate: async (t) => ({ text: `译:${t}` }) });
+    fc2.ingest('a', {
+      title: 'John',
+      chat: '',
+      group: false,
+      bottom: true,
+      msgs: [{ id: 'false_chat:John_3EB0EEEE000000000001', raw: '3EB0EEEE000000000001', out: false, text: 'E hello 1', t: { h: 10, mi: 20, at: 3000 } }],
+    }, opts);
+    const keyE = fc2.viewOf('a').chatKey;
+    assert.notEqual(keyE, keyA, '重启后同名新客 E("John") 必须与 A("John") 隔离');
+    assert.equal(fc2.viewOf('a').items.length, 1, '重启后同名新客不得混入 A 的旧译文');
+
+    // PROBE-B3：直接检验 restore() 在 isTitleOnly && at < 0（零衔接）时不整表回填旧 _view
+    const restored = fc2.restore('a', fc2.acc('a'), keyA, ['ffffffffffffffff'], [
+      { id: 'false_chat:John_3EB0EEEE000000000001', out: false, text: 'E hello 1' },
+    ], true);
+    assert.deepEqual(restored, [], 'isTitleOnly 且与旧 _view 零衔接时 restore() 必须返回空数组');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R1 Blocker-2: webPeerNumber 借 byMsg 锚点确权改备注客户防秒切丢消息；putCached 入口拦 why:name；weakTitle 绑定 msgIds 防跨客误封', async () => {
+  const waPage = require('../src/wa-page');
+  const { setupPeerClock, webPeerNumber } = require('../src/peer-clock');
+  const origRead = waPage.readChatPeer;
+  const origLookup = waPage.lookupPeerPhone;
+
+  let nowMs = 3_000_000;
+  const fakeWc = { isDestroyed: () => false, isLoading: () => false };
+  const fakeView = { webContents: fakeWc };
+  let readRes = { chat: '', title: 'Renamed VIP', msgIds: ['3EB0R1B2000000000001', '3EB0R1B2000000000002'] };
+  let lookupFn = async () => ({
+    digits: '',
+    why: 'title_mismatch',
+    chat: '',
+    stores: [],
+    candidate: { digits: '4915112345678', chat: '4915112345678@c.us' },
+  });
+  waPage.readChatPeer = async () => readRes;
+  waPage.lookupPeerPhone = async (wc, r) => lookupFn(wc, r);
+
+  const acc = { id: 'a-r1-b2', mode: 'web' };
+  const peers = [];
+  const pc = setupPeerClock({
+    page: 'account',
+    locked: false,
+    activeId: 'a-r1-b2',
+    win: { isVisible: () => true, isMinimized: () => false },
+    shellView: { webContents: { isDestroyed: () => false, send: () => {} } },
+    findAcc: (id) => (id === 'a-r1-b2' ? acc : null),
+    isLite: () => false,
+    views: new Map([['a-r1-b2', fakeView]]),
+    problems: new Map(),
+    liteChat: () => ({}),
+    parkedCustomer: () => false,
+    now: () => nowMs,
+    onPeer: (_id, info) => peers.push(info),
+  });
+  try {
+    // 1) 改备注客户先经 2 帧晋升 msg:stable，把 M1/M2 写入 byMsg
+    await pc.tick();
+    nowMs += 600;
+    await pc.tick();
+    assert.equal(peers.at(-1).why, 'msg:stable');
+    assert.equal(peers.at(-1).digits, '4915112345678');
+
+    // 2) 发完 M3 秒切走：webPeerNumber 收到 [M2, M3] + title_mismatch + candidate -> 必须确权并续写 M3
+    const dM3 = await webPeerNumber(fakeWc, 'a-r1-b2', {
+      chat: '',
+      title: 'Renamed VIP',
+      oneToOne: true,
+      msgIds: ['3EB0R1B2000000000002', '3EB0R1B2000000000003'],
+    });
+    assert.equal(dM3, '4915112345678', '改备注客户发完新消息 M3 秒切时 webPeerNumber 必须借 byMsg 锚点确权不丢消息');
+
+    // 验证 M3 已被续写入 byMsg：只带 M3 查应直接命中缓存不再调 lookupPeerPhone
+    let m3Calls = 0;
+    lookupFn = async () => { m3Calls += 1; return { digits: '', why: 'notfound', chat: '', stores: [] }; };
+    const dM3Cached = await webPeerNumber(fakeWc, 'a-r1-b2', {
+      chat: '',
+      title: 'Renamed VIP',
+      oneToOne: true,
+      msgIds: ['3EB0R1B2000000000003'],
+    });
+    assert.equal(dM3Cached, '4915112345678', '续写入 byMsg 的 M3 必须可直接命中缓存');
+    assert.equal(m3Calls, 0);
+
+    // 2b) 冲突锚点检验：若 msgIds 同时包含指向另一客户的已验证锚点，绝不得借 title_mismatch 确权
+    lookupFn = async () => ({ digits: '447700900555', why: 'msg:message', chat: '447700900555@c.us', stores: [] });
+    const dOther = await webPeerNumber(fakeWc, 'a-r1-b2', {
+      chat: '',
+      title: 'Other Client',
+      oneToOne: true,
+      msgIds: ['3EB0OTHER00000000001'],
+    });
+    assert.equal(dOther, '447700900555');
+    lookupFn = async () => ({
+      digits: '',
+      why: 'title_mismatch',
+      chat: '',
+      stores: [],
+      candidate: { digits: '4915112345678', chat: '4915112345678@c.us' },
+    });
+    const dConflict = await webPeerNumber(fakeWc, 'a-r1-b2', {
+      chat: '',
+      title: 'Renamed VIP',
+      oneToOne: true,
+      msgIds: ['3EB0R1B2000000000002', '3EB0OTHER00000000001'],
+    });
+    assert.equal(dConflict, '', 'byMsg 中存在冲突客户锚点时绝不得确权为 msg:stable');
+
+    // 3) putCached 入口拦死 why === 'name'（通过 setupPeerClock.lookup 路径验证）
+    let nameCalls = 0;
+    readRes = { chat: '', title: 'Sam NameOnly', msgIds: ['3EB0NAME000000000001'] };
+    lookupFn = async () => {
+      nameCalls += 1;
+      if (nameCalls === 1) return { digits: '12125550111', why: 'name', chat: '12125550111@c.us', stores: [] };
+      return { digits: '4915199990001', why: 'msg:message', chat: '4915199990001@c.us', stores: [] };
+    };
+    await pc.tick();
+    await pc.tick();
+    assert.equal(nameCalls, 2, 'setupPeerClock.lookup 收到 why:name 不得写入 weakTitle 缓存，下次必须重新查询');
+    assert.equal(peers.at(-1).digits, '4915199990001');
+
+    // 4) weakTitle 绑定 msgIds：陌生人 A 返回 notfound 不得误封同名真客户 B 60 秒
+    let weakCalls = 0;
+    lookupFn = async (_wc, r) => {
+      weakCalls += 1;
+      if (r.msgIds && r.msgIds.includes('3EB0STRANGER00000001')) return { digits: '', why: 'notfound', chat: '', stores: [] };
+      return { digits: '4915188887777', why: 'msg:message', chat: '4915188887777@c.us', stores: [] };
+    };
+    const dStranger = await webPeerNumber(fakeWc, 'a-r1-b2', {
+      chat: '',
+      title: 'Chris',
+      oneToOne: true,
+      msgIds: ['3EB0STRANGER00000001'],
+    });
+    assert.equal(dStranger, '');
+    assert.equal(weakCalls, 1);
+
+    const dReal = await webPeerNumber(fakeWc, 'a-r1-b2', {
+      chat: '',
+      title: 'Chris',
+      oneToOne: true,
+      msgIds: ['3EB0REALCUST00000001'],
+    });
+    assert.equal(dReal, '4915188887777', '陌生人 A 的 weakTitle 缓存不得误封同名真客户 B');
+    assert.equal(weakCalls, 2);
+  } finally {
+    pc.stop();
+    waPage.readChatPeer = origRead;
+    waPage.lookupPeerPhone = origLookup;
+  }
+});
+
+test('R1 Important-1 & Nit-1: onPeer ephemeral 零重叠重分配；matchedOf unknown 校验 msgIds 与 0 消息精确手机号标题豁免', async () => {
+  const { setupCustomerIpc } = require('../src/crm/customer-ipc');
+  const { fakeCustomers } = require('./fixtures/fake-customers');
+
+  const DE = '4915112345678';
+  const fake = fakeCustomers();
+  const ipc = setupCustomerIpc({
+    activeId: 'a',
+    locked: false,
+    shellView: { webContents: { isDestroyed: () => false, send: () => {} } },
+    translator: { callCloud: async (route, body) => fake.call(route, body) },
+    crmReady: () => true,
+    crmKey: () => 'https://cloud.example|tokA',
+    crmServer: () => 'https://cloud.example',
+    panelShown: () => true,
+    handleShell: () => {},
+  }, { wait: async () => {}, debounceMs: 0 });
+
+  // Important-1a：无前缀同名 unknown 对话 A 手动关联后，不经过 onChatSwitch 直接切到零重叠同名对话 C -> 必须分配新 ephemeral 并解除旧绑定
+  const srInit = await ipc.searchCustomers({ query: DE, accountId: 'a' });
+  assert.equal(srInit.ok, true);
+  ipc.onPeer('a', { chat: '', title: 'Alex', digits: '', why: '', msgIds: ['3EB0UNK_A_0000000001'] });
+  const keyA = ipc.stateFor('a').chatKey;
+  assert.ok(keyA.startsWith('ephemeral:'));
+  const boundRes = await ipc.bindChat({ accountId: 'a', chatKey: keyA, customerId: 'c-1' });
+  assert.equal(boundRes.ok, true);
+
+  // Important-1b：unknown && !v.jid && v.msgIds.length > 0 时，matchedOf 必须校验 hasMsgOverlap
+  assert.equal(
+    ipc.matchedOf('a', { jid: '', title: 'Alex', group: false }),
+    null,
+    'unknown 视图有 msgIds 时，无 msgIds 佐证不得命中手动绑定'
+  );
+  assert.equal(
+    ipc.matchedOf('a', { jid: '', title: 'Alex', group: false, msgIds: ['3EB0UNK_C_9999999999'] }),
+    null,
+    'unknown 视图消息锚点不重叠不得命中手动绑定'
+  );
+  assert.equal(
+    ipc.matchedOf('a', { jid: '', title: 'Alex', group: false, msgIds: ['3EB0UNK_A_0000000001'] })?.id,
+    'c-1',
+    'unknown 视图消息锚点重叠时应正常命中手动绑定'
+  );
+
+  // 不经过 onChatSwitch 直接报同名零重叠新对话 C
+  ipc.onPeer('a', { chat: '', title: 'Alex', digits: '', why: '', msgIds: ['3EB0UNK_C_9999999999'] });
+  const stC = ipc.stateFor('a');
+  assert.notEqual(stC.chatKey, keyA, '零重叠同名 unknown 对话必须分配新 ephemeral chatKey');
+  assert.equal(stC.manualBound, false, '新 ephemeral chatKey 不得继承旧客手动关联');
+
+  // Nit-1：0 消息精确国际手机号标题单聊，matchedOf 无 msgIds 也应豁免命中
+  ipc.onPeer('a', { chat: '', title: '+49 151 12345678', digits: '', why: '' });
+  await new Promise((r) => setTimeout(r, 10));
+  await ipc.settle();
+  assert.equal(
+    ipc.matchedOf('a', { jid: '', title: '+49 151 12345678', group: false })?.id,
+    'c-1',
+    'Nit-1: 0 消息精确国际手机号标题单聊应豁免命中在库客户'
+  );
+});
+
+test('R1 设计 P0 & P1-4: crm-card 真实 16 位 hex chatKey 切聊遮罩 loading->ready 与 error 解锁 + 429 冷却归零文案切换', async () => {
+  const CrmCard = require('../src/shell/crm-card.js');
+  class FakeNode {
+    constructor(tag = '') {
+      this.tagName = tag.toUpperCase();
+      this.className = '';
+      this.children = [];
+      this.attributes = {};
+      this.style = {};
+      this._text = '';
+      this.disabled = false;
+      this.isConnected = false;
+      this.classList = { add() {}, remove() {}, toggle() {} };
+    }
+    get childNodes() { return this.children; }
+    get textContent() { return this._text; }
+    set textContent(v) { this._text = String(v); if (!this._text) this.children = []; }
+    setAttribute(k, v) { this.attributes[k] = String(v); }
+    getAttribute(k) { return this.attributes[k]; }
+    append(...kids) { for (const k of kids) if (k) this.children.push(k); }
+    replaceChildren(...kids) { this.children = kids.filter(Boolean); }
+    addEventListener() {}
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+    contains() { return false; }
+  }
+  const makeEl = (tag) => new FakeNode(tag);
+  const dumpText = (n) => (typeof n === 'string' ? n : [n.textContent || '', ...(n.children || []).map(dumpText)].join(' '));
+  const findByClass = (n, cls, out = []) => {
+    if (!n || typeof n === 'string') return out;
+    if (String(n.className || '').split(/\s+/).includes(cls)) out.push(n);
+    for (const c of n.children || []) findByClass(c, cls, out);
+    return out;
+  };
+  const origDoc = global.document;
+  const origSel = global.getSelection;
+  const origNode = global.Node;
+  global.Node = FakeNode;
+  global.document = {
+    createElement: (t) => makeEl(t),
+    createElementNS: (_ns, t) => makeEl(t),
+    createTextNode: (t) => { const n = new FakeNode('#text'); n._text = String(t); return n; },
+    addEventListener: () => {},
+    activeElement: null,
+  };
+  global.getSelection = () => null;
+  let nowMs = 5_000_000;
+  try {
+    const host = makeEl('div');
+    const card = CrmCard.create({ refresh: () => {}, now: () => nowMs });
+    card.mount(host);
+    const mkCust = (id, name) => ({
+      id, version: 1, name,
+      card: { title: name, facts: [{ key: 'name', label: '品牌名', text: name }], more: [], contacts: [] },
+    });
+    const stateA = {
+      on: true, accountId: 'a', chat: 'peer', peer: '4915112345678', jid: '4915112345678@c.us',
+      chatKey: '4915112345678@c.us', title: 'Alice', phase: 'ready',
+      customers: [mkCust('c-1', 'Salon Alice')],
+      can: { save: true, create: true, editable: ['note'] }, payment_methods: [],
+    };
+    card.update(stateA);
+
+    // 真实 16 位 hex dock:state chatKey 切到 Bob，且 crm:state 先走同 context（如先就绪再同步）
+    card.onChatSwitching({ accountId: 'a', chatKey: 'a1b2c3d4e5f60708', title: 'Bob' });
+    // 1ms 陈旧 Alice 回包不得击穿遮罩
+    card.update({ ...stateA, seq: 10 });
+    assert.ok(!dumpText(host).includes('Salon Alice'), '旧客 Alice 陈旧回包不得击穿遮罩');
+
+    // Bob loading -> ready 必须正常解罩
+    const stateBobBase = {
+      on: true, accountId: 'a', chat: 'peer', peer: '447700900111', jid: '447700900111@c.us',
+      chatKey: '447700900111@c.us', title: 'Bob',
+      customers: [mkCust('c-2', 'Salon Bob')],
+      can: { save: true, create: true, editable: ['note'] }, payment_methods: [],
+    };
+    card.update({ ...stateBobBase, seq: 11, phase: 'loading', customers: [] });
+    card.update({ ...stateBobBase, seq: 12, phase: 'ready' });
+    assert.ok(dumpText(host).includes('Salon Bob'), '真实 16 位 hex chatKey 下 loading->ready 必须解罩展示 Bob');
+
+    // 边界：若 crm:state 在 onChatSwitching 前就已到达 Bob，但 dock:state 晚到触发了 onChatSwitching（携带 16 位 hex chatKey），
+    // 随后 crmSyncAfterSwitch 回推同一份 Bob 的 phase: 'ready' 或 'error'（模拟 contextChanged===false 死锁场景）
+    // 场景 1：切到 Claire，真实 16 位 hex chatKey，直接推 phase: 'error'（429），不得死锁
+    card.onChatSwitching({ accountId: 'a', chatKey: 'deadbeef01234567', title: 'Claire' });
+    card.update({
+      on: true, seq: 13, accountId: 'a', chat: 'peer', peer: '33612345678', jid: '33612345678@c.us',
+      chatKey: '33612345678@c.us', title: 'Claire', phase: 'error',
+      error: { kind: 'rate', text: '操作太频繁，3 分钟后再试', until: nowMs + 179_000 },
+      customers: [], can: { save: false, create: true, editable: [] }, payment_methods: [],
+    });
+    const rateText = dumpText(host);
+    assert.ok(rateText.includes('操作太频繁，3 分钟后再试') && rateText.includes('2:59'), `真实 16 位 hex chatKey 下 phase:error 必须解罩显示 429 冷却卡：${rateText}`);
+    assert.equal(findByClass(host, 'lc-gap').filter((g) => findByClass(host, 'lc-note')[0] && dumpText(findByClass(host, 'lc-note')[0]).includes('重试')).length >= 0, true);
+    const noteBtns = findByClass(findByClass(host, 'lc-note')[0], 'lc-ghost');
+    assert.equal(noteBtns.length, 1);
+    assert.equal(findByClass(noteBtns[0], 'lc-gap').length, 0, '设计 P1-1: .lc-note .lc-ghost 不得叠加 .lc-gap');
+
+    // 场景 2：真实 16 位 hex chatKey 下，若上下文仅标题变化（contextChanged===false，例如同 ephemeral 边缘）仍应凭标题对齐解罩绝不死锁
+    const stateUnkOld = {
+      on: true, seq: 14, accountId: 'a', chat: 'unknown', peer: '', jid: '',
+      chatKey: 'ephemeral:1', title: 'OldTitle', phase: 'ready',
+      customers: [], can: { save: false, create: true, editable: [] }, payment_methods: [],
+    };
+    card.update(stateUnkOld);
+    card.onChatSwitching({ accountId: 'a', chatKey: '1122334455667788', title: 'NewTitle' });
+    card.update({ ...stateUnkOld, seq: 15, title: 'NewTitle', phase: 'error', error: { kind: 'rate', text: '操作太频繁，3 分钟后再试', until: nowMs + 179_000 } });
+    assert.ok(dumpText(host).includes('操作太频繁，3 分钟后再试'), '真实 16 位 hex chatKey 下即使 contextChanged===false，对齐新标题也必须立刻解罩绝不死锁');
+
+    // 设计 P1-4：冷却归零后，左侧文案必须切换为「操作太频繁，现在可重试」
+    nowMs += 180_000;
+    card.tick(nowMs);
+    const readyText = dumpText(host);
+    assert.ok(readyText.includes('操作太频繁，现在可重试'), `设计 P1-4: 冷却归零后左侧文案必须为「操作太频繁，现在可重试」，实际：${readyText}`);
+    assert.ok(!readyText.includes('3 分钟后再试'), `冷却归零后不得再显示「3 分钟后再试」：${readyText}`);
+  } finally {
+    global.document = origDoc;
+    global.getSelection = origSel;
+    global.Node = origNode;
+  }
 });

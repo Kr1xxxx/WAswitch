@@ -422,7 +422,14 @@ function setupCustomerIpc(ctx, opts = {}) {
     if (p.chat === 'peer') nextChatKey = jid;
     else if (p.chat === 'group' || p.chat === 'unknown') {
       if (rawJid) nextChatKey = `jid:${rawJid}`;
-      else if (v.chat === p.chat && !v.jid && v.title === title && v.chatKey && v.chatKey.startsWith('ephemeral:')) nextChatKey = v.chatKey;
+      else if (
+        v.chat === p.chat
+        && !v.jid
+        && v.title === title
+        && v.chatKey
+        && v.chatKey.startsWith('ephemeral:')
+        && !(v.msgIds.length && peerMsgIds.length && !hasMsgOverlap(v.msgIds, { msgIds: peerMsgIds }))
+      ) nextChatKey = v.chatKey;
       else nextChatKey = `ephemeral:${++chatSeq}`;
     }
     const changed = v.chat !== p.chat || v.peer !== p.peer || v.jid !== jid || v.chatKey !== nextChatKey;
@@ -1164,11 +1171,13 @@ function setupCustomerIpc(ctx, opts = {}) {
           return null;
         }
       } else if (!hChatKey && !hPeer) {
-        // !hJid 时：peer 视图无消息锚点佐证一律 fail-closed；unknown 视图需标题匹配
+        // !hJid 时：peer 视图需精确国际手机号标题或消息锚点佐证；unknown 无 jid 且有 msgIds 时须消息锚点重叠
         if (v.chat === 'peer') {
-          if (!hTitle || !vTitle || hTitle !== vTitle || !hasMsgOverlap(v.msgIds, hint)) return null;
-        } else if (!hTitle || !vTitle || hTitle !== vTitle) {
-          return null;
+          if (!hTitle || !vTitle || hTitle !== vTitle) return null;
+          if (fromText(hint.title) !== v.peer && !hasMsgOverlap(v.msgIds, hint)) return null;
+        } else {
+          if (!hTitle || !vTitle || hTitle !== vTitle) return null;
+          if (v.chat === 'unknown' && !v.jid && v.msgIds.length > 0 && !hasMsgOverlap(v.msgIds, hint)) return null;
         }
       }
     } else if (hint !== null && hint !== undefined) {

@@ -665,22 +665,26 @@ function create(api) {
   function errorNote(err) {
     const k = err.kind;
     if (k === 'rate') {
+      const until = err.until || rateUntil();
+      const left = until ? until - now() : 0;
       const btn = el('button', { class: 'lc-ghost', type: 'button', onclick: () => api.refresh && api.refresh(true) }, '重试');
-      countdown(btn, '重试', err.until || rateUntil());
-      return el('div', { class: 'lc-note plain' }, el('span', null, err.text || '操作太频繁，稍后再试'), btn);
+      countdown(btn, '重试', until, { gap: false });
+      const msg = left <= 0 ? '操作太频繁，现在可重试' : (err.text || '操作太频繁，稍后再试');
+      return el('div', { class: 'lc-note plain' }, el('span', null, msg), btn);
     }
     if (k === 'offline') return note(err.text || '连不上来财', 'bad', true);
     if (k === 'busy') return note(err.text || '来财正忙', 'bad', true);
     if (k === 'failed') return note(err.text || '保存没成功', 'bad', true);
     return note(err.text || '保存没成功', 'bad');
   }
-  function countdown(btn, label, until = rateUntil()) {
+  function countdown(btn, label, until = rateUntil(), { gap = true } = {}) {
     const left = until ? until - now() : 0;
     if (left <= 0) return btn;
     btn.disabled = true;
     const n = el('span', { class: 'lc-num' }, mmss(left));
     btn.textContent = '';
-    btn.append(label, el('span', { class: 'lc-gap' }), n);
+    if (gap) btn.append(label, el('span', { class: 'lc-gap' }), n);
+    else btn.append(label, n);
     countNodes.push({ n, until });
     return btn;
   }
@@ -2090,7 +2094,15 @@ function create(api) {
     const nextKey = nextCtx && typeof nextCtx.chatKey === 'string' ? nextCtx.chatKey : '';
     const nextTitle = nextCtx && typeof nextCtx.title === 'string' ? nextCtx.title : '';
     if (nextAcc === accOf(state) && nextKey && nextKey === (state.chatKey || state.jid || '')) return;
-    switching = { accountId: nextAcc, chatKey: nextKey, title: nextTitle };
+    const prev = {
+      accountId: accOf(state),
+      chat: state.chat || '',
+      peer: state.peer || '',
+      jid: state.jid || '',
+      chatKey: state.chatKey || '',
+      title: state.title || '',
+    };
+    switching = { accountId: nextAcc, chatKey: nextKey, title: nextTitle, prev };
     resetTransientForSwitch();
     render(true);
   }
@@ -2123,10 +2135,17 @@ function create(api) {
     const contextChanged = peer !== prevPeer || acc !== prevAcc || jid !== prevJid || chat !== prevChat || chatKey !== prevChatKey || !on;
     if (switching) {
       const sameAcc = acc === switching.accountId;
-      const alignedByKey = !!(switching.chatKey && (switching.chatKey === chatKey || switching.chatKey === jid));
-      const alignedByTitle = !!(switching.title && state && state.title === switching.title && (!switching.chatKey || switching.chatKey === switching.title || switching.chatKey === chatKey || switching.chatKey === jid));
-      const alignedEmpty = !switching.title && !switching.chatKey && state && state.chat === 'none';
-      if (contextChanged || !on || chat === 'switching' || (state && state.phase === 'loading') || (sameAcc && (alignedByKey || alignedByTitle || alignedEmpty))) {
+      const prev = switching.prev;
+      const sameAsPrev = !!(prev
+        && acc === prev.accountId
+        && (chat || '') === prev.chat
+        && (peer || '') === prev.peer
+        && (jid || '') === prev.jid
+        && (chatKey || '') === prev.chatKey
+        && ((state && state.title) || '') === prev.title);
+      const alignedNewTitle = !!(sameAcc && switching.title && state && state.title === switching.title && (!prev || prev.title !== switching.title));
+      const alignedEmpty = !!(sameAcc && !switching.title && !switching.chatKey && state && state.chat === 'none');
+      if (!on || chat === 'switching' || (state && state.phase === 'loading') || (contextChanged && !sameAsPrev) || (sameAcc && !sameAsPrev) || alignedNewTitle || alignedEmpty) {
         switching = null;
       }
     }

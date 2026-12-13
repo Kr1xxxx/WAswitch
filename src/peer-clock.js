@@ -69,10 +69,35 @@ function getCached(accId, r, isLiteAcc = false) {
   const wHit = weakTitle.get(`${accId}||${title}`);
   if (!wHit || wHit.until <= now) return null;
   const tier = isLiteAcc ? '' : tierOf(r, false);
-  return tier === wHit.tier ? wHit : null;
+  if (tier !== wHit.tier) return null;
+  const wMsgIds = Array.isArray(wHit.msgIds) ? wHit.msgIds : [];
+  if (msgIds.length && wMsgIds.length) {
+    if (!msgIds.some((id) => wMsgIds.includes(id))) return null;
+    const merged = [...wMsgIds];
+    for (const id of msgIds) if (!merged.includes(id)) merged.push(id);
+    wHit.msgIds = merged.slice(-16);
+  }
+  return wHit;
+}
+
+function resolveAnchoredCandidate(accId, title, msgIds, candidate) {
+  const nt = normPendingTitle(title);
+  const candDigits = candidate && typeof candidate.digits === 'string' && /^[1-9]\d{7,14}$/.test(candidate.digits) ? candidate.digits : '';
+  const candChat = candidate && typeof candidate.chat === 'string' && candidate.chat && !/@(?:g\.us|broadcast|newsletter)$/.test(candidate.chat) ? candidate.chat : '';
+  if (!nt || !Array.isArray(msgIds) || !msgIds.length || !candDigits || !candChat) return null;
+  const cacheNow = Date.now();
+  let matched = false;
+  for (const m of msgIds) {
+    const b = byMsg.get(`${accId}|${m}`);
+    if (!b || b.until <= cacheNow || !VERIFIED_WHY.test(b.why)) continue;
+    if (b.digits !== candDigits || b.chat !== candChat) return null;
+    if (normPendingTitle(b.title) === nt) matched = true;
+  }
+  return matched ? { digits: candDigits, chat: candChat, why: 'msg:stable' } : null;
 }
 
 function putCached(accId, r, digits, why = '', resolvedChat = '', isLiteAcc = false) {
+  if (String(why || '') === 'name') return;
   const now = Date.now();
   const chat = String((r && r.chat) || '');
   const title = String((r && r.title) || '');
@@ -127,6 +152,7 @@ function putCached(accId, r, digits, why = '', resolvedChat = '', isLiteAcc = fa
     digits,
     why: cleanWhy,
     chat: rc,
+    msgIds: msgIds.filter((x) => typeof x === 'string' && x),
     tier: isLiteAcc ? '' : tierOf(r, false),
     until: now + MISS_MS,
   });
@@ -158,7 +184,16 @@ async function webPeerNumber(wc, accId, r) {
   let digits = '';
   let why = '';
   let chat = '';
-  try { ({ digits, why, chat = '' } = await waPage.lookupPeerPhone(wc, q)); } catch { digits = ''; }
+  let candidate = null;
+  try { ({ digits, why, chat = '', candidate = null } = await waPage.lookupPeerPhone(wc, q)); } catch { digits = ''; }
+  if (String(why || '') === 'title_mismatch' && !digits && msgIds.length && candidate) {
+    const anchored = resolveAnchoredCandidate(accId, q.title, msgIds, candidate);
+    if (anchored) {
+      digits = anchored.digits;
+      chat = anchored.chat;
+      why = anchored.why;
+    }
+  }
   const whyStr = String(why || '');
   const trusted = TRUSTED_WHY.test(whyStr);
   if (!trusted || !/^\d{7,15}$/.test(String(digits || ''))) digits = '';
@@ -213,16 +248,7 @@ function setupPeerClock(ctx) {
     const candChat = candidate && typeof candidate.chat === 'string' && candidate.chat && !/@(?:g\.us|broadcast|newsletter)$/.test(candidate.chat) ? candidate.chat : '';
     if (!liteAcc && why === 'title_mismatch' && !digits && nt && msgIds.length && candDigits && candChat) {
       const now = nowFn();
-      const cacheNow = Date.now();
-      const anchored = msgIds.some((m) => {
-        const b = byMsg.get(`${acc.id}|${m}`);
-        return !!b
-          && b.until > cacheNow
-          && VERIFIED_WHY.test(b.why)
-          && normPendingTitle(b.title) === nt
-          && b.digits === candDigits
-          && b.chat === candChat;
-      });
+      const anchored = !!resolveAnchoredCandidate(acc.id, r.title, msgIds, candidate);
       const prev = pendingPhone;
       const hasSharedMsg = !!prev && prev.msgIds.some((m) => msgIds.includes(m));
       const sameCandidate = !!(prev && prev.accId === acc.id && prev.nt === nt && hasSharedMsg && prev.digits === candDigits && prev.chat === candChat);

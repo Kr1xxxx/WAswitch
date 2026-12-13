@@ -511,7 +511,7 @@ app.whenReady().then(async () => {
     await page(`card.tick(${F}.NOW + 2000); 1`);
     check((await page('window.__n.textContent')) === '2:57' && await page('document.querySelector(".lc-create .lc-num") === window.__n'), '倒计时跟着走，不重画');
     await page(`window.__now = ${F}.NOW + 180000; card.tick(${F}.NOW + 180000); 1`);
-    check(!(await js(() => document.querySelector('.lc-create').disabled)) && (await texts('.lc-create')).join() === '新建客户' && !(await js(() => document.querySelector('.lc-note.plain .lc-ghost').disabled)) && (await texts('.lc-note.plain .lc-ghost')).join() === '重试', '时间到了新建与重试按钮恢复可点');
+    check(!(await js(() => document.querySelector('.lc-create').disabled)) && (await texts('.lc-create')).join() === '新建客户' && !(await js(() => document.querySelector('.lc-note.plain .lc-ghost').disabled)) && (await texts('.lc-note.plain .lc-ghost')).join() === '重试' && (await texts('.lc-note.plain > span')).join() === '操作太频繁，现在可重试', '时间到了新建与重试按钮恢复可点，且左侧文案切为「操作太频繁，现在可重试」');
     await click('.lc-note.plain .lc-ghost');
     check(JSON.stringify(await calls('refresh')) === JSON.stringify([true]), '429 冷却后点重试触发强制刷新');
     await page(`window.__now = ${F}.NOW; 1`);

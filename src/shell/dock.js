@@ -233,7 +233,8 @@ function dockOnState(st) {
     // 2) 同账号切聊时 crm.st 已是对得上新标题的 ready 态也不误锁；
     // 3) 触发瞬时 switching 后主动调用 crmSyncAfterSwitch() 拉取主进程最新权威态兜底解开。
     const alreadyOnAcc = accChanged && !!(curCrm && curCrm.accountId === nextAcc);
-    const alreadyOnChat = chatChanged && !!(curCrm && curCrm.accountId === nextAcc && st.title && curCrm.title === st.title && curCrm.phase === 'ready');
+    const prevDockTitle = dk.st ? (dk.st.title || '') : '';
+    const alreadyOnChat = chatChanged && !!(curCrm && curCrm.accountId === nextAcc && st.title && curCrm.title === st.title && prevDockTitle !== st.title && (curCrm.phase === 'ready' || curCrm.phase === 'error'));
     if (!alreadyOnAcc && !alreadyOnChat) {
       crm.card.onChatSwitching({ accountId: nextAcc, chatKey: nextChat, title: (st && st.title) || '' });
       if (typeof crmSyncAfterSwitch === 'function') crmSyncAfterSwitch();

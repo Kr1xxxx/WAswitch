@@ -211,7 +211,11 @@
 .lc-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: var(--r-m); font-size: var(--fs-s); }
 .lc-note.bad { background: var(--red-3); color: var(--lai-danger); }
 .lc-note.plain { background: var(--lai-hover); color: var(--lai-text-2); }
-.lc-note .lc-ghost { height: 24px; padding: 0 8px; font-size: var(--fs-s); }
+.lc-note .lc-ghost { height: 24px; padding: 0 8px; gap: 4px; font-size: var(--fs-s); flex: none; }
+.lc-note.plain .lc-ghost:not(:disabled) { background: var(--lai-surface); border-color: var(--lai-field); color: var(--lai-text); transition: background-color var(--fx) var(--fx-ease), border-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
+.lc-note.plain .lc-ghost:not(:disabled):hover { background: var(--lai-page); border-color: var(--lai-field-hover); color: var(--lai-text); }
+.lc-note.plain .lc-ghost:disabled { opacity: .65; color: var(--lai-text); background: transparent; border-color: transparent; }
+.lc-note.plain .lc-ghost:disabled .lc-num { color: inherit; }
 .lc-say { font-size: var(--fs-m); color: var(--lai-text); }
 .lc-num { font-size: var(--fs-s); color: var(--lai-text-2); font-variant-numeric: tabular-nums; }
 .lc-stack { display: flex; flex-direction: column; gap: 8px; }
