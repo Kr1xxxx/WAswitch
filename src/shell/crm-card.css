@@ -69,7 +69,7 @@
 .lc-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; min-height: var(--h-s); }
 .lc-head h3, .lc-sec-head h3 { flex: 1; min-width: 56px; margin: 0; font-size: var(--fs-s); font-weight: var(--fw-strong); line-height: 22px; color: var(--lai-text-2); white-space: nowrap; }
 .lc-head-acts { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 2px; }
-.lc-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: var(--h-s); padding: 0 9px; border: var(--hair) solid transparent; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); font-weight: var(--fw-strong); line-height: 14px; color: var(--lai-text-2); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
+.lc-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: var(--h-s); padding: 0 9px; border: var(--hair) solid transparent; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); font-weight: var(--fw-regular); line-height: 14px; color: var(--lai-text-2); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
 .lc-ghost:hover:not(:disabled) { background: var(--lai-hover); color: var(--lai-text); }
 .lc-ghost:disabled { opacity: .45; cursor: default; }
 /* 标题行的按钮一种样子：灰字，悬停深一点（2026-12-13） */

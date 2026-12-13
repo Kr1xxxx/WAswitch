@@ -148,6 +148,8 @@ app.whenReady().then(async () => {
     check(!(await page('card.busy()')), '没开表单时 busy() 是 false');
     await click('.lc-edit');
     check(await page('card.busy()'), '开着编辑表单时 busy() 是 true');
+    // 普通按钮常规字重、主按钮加粗（AGENTS.md「字重」）：编辑标题行的「取消」不能和「保存」一样粗
+    check(await js(() => { const c = document.querySelector('.lc-head .lc-cancel'); const sv = document.querySelector('.lc-head .lc-save'); return !!c && !!sv && getComputedStyle(c).fontWeight === '400' && getComputedStyle(sv).fontWeight === '600'; }), '编辑标题行的「取消」是常规字重（400），「保存」加粗（600）');
     check(JSON.stringify(await js(() => [...document.querySelectorAll('.lc-editing .lc-ce')].map((e) => e.dataset.key))) === JSON.stringify(['name', 'country', 'payment_email', 'payment_method', 'tags', 'next_follow', 'note', 'contact', 'additional_phones', 'email', 'address']), '编辑表单的顺序');
     check(await js(() => { const i = document.querySelector('.lc-editing input[data-peer]'); return !!i && i.readOnly && i.value === '+49 151 2345 6789'; }), '这个对话的号码只能看，不能改');
     check(await js(() => document.querySelector('.lc-save').disabled), '没改的时候「保存」不能点');

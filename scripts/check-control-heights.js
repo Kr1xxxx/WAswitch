@@ -3,6 +3,7 @@
 // 列表行、头像、角标、开关不算控件，不查。查的地方：主界面、通知弹窗、选中文字翻译、MCP 设置窗口的样式。
 // 怎么认控件：选择器最后一段是 button / select / input（勾选框、单选、滑块、开关里的 input 除外），
 // 或类名里有 btn，或是下面 CONTROLS 里列出的类。新加的控件类名不带 btn 的，加进 CONTROLS。
+// 控件写了上下 padding 却没有哪条规则给它定高（高度靠内边距撑出来）也算错，见 2a。
 const fs = require('fs');
 const path = require('path');
 
@@ -34,6 +35,9 @@ const EXCEPT = {
   'src/shell/crm-card.css .lc-copy': true,
   'src/shell/shell.css .lite-tr-edit': true,
   'src/shell/shell.css .dk-tool': true,
+  // 文字按钮（看起来是一段灰字，悬停才有底色）：上下 2px 内边距用负外边距抵掉，高度跟着字走，不是一个控件的高度
+  'src/shell/shell.css .link-btn': true,
+  'src/shell/shell.css .dk-time-btn': true,
 };
 const OK_VALUE = /^(?:0|auto|inherit|100%|var\(--h-[lms]\)|calc\([^;]*var\(--h-[lms]\)[^;]*\))(?:\s*!important)?$/;
 
@@ -68,14 +72,77 @@ const files = [];
 for (const dir of ['src/shell', 'src/popup', 'src/seltr']) {
   for (const f of fs.readdirSync(path.join(ROOT, dir))) if (f.endsWith('.css')) files.push(path.join(ROOT, dir, f));
 }
-for (const f of files) bad.push(...problems(rel(f), fs.readFileSync(f, 'utf8')));
+const sheets = files.map((f) => ({ name: rel(f), css: fs.readFileSync(f, 'utf8') }));
 for (const f of ['src/mcp/settings.html', 'src/shell/index.html', 'src/popup/index.html', 'src/seltr/index.html']) {
   const html = fs.readFileSync(path.join(ROOT, f), 'utf8');
   for (const m of html.matchAll(/<style>([\s\S]*?)<\/style>/g)) {
     const before = html.slice(0, m.index + '<style>'.length).split('\n').length - 1;
-    bad.push(...problems(f, '\n'.repeat(before) + m[1]));
+    sheets.push({ name: f, css: '\n'.repeat(before) + m[1] });
   }
 }
+for (const { name, css } of sheets) bad.push(...problems(name, css));
+
+// 2a. 靠上下内边距撑出来的高：控件的规则写了上下 padding，却没有哪条规则给它定 height / min-height，
+// 高度就是「字高 + padding」，落不到三档上（.pn-btn 的 padding: 2px 8px 撑出 23px）。
+// 「定了高」要求那条写 height 的规则管得到这个控件的所有情况：它的选择器最后一段的每一部分都在控件选择器里，
+// 前面的上下文是控件选择器上下文的结尾（.pn-tools .pn-btn 定了高，不算 .pn-btn 定了高）。
+// 控件自己的 :hover、:focus、:disabled 这些状态跟着不带状态的那条走。
+function splitSelectors(list) {
+  const out = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of list) {
+    if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth--;
+    if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; } else cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+function selParts(sel) {
+  const segs = sel.trim().split(/\s*([>+~])\s*|\s+/).filter((x) => x !== undefined && x !== '');
+  const last = segs.pop() || '';
+  return { ctx: segs.join(' '), toks: last.match(/[.#]?[\w-]+(?:\([^)]*\))?|\[[^\]]*\]|::?[\w-]+(?:\([^)]*\))?/g) || [] };
+}
+function covers(heightSel, sel) {
+  const t = selParts(heightSel);
+  const s = selParts(sel);
+  if (t.ctx && !(' ' + s.ctx).endsWith(' ' + t.ctx)) return false;
+  return t.toks.every((x) => s.toks.includes(x));
+}
+const ZERO = /^0(?:px)?$/;
+function verticalPadding(body) {
+  const out = [];
+  for (const d of body.matchAll(/(?<![\w-])padding(-top|-bottom|-block(?:-start|-end)?)?\s*:\s*([^;]+)/g)) {
+    const v = d[2].replace(/!important/, '').trim().split(/\s+/);
+    const vertical = !d[1] ? [v[0], v[2] ?? v[0]] : d[1] === '-block' ? v : [v[0]];
+    if (vertical.some((x) => !ZERO.test(x))) out.push(d[0].trim());
+  }
+  return out;
+}
+function paddingProblems(list) {
+  const rules = [];
+  for (const { name, css } of list) {
+    const text = css.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
+    for (const m of text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      rules.push({ name, line: text.slice(0, m.index + m[1].length).split('\n').length, sels: splitSelectors(m[1]), body: m[2] });
+    }
+  }
+  const sized = rules.filter((r) => /(?<![\w-])(?:min-height|height)\s*:/.test(r.body)).flatMap((r) => r.sels);
+  const out = [];
+  for (const r of rules) {
+    const pad = verticalPadding(r.body);
+    if (!pad.length) continue;
+    for (const sel of r.sels) {
+      if (!isControl(sel) || EXCEPT[`${r.name} ${sel}`]) continue;
+      const base = sel.replace(/:(?:hover|focus|focus-visible|focus-within|active|disabled|enabled|checked|not\([^)]*\))/g, '');
+      if (sized.some((t) => covers(t, sel) || covers(t, base))) continue;
+      out.push(`${r.name}:${r.line} ${sel} { ${pad.join('; ')} } 没有定高，高度靠上下内边距撑出来：写 height: var(--h-s / m / l)，上下内边距改 0`);
+    }
+  }
+  return out;
+}
+bad.push(...paddingProblems(sheets));
 
 // 2b. 脚本里写在元素上的高度：h('button', { style: { height: '28px' } })、style: 'height: 28px'、btn.style.height = '28px'
 // 只查按钮、下拉框、输入框（看 h() / el() 的标签和 class）；多行文本框、提示行这些不算控件。
@@ -132,6 +199,34 @@ for (const css of ['.row { height: 44px; }', '.avatar { height: 28px; }', '.btn 
   if (caught(css)) bad.push(`控件高度检查误报了样例：${css}`);
 }
 
+const padCaught = (...css) => paddingProblems(css.map((c, i) => ({ name: `sample${i}.css`, css: c }))).length > 0;
+for (const css of [
+  ['.pn-tools .pn-btn { height: var(--h-m); }\n.pn-btn { white-space: nowrap; padding: 2px 8px; font-size: var(--fs-s); }'], // 当初的 .pn-btn
+  ['.x-btn { padding: 4px 10px; }'],
+  ['button.foo { padding-top: 3px; }'],
+  ['.dk-mini { padding-block: 2px; }'],
+  ['.lc-ghost { padding: 0 8px 4px; }'],
+  ['.a .x-btn { height: var(--h-s); }', '.x-btn { padding: 2px 8px; }'],
+  ['.x-btn.big { height: var(--h-l); }\n.x-btn { padding: 2px 8px; }'],
+]) {
+  if (!padCaught(...css)) bad.push(`控件高度检查漏掉了内边距样例：${css.join(' ')}`);
+}
+for (const css of [
+  ['.x-btn { padding: 0 8px; height: var(--h-s); }'],
+  ['.x-btn { padding: 0 8px; }'],
+  ['.x-btn { padding: 0; }'],
+  ['.x-btn { height: var(--h-s); padding: 2px 8px; }'],
+  ['.x-btn { height: var(--h-m); }', '.x-btn { padding: 4px 8px; }'],
+  ['.x-btn { min-height: var(--h-m); }\n.box .x-btn { padding: 4px 8px; }'],
+  ['.x-btn { height: var(--h-m); }\n.x-btn:hover:not(:disabled) { padding: 3px 8px; }'],
+  ['.box > .x-btn { height: var(--h-m); }\n.box > .x-btn.on { padding: 3px 8px; }'],
+  ['.row { padding: 6px 8px; }'],
+  ['input[type=checkbox] { padding: 2px; }'],
+  [':is(.a, .b) .x-btn, .x-btn { height: var(--h-s); }\n.x-btn { padding: 2px; }'],
+]) {
+  if (padCaught(...css)) bad.push(`控件高度检查误报了内边距样例：${css.join(' ')}`);
+}
+
 const jsCaught = (src) => jsProblems('sample.js', src).length > 0;
 for (const src of [
   "h('button', { class: 'btn', style: { height: '28px', padding: '0 12px' } }, '改为不限')",
@@ -157,4 +252,4 @@ if (bad.length) {
   console.error('控件高度检查没过：\n' + bad.map((b) => '  ' + b).join('\n'));
   process.exit(1);
 }
-console.log(`控件高度检查通过：40 / 32 / 26 三档，扫了 ${files.length + 4} 个样式文件、${jsFiles.length} 个脚本`);
+console.log(`控件高度检查通过：40 / 32 / 26 三档，控件都定了高，扫了 ${files.length + 4} 个样式文件、${jsFiles.length} 个脚本`);
