@@ -119,6 +119,8 @@ jobs:
       - run: npm ci
       - name: 控件高度只有三档（40 / 32 / 26）
         run: npm run check:control-heights
+      - name: 字重只有两档（400 / 600，Windows 中文只有常规和粗体）
+        run: npm run check:font-weights
       - run: sudo apt-get update && sudo apt-get install -y xvfb fonts-dejavu-core fonts-dejavu-mono
       - name: 卡片、翻译页按自己的大小排版（容器查询）
         run: xvfb-run -a npx electron --no-sandbox scripts/check-container-layout.js

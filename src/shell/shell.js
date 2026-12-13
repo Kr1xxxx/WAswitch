@@ -2170,7 +2170,7 @@ function editorPage(id) {
     const clashNoteBtn = () => h('button', {
       type: 'button',
       class: 'link-btn',
-      style: { fontSize: 'inherit', color: 'inherit', fontWeight: '600' },
+      style: { fontSize: 'inherit', color: 'inherit', fontWeight: 'var(--fw-strong)' },
       onclick: openClashGuide,
     }, 'Clash 设置说明');
     const portNote = h('div', { role: 'status' });
@@ -2553,7 +2553,7 @@ function settingsPage() {
       h('h1', null, '内存'),
       h('div', { class: 'box' },
         h('div', { class: 'hstack', style: { justifyContent: 'space-between' } }, h('b', null, '当前占用'),
-          h('b', { style: { fontSize: 'var(--fs-xl)' } }, mb(s.totalMB || 0), autoOn && st.capMB > 0 ? h('span', { class: over ? 'bad-text' : 'hint', style: { fontSize: 'var(--fs-s)', fontWeight: 'normal' } }, ` / 上限 ${mb(st.capMB)}`) : null)),
+          h('b', { style: { fontSize: 'var(--fs-xl)' } }, mb(s.totalMB || 0), autoOn && st.capMB > 0 ? h('span', { class: over ? 'bad-text' : 'hint', style: { fontSize: 'var(--fs-s)', fontWeight: 'var(--fw-regular)' } }, ` / 上限 ${mb(st.capMB)}`) : null)),
         s.accounts.map((a) => h('div', { class: 'memrow' },
           h('span', { class: 'memname', title: a.name }, mini(a), a.name),
           h('span', { class: 'bar' }, h('span', { style: { width: `${((a.memMB || 0) / max) * 100}%`, background: a.color } })),
