@@ -391,7 +391,7 @@ function liteTrPencil(acc, mid, hash) {
     class: 'lite-tr-edit', type: 'button', 'aria-label': '编辑译文', 'aria-haspopup': 'dialog', 'aria-expanded': open ? 'true' : 'false',
     onmousedown: (e) => e.preventDefault(), // 不把选区点没
     onclick: () => liteTrOpen(acc, mid, hash),
-  }, icon('edit', 14));
+  }, icon('pencil', 14));
 }
 function liteTrMsg() {
   const p = liteTr && litePages.get(liteTr.acc);

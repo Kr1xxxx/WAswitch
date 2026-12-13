@@ -26,49 +26,8 @@ function portStatus(st) {
 }
 let liveColor = null; // 编辑页里点了色块、还没保存的颜色（窗口背景先跟着变）
 
-// 固定的图标，不含任何外部数据
-const ICONS = {
-  panel: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>',
-  gear: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
-  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
-  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
-  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-  reload: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
-  more: '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
-  mute: '<path d="M18 8a6 6 0 0 0-9.3-5M6 8c0 7-3 9-3 9h13M13.7 21a2 2 0 0 1-3.4 0M3 3l18 18"/>',
-  back: '<path d="m15 18-6-6 6-6"/>',
-  book: '<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 21V5M8 7h7M8 11h5"/>',
-  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
-  next: '<path d="m9 18 6-6-6-6"/>',
-  down: '<path d="m6 9 6 6 6-6"/>',
-  up: '<path d="m6 15 6-6 6 6"/>',
-  close: '<path d="M6 6l12 12M18 6 6 18"/>',
-  right: '<path d="m9 6 6 6-6 6"/>',
-  warn: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
-  update: '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/>',
-  sync: '<path d="M20 11a8 8 0 0 0-14.9-3.9L3 9"/><path d="M3 4v5h5"/><path d="M4 13a8 8 0 0 0 14.9 3.9L21 15"/><path d="M21 20v-5h-5"/>',
-  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
-  x: '<path d="M6 6l12 12M18 6 6 18"/>',
-  copy: '<rect x="4" y="8" width="12" height="12" rx="2.5"/><path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/>',
-  swap: '<path d="M4 9h15l-4-4M20 15H5l4 4"/>',
-  voice: '<path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/>',
-  translate: '<path d="M4 5h9M8.5 3v2M6 5c.6 3 2.6 5.6 5.5 7M11 5c-.7 3.4-3 6.4-6.5 8"/><path d="M13 21l4-9 4 9M14.5 18h5"/>',
-  chat: '<path d="M20.5 12a8.5 8.5 0 0 1-12.6 7.4L3.5 20.5l1.1-4.2A8.5 8.5 0 1 1 20.5 12z"/><path d="M12 8.5v7M8.5 12h7"/>',
-  edit: '<path d="M5 19h3.6L18.8 8.8a2.3 2.3 0 0 0-3.6-3.6L5 15.4z"/><path d="M13.6 6.8l3.6 3.6"/>',
-  brand: '<rect x="3" y="5" width="18" height="6" rx="3"/><circle cx="15" cy="8" r="1.5" fill="currentColor" stroke="none"/><rect x="3" y="13" width="18" height="6" rx="3"/><circle cx="9" cy="16" r="1.5" fill="currentColor" stroke="none"/>',
-  crm: '<path d="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M8 8h8M8 12h6M8 16h4"/>',
-  team: '<rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="13" width="7" height="7" rx="1.5"/><rect x="14" y="13" width="7" height="7" rx="1.5"/>',
-  shield: '<path d="M12 3l7 3v5c0 5-3.2 8.4-7 10-3.8-1.6-7-5-7-10V6z"/>',
-};
-
-function icon(name, size = 16) {
-  const span = document.createElement('span');
-  span.setAttribute('aria-hidden', 'true');
-  span.style.display = 'flex';
-  span.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
-  return span;
-}
+// 图标只有一套：src/icons/icons.js（Lucide），index.html 先引入它。dock.js、trpage.js、lite.js、ai-reply.js 也用这个 icon()
+const icon = (name, size = 16) => Icons.icon(name, size);
 
 // 复制成功：按钮原地换成绿色小对勾（同位置同大小，缩放+描线动画），约 1.5 秒后变回原样。不弹提示（shen 2026-10-26）
 function copyFlash(btn) {
@@ -323,8 +282,8 @@ function accountRow(acc) {
   else if (s.collapsed && acc.unread) avatar.append(h('span', { class: `dot${quiet ? ' quiet' : ''}` }, acc.unread > 9 ? '9+' : acc.unread));
   const via = acc.mode === 'lite' ? `轻量模式，${acc.proxyLabel}` : acc.proxyLabel;
   const tip = [acc.name, s.locked ? '' : acc.phone, via, acc.note, acc.unread ? `${acc.unread} 个未读对话` : '', acc.problem, waiting ? '等待扫码登录' : lost ? '需要扫码登录' : ''].filter(Boolean).join('\n');
-  // 名字下面一行：有问题时写问题，平时写这个号登录的手机号（连接方式在悬停提示里）。锁着时不露手机号
-  const sub = acc.problem ? acc.problemShort : waiting ? '等待扫码' : lost ? '需要扫码登录' : acc.primaryClash ? '和主号同一个 IP' : acc.exitChange ? '出口 IP 变了' : s.locked ? '' : acc.phone;
+  // 名字下面一行：有问题时写问题，平时写号码尾号（完整号码和连接方式在悬停提示里）。锁着时不露号码（acc-sub.js）
+  const sub = AccSub.accountSub(acc, s.locked);
   const row = h('button', {
     class: `row acc-row${on ? ' on' : ''}`, style: { '--acc-color': acc.color }, title: tip, 'aria-current': on ? 'true' : null,
     onclick: () => window.wa.switchTo(acc.id),
@@ -336,7 +295,7 @@ function accountRow(acc) {
       h('span', { class: 'name-text' }, acc.name),
       acc.mode === 'lite' ? h('span', { class: 'acc-kind' }, '轻量') : null),
     sub ? h('span', { class: `sub${acc.problem || lost ? ' bad' : acc.primaryClash || acc.exitChange ? ' warn' : ''}` }, sub) : null),
-  quiet ? h('span', { class: 'mute', title: acc.muted ? '不弹通知' : '所在分组整组不弹通知' }, icon('mute', 13)) : null,
+  quiet ? h('span', { class: 'mute', title: acc.muted ? '不弹通知' : '所在分组整组不弹通知' }, icon('bell-off', 13)) : null,
   acc.unread ? h('span', { class: `pill${quiet ? ' quiet' : ''}` }, acc.unread) : null);
   draggable(row, acc.id);
   dropOn(row, acc.groupId || '', acc.id);
@@ -359,10 +318,10 @@ function groupHead(g) {
       onblur: () => commit(input.value),
     });
     requestAnimationFrame(() => { input.focus(); input.select(); });
-    return h('div', { class: 'group-head editing' }, icon('down', 12), input);
+    return h('div', { class: 'group-head editing' }, icon('chevron-down', 12), input);
   }
   // 箭头一直是朝下的那个，折起来转 -90°（不放动画）
-  const chev = icon('down', 12);
+  const chev = icon('chevron-down', 12);
   chev.classList.add('gchev');
   const head = h('button', {
     class: `group-head${g.collapsed ? ' closed' : ''}`,
@@ -371,9 +330,9 @@ function groupHead(g) {
     onclick: () => window.wa.groupToggle(g.id),
     oncontextmenu: (e) => { e.preventDefault(); window.wa.groupContext(g.id); },
   },
-  chev,
+  s.collapsed ? null : chev, // 侧栏收起时组头只是一条短分隔线（shell.css body.collapsed .group-head::before）
   h('span', { class: 'gname' }, g.collapsed ? segs(g.name, h('span', { class: 'count' }, g.count)) : g.name),
-  g.muted ? h('span', { class: 'mute', title: '整组不弹通知' }, icon('mute', 12)) : null,
+  g.muted ? h('span', { class: 'mute', title: '整组不弹通知' }, icon('bell-off', 12)) : null,
   g.collapsed && g.unread ? h('span', { class: `pill${g.muted ? ' quiet' : ''}` }, g.unread) : null);
   dropOn(head, g.id, null);
   return head;
@@ -385,7 +344,7 @@ function addBtn() {
   return h('button', {
     class: `icon-btn add-btn${on ? ' on' : ''}`, title: '添加', 'aria-label': '添加', 'aria-haspopup': 'menu',
     onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); window.wa.addMenu(Math.round(r.left), Math.round(r.bottom + 4)); },
-  }, icon('plus', 14));
+  }, icon('plus', 18));
 }
 
 // 「账号」那一行：把号拖到这里就移出分组，放到最前面那段的最后（没放进分组的号一个都不剩时也能拖回来）
@@ -485,7 +444,7 @@ function renderOnboardingSide() {
           else window.wa.showPage('settings');
           render(true);
         },
-      }, icon('gear', 14), h('span', null, '设置')) : null)));
+      }, icon('settings', 14), h('span', null, '设置')) : null)));
 }
 
 function renderSide() {
@@ -505,7 +464,7 @@ function renderSide() {
   }
   if (s.page === 'settings' && !upgLocked) {
     $side.append(
-      h('button', { class: 'back', onclick: () => window.wa.showPage('account') }, icon('back', 14), '返回账号'),
+      h('button', { class: 'back', onclick: () => window.wa.showPage('account') }, icon('chevron-left', 14), '返回账号'),
       h('div', { class: 'list' }, settingsGroups().map(([title, tabs], i) => [
         i ? h('div', { class: 'tab-group' }, title) : null,
         ...tabs.map(([id, label]) =>
@@ -517,15 +476,16 @@ function renderSide() {
   $side.append(...kids(
     h('div', { class: 'head' },
       s.collapsed ? null : h('span', { class: 'brand' }, 'WAswitch'),
-      h('button', { class: 'icon-btn', title: label, 'aria-label': label, onclick: () => window.wa.toggleCollapse() }, icon('panel'))),
+      h('button', { class: 'icon-btn', title: label, 'aria-label': label, onclick: () => window.wa.toggleCollapse() }, icon('panel-left', 18))),
     sideLabel(),
     h('div', { class: 'list' }, accountList()),
     s.collapsed ? null : h('div', { class: 'label side-tools' }, '工具'),
-    h('button', { class: `row tool-row${s.page === 'translate' ? ' on' : ''}`, title: '翻译', 'aria-label': '翻译', 'aria-current': s.page === 'translate' ? 'page' : null, onclick: () => window.wa.showPage('translate') },
-      h('span', { class: 'avatar tool' }, icon('translate', 16)), s.collapsed ? null : h('span', { class: 'name' }, '翻译')),
-    unrepliedRow(),
-    h('button', { class: `row tool-row${s.page === 'opennum' ? ' on' : ''}`, title: '开聊', 'aria-label': '开聊', 'aria-current': s.page === 'opennum' ? 'page' : null, onclick: () => window.wa.showPage('opennum') },
-      h('span', { class: 'avatar tool' }, icon('chat', 16)), s.collapsed ? null : h('span', { class: 'name' }, '开聊')),
+    h('div', { class: 'tool-list' },
+      h('button', { class: `row tool-row${s.page === 'translate' ? ' on' : ''}`, title: '翻译', 'aria-label': '翻译', 'aria-current': s.page === 'translate' ? 'page' : null, onclick: () => window.wa.showPage('translate') },
+        h('span', { class: 'avatar tool' }, icon('languages', 18)), s.collapsed ? null : h('span', { class: 'name' }, '翻译')),
+      unrepliedRow(),
+      h('button', { class: `row tool-row${s.page === 'opennum' ? ' on' : ''}`, title: '开聊', 'aria-label': '开聊', 'aria-current': s.page === 'opennum' ? 'page' : null, onclick: () => window.wa.showPage('opennum') },
+        h('span', { class: 'avatar tool' }, icon('message-circle-plus', 18)), s.collapsed ? null : h('span', { class: 'name' }, '开聊'))),
     h('div', { class: 'grow' })));
   const upd = updateCard();
   if (upd) $side.append(upd);
@@ -538,11 +498,11 @@ function renderSide() {
       h('div', { class: 'bars' }, s.accounts.map((a) => h('span', { style: { width: `${((a.memMB || 0) / total) * 100}%`, background: a.color } })))));
   }
   const totalUnread = s.accounts.reduce((n, a) => n + (a.unread || 0), 0);
-  const bell = h('button', { class: `icon-btn bell${s.page === 'overview' ? ' on' : ''}`, title: `未读总览和通知记录${totalUnread ? `\n共 ${totalUnread} 个未读对话` : ''}`, 'aria-label': '未读总览', onclick: () => window.wa.showPage('overview') }, icon('bell', 17));
+  const bell = h('button', { class: `icon-btn bell${s.page === 'overview' ? ' on' : ''}`, title: `未读总览和通知记录${totalUnread ? `\n共 ${totalUnread} 个未读对话` : ''}`, 'aria-label': '未读总览', onclick: () => window.wa.showPage('overview') }, icon('bell', 18));
   if (totalUnread) bell.append(h('span', { class: 'dot' }, totalUnread > 99 ? '99+' : totalUnread));
   const showUpdDot = updateReady() && !upgLocked;
   $side.append(h('div', { class: 'foot' },
-    h('button', { class: 'icon-btn', title: showUpdDot ? `设置\n新版本 ${s.update.version} 已就绪` : '设置', 'aria-label': '设置', onclick: () => { if (isUpgradePage()) return; settingsTab = 'quick'; window.wa.showPage('settings'); render(true); } }, icon('gear', 17),
+    h('button', { class: 'icon-btn', title: showUpdDot ? `设置\n新版本 ${s.update.version} 已就绪` : '设置', 'aria-label': '设置', onclick: () => { if (isUpgradePage()) return; settingsTab = 'quick'; window.wa.showPage('settings'); render(true); } }, icon('settings', 18),
       showUpdDot ? h('span', { class: 'dot new', 'aria-hidden': 'true' }) : null),
     !upgLocked && s.settings?.showUpdateButton ? checkUpdateBtn() : null,
     bell));
@@ -575,7 +535,7 @@ function checkUpdateBtn() {
     error: '检查更新\n上次检查失败',
   }[st] || '检查更新';
   return h('button', { class: `icon-btn upd-check${busy ? ' busy' : ''}`, title, 'aria-label': '检查更新', disabled: st === 'dev' || st === 'off',
-    onclick: () => { if (st === 'downloaded') { settingsTab = 'about'; window.wa.showPage('settings'); } else if (!busy) window.wa.updateCheckOnly(); } }, icon('sync', 16));
+    onclick: () => { if (st === 'downloaded') { settingsTab = 'about'; window.wa.showPage('settings'); } else if (!busy) window.wa.updateCheckOnly(); } }, icon('refresh-cw', 16));
 }
 
 // ---------- 侧栏里的更新提示 ----------
@@ -607,12 +567,12 @@ function updateCard() {
     if (u.status === 'downloaded' && updateHidden === u.version) return null;
     if (u.status === 'downloading') {
       return h('button', { class: 'updcard busy', title: !u.manual ? '下载完自动更新' : u.userAsked ? '下载完会自动打开安装包' : '下载好后会提示你', onclick: openAbout },
-        h('div', { class: 'top' }, h('span', { class: 'updicon' }, icon('update', 13)), h('span', { class: 'grow' }, `正在下载 ${u.version}`), h('b', null, `${u.percent}%`)),
+        h('div', { class: 'top' }, h('span', { class: 'updicon' }, icon('download', 13)), h('span', { class: 'grow' }, `正在下载 ${u.version}`), h('b', null, `${u.percent}%`)),
         h('div', { class: 'progress thin' }, h('span', { style: { width: `${u.percent}%` } })));
     }
     const ready = { line: u.manual ? '打开后把新的 WAswitch 拖进「应用程序」替换旧版。' : updateWaitLine(u) };
     return h('div', { class: 'updcard ready', role: 'status' },
-      h('div', { class: 'top' }, h('span', { class: 'updicon' }, icon('update', 13)), h('b', { class: 'grow' }, `新版本 ${u.version} 已就绪`)),
+      h('div', { class: 'top' }, h('span', { class: 'updicon' }, icon('download', 13)), h('b', { class: 'grow' }, `新版本 ${u.version} 已就绪`)),
       ready.line ? h('small', null, ready.line) : null,
       h('div', { class: 'updbtns' },
         h('button', { class: 'later', onclick: () => { updateHidden = u.version; if (u.waitReason) window.wa.updateLater(); render(); } }, '稍后'),
@@ -623,7 +583,7 @@ function updateCard() {
   const canAuto = !!(s.team && s.team.login === 'ok' && u && !['dev', 'off'].includes(u.status));
   const checking = !!(u && u.status === 'checking');
   return h('div', { class: 'updcard ready', role: 'status' },
-    h('div', { class: 'top' }, h('span', { class: 'updicon' }, icon('update', 13)), h('b', { class: 'grow' }, '需要更新')),
+    h('div', { class: 'top' }, h('span', { class: 'updicon' }, icon('download', 13)), h('b', { class: 'grow' }, '需要更新')),
     h('small', null, canAuto ? '这个版本太旧，请更新 WAswitch' : '这个版本太旧，请联系管理员获取最新安装包'),
     canAuto
       ? h('div', { class: 'updbtns' },
@@ -772,9 +732,9 @@ function renderTop() {
     clock,
     // 右边三个按钮放成一组：刷新、工作台、账号菜单（shen 2026-10-27 把刷新挪到最前）
     h('span', { class: 'top-acts' },
-      h('button', { class: 'icon-btn', title: lite ? '重新连接' : '刷新', 'aria-label': lite ? '重新连接' : '刷新', onclick: () => window.wa.reload(acc.id) }, icon('reload', 15)),
-      h('button', { class: `icon-btn${s.panelOpen ? ' on' : ''}`, title: `工作台：客户资料、翻译、AI 回复（${s.platform === 'darwin' ? 'Cmd' : 'Ctrl'} + Shift + K）`, 'aria-label': '工作台', 'aria-pressed': String(!!s.panelOpen), onclick: () => window.wa.panelToggle() }, icon('book', 15)),
-      h('button', { class: 'icon-btn', title: '账号菜单（右键账号也可以打开）', 'aria-label': '账号菜单', onclick: () => window.wa.context(acc.id, 'top') }, icon('more', 15)))));
+      h('button', { class: 'icon-btn', title: lite ? '重新连接' : '刷新', 'aria-label': lite ? '重新连接' : '刷新', onclick: () => window.wa.reload(acc.id) }, icon('rotate-cw', 18)),
+      h('button', { class: `icon-btn${s.panelOpen ? ' on' : ''}`, title: `工作台：客户资料、翻译、AI 回复（${s.platform === 'darwin' ? 'Cmd' : 'Ctrl'} + Shift + K）`, 'aria-label': '工作台', 'aria-pressed': String(!!s.panelOpen), onclick: () => window.wa.panelToggle() }, icon('panel-right', 18)),
+      h('button', { class: 'icon-btn', title: '账号菜单（右键账号也可以打开）', 'aria-label': '账号菜单', onclick: () => window.wa.context(acc.id, 'top') }, icon('ellipsis', 18)))));
   fitTop();
 }
 
@@ -940,7 +900,7 @@ function problemButtons(acc) {
 
 function problemPage(acc) {
   return h('div', { class: 'center' }, h('div', { class: 'panel' },
-    h('div', { class: 'warnicon' }, icon('warn', 26)),
+    h('div', { class: 'warnicon' }, icon('triangle-alert', 26)),
     h('h2', null, acc.problemTitle || '代理连不上，这个账号已暂停联网'),
     h('p', null, acc.problem),
     acc.connecting ? h('p', { class: 'hint' }, '正在连接…') : acc.retrying ? h('p', { class: 'hint' }, '正在自动重试…') : null,
@@ -1030,7 +990,7 @@ const urCount = () => (s.unreplied && s.unreplied.count) || 0;
 function unrepliedRow() {
   const on = s.page === 'unreplied';
   const n = urCount();
-  const avatar = h('span', { class: 'avatar tool' }, icon('clock', 16));
+  const avatar = h('span', { class: 'avatar tool' }, icon('message-circle-more', 18));
   if (s.collapsed && n) avatar.append(h('span', { class: 'dot' }, n > 9 ? '9+' : n));
   return h('button', { class: `row tool-row${on ? ' on' : ''}`, title: n ? `待回复：${n} 个对话` : '待回复', 'aria-label': '待回复', 'aria-current': on ? 'page' : null, onclick: () => window.wa.showPage('unreplied') },
     avatar, s.collapsed ? null : h('span', { class: 'name' }, '待回复'), n ? h('span', { class: 'pill' }, n) : null);
@@ -1113,7 +1073,7 @@ function unrepliedPage() {
     sec('待跟进', list.filter((e) => e.kind === 'todo')),
     done.length ? h('section', { class: 'ur-sec' },
       h('button', { class: 'ur-sh ur-fold', 'aria-expanded': String(ur.openDone), onclick: () => { ur.openDone = !ur.openDone; render(true); } },
-        '已完成', h('span', { class: 'ur-n' }, done.length), h('span', { class: 'ur-chev' }, icon('right', 14))),
+        '已完成', h('span', { class: 'ur-n' }, done.length), h('span', { class: 'ur-chev' }, icon('chevron-right', 14))),
       ur.openDone ? done.flatMap((e) => urRows(e, byId.get(e.accountId), true)) : null) : null,
   ].filter(Boolean));
   return page;
@@ -1354,7 +1314,7 @@ function crmStripEl() {
   const parts = segs(info.name, info.stage, info.follow ? `下次跟进 ${info.follow}` : '');
   if (parts[0] && info.name) parts[0].classList.add('cc-sname');
   return h('button', { class: 'cc-strip', type: 'button', title: '打开客户资料', onclick: () => window.wa.panelTab('customers') },
-    ...parts, h('span', { class: 'grow' }), h('span', { 'aria-hidden': 'true' }, icon('right', 14)));
+    ...parts, h('span', { class: 'grow' }), h('span', { 'aria-hidden': 'true' }, icon('chevron-right', 14)));
 }
 function crmStrip() {
   if ($panel.hidden || s.panelTab !== 'translate') return;
@@ -1648,9 +1608,9 @@ function renderPanel(force = false) {
 // 后台要求必须登录时整个软件只有这一页；“提示登录”时多一个“稍后”。
 // 用来财的公司邮箱收验证码登录：邮箱 + 「获取验证码」，发码或点「已有验证码」展开 6 格验证码，填满自动绑定。
 const LOGIN_CAPS = [
-  { icon: 'crm', title: '客户档案自动关联', desc: '对话旁自动调出客户档案，无需切窗。' },
-  { icon: 'translate', title: '实时双向翻译与 AI 回复', desc: '收发消息双语原位对照，工作台起草。' },
-  { icon: 'team', title: '团队多号协同', desc: '同窗在线多个网页号，线路独立隔离。' },
+  { icon: 'contact', title: '客户档案自动关联', desc: '对话旁自动调出客户档案，无需切窗。' },
+  { icon: 'languages', title: '实时双向翻译与 AI 回复', desc: '收发消息双语原位对照，工作台起草。' },
+  { icon: 'users', title: '团队多号协同', desc: '同窗在线多个网页号，线路独立隔离。' },
 ];
 const loginForm = {
   busy: false, sending: false, error: '', offline: false, upgradeRequired: false, minVersion: '',
@@ -2046,7 +2006,7 @@ function welcomePage() {
       clashGuide.hidden = !clashGuide.hidden;
       clashToggle.setAttribute('aria-expanded', String(!clashGuide.hidden));
     },
-  }, h('span', null, '需要多号分 IP？查看 Clash 说明'), h('span', { class: 'ob-chev', 'aria-hidden': 'true' }, icon('down', 13)));
+  }, h('span', null, '需要多号分 IP？查看 Clash 说明'), h('span', { class: 'ob-chev', 'aria-hidden': 'true' }, icon('chevron-down', 13)));
   return h('div', { class: 'center welcome-page' }, h('div', { class: 'ob-welcome' },
     // D 盘打不开、这次先用 C 盘：账号为什么不见了
     s.dataNote ? h('div', { class: 'note bad' }, s.dataNote) : null,
@@ -2862,7 +2822,7 @@ function updateBox(u) {
   }[u.status] || ['软件更新', '', 'idle'];
   const t = u.warn ? 'warn' : tone;
   const busy = ['checking', 'downloading'].includes(u.status);
-  const mark = t === 'ok' ? icon('check', 18) : t === 'warn' ? icon('warn', 18) : t === 'busy' ? h('span', { class: 'spin', 'aria-hidden': 'true' }) : icon('update', 18);
+  const mark = t === 'ok' ? icon('check', 18) : t === 'warn' ? icon('triangle-alert', 18) : t === 'busy' ? h('span', { class: 'spin', 'aria-hidden': 'true' }) : icon('download', 18);
   const action = u.status === 'dev' || u.status === 'off' || (u.status === 'downloading' && u.userAsked) ? null
     : u.status === 'downloading' ? h('button', { class: 'btn', onclick: () => window.wa.updateCheck() }, u.manual ? '下好后打开安装包' : '立即更新')
     : u.status === 'downloaded'
@@ -2890,7 +2850,7 @@ function updateBox(u) {
 let lockEl = null;
 function lockPage() {
   if (lockEl) return lockEl;
-  const thumb = h('button', { class: 'lock-thumb', type: 'button', 'aria-label': '向右拖动解锁（也可以按回车）' }, icon('next', 16));
+  const thumb = h('button', { class: 'lock-thumb', type: 'button', 'aria-label': '向右拖动解锁（也可以按回车）' }, icon('chevron-right', 16));
   const track = h('div', { class: 'lock-track' }, h('span', { class: 'lock-text' }, '向右滑动解锁'), thumb);
   let startX = null;
   let dx = 0;
@@ -3023,6 +2983,8 @@ function render(forceContent = false) {
   document.body.style.setProperty('--side', narrowSide ? '64px' : '200px');
   document.body.classList.toggle('collapsed', narrowSide);
   const acc = active();
+  // 账号页上盖着 WhatsApp 页面（网页号、没出问题、没锁）：顶栏底线和工作台左线去掉（shell.css，main.js 的 VIEW_INSET）
+  document.body.classList.toggle('wa-view', s.page === 'account' && !!acc && !acc.problem && acc.mode !== 'lite' && !s.locked && !isUpgradePage());
   if (s.page !== 'editor') liveColor = null;
   renderSide();
   renderAi();

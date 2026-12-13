@@ -129,7 +129,7 @@ function tpOutPane(which) {
   foot.append(o.fix, copy);
   // 收起箭头放在最右边，贴着栏的右边缘（复制按钮没字时也不浮在中间）
   if (which === 2) {
-    o.fold = h('button', { class: 'tp-icon tp-fold', type: 'button', 'aria-label': '收起对照', 'aria-expanded': 'true', onclick: (e) => tpSetOpen2(false, e) }, icon('up', 14));
+    o.fold = h('button', { class: 'tp-icon tp-fold', type: 'button', 'aria-label': '收起对照', 'aria-expanded': 'true', onclick: (e) => tpSetOpen2(false, e) }, icon('chevron-up', 14));
     foot.append(o.fold);
   }
   return o;
@@ -153,7 +153,7 @@ function tpBuild() {
     tp.detected = '';
     tp.autoFold = false;
     tpIdle(); tpLabels(); tpUpdate(); input.focus();
-  } }, icon('close', 14));
+  } }, icon('x', 14));
   const inCount = tpCountEl();
   const go = morphBtn('tp-go', { idle: '翻译', busy: '翻译中', ok: '已翻译', err: '重试' }, () => tpRun(), { class: 'tp-btn tp-go primary' });
   // 翻译中再点一下 = 取消（捕获阶段先看状态，morphBtn 自己的点击会忽略转圈时的点击）
@@ -161,11 +161,11 @@ function tpBuild() {
   go.addEventListener('click', () => { if (go.dataset.st === 'busy' && tp.busy) { tp.cancelled = true; window.wa.trPageCancel(); } }, true);
   const src = h('select', { class: 'tp-lang', 'aria-label': '原文语言', onchange: (e) => { tp.src = e.target.value === '__auto' ? '' : e.target.value; tpLabels(); } });
   const tgt = h('select', { class: 'tp-lang', 'aria-label': '目标语言', onchange: (e) => { tp.tgt = e.target.value === '__auto' ? '' : e.target.value; tpLabels(); } });
-  const swap = h('button', { class: 'tp-icon tp-swap', type: 'button', 'aria-label': '对调语言', onclick: () => tpSwap() }, icon('swap', 16));
+  const swap = h('button', { class: 'tp-icon tp-swap', type: 'button', 'aria-label': '对调语言', onclick: () => tpSwap() }, icon('arrow-right-left', 16));
   const o1 = tpOutPane(1);
   const o2 = tpOutPane(2);
   const open2 = h('button', { class: 'tp-open2', type: 'button', 'aria-expanded': 'false', onclick: (e) => tpSetOpen2(true, e) },
-    h('span', null, '对照'), h('span', { class: 'tp-open2-model' }), h('span', { class: 'grow' }), icon('down', 14));
+    h('span', null, '对照'), h('span', { class: 'tp-open2-model' }), h('span', { class: 'grow' }), icon('chevron-down', 14));
   const histList = h('div', { class: 'tp-hist-list' });
   const hist = h('div', { class: 'tp-hist' },
     h('div', { class: 'tp-hist-head' }, h('span', null, '最近记录'),
