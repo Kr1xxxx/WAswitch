@@ -713,11 +713,12 @@ function dockField(box, getText, status) {
 }
 
 // 这一块任何时候只有一个黑色主按钮：没有译文时是「翻译」（翻译中是它变成的「翻译中… 取消」），
-// 有译文以后是「放进输入框」；没有译文时「放进输入框」不能点。译文框被删空了也跟着换
+// 有译文以后是「放进输入框」；没有译文时「放进输入框」不能点。译文框被删空了也跟着换。
+// 纠错建议等着选时，主按钮是建议里的「采用」，「放进输入框」变成普通按钮（照样能点）；采用、不用都会整块重画
 function dockActsSync(root) {
   const has = !!dk.out.trim();
   const ins = root.querySelector('.dk-insert');
-  if (ins) { ins.disabled = dk.busy || !has; ins.classList.toggle('primary', has); }
+  if (ins) { ins.disabled = dk.busy || !has; ins.classList.toggle('primary', has && !dk.suggest); }
   const go = root.querySelector('.dk-go');
   if (go) go.classList.toggle('primary', !has);
 }

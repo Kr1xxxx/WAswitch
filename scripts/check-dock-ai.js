@@ -715,7 +715,7 @@ const run = async () => {
     aiPrefs: { msgs: 40, model: 'gemini:gemini-3-flash' },
   });
   await window.__wait(120);
-  const layLongModel = window.__layout();
+  const layLongModel = { ...window.__layout(), nameW: Math.round(document.querySelector('.ar-model-name').getBoundingClientRect().width), hintShown: !!document.querySelector('.ar-model-hint').offsetParent };
   const quickBtn = document.querySelector('.ar-quick');
   const quickText = quickBtn ? quickBtn.textContent.trim() : '';
   const callsBeforeQuick = window.__replyCalls.length;
@@ -735,6 +735,17 @@ const run = async () => {
   await window.__wait(150);
   window.__trReply = null;
   const quickCall = window.__replyCalls[callsBeforeQuick];
+  // 有了对话（「新对话」出来了）+ 长模型名：模型名还看得清，不和右边的按钮叠在一起
+  const nameEl = document.querySelector('.ar-model-name');
+  const hintEl = document.querySelector('.ar-model-hint');
+  const layLongModelTurn = {
+    ...window.__layout(),
+    newChatShown: !!document.querySelector('.ar-new-chat') && !document.querySelector('.ar-new-chat').hidden,
+    nameW: nameEl ? Math.round(nameEl.getBoundingClientRect().width) : 0,
+    nameFontPx: nameEl ? parseFloat(getComputedStyle(nameEl).fontSize) : 0,
+    hintShown: !!hintEl && hintEl.offsetParent !== null,
+    leftOverflow: (() => { const l = document.querySelector('.ar-box-left'); return l.scrollWidth > l.clientWidth + 1; })(),
+  };
   // 切到单模型/老服务端隐藏模型选择器时，「帮我回」仍在右侧且零裁切零换行
   window.__push({ aiModels: [] });
   await window.__wait(80);
@@ -754,6 +765,7 @@ const run = async () => {
     quickBusyState,
     quickCall,
     layNoModel,
+    layLongModelTurn,
     hasCardPutAndRegen: !!document.querySelector('.ar-latest .ar-put') && !!document.querySelector('.ar-latest .ar-regen'),
   };
 
@@ -1071,6 +1083,13 @@ app.whenReady().then(async () => {
   // 21) 常驻「帮我回」+ 350px 窄栏长模型名 / 单模型隐藏校验
   assert.strictEqual(r.quickDraft.quickText, '帮我回');
   assert.deepStrictEqual([r.quickDraft.layLongModel.wrapped, r.quickDraft.layLongModel.clipped, r.quickDraft.layLongModel.barOverlap, r.quickDraft.layLongModel.noXScroll], [[], [], false, true], `长模型名 350px 窄栏不换行不裁切不重叠：${JSON.stringify(r.quickDraft.layLongModel)}`);
+  {
+    const L = r.quickDraft.layLongModelTurn;
+    assert.strictEqual(L.newChatShown, true, '有了对话「新对话」在输入框左下');
+    assert.deepStrictEqual([L.clipped, L.barOverlap, L.leftOverflow, L.hintShown], [[], false, false, false], `长模型名 + 新对话：不裁、不叠、左边不溢出、先不显示「快速」小字：${JSON.stringify(L)}`);
+    assert(L.nameW >= L.nameFontPx * 6 - 1, `长模型名 + 新对话：模型名至少留 6 个字宽（${L.nameW}px）`);
+    assert(r.quickDraft.layLongModel.nameW >= L.nameFontPx * 6 - 1 && r.quickDraft.layLongModel.hintShown, `长模型名、还没对话：模型名至少 6 个字宽，小字照常显示：${JSON.stringify(r.quickDraft.layLongModel)}`);
+  }
   assert.deepStrictEqual(r.quickDraft.quickBusyState, { quickDisabled: true, stopEnabled: true, meLabel: '帮我回' });
   assert(r.quickDraft.quickCall && r.quickDraft.quickCall.ask.includes('起草') && r.quickDraft.quickCall.model === 'gemini:gemini-3-flash', `点击「帮我回」应带起草意图与当前模型：${JSON.stringify(r.quickDraft.quickCall)}`);
   assert.deepStrictEqual([r.quickDraft.layNoModel.wrapped, r.quickDraft.layNoModel.clipped, r.quickDraft.layNoModel.barOverlap], [[], [], false], `单模型/老服务端隐藏选择器时「帮我回」排版正常：${JSON.stringify(r.quickDraft.layNoModel)}`);
