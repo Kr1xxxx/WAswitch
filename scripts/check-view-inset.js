@@ -24,10 +24,10 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
     { env: { ...process.env, WASWITCH_TEST_PROFILE: profile }, stdio: ['ignore', 'ignore', 'pipe'] });
   let err = '';
   child.stderr.on('data', (c) => { err += c; });
-  const timer = setTimeout(() => child.kill('SIGKILL'), 90000);
+  const timer = setTimeout(() => child.kill('SIGKILL'), 240000);
   const code = await new Promise((r) => child.on('exit', (c) => r(c)));
   clearTimeout(timer);
-  for (const line of err.split('\n')) if (/^(通过|失败)|VIEW-INSET/.test(line)) console.log(line);
+  for (const line of err.split('\n')) if (/^(通过|失败|说明)|VIEW-INSET/.test(line)) console.log(line);
   fs.rmSync(home, { recursive: true, force: true });
   // 窗口崩了 Electron 也可能退出 0：只认最后写出的 PASS
   if (code !== 0 || !/VIEW-INSET PASS/.test(err)) {

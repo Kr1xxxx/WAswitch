@@ -7,10 +7,14 @@
     const digits = raw.replace(/\D/g, '');
     return digits.length < 4 ? raw : `尾号 ${digits.slice(-4)}`;
   }
+  // 扫码的两种情况：waiting 从没登录过的号停在二维码页（正常的第一步），lost 登录过又掉了。侧栏的红点、提示也看这个
+  function qrState(acc) {
+    const waiting = !!(acc.needsQr && !acc.everLoggedIn && !acc.problem);
+    return { waiting, lost: !!acc.needsQr && !waiting };
+  }
   // locked：聊天锁着（不露号码）
   function accountSub(acc, locked) {
-    const waiting = acc.needsQr && !acc.everLoggedIn && !acc.problem; // 从没登录过的号停在二维码页是正常的第一步
-    const lost = acc.needsQr && !waiting;
+    const { waiting, lost } = qrState(acc);
     if (acc.problem) return acc.problemShort || '';
     if (waiting) return '等待扫码';
     if (lost) return '需要扫码登录';
@@ -19,7 +23,7 @@
     if (locked) return '';
     return phoneTail(acc.phone);
   }
-  const api = { phoneTail, accountSub };
+  const api = { phoneTail, qrState, accountSub };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.AccSub = api;
 })(typeof window !== 'undefined' ? window : globalThis);

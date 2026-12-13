@@ -273,8 +273,7 @@ function accountRow(acc) {
   const quiet = acc.muted || acc.groupMuted;
   const avatar = avatarOf(acc);
   // 从没登录过的号停在二维码页是正常的第一步：灰色“等待扫码”，不标红
-  const waiting = acc.needsQr && !acc.everLoggedIn && !acc.problem;
-  const lost = acc.needsQr && !waiting;
+  const { waiting, lost } = AccSub.qrState(acc);
   const liteNotOpen = acc.mode === 'lite' && acc.liteStatus !== 'open';
   const ledTone = acc.problem || lost ? ' bad' : (waiting || acc.primaryClash || acc.exitChange || liteNotOpen) ? ' warn' : '';
   avatar.append(h('span', { class: `acc-led${ledTone}`, 'aria-hidden': 'true' }));
