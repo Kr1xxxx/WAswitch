@@ -232,22 +232,40 @@ class Cache {
     return hit ? hit.entry : null;
   }
 
-  // entry：{ customers, can, payment_methods }。有 card_cut 的不记，返回 false
+  // entry：{ customers, can, payment_methods }。有 card_cut 的不记，返回 false；同 id 客户按 version 防旧查询倒退覆盖
   set(peer, entry) {
     if (!this.memberKey || !entry || cutOf(entry)) return false;
+    const k = this.key(peer);
+    const prev = this.map.get(k);
+    let nextEntry = entry;
+    if (prev && prev.entry && Array.isArray(prev.entry.customers) && Array.isArray(entry.customers)) {
+      const prevById = new Map(prev.entry.customers.filter((c) => c && c.id).map((c) => [c.id, c]));
+      let keptHigher = false;
+      const merged = entry.customers.map((c) => {
+        const old = c && c.id ? prevById.get(c.id) : null;
+        if (old && (Number(old.version) || 0) > (Number(c.version) || 0)) {
+          keptHigher = true;
+          return old;
+        }
+        return c;
+      });
+      if (keptHigher) nextEntry = { ...entry, customers: merged };
+    }
     if (this.map.size > 500) this.map.clear();
-    this.map.set(this.key(peer), { at: this.now(), entry });
+    this.map.set(k, { at: this.now(), entry: nextEntry });
     return true;
   }
 
   drop(peer) { this.map.delete(this.key(peer)); }
 
-  // 保存、新建、stale 回来的一位客户：替换缓存里所有同 id 的。返回改了几条
+  // 保存、新建、stale 回来的一位客户：替换缓存里所有同 id 的（不倒退高版本）。返回改了几条
   replace(customer) {
     let n = 0;
+    const ver = Number(customer && customer.version) || 0;
     for (const hit of this.map.values()) {
       const i = hit.entry.customers.findIndex((c) => c.id === customer.id);
       if (i < 0) continue;
+      if ((Number(hit.entry.customers[i].version) || 0) > ver) continue;
       hit.entry = { ...hit.entry, customers: hit.entry.customers.map((c, k) => (k === i ? customer : c)) };
       n += 1;
     }

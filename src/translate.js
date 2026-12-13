@@ -731,6 +731,9 @@ class Translator {
     const reqV = body && body.v !== undefined ? body.v : PROTOCOL;
     const res = await this.post(`${c.server.replace(/\/+$/, '')}/api/device/${route}`,
       { 'Content-Type': 'application/json', Authorization: `Bearer ${c.token}` }, { v: PROTOCOL, ...body }, signal, Number.isFinite(max) && max > 0 ? max : MAX_BODY);
+    if ((res.status === 401 || res.status === 403) && typeof this.deps.onAuthFailure === 'function') {
+      try { this.deps.onAuthFailure(res.status, res.json, c.token); } catch {}
+    }
     const serverNoV2 = reqV > PROTOCOL && res.status === 426 && !(res.json && typeof res.json.min_version === 'string' && res.json.min_version);
     if (!silentUpgrade && res.status === 426 && !serverNoV2 && typeof this.deps.onUpgradeRequired === 'function') {
       try { this.deps.onUpgradeRequired(cleanMinVersion(res.json && res.json.min_version)); } catch {}

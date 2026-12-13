@@ -452,16 +452,24 @@ const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
   // 找最后一条消息外面能滚动的那层，离底部还远就是 false；找不到（没排版、页面改版）是 null。只读位置，不滚动
   let bottom = null;
   let scroller = null;
+  let flatScroller = null;
   const last = top[top.length - 1].n;
   for (let sc = last.parentElement; sc && sc !== main; sc = sc.parentElement) {
-    if (sc.scrollHeight <= sc.clientHeight + 4) continue;
     const cs = getComputedStyle(sc);
     if (cs.overflowY !== 'auto' && cs.overflowY !== 'scroll') continue;
-    const dist = cs.flexDirection === 'column-reverse' ? Math.abs(sc.scrollTop) : sc.scrollHeight - sc.clientHeight - sc.scrollTop;
-    const gap = last.getBoundingClientRect().bottom - sc.getBoundingClientRect().bottom;
-    bottom = dist <= 120 && gap <= 120;
-    scroller = sc;
-    break;
+    if (sc.scrollHeight > sc.clientHeight + 4) {
+      const dist = cs.flexDirection === 'column-reverse' ? Math.abs(sc.scrollTop) : sc.scrollHeight - sc.clientHeight - sc.scrollTop;
+      const gap = last.getBoundingClientRect().bottom - sc.getBoundingClientRect().bottom;
+      bottom = dist <= 120 && gap <= 120;
+      scroller = sc;
+      break;
+    }
+    if (!flatScroller && sc.clientHeight > 0) flatScroller = sc;
+  }
+  if (!scroller && flatScroller) {
+    const gap = last.getBoundingClientRect().bottom - flatScroller.getBoundingClientRect().bottom;
+    bottom = gap <= 120;
+    scroller = flatScroller;
   }${vis ? `
   // 屏幕上看得到的消息（上下各多算一屏，滚一下也已经放好；自己发的也带上，翻旧消息时当上下文）：只读位置，不滚动
   const vis = [];
@@ -1466,7 +1474,7 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
           }
         }
         const titleContradicts = async (jid, resolvedPn) => {
-          if (!fromFullScan || !t) return false;
+          if (!t) return false;
           const checkIds = new Set([jid]);
           if (resolvedPn) checkIds.add(resolvedPn + '@c.us');
           const knownNames = new Set();

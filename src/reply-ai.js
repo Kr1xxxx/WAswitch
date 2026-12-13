@@ -29,6 +29,30 @@ const esc = (t) => String(t).replace(new RegExp(`<(\\s*\\/?\\s*(?:${TAGS})\\b)`,
 const escCustomer = (t) => esc(String(t || '').replace(/</g, '＜'));
 const oneLine = (t) => String(t || '').replace(/\s+/g, ' ').trim();
 const normKey = (t) => oneLine(t).toLowerCase();
+// 剥离控制字符与 BiDi 双向覆盖符，防隐藏字符注入或视觉欺骗
+// eslint-disable-next-line no-control-regex
+const CTRL_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const EMAIL_PII_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const PHONE_PII_RE = /(?<!\d)(?:\+?\d[\d\s().-]{6,18}\d)(?!\d)/g;
+const ISO_DATE_RE = /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/;
+
+function redactPii(text) {
+  return String(text || '')
+    .replace(EMAIL_PII_RE, '[已隐藏邮箱]')
+    .replace(PHONE_PII_RE, (m) => {
+      const trimmed = m.trim();
+      if (ISO_DATE_RE.test(trimmed)) return m;
+      const digits = trimmed.replace(/\D/g, '');
+      return digits.length >= 7 && digits.length <= 15 ? '[已隐藏号码]' : m;
+    });
+}
+
+function cleanSummaryField(v, { redact = false } = {}) {
+  if (typeof v !== 'string') return '';
+  let s = v.replace(CTRL_BIDI_RE, ' ');
+  if (redact) s = redactPii(s);
+  return oneLine(s).replace(/；/g, '，');
+}
 
 function safeSlice(s, maxLen) {
   const str = String(s || '');
@@ -45,14 +69,15 @@ function safeSlice(s, maxLen) {
 // 严禁读取 phone、additional_phones、email、payment_email、address 或任何非白名单字段。
 // 未传入有效 CRM 客户对象时，仅沿用原有本地 note（空则返回 ''）。
 function formatCustomerSummary(crmCustomer, localNote = '') {
-  const cleanStr = (v) => (typeof v === 'string' ? oneLine(v) : '');
-  const local = cleanStr(localNote);
+  const cleanStr = (v) => cleanSummaryField(v);
+  const cleanFree = (v) => cleanSummaryField(v, { redact: true });
+  const local = cleanFree(localNote);
   if (!crmCustomer || typeof crmCustomer !== 'object' || Array.isArray(crmCustomer)) {
     return local ? safeSlice(escCustomer(local), CUSTOMER_MAX_CHARS) : '';
   }
 
-  const name = cleanStr(crmCustomer.name);
-  const contactRaw = cleanStr(crmCustomer.contact);
+  const name = cleanFree(crmCustomer.name);
+  const contactRaw = cleanFree(crmCustomer.contact);
   const contact = contactRaw && normKey(contactRaw) !== normKey(name) ? contactRaw : '';
   const country = cleanStr(crmCustomer.country);
   const level = cleanStr(crmCustomer.level);
@@ -66,7 +91,7 @@ function formatCustomerSummary(crmCustomer, localNote = '') {
     ? crmCustomer.tags
     : (typeof crmCustomer.tags === 'string' ? crmCustomer.tags.split(/[,，、;\n]/) : []);
   for (const item of rawTags) {
-    const t = cleanStr(item);
+    const t = cleanFree(item);
     if (!t) continue;
     const k = t.toLowerCase();
     if (tagSeen.has(k)) continue;
@@ -75,9 +100,9 @@ function formatCustomerSummary(crmCustomer, localNote = '') {
   }
 
   const pinNote = crmCustomer.card && typeof crmCustomer.card === 'object' && !Array.isArray(crmCustomer.card)
-    ? cleanStr(crmCustomer.card.pin_note)
+    ? cleanFree(crmCustomer.card.pin_note)
     : '';
-  const crmNote = cleanStr(crmCustomer.note);
+  const crmNote = cleanFree(crmCustomer.note);
   const noteSeen = new Set();
   const notes = [];
   for (const candidate of [pinNote, crmNote, local]) {

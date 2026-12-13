@@ -652,7 +652,8 @@ const memoryManager = new memory.MemoryManager(settings, {
   },
   isBackground: (id) => id !== activeId || page !== 'account' || !win || !win.isVisible() || win.isMinimized(),
   unreadOf: (id) => notifier.unread.get(id) || 0,
-  skip: (id) => problems.has(id) || isParkedId(id) || downloads.isDownloading(id), // 出错、停用、正在下载的账号不刷新
+  skip: (id) => problems.has(id) || isParkedId(id) || downloads.isDownloading(id) || crmReading.has(id), // 出错、停用、正在下载或正在采集的账号不刷新
+  beforeRecycle: (id) => withTimeout(crmReadWeb(id), 8000, null), // 回收刷新前先刷一次采集快照，防冲掉刚发未入队消息
   onUpdate: () => { notifier.refresh(); pushState(); },
 });
 
@@ -690,7 +691,7 @@ ipcMain.on('popup:act', (e, { uid, action } = {}) => {
 
 const notifier = new Notifier({
   getAccounts: () => displayOrder(),
-  minimalMenu: () => loginLocked(), // 锁成登录页时托盘菜单只留“显示窗口”和“退出”
+  minimalMenu: () => loginLocked() || upgradeLocked(), // 登录锁或 426 必更新锁屏时托盘菜单只留“显示窗口”和“退出”
   readChats: (acc) => readUnreadChats(acc),
   popup,
   openChat: (id, jid) => { const acc = findAcc(id); if (isLite(acc) && typeof jid === 'string' && jid) { liteOpen.set(id, jid); syncLiteWatch(); pushState(); } },
@@ -715,7 +716,7 @@ const notifier = new Notifier({
     ...(visibleAccounts().length ? [{ label: locked ? '聊天已锁定' : '立即锁定聊天', enabled: !locked, click: () => setLocked(true) }] : []),
     { label: '未读总览…', click: () => { notifier.showWindow(); showPage('overview'); } },
     { label: '设置…', click: () => { notifier.showWindow(); showPage('settings'); } },
-    ...(mcpModule?.available() ? [{ label: 'MCP 接口设置…', click: () => mcpModule.openSettings() }] : []),
+    ...(mcpModule?.available() && !locked && !loginLocked() && !upgradeLocked() ? [{ label: 'MCP 接口设置…', click: () => mcpModule.openSettings() }] : []),
   ],
   trayText: () => (updater ? updater.trayText() : ''),
   updateMenu: () => {
@@ -763,9 +764,10 @@ function accountStatus(id) {
   return pendingLoad.has(id) || view.webContents.isLoading() ? 'loading' : 'ready';
 }
 
-// 锁成登录页时 MCP 的每个操作都拒绝（号都停着，也不该让 AI 读本机的客户资料和话术）
+// 锁成登录页或 426 必更新锁屏时 MCP 的每个操作都拒绝（号都停着或旧协议已废弃，不该让 AI 继续读写）
 const guardMcp = (hooks) => Object.fromEntries(Object.entries(hooks).map(([k, fn]) => [k, typeof fn !== 'function' ? fn : (...args) => {
   if (loginLocked()) throw new Error('WAswitch 还没登录');
+  if (upgradeLocked()) throw new Error('WAswitch 需要先更新到最新版本');
   return fn(...args);
 }]));
 const mcpHooks = guardMcp({
@@ -1301,7 +1303,13 @@ function setLocked(on) {
   on = !!on;
   if (locked === on) return;
   if (on && !accounts.length) return;
+  if (on && page === 'account' && activeId) crmReadWeb(activeId);
   locked = on;
+  if (on) {
+    undoSlot.clear();
+    mcpModule?.closeSettings();
+  }
+  paymentNotify?.onLockChanged(on);
   crmIpc?.onLock(on);
   popup.refresh(); // 锁上后弹窗马上遮住客户名字和内容
   // 先把键盘焦点从账号页面挪走，锁住后打字不会进到聊天里
@@ -1636,7 +1644,16 @@ function refresh() {
   const upgNow = upgradeLocked();
   layout();
   pushState();
-  if (upgNow && !upgradeWasLocked) focusActive();
+  if (upgNow && !upgradeWasLocked) {
+    selTr?.hide();
+    mcpModule?.closeSettings();
+    undoSlot.clear();
+    focusActive();
+  }
+  if (upgNow !== upgradeWasLocked) {
+    paymentNotify?.sync();
+    notifier.refresh();
+  }
   upgradeWasLocked = upgNow;
 }
 
@@ -2705,6 +2722,7 @@ function aiRequestForShell() {
 
 function showPage(next) {
   if (loginLocked()) return;
+  if (page === 'account' && next !== 'account' && activeId) crmReadWeb(activeId);
   loginPrompted = true;
   loginAsked = false;
   page = next === 'account' && !visibleAccounts().length ? 'welcome' : next;
@@ -2716,6 +2734,7 @@ function showPage(next) {
 let editorPrefill = null;
 function openEditor(id, prefill = null, { focus = true } = {}) {
   if (loginLocked()) return;
+  if (page === 'account' && activeId) crmReadWeb(activeId);
   loginPrompted = true;
   loginAsked = false;
   const acc = accounts.find((a) => a.id === id);
@@ -2925,6 +2944,14 @@ app.on('web-contents-created', (_e, wc) => {
     if (input.type === 'keyDown') lastTypedAt = Date.now();
     if (input.type !== 'keyDown' || input.alt) return;
     const mod = process.platform === 'darwin' ? input.meta : input.control;
+    // 登录锁或 426 必更新锁屏期间拦截切号、锁屏、工作台与缩放快捷键
+    if (mod && (loginLocked() || upgradeLocked())) {
+      const k = String(input.key || '').toLowerCase();
+      if ((input.shift && k === 'k') || (!input.shift && (k === 'l' || /^[1-9]$/.test(k))) || ['=', '+', '-', '_', '0'].includes(k)) {
+        event.preventDefault();
+        return;
+      }
+    }
     // Ctrl + = / - / 0（Mac 用 Cmd）：缩放当前网页版号，只在账号页面里按才算
     if (mod && page === 'account' && !locked && ['=', '+', '-', '_', '0'].includes(input.key)) {
       const acc = findAcc(activeId);
@@ -3122,8 +3149,8 @@ function scheduleCrmBackfill(id) {
   t.unref?.();
   crmBackfillTimers.set(id, t);
 }
-// 重新加入的号（换了设备、换了后台，teamRejoin）：来财知道它自己的号码以后才采集和上传（来财靠号码在电脑之间去重）
-const crmOn = (acc) => !!(acc && crmQueue && team && team.enrolled() && acc.teamId && acc.teamCrm && !acc.teamRejoin && !isParked(acc) && crmQueue.canEncrypt());
+// 重新加入的号（换了设备、换了后台，teamRejoin）：来财知道它自己的号码以后才采集和上传（来财靠号码在电脑之间去重）；426 必更新锁屏期间暂停采集上传
+const crmOn = (acc) => !!(acc && crmQueue && team && team.enrolled() && !(typeof upgradeLocked === 'function' && upgradeLocked()) && acc.teamId && acc.teamCrm && !acc.teamRejoin && !isParked(acc) && crmQueue.canEncrypt());
 // 不该采集的号：停止采集。号被收回、不再同步、删号、换人登录：连队列和去重表一起删（keepQueue）；
 // 电脑被停用、登录失效、退出登录、号暂时停着、同一个人重新加入：队列留着，重新登录后接着传
 function crmReconcile() {
@@ -3243,6 +3270,8 @@ async function checkLoginLock() {
   loginWasLocked = now;
   if (now) {
     console.warn('团队后台要求登录：所有账号停下，显示登录页');
+    undoSlot.clear();
+    mcpModule?.closeSettings();
     paymentNotify?.reset();
     crmIpc?.reset();
     for (const acc of accounts) parkAccount(acc);
@@ -3296,8 +3325,9 @@ function setupTeam() {
       // 刚解锁（登录成功、恢复）：交给 checkLoginLock 按 2.5 秒错开启动，不在这里一起启动
       unpark: (acc) => { if (loginWasLocked) return; unparkAccount(acc).then(refresh, (e) => console.warn(`恢复账号 ${acc.id} 失败：${e.message}`)); },
       createSeat: (seat) => createTeamSeat(seat),
-      // 换了人登录：上一个人解不开的旧队列文件也删（还在的队列由 crmReconcile 按 keepQueue 删）；清空收款通知状态
-      personChanged: () => { crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); },
+      // 换了人登录：上一个人解不开的旧队列文件也删（还在的队列由 crmReconcile 按 keepQueue 删）；清空客户卡、收款通知、AI 回复/草稿与撤销槽
+      personChanged: () => { crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); },
+      onTokenGone: () => { crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); },
       onUpgradeRequired,
       onUpgradeCleared: () => updater?.clearForcedUpgrade(),
       refresh: () => {
@@ -3314,6 +3344,11 @@ function setupTeam() {
     fetchImpl: cloudNet.fetch,
     Notification,
     openExternal: (u) => shell.openExternal(u),
+    isLocked: () => locked,
+    isDnd: () => !!(settings.popupDnd && !dnd.dndExpired(settings)),
+    isUpgradeLocked: () => upgradeLocked(),
+    onAuthFailure: (status, data, token) => team?.handleAuthFailure(status, data, token),
+    onUpgradeRequired: (minVersion) => { if (team) team.noteUpgrade(minVersion); else onUpgradeRequired(); },
     getAuth: () => {
       if (quitting || !team || !team.enrolled() || loginLocked()) return null;
       const token = team.tokenPlain();
@@ -3374,8 +3409,8 @@ app.whenReady().then(async () => {
   scheduleDndEnd();
   refreshDockMenu();
   // 窗口隐藏到托盘或最小化时，当前账号也算后台并启用降级
-  win.on('hide', layout);
-  win.on('minimize', layout);
+  win.on('hide', () => { if (page === 'account' && activeId) crmReadWeb(activeId); layout(); });
+  win.on('minimize', () => { if (page === 'account' && activeId) crmReadWeb(activeId); layout(); });
   win.on('show', () => { layout(); armQrWatch(); focusGuard.onWindowFocus(); });
   win.on('restore', () => { layout(); armQrWatch(); focusGuard.onWindowFocus(); }); // 窗口回来时，恢复前台不节流并检查扫码与焦点
   // 回到窗口时，如果正开着某个轻量账号的对话，把它标成已读
@@ -3464,6 +3499,7 @@ app.whenReady().then(async () => {
   translator = new Translator({ dir: app.getPath('userData'), fetch: cloudNet.fetch,
     cloud: () => (team && team.enrolled() ? { server: team.server, token: team.tokenPlain() } : null),
     ready: () => (team ? team.whenSynced(10000) : Promise.resolve()),
+    onAuthFailure: (status, data, token) => { if (team) team.handleAuthFailure(status, data, token); },
     onUpgradeRequired: (minVersion) => { if (team) team.noteUpgrade(minVersion); else onUpgradeRequired(); } });
   trIpc.setupFloatCore();
   setInterval(checkFollowUps, 60 * 1000);
@@ -3580,7 +3616,7 @@ handleShell('mcp:download', () => mcpModule?.download());
 handleShell('mcp:cancel', () => mcpModule?.cancel());
 handleShell('mcp:enable', (on) => mcpModule?.setEnabled(on === true));
 handleShell('mcp:uninstall', () => mcpModule?.uninstall());
-onShell('mcp:open', () => mcpModule?.openSettings());
+onShell('mcp:open', () => { if (!locked && !loginLocked() && !upgradeLocked()) mcpModule?.openSettings(); });
 // 用户在顶部横幅里回答 AI 的切换请求
 onShell('ai:answer', (yes) => {
   const req = aiRequest;
@@ -3720,12 +3756,14 @@ async function openChatTitle(accountId) {
   if (!view || view.webContents.isDestroyed() || view.webContents.isLoading()) return null;
   const peer = await withTimeout(waPage.readChatPeer(view.webContents), 2000, READ_SLOW);
   if (peer === READ_SLOW) return null;
-  return peer ? peer.title : '';
+  if (!peer) return '';
+  return peer.chat ? peer.title : { title: peer.title, msgIds: Array.isArray(peer.msgIds) ? peer.msgIds : [] };
 }
 const insertText = makeInsert({
   blocked: insertBlocked,
   chatKeyOf: (id) => (trIpc.floatCore ? trIpc.floatCore.viewOf(id).chatKey || '' : ''),
   readTitle: openChatTitle,
+  msgIdsOf: (id) => (trIpc.floatCore ? trIpc.floatCore.chatMetaOf(id).msgIds : []),
   wc: (id) => views.get(id)?.webContents || null,
   copyText,
   focusCompose: waPage.focusCompose,
@@ -3910,7 +3948,7 @@ const selTr = createSelTranslate({
   lockLocalPage,
   canShow: (id) => {
     const acc = findAcc(id);
-    return !!acc && !isLite(acc) && id === activeId && page === 'account' && !locked && !problems.has(id) && !!win && win.isVisible() && !win.isMinimized();
+    return !!acc && !isLite(acc) && id === activeId && page === 'account' && !locked && !upgradeLocked() && !problems.has(id) && !!win && win.isVisible() && !win.isMinimized();
   },
   viewOf: (id) => views.get(id) || null,
   readSelection: (wc) => waPage.readSelection(wc),
@@ -3950,7 +3988,10 @@ handleShell('team:login', async ({ email, code } = {}) => {
 });
 // 主动退出登录：停止采集，本机还没传的聊天留着（同一个人再登录接着传；换了人登录时 login() 清掉团队号，crmReconcile 再删）
 handleShell('team:logout', async () => {
+  undoSlot.clear();
+  mcpModule?.closeSettings();
   paymentNotify?.reset();
+  trIpc?.clearSessionDrafts();
   cloudCaps = { ...NO_CAPS };
   userPickedTab = false;
   const tabChanged = panelTab === 'ai';

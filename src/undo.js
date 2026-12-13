@@ -24,6 +24,11 @@ class UndoSlot {
     e.restore();
     return true;
   }
+
+  // 锁屏、退登、换人时立即失效待撤销操作
+  clear() {
+    this.entry = null;
+  }
 }
 
 // 提示里显示的名字：合并空白，太长截断

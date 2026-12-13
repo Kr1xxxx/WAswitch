@@ -163,6 +163,20 @@ function dockAdopt(st) {
   dockLoadDraft(st.draft, st.title);
 }
 window.addEventListener('beforeunload', dockDraftFlush);
+function dockResetSession() {
+  clearTimeout(dk.draftTimer);
+  dk.draftTimer = null;
+  dockReset();
+  dk.acc = null;
+  dk.draftKey = '';
+  dk.draftSent = '';
+  dk.draftUsed = '';
+  dk.typingBase = null;
+  dk.lastInput = 0;
+  dk.redraw = true;
+  if (dockVisible()) dockRender(true);
+}
+if (window.wa && window.wa.onDockClear) window.wa.onDockClear(dockResetSession);
 
 function dockReset() {
   Object.assign(dk, { text: '', out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', forTitle: null, warn: [], msg: '', bad: false, unread: 0, seenTitle: null, pill: false, info: null, ai: false });
@@ -219,9 +233,16 @@ function dockOnState(st) {
     // 2) 同账号切聊时 crm.st 已是对得上新标题的 ready 态也不误锁；
     // 3) 触发瞬时 switching 后主动调用 crmSyncAfterSwitch() 拉取主进程最新权威态兜底解开。
     const alreadyOnAcc = accChanged && !!(curCrm && curCrm.accountId === nextAcc);
-    const alreadyOnChat = chatChanged && !!(curCrm && curCrm.accountId === nextAcc && st.title && curCrm.title === st.title && curCrm.phase === 'ready');
-    if (!alreadyOnAcc && !alreadyOnChat) {
-      crm.card.onChatSwitching({ accountId: nextAcc, chatKey: nextChat, title: (st && st.title) || '' });
+    const prevDockTitle = dk.st ? (dk.st.title || '') : '';
+    const nextTitle = (st && st.title) || '';
+    const nextDigits = (() => { const d = String(nextTitle).replace(/\D/g, ''); return d.length >= 7 && d.length <= 15 ? d : ''; })();
+    const titleMatchesCrm = !!(curCrm && nextTitle && (curCrm.title === nextTitle || (!curCrm.title && curCrm.peer && nextDigits && nextDigits === curCrm.peer)));
+    const phaseAligned = !!(curCrm && (curCrm.phase === 'ready' || curCrm.phase === 'error' || curCrm.phase === 'loading'));
+    const alreadyOnChat = chatChanged && !!(curCrm && curCrm.accountId === nextAcc && titleMatchesCrm && prevDockTitle !== nextTitle && phaseAligned);
+    if (alreadyOnAcc || alreadyOnChat) {
+      if (typeof crm.card.clearSwitching === 'function') crm.card.clearSwitching();
+    } else {
+      crm.card.onChatSwitching({ accountId: nextAcc, chatKey: nextChat, title: nextTitle });
       if (typeof crmSyncAfterSwitch === 'function') crmSyncAfterSwitch();
     }
   }

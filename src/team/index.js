@@ -405,17 +405,25 @@ class TeamSync {
     }
     // 换了设备（换人登录、A→B→A 换回来）：本机原来的团队号清掉 teamId，在新设备上重新自动加入（不收起，免得号再也回不来）。
     // 来财按 (设备, 本机编号) 去重：换回 A 的设备时拿回 A 原来的团队号。
-    // 同一个人：本机队列留着，加入后接着传；换了人：队列删掉（crmReconcile 看 keepQueue），坏了的旧队列文件也删
+    // 同一个人：本机队列留着，加入后接着传；换了人（含 team.json 读取失败兜底态且本机已有历史团队号，无法证实归属同一人）：
+    // 队列删掉（crmReconcile 看 keepQueue），坏了的旧队列文件也删
     const sameDevice = d.device_id === this.state.deviceId;
-    const otherPerson = !!this.state.email && this.state.email !== addr;
+    const accs = this.hooks.accounts();
+    const hasHistoricTeam = accs.some((a) => !!(a && (a.teamId || a.teamRejoin || a.teamKeepQueue)));
+    const unknownPreviousPerson = !sameDevice && !this.state.email && !this.foreign && hasHistoricTeam;
+    const otherPerson = (!!this.state.email && this.state.email !== addr) || unknownPreviousPerson;
     if (!sameDevice) {
       let changed = false;
-      for (const a of this.hooks.accounts()) {
-        if ((a.teamId && !a.teamHidden) || a.teamRejoin) { TeamSync.resetForRejoin(a, !otherPerson && (!!a.teamId || !!a.teamKeepQueue)); changed = true; }
+      for (const a of accs) {
+        if ((a.teamId && !a.teamHidden) || a.teamRejoin || a.teamKeepQueue) {
+          TeamSync.resetForRejoin(a, !otherPerson && (!!a.teamId || !!a.teamKeepQueue));
+          changed = true;
+        }
       }
       if (changed) this.hooks.save();
     }
     if (otherPerson && this.hooks.personChanged) this.hooks.personChanged();
+    this.foreign = false;
     const devices = { ...(this.state.devices || {}) };
     delete devices[addr];
     devices[addr] = d.device_id;
@@ -427,6 +435,7 @@ class TeamSync {
       joinSent: sameDevice ? this.state.joinSent : [],
       removed: this.state.removed, // 换人也不清：编号不会撞，同一台电脑换回原来的人时删掉的号也不能回来
       lastError: '', lastErrorDetail: '', lastOkAt: this.now(), userName: '', email: addr,
+      ...(otherPerson ? { lastUpload: null } : {}),
     };
     this.clearUpgrade();
     this.setUserName(d.user);
@@ -442,7 +451,7 @@ class TeamSync {
   // 退出登录：先告诉后台让令牌失效（连不上也照样退出），本机删掉令牌，清掉 426 升级锁，团队号停着
   async logout() {
     const token = this.tokenPlain();
-    this.state = { ...this.state, token: '', revoked: false, userName: '', held: [], lastError: '', lastErrorDetail: '' };
+    this.state = { ...this.state, token: '', revoked: false, userName: '', held: [], lastError: '', lastErrorDetail: '', lastUpload: null };
     this.failures = 0;
     this.clearUpgrade();
     this.persist();
@@ -471,13 +480,16 @@ class TeamSync {
       this.state.joinSent = [...new Set([...(this.state.joinSent || []), ...ids])].slice(-200);
       this.persist();
     };
+    const token = this.tokenPlain();
     let r;
     try {
-      r = await this.post('/api/device/join', { v: PROTOCOL, accounts: list }, this.tokenPlain());
+      r = await this.post('/api/device/join', { v: PROTOCOL, accounts: list }, token);
     } catch (e) {
       unanswered();
       return { error: unreachable(e), detail: errtext.rawOf(e) };
     }
+    const authFail = this.handleAuthFailure(r.status, r.data, token);
+    if (authFail) return authFail;
     if (r.status === 426) return { error: UPGRADE_TEXT, upgradeRequired: true, status: 426, ...(this.minVersion ? { minVersion: this.minVersion } : {}) };
     if (r.status !== 200 || !r.data || !Array.isArray(r.data.accounts)) {
       if (r.status >= 500 || r.status === 200) unanswered();
@@ -624,24 +636,9 @@ class TeamSync {
     } catch (e) {
       return this.offline(unreachable(e), errtext.rawOf(e));
     }
-    // 只有这一种情况才算停用：明确的 403、带 revoked、而且说的是本机
-    if (r.status === 403 && r.data && r.data.revoked === true && r.data.device_id === this.state.deviceId) {
-      if (!this.state.revoked) {
-        this.state.revoked = true;
-        // 团队号全部停着（isParked 看 revoked），不标成收回：管理员恢复这台设备后从头拿一遍坐席，
-        // 这期间被分走的号会带着 visible:false 回来。换人登录是新设备，login() 里另外收起
-      }
-      this.state.lastError = '这台电脑已被管理员停用';
-      this.state.lastErrorDetail = '';
-      this.persist();
-      this.applyParking();
-      this.hooks.refresh();
-      // 过一会再问：管理员恢复以后自动回来
-      this.schedule(IDLE_CHECK_MS);
-      return { revoked: true };
-    }
-    // 401：令牌没了（退出过、管理员按了“重新登录”），回到登录页；设备、团队号、本机队列都留着，同一个人再登录接着用
-    if (r.status === 401) return this.tokenGone('登录已失效，请重新登录');
+    // 统一复用 handleAuthFailure：401 令牌失效、403 本机 revoked 停用、403 disabled 账号停用均立即处理，零 7 天宽限逃逸
+    const authFail = this.handleAuthFailure(r.status, r.data, token);
+    if (authFail) return authFail.revoked ? { revoked: true } : authFail;
     if (r.status === 426) return { ...this.offline(UPGRADE_TEXT), upgradeRequired: true, status: 426, ...(this.minVersion ? { minVersion: this.minVersion } : {}) };
     if (r.status !== 200 || !r.data || r.data.ok !== true || !Array.isArray(r.data.seats)) {
       return this.offline(`后台暂时不可用（${r.status}）`);
@@ -711,11 +708,14 @@ class TeamSync {
   }
 
   tokenGone(why) {
-    this.state = { ...this.state, token: '', revoked: false, userName: '', held: [], lastError: why, lastErrorDetail: '' };
+    this.state = { ...this.state, token: '', revoked: false, userName: '', held: [], lastError: why, lastErrorDetail: '', lastUpload: null };
     this.failures = 0;
     this.clearUpgrade();
     this.persist();
     this.applyParking();
+    if (this.hooks.onTokenGone) {
+      try { this.hooks.onTokenGone(why); } catch {}
+    }
     this.hooks.refresh();
     this.schedule(IDLE_CHECK_MS);
     return { loggedOut: true, error: why };

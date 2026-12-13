@@ -162,6 +162,7 @@ class MemoryManager {
     this.usageMB = new Map(); // id -> 当前占用（MB）
     this.lastRecycle = new Map(); // id -> 上次自动刷新的时间
     this.backgroundSince = new Map(); // id -> 进入后台的时间
+    this.recycling = new Set(); // 正在刷采集快照准备回收的账号，防并发重入
     this.timer = null;
     this.cleaning = false;
     this.baselineMB = new Map(); // id -> 打开或刷新 5 分钟后的占用
@@ -192,6 +193,7 @@ class MemoryManager {
     this.baselineMB.delete(id);
     this.measureFrom.delete(id);
     this.recycleInfo.delete(id);
+    this.recycling.delete(id);
   }
 
   baseline(id) {
@@ -228,8 +230,9 @@ class MemoryManager {
     }
   }
 
-  // 可以安全刷新的后台账号：不是正在看的、没有未读、没在加载、没出错
+  // 可以安全刷新的后台账号：不是正在看的、没有未读、没在加载、没出错、不在回收中
   canRecycle(id, wc) {
+    if (this.recycling.has(id)) return false;
     if (wc.isDestroyed() || wc.isLoading()) return false;
     if (!this.hooks.isBackground(id)) return false;
     if (this.hooks.unreadOf(id) > 0) return false; // 有未读时不动，免得用户回来看到页面在加载
@@ -238,11 +241,28 @@ class MemoryManager {
   }
 
   recycle(id, wc, why) {
-    console.log(`账号 ${id} 占用 ${this.usageMB.get(id) || 0} MB，${why}，后台刷新回收内存`);
-    this.lastRecycle.set(id, Date.now());
-    this.recycleInfo.set(id, { at: Date.now(), mb: this.usageMB.get(id) || 0 });
-    this.measureFrom.set(id, Date.now()); // 刷新后重新量底数
-    wc.reload();
+    const doReload = () => {
+      console.log(`账号 ${id} 占用 ${this.usageMB.get(id) || 0} MB，${why}，后台刷新回收内存`);
+      this.lastRecycle.set(id, Date.now());
+      this.recycleInfo.set(id, { at: Date.now(), mb: this.usageMB.get(id) || 0 });
+      this.measureFrom.set(id, Date.now()); // 刷新后重新量底数
+      wc.reload();
+      return true;
+    };
+    if (typeof this.hooks.beforeRecycle !== 'function') return doReload();
+    this.recycling.add(id);
+    return (async () => {
+      try {
+        await Promise.resolve(this.hooks.beforeRecycle(id)).catch(() => {});
+        // 刷采集快照等待期间若用户切回前台、来了未读、开始加载或被跳过，则放弃刷新
+        if (wc.isDestroyed() || wc.isLoading() || !this.hooks.isBackground(id) || this.hooks.unreadOf(id) > 0 || (this.hooks.skip && this.hooks.skip(id))) {
+          return false;
+        }
+        return doReload();
+      } finally {
+        this.recycling.delete(id);
+      }
+    })();
   }
 
   check() {
@@ -324,9 +344,13 @@ class MemoryManager {
         if (!ok()) { skipped += 1; continue; }
         if (recycled) await new Promise((resolve) => { setTimeout(resolve, MANUAL_GAP_MS); });
         if (!ok()) { skipped += 1; continue; } // 等的这一会儿里来了消息或切了过去
-        savedMB += growth;
-        this.recycle(id, wc, '手动清理');
-        recycled += 1;
+        const did = await this.recycle(id, wc, '手动清理');
+        if (did) {
+          savedMB += growth;
+          recycled += 1;
+        } else {
+          skipped += 1;
+        }
       }
       this.hooks.onUpdate();
       return { ok: true, recycled, skipped, fresh, savedMB };
