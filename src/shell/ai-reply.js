@@ -1,10 +1,10 @@
 // 右侧工作台的「AI 回复」页（自然滚动对话流 + 暖纸一体化多模型底盒）：
-// 1) 取消独立 36px 子顶栏，将「10/20/40 条」与「新对话」收进右侧页签栏 .wb-tabs 末尾空槽（非 AI 页签时不显示）。
+// 1) 没有单独的子顶栏：「10/20/40 条」与「新对话」放在底部输入框左下（.ar-box-left），没有对话时不显示「新对话」（2026-12-13）。
 // 2) 未开聊（0 轮）：展示客户刚发来最近 3 句，底部输入盒支持直接打字回车、空框按 Tab 或点击「帮我回」开聊。
 // 3) 开聊后（>= 1 轮）：隐藏顶部客户原话区，所有轮次按从旧到新顺序全部自然展开滚动（最多保留 20 轮，顶部「新对话」可清空），发新轮自动滚到底部。
 // 4) 取消「选中那一版」与待填项锁死：每张建议回复白卡均完整渲染外文回复（可直接微调）、中文意思、独立「放进输入框」「换一版」与「复制」按钮；
 //    含【交期】等待填项仅柔和标黄，绝不阻断「放进输入框」；点完「放进输入框」不清空右侧对话记录（7 天内持久保留）。
-// 5) 底部暖纸双层同心输入盒：左下角仅在多模型可用（>=2 个具体模型）时显示轻量模型触发器与向上单选菜单，单模型/老服务端整块隐藏；右下角放唯一的「帮我回」起草按钮与圆形发送/停止按钮；客户发来新消息时在输入盒上方显示单行纯轻提示条。
+// 5) 底部一层白输入框（14 圆角）：左下角仅在多模型可用（>=2 个具体模型）时显示轻量模型触发器与向上单选菜单，单模型/老服务端整块隐藏；右下角放唯一的「帮我回」起草按钮与圆形发送/停止按钮；客户发来新消息时在输入盒上方显示单行纯轻提示条。
 // 6) 复制粘贴友好：arRender 内置活跃选区重绘保护，防止 2 秒轮询冲掉拖选文字。
 // 这个文件在 shell.js 之前加载，用到的 h、icon、kids、s、pn、dk、$panel、panelInsert、showUndo、rawDetail 等在运行时调用。
 
@@ -489,14 +489,15 @@ function arSetPrefs(p) {
   }
   ar.prefs = { msgs, model };
   if (window.wa.aiPrefs && Object.keys(patch).length) window.wa.aiPrefs(patch);
-  arSyncTabTools();
+  arSyncBoxTools();
   arRender(true);
 }
 
-// 收进右侧页签栏 .wb-tabs 末尾空槽的条数选择与「新对话」按钮（非 AI 页签时隐藏）
-function arTabTools() {
+// 输入框左下的条数选择与「新对话」按钮（没有对话时「新对话」不显示，起草中不能点）
+function arBoxTools() {
   const sel = h('select', {
     class: 'ar-msgs-sel',
+    'data-k': 'msgs-sel',
     'aria-label': 'AI 读最近几条聊天',
     title: 'AI 读最近几条聊天',
     disabled: arOver(),
@@ -506,14 +507,17 @@ function arTabTools() {
   const clearBtn = h('button', {
     class: 'ar-link ar-new-chat',
     type: 'button',
-    disabled: ar.busy || !ar.turns.length,
+    'data-k': 'new-chat',
+    hidden: !ar.turns.length,
+    disabled: ar.busy,
     onclick: arClear,
   }, '新对话');
-  return h('span', { class: 'wb-tools ar-tab-tools' }, sel, clearBtn);
+  return [sel, clearBtn];
 }
 
-function arSyncTabTools() {
-  const box = $panel && $panel.querySelector('.wb-tabs .ar-tab-tools');
+// 输入框不重画时（正在打字、选着字）也要跟上额度、条数、有没有对话、在不在起草
+function arSyncBoxTools() {
+  const box = $panel && $panel.querySelector('.ar-host .ar-box-left');
   if (!box) return;
   const sel = box.querySelector('.ar-msgs-sel');
   if (sel) {
@@ -521,7 +525,15 @@ function arSyncTabTools() {
     if (document.activeElement !== sel) sel.value = String(ar.prefs.msgs || 20);
   }
   const clearBtn = box.querySelector('.ar-new-chat');
-  if (clearBtn) clearBtn.disabled = ar.busy || !ar.turns.length;
+  if (clearBtn) {
+    clearBtn.disabled = ar.busy;
+    // 点了「新对话」它就藏起来了：先把焦点给输入框，不掉到页面上
+    if (!ar.turns.length && document.activeElement === clearBtn) {
+      const ask = box.closest('.ar-box').querySelector('.ar-ask');
+      if (ask) ask.focus({ preventScroll: true });
+    }
+    clearBtn.hidden = !ar.turns.length;
+  }
 }
 
 // ---- 界面渲染 ----
@@ -780,7 +792,7 @@ function arModelMenu(active) {
     }));
 }
 
-// 底部暖纸双层同心输入盒：上多行输入 + 极简内嵌底栏（左下多模型触发器 / 右下圆形发送或停止按钮）
+// 底部一层白输入框：上多行输入 + 内嵌底栏（左下多模型触发器、条数、新对话 / 右下「帮我回」和圆形发送或停止按钮）
 function arBox() {
   const over = arOver();
   const off = ar.busy || over;
@@ -848,12 +860,19 @@ function arBox() {
 
   return h('div', { class: 'ar-composer' },
     arModelMenu(active),
-    h('div', { class: 'ar-shell' },
-      h('div', { class: 'ar-box' },
-        over ? h('div', { class: 'ar-over' }, '本月 AI 回复额度已用完，请找管理员') : ask,
-        h('div', { class: 'ar-box-bar' },
-          h('div', { class: 'ar-box-left' }, trig),
-          h('div', { class: 'ar-box-right' }, quick, send)))));
+    h('div', { class: 'ar-box' },
+      over ? h('div', { class: 'ar-over' }, '本月 AI 回复额度已用完，请找管理员') : ask,
+      h('div', { class: 'ar-box-bar' },
+        h('div', { class: 'ar-box-left' }, ...kids(trig, arBoxTools())),
+        h('div', { class: 'ar-box-right' }, quick, send))));
+}
+
+// 左下地方不够时模型名会被挤：至少留 6 个字宽，名字比这短就按名字本身的宽（CSS 的 min-width 写不出「取两者小的」）
+function arFitModelName(host) {
+  const name = host.querySelector('.ar-model-name');
+  if (!name) return;
+  const six = 6 * parseFloat(getComputedStyle(name).fontSize);
+  name.style.minWidth = `${Math.min(six, name.scrollWidth)}px`;
 }
 
 // 原地同步底部新消息提示条：在输入区聚焦或选区保护暂缓全量重绘时，仍可即时增删 .ar-banners 且不碰 textarea
@@ -920,7 +939,7 @@ function arRender(force = false) {
   const sig = JSON.stringify([base, !!st.aiOver, st.aiCtx ? st.aiCtx.last : null, arIncomingSig(st), ar.hasNewIncoming, ar.prefs, ar.models, arTarget(st)]);
   const modelsSig = JSON.stringify(ar.models);
   const modelsChanged = host.dataset.models !== undefined && modelsSig !== host.dataset.models;
-  arSyncTabTools();
+  arSyncBoxTools();
   if (!force && sig === host.dataset.sig && host.firstChild) return;
   if (!force && arSelected(host) && base === host.dataset.base && !overChanged) {
     const now = Date.now();
@@ -960,6 +979,7 @@ function arRender(force = false) {
   }
   const talk = arTalk(st);
   host.replaceChildren(h('div', { class: 'ar' }, ...kids(talk, arBanners(), arBox())));
+  arFitModelName(host);
   const follow = (fn, els) => { fn(); const ro = new ResizeObserver(fn); els.forEach((b) => ro.observe(b)); setTimeout(() => ro.disconnect(), 400); };
   if (ar.bottom || atEnd) {
     follow(() => { talk.scrollTop = talk.scrollHeight; }, talk.querySelectorAll('.ar-latest, .ar-empty, .ar-card'));

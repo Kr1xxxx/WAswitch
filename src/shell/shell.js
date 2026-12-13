@@ -738,7 +738,8 @@ function renderTop() {
 }
 
 // 右侧工作台顶部的切页：客户资料（未建档新客单聊时右上 6px 暖橙轻点）/ 翻译（翻译有未读数）/ AI 回复（服务器开通了才有，见 ai-reply.js）。
-// 末尾空槽：翻译页放自动翻译开关，AI 回复页放读最近条数与新对话，非对应页签时不显示。
+// 做成等分的分段按钮，这一行只放页签（2026-12-13）：自动翻译开关在翻译页「回复」那一行右边（dock.js 的 dockTabTools），
+// 读最近几条和新对话在 AI 输入框左下（ai-reply.js 的 arBoxTools）。
 // 没有收起按钮了（shen 2026-10-27），收起用顶栏的“工作台”按钮或 Ctrl/Cmd + Shift + K。
 // 页签都不带图标（2026-12-04 去掉了翻译的）；话术页 2026-12-04 去掉了（存着的话术留在本机，MCP 的 list_quick_replies 还能读）
 function crmUnsavedDot() {
@@ -764,9 +765,7 @@ function panelHead() {
     return h('button', { class: `tb-tab${on ? ' on' : ''}`, role: 'tab', 'data-tab': id, 'aria-selected': String(on), onclick: () => { if (!on) window.wa.panelTab(id); } }, content, badge);
   };
   return h('div', { class: 'wb-tabs', role: 'tablist', 'aria-label': '工作台' },
-    tab('customers', '客户资料'), tab('translate', '翻译'), (ar.cap || s.panelTab === 'ai') ? tab('ai', 'AI 回复') : null,
-    h('span', { class: 'grow' }),
-    s.panelTab === 'translate' ? dockTabTools() : s.panelTab === 'ai' && typeof arTabTools === 'function' ? arTabTools() : null);
+    tab('customers', '客户资料'), tab('translate', '翻译'), (ar.cap || s.panelTab === 'ai') ? tab('ai', 'AI 回复') : null);
 }
 function refreshPanelHead() {
   const old = $panel.querySelector('.wb-tabs');
@@ -1304,7 +1303,8 @@ function crmShow() {
   crmStrip();
 }
 if (crmFn('onCrm')) window.wa.onCrm((st) => { if (crmTake(st)) crmShow(); });
-// 翻译页页签下面那一条（仅已建档老客单聊）：Salon Schneider　报价中　下次跟进 明天 ›，点了打开客户资料；未建档新客单聊不再放黑钮，改为「客户资料」页签右上 6px 轻点
+// 翻译页和 AI 回复页页签下面那一行（仅已建档老客单聊）：Salon Schneider　报价中　下次跟进 明天 ›，点了打开客户资料；未建档新客单聊不再放黑钮，改为「客户资料」页签右上 6px 轻点。
+// 客户资料页不放（那一页本身就是这个客户）
 function crmStripEl() {
   const st = crm.st;
   if (!st || st.accountId !== s.activeId || typeof CrmCard === 'undefined') return null;
@@ -1316,7 +1316,7 @@ function crmStripEl() {
     ...parts, h('span', { class: 'grow' }), h('span', { 'aria-hidden': 'true' }, icon('chevron-right', 14)));
 }
 function crmStrip() {
-  if ($panel.hidden || s.panelTab !== 'translate') return;
+  if ($panel.hidden || !['translate', 'ai'].includes(s.panelTab || 'translate')) return;
   const old = $panel.querySelector(':scope > .cc-strip');
   const el = crmStripEl();
   if (old && el) old.replaceWith(el);
@@ -1590,7 +1590,7 @@ function renderPanel(force = false) {
   }
   if (tab === 'ai') {
     const host = h('div', { class: 'ar-host' });
-    $panel.replaceChildren(panelHead(), host);
+    $panel.replaceChildren(...kids(panelHead(), crmStripEl(), host));
     arRender(true);
     if (dk.st) dockFetch();
     if (tabChanged) fxPlay(host, 'fx-fade');
