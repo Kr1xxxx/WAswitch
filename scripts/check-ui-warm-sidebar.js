@@ -115,6 +115,9 @@ app.whenReady().then(async () => {
         kindText: kindTag ? kindTag.textContent : '',
         kindWrap: kindTag ? getComputedStyle(kindTag).whiteSpace : '',
         exitChipBg: exitChip ? getComputedStyle(exitChip).backgroundColor : '',
+        exitChipBorder: exitChip ? getComputedStyle(exitChip).borderTopColor : '',
+        exitChipShadow: exitChip ? getComputedStyle(exitChip).boxShadow : '',
+        exitChipCursor: exitChip ? getComputedStyle(exitChip).cursor : '',
         exitHasLed: !!exitLed,
         activeTopBtnBg: activeTopBtn ? getComputedStyle(activeTopBtn).backgroundColor : '',
         activeTopBtnBorder: activeTopBtn ? getComputedStyle(activeTopBtn).borderTopColor : '',
@@ -136,7 +139,13 @@ app.whenReady().then(async () => {
     assert.strictEqual(theme.kindText, '轻量', `轻量号应显示「轻量」角标，实际 ${theme.kindText}`);
     assert.strictEqual(theme.kindWrap, 'nowrap', '轻量角标不换行');
     assert.strictEqual(theme.exitHasLed, true, '顶栏线路键帽应带 Micro-LED');
-    if (id === 'a1' || id === 'a2') assert.strictEqual(theme.exitChipBg, 'rgb(255, 255, 255)', `正常线路键帽应为白底，实际 ${theme.exitChipBg}`);
+    // 正常线路（2026-12-13）：不加框、底色和阴影，只有圆点和字；不能点，没有手型
+    if (id === 'a1' || id === 'a2') {
+      assert.strictEqual(theme.exitChipBg, 'rgba(0, 0, 0, 0)', `正常线路不该有底色，实际 ${theme.exitChipBg}`);
+      assert.strictEqual(theme.exitChipBorder, 'rgba(0, 0, 0, 0)', `正常线路不该有边框，实际 ${theme.exitChipBorder}`);
+      assert.strictEqual(theme.exitChipShadow, 'none', `正常线路不该有阴影，实际 ${theme.exitChipShadow}`);
+      assert.notStrictEqual(theme.exitChipCursor, 'pointer', '正常线路不能点，不该有手型');
+    }
     assert.strictEqual(theme.activeTopBtnBg, theme.wantSandA3, `顶栏展开态工作台按钮应为淡底 sand-a3（不描边），实际 ${theme.activeTopBtnBg}`);
     assert.strictEqual(theme.activeTopBtnBorder, 'rgba(0, 0, 0, 0)', `顶栏展开态工作台按钮不描边，实际 ${theme.activeTopBtnBorder}`);
   }

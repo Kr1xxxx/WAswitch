@@ -137,7 +137,7 @@ function tpOutPane(which) {
 
 function tpBuild() {
   tpLoadPrefs();
-  const input = h('textarea', { class: 'tp-text', placeholder: '输入或粘贴文字', 'aria-label': '原文', spellcheck: 'false' });
+  const input = h('textarea', { class: 'tp-text', 'aria-label': '原文', spellcheck: 'false' });
   // 原文改了，上次翻译认出的语言就不算数了（Fable 审计 #224）
   input.addEventListener('input', () => { tp.detected = ''; tpIdle(); tpLabels(); tpUpdate(); });
   input.addEventListener('keydown', (e) => {

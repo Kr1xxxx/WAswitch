@@ -36,6 +36,17 @@
 
 `font-size` 只能写 `var(--fs-*)` 或 `inherit`。层级先靠字重、颜色和间距，能用三种就别用四种。字体用 `var(--font-ui)`。
 
+### 字重：两档
+
+Windows 的微软雅黑只有常规和粗体（2026-12-13 在 windows-latest 上截图确认：中文 400、450、500 一模一样，550 到 700 一模一样），英文 Inter 却每一档都不同，写 500、650 时同一行中英文粗细对不上。所以字重只用 `src/fonts/fonts.css` 的两个变量：
+
+| 变量 | 值 | 用在 |
+| --- | --- | --- |
+| `--fw-regular` | 400 | 正文、普通按钮、字段名、列表里的次要字 |
+| `--fw-strong` | 600 | 标题、主按钮、选中的页签、列表里的名字、要强调的值 |
+
+`font-weight` 和 `font` 简写里的粗细只写这两个变量（或 `400`、`600`、`normal`、`inherit`）。分主次先用颜色（`--sand-12` 对 `--sand-11`）和字号，不要再加中间档。`check:font-weights` 会查。
+
 ## 3. 圆角：四档，内外同心
 
 `src/tokens.css`：
@@ -48,6 +59,18 @@
 | `--r-full` | 999px | 角标、开关、进度条、转圈 |
 
 圆角只能写 `0`、`inherit` 或这四个变量。套在里面、贴着外框角的圆角要同心：内圆角 = 外圆角 − 内边距（14 − 8 = 6，10 − 4 = 6）。按视觉对齐，不只按盒子对齐（图标、圆形按钮要看起来居中）。
+
+### 控件高度：三档
+
+按钮、下拉框、输入框的高只用 `src/tokens.css` 的三个变量（shen 2026-12-13）：
+
+| 变量 | 大小 | 用在 |
+| --- | --- | --- |
+| `--h-l` | 40px | 页面和面板的主按钮；和它同一排的按钮、输入框跟着 40 |
+| `--h-m` | 32px | 普通按钮、下拉框、输入框、图标按钮 |
+| `--h-s` | 26px | 行内小按钮、标签和分段按钮里的按钮 |
+
+`height`、`min-height` 写 `var(--h-*)` 或拿它算（`calc(var(--h-m) - 8px)`）。列表行、头像、角标、开关不算控件。`check:control-heights` 会查。
 
 ## 4. 线：0.5px
 
@@ -112,7 +135,9 @@ npm run check:agents        # 本页提到的变量都存在；没有新的深�
 npm run check:middot        # 没有中点「·」
 npm run check:ime-enter     # 回车处理带输入法守卫
 npm run check:font-sizes    # 只有四种字号
+npm run check:font-weights  # 字重只有 400 / 600 两档
 npm run check:radius-motion # 圆角四档、动效 250ms ease-out
+npm run check:control-heights # 按钮、下拉框、输入框只有 40 / 32 / 26 三种高
 npm run check:colors        # 只用 Radix 颜色
 xvfb-run -a npx electron --no-sandbox scripts/check-container-layout.js   # 没有按窗口宽高写的 @media
 xvfb-run -a -s "-screen 0 1920x2000x24" npm run check:visual   # 组件总览页和基准图逐像素一致

@@ -779,15 +779,6 @@ function create(api) {
     const isLoading = loading();
     const acts = el('div', { class: 'lc-head-acts' });
     if (list.length > 1) acts.append(el('button', { class: 'lc-ghost lc-switch', type: 'button', disabled: isLoading, onclick: () => { pick += 1; schedOpen = false; addingTag = false; cancelFillState(); render(); } }, `${list.length} 位客户`));
-    if (openOrderFn() && (!state || state.canOrder !== false)) {
-      const hasId = !!(c && typeof c.id === 'string' && c.id.trim());
-      acts.append(el('button', {
-        class: 'lc-ghost lc-order',
-        type: 'button',
-        disabled: isLoading || !hasId,
-        onclick: () => openNewOrder(c),
-      }, '新建订单'));
-    }
     if (can().save && state && state.chat === 'peer' && !state.manualBound && extractFn()) {
       acts.append(el('button', {
         class: 'lc-ghost lc-fill',
@@ -800,6 +791,7 @@ function create(api) {
       const b = el('button', { class: 'lc-ghost lc-edit', type: 'button', disabled: isLoading || offline() || quick || fillBusy || isWatchSaving(c) || rateLeft() > 0, onclick: () => openEdit(c) }, '编辑');
       acts.append(b);
     }
+    // 标题行只放「从聊天补全」「编辑」两个灰字按钮（2026-12-13）；「新建订单」在卡的最下面，见下
     const head = el('div', { class: 'lc-head' }, el('h3', null, '客户资料'), acts.childNodes.length ? acts : null);
     const box = el('section', { class: 'lc-card lc-summary', 'aria-label': '客户资料' }, head, facts(card.facts || [], false));
     const more = card.more || [];
@@ -808,6 +800,16 @@ function create(api) {
       const btn = el('button', { class: 'lc-more', type: 'button', 'aria-expanded': open ? 'true' : 'false', onclick: () => { store.set('crmCard.more', open ? '0' : '1'); render(); } },
         open ? '收起更多资料' : `展开更多资料（${more.length}）`, caret());
       box.append(el('div', { class: 'lc-more-wrap' }, btn, open ? facts(more, true) : null));
+    }
+    // 「新建订单」：卡的最下面一整行普通按钮（不是黑色主按钮，这张卡不抢工作台的主次）；显示条件和原来标题行上的一样
+    if (openOrderFn() && (!state || state.canOrder !== false)) {
+      const hasId = !!(c && typeof c.id === 'string' && c.id.trim());
+      box.append(el('button', {
+        class: 'lc-secondary wide lc-order',
+        type: 'button',
+        disabled: isLoading || !hasId,
+        onclick: () => openNewOrder(c),
+      }, '新建订单'));
     }
     return box;
   }

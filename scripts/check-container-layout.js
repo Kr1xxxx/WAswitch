@@ -2,6 +2,7 @@
 // 1) shell.css 里不能再有按窗口宽高写的 @media（分辨率、减少动态效果这类可以）
 // 2) 侧栏展开时，编辑页两栏间距在窗口 1060 / 1061 宽时切换，和以前的 @media (max-width: 1060px) 一样；侧栏收起时卡片更宽，不挤
 // 3) 翻译页记录区在窗口 760 / 761 高时切换三行 / 五行，和以前的 @media (max-height: 760px) 一样
+// 3b) 翻译页居中一栏，最宽 1080，标题左缘和其他页面同一套算法；开聊页标题下没有说明
 // 4) 只改侧栏宽度、不重画也不动窗口：顶栏变宽，藏起的备注自己回来
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-container-layout.js
 const path = require('path');
@@ -48,6 +49,32 @@ app.whenReady().then(async () => {
   assert.strictEqual(await histH(), 200, '窗口 761 高：记录区五行（200）');
   await sizeTo(1200, 760);
   assert.strictEqual(await histH(), 120, '窗口 760 高：记录区三行（120）');
+
+  // 3b) 翻译页是居中的一栏（2026-12-13）：和其他页面同一套算法（居中、左右内边 32），只是最宽 1080。
+  //     标题左缘、两栏的左右边都在这一栏里；卡片窄时左右各 32。输入框不放提示字，靠 aria-label 告诉读屏是什么框
+  const tpBox = () => js(() => {
+    // 和 .page 一样按 #content 的内容宽算（#content 给滚动条留了位置）
+    const c = document.querySelector('#content');
+    const r = c.getBoundingClientRect();
+    const card = { left: r.left, right: r.left + c.clientWidth, width: c.clientWidth };
+    const h1 = document.querySelector('.tp-head h1').getBoundingClientRect();
+    const grid = document.querySelector('.tp-grid').getBoundingClientRect();
+    const input = document.querySelector('.tp-in .tp-text');
+    return { cardW: card.width, title: h1.left - card.left, gridL: grid.left - card.left, gridR: card.right - grid.right, placeholder: input.getAttribute('placeholder'), label: input.getAttribute('aria-label') };
+  });
+  for (const [width, collapsed] of [[1440, false], [1440, true], [1200, false], [900, false]]) {
+    await state({ ...base, page: 'translate', collapsed });
+    await sizeTo(width);
+    const b = await tpBox();
+    const want = Math.max(32, (b.cardW - 1080) / 2 + 32);
+    assert(Math.abs(b.title - want) < 1, `窗口 ${width} 宽${collapsed ? '、侧栏收起' : ''}：翻译页标题左缘该在 ${want}，实际 ${b.title}`);
+    assert(Math.abs(b.gridL - want) < 1 && Math.abs(b.gridR - want) < 1, `窗口 ${width} 宽：两栏左右该各留 ${want}，实际 ${b.gridL} / ${b.gridR}`);
+    assert.strictEqual(b.placeholder, null, '翻译页输入框不放提示字');
+    assert.strictEqual(b.label, '原文', '翻译页输入框有 aria-label');
+  }
+  // 开聊页：标题下面不再有说明那一行
+  await state({ ...base, page: 'opennum' });
+  assert(await js(() => !document.querySelector('#content .page .lead') && !/通讯录/.test(document.querySelector('#content').textContent)), '开聊页标题下不该再有说明');
 
   // 4) 顶栏：只收侧栏不动窗口，备注回来
   const noteSeen = () => js(() => { const n = document.querySelector('#topbar .who-note'); return !!(n && n.getClientRects().length); });

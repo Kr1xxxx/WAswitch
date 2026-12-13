@@ -22,7 +22,7 @@ const IMPORTANT = '(?:\\s*!important)?';
 // font-size 的值
 const okSize = new RegExp(`^(?:inherit|${VAR})${IMPORTANT}$`, 'i');
 // font 简写：inherit，或「[斜体] [粗细] var(--fs-*)[/行高] 字体」
-const okFont = new RegExp(`^(?:inherit|(?:(?:italic|normal|bold|[1-9]00)\\s+)*${VAR}(?:\\s*/\\s*[\\d.]+(?:px)?)?\\s+[^\\s].*?)${IMPORTANT}$`, 'i');
+const okFont = new RegExp(`^(?:inherit|(?:(?:italic|normal|bold|[1-9]00|var\\(--fw-(?:regular|strong)\\))\\s+)*${VAR}(?:\\s*/\\s*[\\d.]+(?:px)?)?\\s+[^\\s].*?)${IMPORTANT}$`, 'i');
 
 function walk(dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {

@@ -1211,8 +1211,8 @@ function opHistory() {
     }));
 }
 function openNumPage(entering) {
-  const page = h('div', { class: 'page narrow' }, h('h1', null, '开聊'),
-    h('p', { class: 'lead' }, '不用先存进通讯录，填上客户的号码就能直接打开对话。号码和名字会记进客户资料。'));
+  // 标题下不再加说明（2026-12-13）：号码框的示例和「名字，可不填」已经说清楚
+  const page = h('div', { class: 'page narrow' }, h('h1', null, '开聊'));
   const list = webAccs();
   if (entering) { opPickDefault(); if (!op.busy) { op.msg = ''; op.force = false; } } // 上次的提示（多半是在账号页上没看到的）不留到这次
   else if (!list.some((a) => a.id === op.acc)) opPickDefault();
@@ -2170,7 +2170,7 @@ function editorPage(id) {
     const clashNoteBtn = () => h('button', {
       type: 'button',
       class: 'link-btn',
-      style: { fontSize: 'inherit', color: 'inherit', fontWeight: '600' },
+      style: { fontSize: 'inherit', color: 'inherit', fontWeight: 'var(--fw-strong)' },
       onclick: openClashGuide,
     }, 'Clash 设置说明');
     const portNote = h('div', { role: 'status' });
@@ -2553,7 +2553,7 @@ function settingsPage() {
       h('h1', null, '内存'),
       h('div', { class: 'box' },
         h('div', { class: 'hstack', style: { justifyContent: 'space-between' } }, h('b', null, '当前占用'),
-          h('b', { style: { fontSize: 'var(--fs-xl)' } }, mb(s.totalMB || 0), autoOn && st.capMB > 0 ? h('span', { class: over ? 'bad-text' : 'hint', style: { fontSize: 'var(--fs-s)', fontWeight: 'normal' } }, ` / 上限 ${mb(st.capMB)}`) : null)),
+          h('b', { style: { fontSize: 'var(--fs-xl)' } }, mb(s.totalMB || 0), autoOn && st.capMB > 0 ? h('span', { class: over ? 'bad-text' : 'hint', style: { fontSize: 'var(--fs-s)', fontWeight: 'var(--fw-regular)' } }, ` / 上限 ${mb(st.capMB)}`) : null)),
         s.accounts.map((a) => h('div', { class: 'memrow' },
           h('span', { class: 'memname', title: a.name }, mini(a), a.name),
           h('span', { class: 'bar' }, h('span', { style: { width: `${((a.memMB || 0) / max) * 100}%`, background: a.color } })),
@@ -2570,10 +2570,10 @@ function settingsPage() {
             h('label', { class: 'inline' }, '所有账号加起来超过', capSelect, '时刷新占用最多的'),
             st.capMB > 0 && s.capAdvice ? h('span', { class: 'inline', role: 'status' },
               h('span', { class: 'bad-text' }, '账号多，总上限够不着，现在不起作用。'),
-              h('button', { class: 'btn', style: { height: '28px', padding: '0 12px' }, onclick: () => window.wa.setSetting('capMB', 0) }, '改为不限')) : null) : null),
+              h('button', { class: 'btn', style: { height: 'var(--h-s)', padding: '0 12px' }, onclick: () => window.wa.setSetting('capMB', 0) }, '改为不限')) : null) : null),
         setRow(h('span', null, '省内存模式 ', h('span', { class: 'badge-warn' }, '重启后生效')), '滚动可能变慢。',
           h('span', { class: 'hstack', style: { gap: '10px' } },
-            s.restartNeeded ? h('button', { class: 'btn primary', style: { height: '32px', padding: '0 14px' }, onclick: () => window.wa.restart() }, '立即重启') : null,
+            s.restartNeeded ? h('button', { class: 'btn primary', style: { height: 'var(--h-m)', padding: '0 14px' }, onclick: () => window.wa.restart() }, '立即重启') : null,
             sw(st.lowMemoryMode, '省内存模式', (v) => window.wa.setSetting('lowMemoryMode', v)))),
         setRow('磁盘缓存',
           `${cacheInfo.mb === null ? '' : `约 ${mb(cacheInfo.mb)}。`}不退出登录，不删聊天记录。`,
@@ -2654,7 +2654,7 @@ function settingsPage() {
       page.append(h('div', { class: 'checks' }, checkResult.items.map((c) => h('div', { class: 'check' },
         h('span', { class: `mark${c.level === 'bad' ? ' bad' : c.level === 'warn' ? ' warn' : ''}` }, c.level === 'ok' ? '✓' : '!'),
         h('span', { class: 'meta' }, h('span', null, c.title), c.detail ? h('span', { class: 'hint' }, c.detail) : null, rawDetail(c.raw),
-          c.logs ? h('span', null, h('button', { class: 'btn', style: { height: '30px', padding: '0 14px', marginTop: '4px' }, onclick: () => window.wa.openLogs() }, '打开日志文件夹')) : null)))),
+          c.logs ? h('span', null, h('button', { class: 'btn', style: { height: 'var(--h-m)', padding: '0 14px', marginTop: '4px' }, onclick: () => window.wa.openLogs() }, '打开日志文件夹')) : null)))),
       h('span', { class: 'hint' }, `检查时间：${checkResult.time}`));
     }
   } else {

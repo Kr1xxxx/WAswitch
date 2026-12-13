@@ -36,6 +36,15 @@ app.whenReady().then(async () => {
       window.goodTest = { ok: true, ip: '192.0.2.1', country: 'TEST', ms: 1 };
       return true;
     })()`);
+    // 代理地址这一排：输入框和「测试」一样高（32），上下对齐
+    const proxyRow = await js(`(() => {
+      const input = document.querySelector('[aria-label="代理地址"]').getBoundingClientRect();
+      const btn = testButton().getBoundingClientRect();
+      return { input: input.height, btn: btn.height, inputTop: input.top, btnTop: btn.top };
+    })()`);
+    assert.equal(proxyRow.input, 32, `proxy input height ${proxyRow.input}`);
+    assert.equal(proxyRow.btn, proxyRow.input, `proxy test button ${proxyRow.btn} vs input ${proxyRow.input}`);
+    assert.ok(Math.abs(proxyRow.btnTop - proxyRow.inputTop) < 1, `proxy row tops ${proxyRow.btnTop} vs ${proxyRow.inputTop}`);
     // Find by stable existing morph class; includes the success label after a completed run.
     await js("testButton().click(); editPassword('changed-in-flight'); resolveTest(goodTest); true");
     await wait(800);

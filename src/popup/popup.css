@@ -37,7 +37,7 @@ body { font: var(--fs-m)/1.4 var(--font-ui); color: var(--nt-ink); user-select: 
 .top { display: flex; gap: 11px; min-width: 0; }
 .av {
   width: 42px; height: 42px; border-radius: var(--r-full); flex: none; position: relative;
-  display: grid; place-items: center; color: var(--white); font-weight: 600; font-size: var(--fs-l); letter-spacing: .02em;
+  display: grid; place-items: center; color: var(--white); font-weight: var(--fw-strong); font-size: var(--fs-l); letter-spacing: .02em;
 }
 .av.lock { background: var(--nt-btn-h); color: var(--nt-sub); }
 .av.logo { background: transparent; }
@@ -45,12 +45,12 @@ body { font: var(--fs-m)/1.4 var(--font-ui); color: var(--nt-ink); user-select: 
 .av .badge { position: absolute; right: -3px; bottom: -3px; width: 18px; height: 18px; border-radius: var(--r-s); border: 1.5px solid var(--nt-solid); box-sizing: content-box; }
 .body { display: grid; gap: 2px; min-width: 0; flex: 1; }
 .line1 { display: flex; gap: 6px; align-items: center; min-width: 0; }
-.who { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.cnt { font-size: var(--fs-s); font-weight: 600; background: var(--nt-btn); border-radius: var(--r-full); padding: 0 6px; white-space: nowrap; }
+.who { font-weight: var(--fw-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cnt { font-size: var(--fs-s); font-weight: var(--fw-strong); background: var(--nt-btn); border-radius: var(--r-full); padding: 0 6px; white-space: nowrap; }
 .again { font-size: var(--fs-s); color: var(--nt-sub); white-space: nowrap; }
 time { margin-left: auto; color: var(--nt-sub); font-size: var(--fs-s); white-space: nowrap; flex: none; }
 .meta { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--nt-sub); font-size: var(--fs-s); }
-.acc { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+.acc { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-weight: var(--fw-regular); overflow: hidden; text-overflow: ellipsis; }
 .acc .emo { width: 14px; height: 14px; flex: none; }
 .acc i { width: 7px; height: 7px; border-radius: var(--r-full); display: inline-block; flex: none; }
 .txt { opacity: .86; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
@@ -58,9 +58,9 @@ time { margin-left: auto; color: var(--nt-sub); font-size: var(--fs-s); white-sp
 
 .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .acts.one { grid-template-columns: 1fr; }
-.btn { border: 0; background: var(--nt-btn); color: var(--nt-ink); font: 500 var(--fs-s)/1 var(--font-ui); padding: 8px 12px; border-radius: var(--r-s); cursor: pointer; }
+.btn { height: var(--h-s); border: 0; background: var(--nt-btn); color: var(--nt-ink); font: var(--fw-regular) var(--fs-s)/1 var(--font-ui); padding: 0 12px; border-radius: var(--r-s); cursor: pointer; }
 .btn:hover { background: var(--nt-btn-h); }
-.btn.pri { background: var(--wa); color: var(--wa-ink); }
+.btn.pri { background: var(--wa); color: var(--wa-ink); font-weight: var(--fw-strong); }
 .btn.pri:hover { background: var(--sand-11); }
 
 /* 关闭：Mac 在左上角（和系统通知一样），Windows 在右上角；鼠标停在卡片上才出现 */

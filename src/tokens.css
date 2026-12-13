@@ -5,3 +5,6 @@
 /* 动效只有一种：250ms ease-out。系统开了「减少动态效果」就不动 */
 :root { --fx: 250ms; --fx-ease: ease-out; }
 @media (prefers-reduced-motion: reduce) { :root { --fx: 0ms; } }
+/* 控件高度只有三档（按钮、下拉框、输入框；列表行、头像、角标不算）。CI 的 check:control-heights 会检查。
+   40 页面和面板的主按钮（和它同一排的按钮、输入框跟着 40）；32 普通按钮、下拉框、输入框；26 行内小按钮、标签里的按钮 */
+:root { --h-l: 40px; --h-m: 32px; --h-s: 26px; }
