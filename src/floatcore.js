@@ -386,30 +386,31 @@ class FloatCore {
     const newest = Math.max(0, ...msgs.map((m) => (m.t && Number.isFinite(m.t.at) ? m.t.at : 0)));
     const baseChat = msgs.length ? this.canon(accId, chatHash(accId, msgs[msgs.length - 1].id)) : '';
     const isTitleOnly = msgs.length > 0 && !rawChat && String(msgChat).startsWith('chat:');
-    // 无前缀 DOM 先判 behind()：同客上滚虚拟列表直接放弃本帧，杜绝零重叠误旋转 chatKey 清空当前面板
-    if (isTitleOnly && st.chat && baseChat && baseChat === st.baseChat && group === st.group && this.behind(st, read, hs, newest)) {
-      return false;
-    }
     let chat = '';
     if (isTitleOnly) {
-      // 消息指纹锚点子键索引：不回落共享裸 baseChat，杜绝非相邻同名切聊/重启碰撞
+      // 1) 先查已知子键（当前 st.seen、内存 st.msgSubKeys、磁盘 store.seenChat），命中异客子键绝不走 behind()
+      let knownChat = '';
       if (st.chat && baseChat && baseChat === st.baseChat && group === st.group && st.seen.length > 0 && hs.some((h) => st.seen.includes(h))) {
-        chat = st.chat;
+        knownChat = st.chat;
       } else {
         for (let i = hs.length - 1; i >= 0; i -= 1) {
           const rec = st.msgSubKeys.get(hs[i]);
-          if (rec && rec.group === group && rec.ck) { chat = this.canon(accId, rec.ck); break; }
+          if (rec && rec.group === group && rec.ck) { knownChat = this.canon(accId, rec.ck); break; }
         }
-        if (!chat && this.deps.store && this.deps.store.seenChat) {
+        if (!knownChat && this.deps.store && this.deps.store.seenChat) {
           for (let i = hs.length - 1; i >= 0; i -= 1) {
             const seen = this.deps.store.seenChat(accId, hs[i]);
-            if (seen) { chat = this.canon(accId, seen); break; }
+            if (seen) { knownChat = this.canon(accId, seen); break; }
           }
         }
-        if (!chat) {
-          chat = group ? hashOf(accId, `chat-sub|${baseChat}|g|${hs[0]}`) : hashOf(accId, `chat-sub|${baseChat}|${hs[0]}`);
-        }
       }
+      // 2) 未命中异客子键且处于明确滚动截断态（bottom===false 或 bottom===null && st.seen.length>=20）才判 behind()，防同客上滚误旋转
+      const hitOtherKnown = !!(knownChat && st.chat && knownChat !== st.chat);
+      const scrollTruncated = read.bottom === false || (read.bottom === null && st.seen.length >= 20);
+      if (!hitOtherKnown && st.chat && baseChat && baseChat === st.baseChat && group === st.group && scrollTruncated && this.behind(st, read, hs, newest)) {
+        return false;
+      }
+      chat = knownChat || (group ? hashOf(accId, `chat-sub|${baseChat}|g|${hs[0]}`) : hashOf(accId, `chat-sub|${baseChat}|${hs[0]}`));
       if (chat) {
         for (const h of hs) {
           st.msgSubKeys.delete(h);

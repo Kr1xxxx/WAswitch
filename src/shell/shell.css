@@ -733,21 +733,22 @@ body.wa-view #panel { border-left-color: transparent; }
 .tr-form input, .tr-form textarea { border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 6px 8px; font: inherit; background: var(--white); box-sizing: border-box; }
 .tr-form textarea { width: 100%; resize: vertical; }
 
-/* 右侧工作台顶部的切页：客户资料 / 翻译 / AI 回复（三页加自动翻译开关放得下 350px：页签不带图标，左右各 8px） */
-.wb-tabs { flex: none; display: flex; align-items: stretch; gap: 0; height: 42px; padding: 0 6px 0 4px; border-bottom: var(--hair) solid var(--line); background: var(--white); }
-.wb-tools { display: flex; align-items: center; gap: 8px; min-width: 0; padding-right: 6px; }
-.wb-tools.ar-tab-tools { gap: 2px; padding-right: 0; }
-.wb-tools .dk-mini { min-width: 0; max-width: 84px; }
-.tb-tab { position: relative; display: flex; align-items: center; gap: 6px; padding: 0 9px; white-space: nowrap; border: 0; border-bottom: 2px solid transparent; background: transparent; font: inherit; font-size: var(--fs-m); font-weight: 400; color: var(--muted); cursor: pointer; }
-.tb-tab:hover { color: var(--text); background: var(--sand-a2); }
-.tb-tab.on { color: var(--text); font-weight: 500; }
-/* 选中下划线单独画一层，切页时能从中间展开 */
-.tb-tab::after { content: ''; position: absolute; left: 0; right: 0; bottom: -2px; height: 2px; background: var(--text); opacity: 0; transform: scaleX(.4); pointer-events: none; }
-.tb-tab.on::after { opacity: 1; transform: none; }
+/* 右侧工作台顶部的切页：客户资料 / 翻译 / AI 回复，等分的分段按钮。
+   轨道直接放在暖纸底上（--well 底、内边 4、圆角 10），选中那格白底、圆角 6（10 - 4 = 6，同心）；这一行只放页签 */
+.wb-tabs { flex: none; display: flex; gap: 2px; margin: 10px 10px 4px; padding: 4px; border-radius: var(--r-m); background: var(--well); box-shadow: inset 0 0 0 var(--hair) var(--line); }
+.tb-tab { position: relative; flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 4px; white-space: nowrap; border: var(--hair) solid transparent; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-m); font-weight: 400; color: var(--muted); cursor: pointer; transition: background-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
+.tb-tab:hover { color: var(--text); background: var(--sand-a3); }
+.tb-tab.on, .tb-tab.on:hover { color: var(--text); font-weight: 500; background: var(--white); border-color: var(--gold-5); box-shadow: 0 1px 0 var(--gold-4); }
+.tb-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
 /* 客户资料页签右上 6px 暖橙轻量提示点（未建档新客单聊） */
 .tb-lbl { position: relative; display: inline-flex; align-items: center; }
 .crm-dot { position: absolute; top: -1px; right: -8px; width: 6px; height: 6px; border-radius: var(--r-full); background: var(--orange-9); pointer-events: none; }
 .tb-badge { flex: none; white-space: nowrap; min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--r-full); background: var(--text); color: var(--white); font-size: var(--fs-s); font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* 页签下面那一行客户：没有底色和下横线，一行可点的字，悬停淡底（样式本身在 crm-card.css，这里只改工作台里的这一行） */
+#panel > .cc-strip { height: 30px; width: auto; margin: 0 10px 2px; padding: 0 2px 0 6px; border: 0; border-radius: var(--r-s); background: transparent; transition: background-color var(--fx) var(--fx-ease); }
+#panel > .cc-strip:hover { background: var(--sand-a3); }
+#panel > .cc-strip:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
 
 /* 右侧面板的“翻译”页：上面状态条，中间收到的消息，下面写回复 */
 #panel.dock { background: var(--paper); }
@@ -821,22 +822,23 @@ body.wa-view #panel { border-left-color: transparent; }
 .dk-hint { padding: 6px 6px; margin: 0; }
 .dk-msg { padding: 6px 12px 0; }
 .dk-compose { border-top: var(--hair) solid var(--line); padding: 0 10px 10px; display: flex; flex-direction: column; gap: 5px; background: var(--paper); }
-.dk-compose .dk-head { padding: 6px 0 0; flex-wrap: wrap; row-gap: 6px; }
+.dk-compose .dk-head { padding: 6px 2px 0; flex-wrap: wrap; row-gap: 6px; }
+/* 自动翻译开关和收到用的模式：「回复」这一行的右边 */
+.dk-head .wb-tools { display: flex; align-items: center; gap: 8px; min-width: 0; margin-left: auto; }
+.dk-head .wb-tools .dk-mini { min-width: 0; max-width: 84px; }
 .dk-in, .dk-out { width: 100%; resize: vertical; border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 7px 9px; font: inherit; font-size: var(--fs-m); background: var(--white); user-select: text; min-height: 58px; }
 .dk-out { background: var(--green-2); }
 .dk-in:focus, .dk-out:focus { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }
-/* 回复和译文框：外层白卡片 + 细线，内层暖浅输入区，圆角同心（10 - 4 = 6） */
-.dk-card { background: var(--white); border: var(--hair) solid var(--line); border-radius: var(--r-m); padding: 4px; }
-.dk-field { background: var(--well); border-radius: var(--r-s); padding: 9px 10px 5px; display: flex; flex-direction: column; gap: 3px; }
+/* 回复和译文框：一层白框、细线、圆角 14（2026-12-13 去掉里面那层灰底） */
+.dk-card { background: var(--white); border: var(--hair) solid var(--field); border-radius: var(--r-l); padding: 10px 12px 8px; display: flex; flex-direction: column; gap: 3px; }
 /* 默认两行高，字多自动加高，最多四行，再多框内滚动；不能手动拖（shen 2026-10-26） */
 .dk-card .dk-in, .dk-card .dk-out { border: 0; background: transparent; padding: 0; border-radius: 0; resize: none; line-height: 1.5; color: var(--sand-12); field-sizing: content; min-height: calc(2em * 1.5); max-height: calc(4em * 1.5); overflow-y: auto; }
 .dk-card .dk-in:focus, .dk-card .dk-out:focus { outline: none; }
 /* 卡片里的框没有边：焦点环画在卡片上；焦点在卡片里的复制按钮时按钮自己有环，卡片不再套一圈 */
 .dk-card:has(textarea:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .dk-tools { display: flex; align-items: center; }
-.dk-keyhint { margin-left: auto; font-size: var(--fs-s); color: var(--sand-10); white-space: nowrap; user-select: none; }
 .dk-card .dk-in::placeholder, .dk-card .dk-out::placeholder { color: var(--sand-10); opacity: 1; }
-.dk-tool { width: 18px; height: 18px; margin-left: 1px; border: 0; background: transparent; color: var(--sand-12); display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
+.dk-tool { width: 18px; height: 18px; margin-left: 1px; border: 0; background: transparent; color: var(--sand-10); display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
 .dk-tool:hover { color: var(--sand-12); opacity: .65; }
 .dk-tool:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-s); }
 .dk-outhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; row-gap: 4px; }
@@ -848,6 +850,9 @@ body.wa-view #panel { border-left-color: transparent; }
 .dk-btn { flex: none; height: 26px; padding: 0 10px; border: var(--hair) solid var(--field); border-radius: var(--r-s); background: var(--white); font: inherit; font-size: var(--fs-s); color: var(--text); cursor: pointer; white-space: nowrap; }
 .dk-btn:hover:not(:disabled) { border-color: var(--sand-8); background: var(--well); }
 .dk-btn:disabled { opacity: .5; cursor: default; }
+/* 还没有译文时「翻译」是这一块唯一的黑色主按钮（翻译中变成「翻译中… 取消」，还是它） */
+.dk-btn.primary { border-color: transparent; background: var(--text); color: var(--white); font-weight: 600; }
+.dk-btn.primary:hover:not(:disabled) { border-color: transparent; background: var(--sand-11); }
 .dk-swap { flex: none; width: 26px; height: 26px; border: 0; border-radius: var(--r-s); background: transparent; color: var(--soft); display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
 .dk-swap:hover:not(:disabled) { background: var(--sand-a3); }
 .dk-swap:disabled { opacity: .4; cursor: default; }
@@ -861,12 +866,13 @@ body.wa-view #panel { border-left-color: transparent; }
 /* 译文在消息下面时翻译页只有回复：两个框平分整页高度，不再限四行 */
 .dk-inline > .dk-hint { padding: 6px 10px 0; }
 .dk-inline .dk-compose { flex: 1; min-height: 0; border-top: 0; padding-top: 4px; }
-.dk-inline .dk-compose .dk-card { flex: 1 1 0; min-height: 96px; display: flex; flex-direction: column; }
-.dk-inline .dk-compose .dk-field { flex: 1; min-height: 0; }
+.dk-inline .dk-compose .dk-card { flex: 1 1 0; min-height: 96px; }
 .dk-inline .dk-compose .dk-card .dk-in, .dk-inline .dk-compose .dk-card .dk-out { flex: 1; min-height: 0; max-height: none; field-sizing: fixed; }
 .dk-acts { display: flex; gap: 8px; }
-.dk-acts .btn { height: 36px; padding: 0 14px; font-size: var(--fs-m); }
+.dk-acts .btn { height: 40px; padding: 0 14px; font-size: var(--fs-m); }
 .dk-insert { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; }
+/* 没有译文：「放进输入框」不能点，灰的（不是黑的）；有译文才变成黑色主按钮 */
+.dk-insert:not(.primary):disabled { opacity: 1; background: var(--well); border-color: var(--line); color: var(--sand-9); font-weight: 600; }
 
 .dk-row { display: flex; align-items: center; gap: 8px; }
 .dk-acts-mini { display: flex; align-items: center; gap: 10px; margin-top: 2px; }
@@ -879,7 +885,7 @@ body.wa-view #panel { border-left-color: transparent; }
 
 /* ---------- 右侧工作台的「AI 回复」页（自然滚动对话流 + 暖纸一体化多模型底盒，ai-reply.js） ---------- */
 .ar-host, .ar { display: flex; flex-direction: column; flex: 1; min-height: 0; user-select: none; }
-/* 右侧页签栏末尾空槽：读最近条数（10/20/40 条）与新对话 */
+/* 输入框左下：读最近条数（10/20/40 条）与新对话 */
 .ar-msgs-sel {
   -webkit-appearance: none; appearance: none; flex: none;
   height: 26px; padding: 0 18px 0 6px; border: 0; border-radius: var(--r-s);
@@ -894,6 +900,7 @@ body.wa-view #panel { border-left-color: transparent; }
 .ar-link { flex: none; height: 26px; padding: 0 7px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); font-weight: 400; color: var(--sand-11); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
 .ar-link:hover:not(:disabled) { background: var(--sand-a3); color: var(--sand-12); }
 .ar-link:disabled { color: var(--sand-8); cursor: default; }
+.ar-link[hidden] { display: none; }
 
 /* 对话滚动区：所有轮次从旧到新自然排列，内容较少时贴底、溢出时自然滚动 */
 .ar-talk { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 12px 14px; scroll-padding-block: 12px; display: flex; flex-direction: column; gap: 10px; }
@@ -956,24 +963,26 @@ body.wa-view #panel { border-left-color: transparent; }
 .ar-new-dot { flex: none; width: 6px; height: 6px; border-radius: var(--r-full); background: var(--green-9); }
 .ar-new-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* 底部一体化暖纸多模型输入盒（14px 外壳 - 4px 内垫 = 10px 内盒；无内部分割线） */
+/* 底部输入框：一层白框、圆角 14（2026-12-13 去掉外面那层暖纸壳）；无内部分割线 */
 .ar-composer { flex: none; position: relative; margin: 0 12px 12px; }
-.ar-shell { padding: 4px; border-radius: var(--r-l); border: var(--hair) solid var(--gold-5); background: var(--gold-3); transition: border-color var(--fx) var(--fx-ease); }
-.ar-shell:has(.ar-ask:focus-visible) { outline: 2px solid var(--focus); outline-offset: 0; border-color: transparent; }
-.ar-box { display: flex; flex-direction: column; border: var(--hair) solid var(--sand-6); border-radius: var(--r-m); background: var(--white); transition: border-color var(--fx) var(--fx-ease); }
+.ar-box { display: flex; flex-direction: column; border: var(--hair) solid var(--sand-6); border-radius: var(--r-l); background: var(--white); transition: border-color var(--fx) var(--fx-ease); }
 .ar-box:hover { border-color: var(--sand-7); }
+.ar-box:has(.ar-ask:focus-visible) { outline: 2px solid var(--focus); outline-offset: -1px; }
 .ar-ask { display: block; width: 100%; box-sizing: border-box; min-height: 46px; max-height: 112px; padding: 11px 12px 6px; border: 0; background: transparent; font: inherit; font-size: var(--fs-m); font-weight: 400; line-height: 1.55; color: var(--sand-12); resize: none; user-select: text; field-sizing: content; overflow-y: auto; }
 .ar-ask::placeholder { color: var(--sand-10); }
 .ar-ask:focus, .ar-ask:focus-visible { outline: none; }
 .ar-over { min-height: 46px; padding: 11px 12px 6px; font-size: var(--fs-m); font-weight: 400; line-height: 1.55; color: var(--amber-11); user-select: text; }
 .ar-box-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 38px; padding: 0 7px 6px 6px; }
-.ar-box-left { display: flex; align-items: center; min-width: 0; flex: 1; }
+.ar-box-left { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 1; }
 .ar-box-right { display: inline-flex; align-items: center; gap: 6px; flex: none; white-space: nowrap; }
-.ar-model-trig { display: inline-flex; align-items: center; gap: 5px; height: 28px; max-width: 100%; min-width: 0; padding: 0 8px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
+.ar-model-trig { display: inline-flex; align-items: center; gap: 5px; height: 28px; max-width: 100%; min-width: 0; flex: 0 1 auto; padding: 0 8px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
 .ar-model-trig:hover:not(:disabled), .ar-model-trig[aria-expanded="true"] { background: var(--sand-a3); }
 .ar-model-trig:disabled { opacity: .5; cursor: default; }
+/* 模型名至少留 6 个字宽（名字本来就短的不撑宽，见 ai-reply.js 的 arFitModelName），再长才省略；
+   「新对话」出来时左下放不下，先不显示「推荐」这类小字（工作台固定 350 宽） */
 .ar-model-name { font-weight: 500; color: var(--sand-12); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ar-model-hint { font-weight: 400; color: var(--sand-10); flex: none; }
+.ar-box-left:has(.ar-new-chat:not([hidden])) .ar-model-hint { display: none; }
 .ar-model-chev { flex: none; color: var(--sand-10); display: inline-flex; transition: transform var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
 .ar-model-trig[aria-expanded="true"] .ar-model-chev { transform: rotate(180deg); color: var(--sand-12); }
 .ar-quick { flex: none; display: inline-flex; align-items: center; justify-content: center; height: 28px; padding: 0 10px; border: var(--hair) solid var(--sand-7); border-radius: var(--r-s); background: var(--gold-2); color: var(--sand-12); font: inherit; font-size: var(--fs-s); font-weight: 500; white-space: nowrap; cursor: pointer; box-shadow: 0 1px 0 var(--sand-a3); transition: background-color var(--fx) var(--fx-ease), border-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }

@@ -1436,3 +1436,280 @@ test('R1 设计 P0 & P1-4: crm-card 真实 16 位 hex chatKey 切聊遮罩 loadi
     global.Icons = origIcons;
   }
 });
+
+// =========================================================================
+// 10. R2 收口回归（Blocker-1 短对话 bottom:true + 先查已知子键；Blocker-2 双向解罩守卫）
+// =========================================================================
+test('R2 Blocker-1: wa-page 无滚动条短对话返回 bottom:true；FloatCore John_A(14:00) 直切短同名 John_C(13:55) 及切回已知子键不冻结', async () => {
+  const { FloatCore } = require('../src/floatcore');
+  const { TrStore } = require('../src/trstore');
+
+  // ①a 用最小 DOM 桩直接执行 src/wa-page.js 的真实 readChatCode bottom 判定逻辑
+  const waPageSrc = fs.readFileSync(path.join(ROOT, 'src', 'wa-page.js'), 'utf8');
+  const startIdx = waPageSrc.indexOf('let bottom = null;');
+  const endIdx = waPageSrc.indexOf('${vis ?', startIdx);
+  assert.ok(startIdx > 0 && endIdx > startIdx, '必须能定位 wa-page.js bottom 判定代码块');
+  const bottomSnippet = waPageSrc.slice(startIdx, endIdx);
+
+  function evalBottom(chain) {
+    const main = { id: 'main', parentElement: null };
+    let prev = main;
+    const nodes = [];
+    for (const spec of chain) {
+      const n = {
+        parentElement: prev,
+        scrollHeight: spec.scrollHeight,
+        clientHeight: spec.clientHeight,
+        scrollTop: spec.scrollTop || 0,
+        _cs: { overflowY: spec.overflowY || 'visible', flexDirection: spec.flexDirection || 'column' },
+        getBoundingClientRect: () => ({ bottom: spec.rectBottom ?? 500 }),
+      };
+      nodes.push(n);
+      prev = n;
+    }
+    const lastNode = {
+      parentElement: prev,
+      getBoundingClientRect: () => ({ bottom: 260 }),
+    };
+    const sandbox = {
+      main,
+      top: [{ n: lastNode }],
+      getComputedStyle: (el) => el._cs,
+      result: null,
+    };
+    vm.runInNewContext(`${bottomSnippet}\nresult = { bottom, scroller };`, sandbox);
+    return sandbox.result;
+  }
+
+  // 短对话：唯一滚动容器 overflowY:auto 且 scrollHeight <= clientHeight + 4（内容未溢出）-> 必须返回 bottom: true
+  const shortRes = evalBottom([{ overflowY: 'auto', clientHeight: 600, scrollHeight: 260, rectBottom: 600 }]);
+  assert.equal(shortRes.bottom, true, '无滚动条短对话必须返回 bottom: true，而非 null');
+  // 嵌套场景：内层未溢出 auto，但外层真正溢出且滚在上方（dist=500 > 120）-> 必须以外层为准返回 bottom: false
+  const nestedRes = evalBottom([
+    { overflowY: 'auto', clientHeight: 600, scrollHeight: 1500, scrollTop: 400, rectBottom: 600 },
+    { overflowY: 'auto', clientHeight: 200, scrollHeight: 200, rectBottom: 260 },
+  ]);
+  assert.equal(nestedRes.bottom, false, '外层存在真正溢出滚动容器时必须以外层容器为准');
+
+  // ①b FloatCore：John_A(14:00) 直切较早短同名 John_C(13:55) 及从长对话切回已知子键 John_C 均不冻结
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-sec-r2-b1-'));
+  try {
+    const store = new TrStore(dir);
+    const fc = new FloatCore({ store, translate: async (t) => ({ text: `译:${t}` }) });
+    const opts = { auto: false, dailyCap: 500 };
+
+    // John_A（短对话，14:00）
+    fc.ingest('a', {
+      title: 'John',
+      chat: '',
+      group: false,
+      bottom: true,
+      msgs: [
+        { id: 'false_chat:John_3EB0AAAA140000000001', raw: '3EB0AAAA140000000001', out: false, text: 'John A 14:00', t: { h: 14, mi: 0, at: 14_000_000 } },
+        { id: 'true_chat:John_3EB0AAAA140000000002', raw: '3EB0AAAA140000000002', out: true, text: 'Reply A', t: { h: 14, mi: 1, at: 14_060_000 } },
+      ],
+    }, opts);
+    const keyA = fc.viewOf('a').chatKey;
+
+    // 直切较早短同名 John_C（13:55，即便 bottom: null 也不得被 behind() 误冻在 John_A）
+    const sw1 = fc.ingest('a', {
+      title: 'John',
+      chat: '',
+      group: false,
+      bottom: null,
+      msgs: [
+        { id: 'false_chat:John_3EB0CCCC135500000001', raw: '3EB0CCCC135500000001', out: false, text: 'John C 13:55', t: { h: 13, mi: 55, at: 13_700_000 } },
+      ],
+    }, opts);
+    const keyC = fc.viewOf('a').chatKey;
+    assert.equal(sw1, true, 'John_A(14:00) 直切较早短同名 John_C(13:55) 必须切换成功');
+    assert.notEqual(keyC, keyA, 'John_C 必须拥有独立 chatKey');
+    assert.equal(fc.viewOf('a').items[0].text, 'John C 13:55');
+
+    // 切到长同名 John_A2（20 条，14:30）后再切回已知较早子键 John_C（13:55，即便 bottom: null）
+    const longA = Array.from({ length: 20 }, (_, i) => ({
+      id: `false_chat:John_3EB0AAAA14300000${String(i).padStart(4, '0')}`,
+      raw: `3EB0AAAA14300000${String(i).padStart(4, '0')}`,
+      out: false,
+      text: `Long A ${i}`,
+      t: { h: 14, mi: 10 + i, at: 14_500_000 + i * 60_000 },
+    }));
+    fc.ingest('a', { title: 'John', chat: '', group: false, bottom: true, msgs: longA }, opts);
+    const keyLongA = fc.viewOf('a').chatKey;
+    assert.notEqual(keyLongA, keyC);
+
+    // 切回已知子键 John_C（时间戳更早且 bottom: null）：先查已知子键命中 keyC !== st.chat，绝不走 behind()
+    const swBack = fc.ingest('a', {
+      title: 'John',
+      chat: '',
+      group: false,
+      bottom: null,
+      msgs: [
+        { id: 'false_chat:John_3EB0CCCC135500000001', raw: '3EB0CCCC135500000001', out: false, text: 'John C 13:55', t: { h: 13, mi: 55, at: 13_700_000 } },
+      ],
+    }, opts);
+    assert.equal(swBack, true, '从 20 条长同名对话切回已知较早子键 John_C 绝不得被 behind() 冻结');
+    assert.equal(fc.viewOf('a').chatKey, keyC, '切回 John_C 必须精准复用 keyC');
+    assert.equal(fc.viewOf('a').items[0].text, 'John C 13:55');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R2 Blocker-2: crm-card + dock 双向解罩守卫（loading->ready/429 解罩、A->B->A clearSwitching、crm-before-dock 递增 seq 解罩、A->B->C 中间客迟到拦截）', async () => {
+  const CrmCard = require('../src/shell/crm-card.js');
+  class FakeNode {
+    constructor(tag = '') {
+      this.tagName = tag.toUpperCase();
+      this.className = '';
+      this.children = [];
+      this.attributes = {};
+      this.style = {};
+      this._text = '';
+      this.disabled = false;
+      this.isConnected = false;
+      this.classList = { add() {}, remove() {}, toggle() {} };
+    }
+    get childNodes() { return this.children; }
+    get textContent() { return this._text; }
+    set textContent(v) { this._text = String(v); if (!this._text) this.children = []; }
+    setAttribute(k, v) { this.attributes[k] = String(v); }
+    getAttribute(k) { return this.attributes[k]; }
+    append(...kids) { for (const k of kids) if (k) this.children.push(k); }
+    replaceChildren(...kids) { this.children = kids.filter(Boolean); }
+    addEventListener() {}
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+    contains() { return false; }
+  }
+  const makeEl = (tag) => new FakeNode(tag);
+  const dumpText = (n) => (typeof n === 'string' ? n : [n.textContent || '', ...(n.children || []).map(dumpText)].join(' '));
+  const origDoc = global.document;
+  const origSel = global.getSelection;
+  const origNode = global.Node;
+  const origIcons = global.Icons;
+  global.Node = FakeNode;
+  global.Icons = { svg: () => makeEl('svg') };
+  global.document = {
+    createElement: (t) => makeEl(t),
+    createElementNS: (_ns, t) => makeEl(t),
+    createTextNode: (t) => { const n = new FakeNode('#text'); n._text = String(t); return n; },
+    addEventListener: () => {},
+    activeElement: null,
+  };
+  global.getSelection = () => null;
+  let nowMs = 6_000_000;
+  try {
+    const host = makeEl('div');
+    const card = CrmCard.create({ refresh: () => {}, now: () => nowMs });
+    card.mount(host);
+    assert.equal(typeof card.clearSwitching, 'function', 'crm-card 必须暴露 clearSwitching()');
+    assert.equal(typeof card.isSwitching, 'function', 'crm-card 必须暴露 isSwitching()');
+
+    const mkCust = (id, name) => ({
+      id, version: 1, name,
+      card: { title: name, facts: [{ key: 'name', label: '品牌名', text: name }], more: [], contacts: [] },
+    });
+    const mkState = (over) => ({
+      on: true, accountId: 'a', chat: 'peer', peer: '4915112345678', jid: '4915112345678@c.us',
+      chatKey: '4915112345678@c.us', title: 'Alice', phase: 'ready', seq: 1,
+      customers: [mkCust('c-1', 'Salon Alice')],
+      can: { save: true, create: true, editable: ['note'] }, payment_methods: [],
+      ...over,
+    });
+
+    // ② 先 update(bobLoading) -> onChatSwitching(16位hex, Bob) -> update(bobReady) / update(bob429) 均正常解罩
+    const bobLoading = mkState({ peer: '447700900111', jid: '447700900111@c.us', chatKey: '447700900111@c.us', title: 'Bob', phase: 'loading', seq: 10, customers: [] });
+    card.update(bobLoading);
+    card.onChatSwitching({ accountId: 'a', chatKey: 'a1b2c3d4e5f60708', title: 'Bob' });
+    assert.equal(card.isSwitching(), true);
+    card.update({ ...bobLoading, phase: 'ready', seq: 10, customers: [mkCust('c-2', 'Salon Bob')] });
+    assert.equal(card.isSwitching(), false, '② loading->ready 必须解罩，绝不因同 title/同 chatKey 死锁');
+    assert.ok(dumpText(host).includes('Salon Bob'));
+
+    card.update({ ...bobLoading, seq: 12 });
+    card.onChatSwitching({ accountId: 'a', chatKey: 'a1b2c3d4e5f60708', title: 'Bob' });
+    card.update({
+      ...bobLoading, phase: 'error', seq: 12,
+      error: { kind: 'rate', text: '操作太频繁，3 分钟后再试', until: nowMs + 120_000 },
+    });
+    assert.equal(card.isSwitching(), false, '② loading->error(429) 必须解罩');
+    assert.ok(dumpText(host).includes('操作太频繁，3 分钟后再试'));
+
+    // ④ crm-before-dock（同名 John_A -> John_B）带递增 seq 正常解罩
+    const johnB = mkState({ peer: '33612345678', jid: '33612345678@c.us', chatKey: '33612345678@c.us', title: 'John', phase: 'ready', seq: 20, customers: [mkCust('c-jb', 'Salon John B')] });
+    card.update(johnB);
+    card.onChatSwitching({ accountId: 'a', chatKey: 'bbbbbbbbbbbbbbbb', title: 'John' });
+    assert.equal(card.isSwitching(), true);
+    card.update({ ...johnB, seq: 21 });
+    assert.equal(card.isSwitching(), false, '④ crm-before-dock 同名客带递增 seq 必须解罩');
+    assert.ok(dumpText(host).includes('Salon John B'));
+
+    // ⑤ A -> B -> C 连续快切时，中间客 Bob 迟到回包（即使 seq 更大）必须保持 Claire 遮罩，绝不渲染 Salon Bob
+    const stateAlice = mkState({ seq: 30 });
+    card.update(stateAlice);
+    card.onChatSwitching({ accountId: 'a', chatKey: '1111111111111111', title: 'Bob' });
+    card.onChatSwitching({ accountId: 'a', chatKey: '2222222222222222', title: 'Claire' });
+    // 迟到的中间客 Bob（seq: 35 > 30）到达
+    card.update(mkState({ peer: '447700900111', jid: '447700900111@c.us', chatKey: '447700900111@c.us', title: 'Bob', phase: 'ready', seq: 35, customers: [mkCust('c-2', 'Salon Bob')] }));
+    assert.equal(card.isSwitching(), true, '⑤ A->B->C 时中间客 Bob 迟到回包不得解开 Claire 遮罩');
+    assert.ok(!dumpText(host).includes('Salon Bob'), '⑤ 中间客 Bob 资料卡绝不得泄露渲染');
+    // 跨账号旧包也不得解罩
+    card.update(mkState({ accountId: 'other-acc', title: 'Claire', phase: 'ready', seq: 36, customers: [mkCust('c-x', 'Wrong Acc Claire')] }));
+    assert.equal(card.isSwitching(), true, '⑤ 跨账号回包绝不得解开当前账号遮罩');
+    // 目标 Claire 到达后立即解罩
+    card.update(mkState({ peer: '33699998888', jid: '33699998888@c.us', chatKey: '33699998888@c.us', title: 'Claire', phase: 'ready', seq: 37, customers: [mkCust('c-3', 'Salon Claire')] }));
+    assert.equal(card.isSwitching(), false);
+    assert.ok(dumpText(host).includes('Salon Claire'));
+
+    // ③ 联动 src/shell/dock.js 的真实 dockOnState：A -> B -> A 快切回命中 alreadyOnChat + clearSwitching() 恢复 Alice
+    const dockSrc = fs.readFileSync(path.join(ROOT, 'src', 'shell', 'dock.js'), 'utf8');
+    const fnStart = dockSrc.indexOf('function dockOnState(st)');
+    const fnEnd = dockSrc.indexOf('window.wa.onDock(dockOnState);', fnStart);
+    assert.ok(fnStart > 0 && fnEnd > fnStart);
+    let syncCalls = 0;
+    const dockCtx = {
+      dk: { st: null, unread: 0, pill: false },
+      crm: { st: null, card },
+      s: null,
+      dockStale: (st) => !!(st && dockCtx.dk.st && st.seq < dockCtx.dk.st.seq),
+      dockHasNew: () => false,
+      dockAdopt: (st) => { dockCtx.dk.st = st; },
+      arAdopt: () => {},
+      dockCountUnread: () => {},
+      dockVisible: () => false,
+      arVisible: () => false,
+      dockRender: () => {},
+      arRender: () => {},
+      refreshPanelHead: () => {},
+      crmSyncAfterSwitch: () => { syncCalls += 1; },
+    };
+    vm.runInNewContext(`${dockSrc.slice(fnStart, fnEnd)}\nthis.dockOnState = dockOnState;`, dockCtx);
+
+    // 初始停在 Alice
+    const stAlice = mkState({ seq: 40 });
+    dockCtx.crm.st = stAlice;
+    card.update(stAlice);
+    dockCtx.dockOnState({ seq: 1, accountId: 'a', chatKey: 'aaaaaaaaaaaaaaaa', title: 'Alice' });
+    // 快切到 Bob：crm 尚未切走仍停在 Alice -> 挂 switching 遮罩
+    dockCtx.dockOnState({ seq: 2, accountId: 'a', chatKey: 'bbbbbbbbbbbbbbbb', title: 'Bob' });
+    assert.equal(card.isSwitching(), true, '③ A->B 应立即挂起遮罩');
+    assert.equal(syncCalls, 1);
+    // 瞬间切回 Alice：crm.st 仍是 Alice -> 命中 alreadyOnChat + clearSwitching() 立即恢复 Alice
+    dockCtx.dockOnState({ seq: 3, accountId: 'a', chatKey: 'aaaaaaaaaaaaaaaa', title: 'Alice' });
+    assert.equal(card.isSwitching(), false, '③ A->B->A 快切回必须命中 alreadyOnChat 并调用 clearSwitching() 解罩');
+    assert.ok(dumpText(host).includes('Salon Alice'), '③ 快切回 Alice 必须立即恢复显示 Salon Alice');
+
+    // 验证 alreadyOnChat 支持 loading 态与无名轻量号（!curCrm.title && curCrm.peer === digits(st.title)）
+    dockCtx.crm.st = mkState({ seq: 41, peer: '4915199990000', jid: '4915199990000@s.whatsapp.net', chatKey: '4915199990000@s.whatsapp.net', title: '', phase: 'loading', customers: [] });
+    const syncBeforeLite = syncCalls;
+    dockCtx.dockOnState({ seq: 4, accountId: 'a', chatKey: 'cccccccccccccccc', title: '+49 151 9999 0000' });
+    assert.equal(syncCalls, syncBeforeLite, '③ 无名轻量号且 CRM 已处于目标 loading 态时不得二次加罩');
+    assert.equal(card.isSwitching(), false);
+  } finally {
+    global.document = origDoc;
+    global.getSelection = origSel;
+    global.Node = origNode;
+    global.Icons = origIcons;
+  }
+});
