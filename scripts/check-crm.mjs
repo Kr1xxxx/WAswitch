@@ -724,7 +724,9 @@ await test('停用、登录失效、退出登录时队列留着（重新登录�
     const body = idx.slice(idx.indexOf(fn), idx.indexOf('\n  }\n', idx.indexOf(fn)));
     assert.ok(!/teamCrm|teamHidden/.test(body), `${fn} 不该收回号`);
   }
-  const rv = idx.slice(idx.indexOf('if (r.status === 403 && r.data && r.data.revoked === true'), idx.indexOf("if (r.status === 401)"));
+  const rvStart = idx.indexOf('if (status === 403 && data && data.revoked === true');
+  const rvEnd = idx.indexOf('if (status === 403 && data && (data.disabled === true', rvStart);
+  const rv = rvStart >= 0 && rvEnd > rvStart ? idx.slice(rvStart, rvEnd) : '';
   assert.ok(rv.length > 0 && !/teamCrm|teamHidden/.test(rv), '403 revoked 不收回号');
 });
 await test('来财今天的上传额度用完（429 budget）：说明天继续，所有号都停，聊天留着，过 retry_after_s 再传；别的 429 照旧', async () => {

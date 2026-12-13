@@ -1463,7 +1463,7 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
           }
         }
         const titleContradicts = async (jid, resolvedPn) => {
-          if (!fromFullScan || !t) return false;
+          if (!t) return false;
           const checkIds = new Set([jid]);
           if (resolvedPn) checkIds.add(resolvedPn + '@c.us');
           const knownNames = new Set();

@@ -61,23 +61,32 @@ async function pasteToCompose(text, { blocked, wc, copyText, focusCompose, compo
 //   chatKeyOf() -> 主进程记的当前对话 chatKey（'' = 没认出）
 //   readTitle() -> Promise<string | null>  页面上现在打开的对话标题（没打开对话 ''；页面在加载、读超时 null）
 // 对不上返回 'chat_changed'；读不出来返回 'busy'（也不放）。面板还没认出对话（chatKey ''）时只看标题。
-async function chatMoved(chat, chatKeyOf, readTitle) {
+async function chatMoved(chat, chatKeyOf, readTitle, msgIdsOf = null) {
   if (!chat || typeof chat !== 'object') return 'chat_changed';
   const key = typeof chat.chatKey === 'string' ? chat.chatKey : '';
   const title = typeof chat.title === 'string' ? chat.title : '';
   if (key && key !== chatKeyOf()) return 'chat_changed';
   const now = await readTitle();
   if (now === null) return 'busy';
-  return now === title ? '' : 'chat_changed';
+  const curTitle = typeof now === 'string' ? now : (now && typeof now.title === 'string' ? now.title : '');
+  if (curTitle !== title) return 'chat_changed';
+  // 无前缀 DOM 同名对话切换窗口期：若 readTitle 同时返回实时 msgIds 且主进程记有 msgIds，零重叠即判定已切聊
+  if (now && typeof now === 'object' && Array.isArray(now.msgIds) && now.msgIds.length && typeof msgIdsOf === 'function') {
+    const expected = msgIdsOf();
+    if (Array.isArray(expected) && expected.length && !now.msgIds.some((id) => expected.includes(id))) {
+      return 'chat_changed';
+    }
+  }
+  return '';
 }
 
 // 面板的「放进输入框」（main.js 的 panel:insert）。insert(accountId, text, chat) -> pasteToCompose 的结果，或 'lite'（轻量号：对话没变，由界面自己填）
 // deps（main.js 提供）：
 //   blocked(id) -> '' | 'changed' | 'lite'   换号、锁定、页面有问题（只看号，不看对话）
-//   chatKeyOf(id)、readTitle(id)              见 chatMoved
+//   chatKeyOf(id)、readTitle(id)、msgIdsOf?(id)  见 chatMoved
 //   wc(id)、copyText、focusCompose、composeState  见 pasteToCompose
 // 对话的检查放在 blocked() 里：进门和写完剪贴板贴之前各查一次；同时防连点并发交错写剪贴板或重复粘贴
-function makeInsert({ blocked, chatKeyOf, readTitle, wc, copyText, focusCompose, composeState, wait }) {
+function makeInsert({ blocked, chatKeyOf, readTitle, msgIdsOf, wc, copyText, focusCompose, composeState, wait }) {
   let inFlight = false;
   return async (accountId, text, chat) => {
     if (typeof accountId !== 'string' || typeof text !== 'string' || !text) return 'bad';
@@ -87,7 +96,12 @@ function makeInsert({ blocked, chatKeyOf, readTitle, wc, copyText, focusCompose,
       const check = async () => {
         const b = blocked(accountId);
         if (b && b !== 'lite') return b;
-        return (await chatMoved(chat, () => chatKeyOf(accountId), () => readTitle(accountId))) || b;
+        return (await chatMoved(
+          chat,
+          () => chatKeyOf(accountId),
+          () => readTitle(accountId),
+          typeof msgIdsOf === 'function' ? () => msgIdsOf(accountId) : null,
+        )) || b;
       };
       return await pasteToCompose(text, {
         blocked: check,

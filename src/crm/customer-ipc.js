@@ -3,9 +3,12 @@
 // 只在登录了团队、来财说能用（ai/status 的 customers: true）、单聊时查；别的时候不发任何请求。
 // 规则见 customers.js；会变的状态（activeId、translator 等）通过 ctx 读，见 main.js 里的 ctx。号码不写日志。
 const { peerOf, Client, classify, Cache, mergeStale, readLookup, cleanCustomer, parseCloudOrigin, buildNewOrderUrl, isSafeOrderUrl, TTL_MS, TAKEN_MS, PEER } = require('./customers');
-const { MAX_CHAT_MSGS, buildChatPayload, cleanExtractFields, WatchController } = require('./extract');
-const { fromChatId } = require('../customer-time');
+const { MAX_CHAT_MSGS, buildChatPayload, cleanExtractFields, WatchController, resolveProductTypes } = require('./extract');
+const { fromChatId, fromText } = require('../customer-time');
 const { parsePhone } = require('../phone-parse');
+
+const RAW_MSG_ID = /^[0-9A-Za-z_-]{12,64}$/;
+const DEFAULT_NO_WIG_TYPES = ['密排', '对毛'];
 
 const ANSWER_MAX = 1.2 * 1024 * 1024; // 查询的回答最多 1 MB，留点余量
 const CALL_TIMEOUT_MS = 30000;
@@ -58,6 +61,33 @@ function setupCustomerIpc(ctx, opts = {}) {
   const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
   const isGroupJid = (jid) => typeof jid === 'string' && /@(?:g\.us|broadcast|newsletter)$/.test(jid.trim());
   const normTitle = (t) => String(t || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+  const cleanMsgIds = (list) => (Array.isArray(list) ? list.filter((x) => typeof x === 'string' && RAW_MSG_ID.test(x)).slice(-8) : []);
+  function msgIdsFromObj(obj) {
+    if (!isObj(obj)) return [];
+    const out = cleanMsgIds(obj.msgIds);
+    if (out.length) return out;
+    if (!Array.isArray(obj.msgs)) return [];
+    const fromMsgs = [];
+    for (const m of obj.msgs) {
+      if (m && typeof m.raw === 'string' && RAW_MSG_ID.test(m.raw)) fromMsgs.push(m.raw);
+    }
+    return fromMsgs.slice(-8);
+  }
+  function hasMsgOverlap(viewIds, otherObj) {
+    if (!Array.isArray(viewIds) || !viewIds.length) return false;
+    const other = msgIdsFromObj(otherObj);
+    if (!other.length) return false;
+    const set = new Set(viewIds);
+    return other.some((id) => set.has(id));
+  }
+  function filterCustomerForMember(customer, permSrc) {
+    if (!customer) return null;
+    const allowed = resolveProductTypes(permSrc || { can: { wig: false } });
+    if (!allowed.includes('假发') && customer.product_type === '假发') {
+      return { ...customer, product_type: '' };
+    }
+    return customer;
+  }
 
   // 静默调 customers/extract：所有错误（404/426/403/429/5xx/超时/断网/非法响应）一律静默降级，且绝不触发 onUpgradeRequired
   async function extractSilent(mode, chat, signal) {
@@ -133,7 +163,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     for (const v of views.values()) if (v.chat === 'peer') Object.assign(v, { phase: 'loading', error: null, notice: '' });
   }
   const view = (accId) => {
-    if (!views.has(accId)) views.set(accId, { chat: 'none', peer: '', jid: '', chatKey: '', title: '', phase: 'ready', error: null, notice: '', timer: null });
+    if (!views.has(accId)) views.set(accId, { chat: 'none', peer: '', jid: '', chatKey: '', title: '', msgIds: [], phase: 'ready', error: null, notice: '', timer: null });
     return views.get(accId);
   };
   const bindKeyOf = (accId, chatKey) => (cache.memberKey && accId && chatKey ? `${cache.memberKey}|${accId}|${chatKey}` : '');
@@ -142,6 +172,8 @@ function setupCustomerIpc(ctx, opts = {}) {
     const cleaned = cleanCustomer(c);
     if (!cleaned || !cache.memberKey) return null;
     const k = poolKeyOf(cleaned.id);
+    const prev = searchPool.get(k);
+    if (prev && (Number(cleaned.version) || 0) < (Number(prev.version) || 0)) return prev;
     if (searchPool.has(k)) searchPool.delete(k);
     else if (searchPool.size >= MAX_SEARCH_POOL) {
       const oldest = searchPool.keys().next().value;
@@ -225,7 +257,21 @@ function setupCustomerIpc(ctx, opts = {}) {
   const errOf = (c) => ({ kind: c.kind, text: c.text, until: c.until || 0 });
   // live：卡没发全、不进缓存的回答，也只留 10 分钟（和缓存一样），免得每次 crm:get 都再查
   const liveGet = (key) => { const hit = live.get(key); return hit && now() - hit.at < TTL_MS ? hit.entry : null; };
-  const liveSet = (key, entry, at = now()) => live.set(key, { at, entry });
+  const liveSet = (key, entry, at = now()) => {
+    const prev = live.get(key);
+    let nextEntry = entry;
+    if (prev && prev.entry && Array.isArray(prev.entry.customers) && entry && Array.isArray(entry.customers)) {
+      const prevById = new Map(prev.entry.customers.filter((c) => c && c.id).map((c) => [c.id, c]));
+      let keptHigher = false;
+      const merged = entry.customers.map((c) => {
+        const old = c && c.id ? prevById.get(c.id) : null;
+        if (old && (Number(old.version) || 0) > (Number(c.version) || 0)) { keptHigher = true; return old; }
+        return c;
+      });
+      if (keptHigher) nextEntry = { ...entry, customers: merged };
+    }
+    live.set(key, { at, entry: nextEntry });
+  };
   const entryOf = (peer) => cache.get(peer) || liveGet(cache.key(peer)) || null;
   // 给界面看的：过期了也先显示上次的（cached），重新查到再换；查不成时旧卡留着，带出错提示
   const shownOf = (peer) => entryOf(peer) || cache.peek(peer) || (live.get(cache.key(peer)) || {}).entry || null;
@@ -257,14 +303,15 @@ function setupCustomerIpc(ctx, opts = {}) {
     Object.assign(s, { chat: v.chat, jid: v.jid, chatKey: v.chatKey || '', title: v.title, notice: v.notice });
     if (v.chat === 'group' || v.chat === 'unknown') {
       const bound = getManualBind(accId, v.chatKey);
+      // 尚未跑过单聊 lookup（lastCan === null）时默认隐藏并禁提「假发」，待服务端权限下发后再按真实权限开放
       const fallbackCan = lastCan
         ? cloneCan(lastCan)
-        : { save: false, create: true, editable: [...DEFAULT_CREATE_EDITABLE] };
+        : { save: false, create: true, editable: [...DEFAULT_CREATE_EDITABLE], wig: false, productLine: { wig: false }, product_types: [...DEFAULT_NO_WIG_TYPES] };
       Object.assign(s, {
         can: fallbackCan,
         payment_methods: [...lastPaymentMethods],
-        ...(Array.isArray(lastProductTypes) ? { product_types: [...lastProductTypes] } : {}),
-        ...(lastProductLine ? { productLine: { ...lastProductLine } } : {}),
+        ...(Array.isArray(lastProductTypes) ? { product_types: [...lastProductTypes] } : (!lastCan ? { product_types: [...DEFAULT_NO_WIG_TYPES] } : {})),
+        ...(lastProductLine ? { productLine: { ...lastProductLine } } : (!lastCan ? { productLine: { wig: false } } : {})),
       });
       if (bound) {
         Object.assign(s, { customers: [bound], manualBound: true });
@@ -369,6 +416,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     const p = peerOf(info);
     const title = info && typeof info.title === 'string' ? info.title.slice(0, 200) : '';
     const rawJid = info && typeof info.chat === 'string' ? info.chat.trim().slice(0, 120) : '';
+    const peerMsgIds = info ? cleanMsgIds(info.msgIds) : [];
     const jid = p.chat === 'peer' ? (rawJid || `peer:${p.peer}`) : (p.chat === 'group' || p.chat === 'unknown' ? rawJid : '');
     let nextChatKey = '';
     if (p.chat === 'peer') nextChatKey = jid;
@@ -379,6 +427,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     }
     const changed = v.chat !== p.chat || v.peer !== p.peer || v.jid !== jid || v.chatKey !== nextChatKey;
     if (!changed) {
+      if (peerMsgIds.length) v.msgIds = peerMsgIds;
       if (v.title !== title || pushedFor !== accId) { v.title = title; push(accId); } else kick(accId);
       return;
     }
@@ -388,7 +437,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     }
     lastChats.delete(accId);
     clearTimeout(v.timer);
-    Object.assign(v, { chat: p.chat, peer: p.peer, jid, chatKey: nextChatKey, title, error: null, notice: '', timer: null });
+    Object.assign(v, { chat: p.chat, peer: p.peer, jid, chatKey: nextChatKey, title, msgIds: peerMsgIds, error: null, notice: '', timer: null });
     v.phase = p.peer && !entryOf(p.peer) ? 'loading' : 'ready';
     if (p.peer && gate() && panelOn() && !entryOf(p.peer)) {
       v.timer = setTimeout(() => { v.timer = null; if (v.peer === p.peer) lookup(accId); }, debounceMs);
@@ -435,6 +484,7 @@ function setupCustomerIpc(ctx, opts = {}) {
       if (c.kind === 'ok' || c.kind === 'stale') {
         const customer = cleanCustomer(r.json && r.json.customer);
         if (!customer) return { error: errOf(classify(200, { ok: false })) };
+        if (peer) inflight.delete(cache.key(peer)); // 丢弃保存前发起的慢查询旧回包，防缓存版本倒退
         store(customer, peer);
         // 存成了：来财连得上、这份资料是新的，之前查询的错误提示不再挂着
         if (peer) {
@@ -472,8 +522,10 @@ function setupCustomerIpc(ctx, opts = {}) {
     }
   }
 
-  // 撤销：用最新的版本号把这次改的几项旧值再存一次；撤不成显示「没撤销成」
-  async function undoSave({ id, keys, old, saved, peer, accId, chatKey }) {
+  // 撤销：用最新的版本号把这次改的几项旧值再存一次；撤不成显示「没撤销成」；锁屏或换成员后拒绝执行
+  async function undoSave({ id, keys, old, saved, peer, accId, chatKey, snapMember }) {
+    sync();
+    if (ctx.locked || !gate() || (snapMember && cache.memberKey !== snapMember)) return { stale: true };
     const latest = (peer ? (entryOf(peer)?.customers || []).find((c) => c.id === id) : null) || searchPool.get(poolKeyOf(id)) || saved;
     const r = await saveCore({ id, version: latest.version, fields: old, base: pick(saved, keys), peer, accId, chatKey });
     if (!r.ok) {
@@ -493,15 +545,23 @@ function setupCustomerIpc(ctx, opts = {}) {
     }
     if (limited('save')) return { error: limitErr('save') };
     const peer = typeof data.peer === 'string' && PEER.test(data.peer) ? data.peer : '';
+    const snapMember = cache.memberKey;
     const snapAcc = (typeof data.accountId === 'string' && data.accountId) || ctx.activeId || '';
     const snapChatKey = (typeof data.chatKey === 'string' && data.chatKey) || (snapAcc ? view(snapAcc).chatKey : '');
     const base = isObj(data.base) ? data.base : {};
+    const permEntry = peer ? shownOf(peer) : null;
+    const permSrc = permEntry
+      ? { can: permEntry.can, product_types: permEntry.product_types, productLine: permEntry.productLine }
+      : (lastCan ? { can: lastCan, product_types: lastProductTypes, productLine: lastProductLine } : null);
+    if (permSrc && typeof data.fields.product_type === 'string' && data.fields.product_type.trim() === '假发' && !resolveProductTypes(permSrc).includes('假发')) {
+      return { error: errOf(classify(400, { error: 'bad_input' })) };
+    }
     const r = await saveCore({ id: data.id, version: data.version, fields: data.fields, base, peer, accId: snapAcc, chatKey: snapChatKey });
     if (r.ok && !r.same && r.customer.version !== data.version) {
       const keys = Object.keys(data.fields);
       const old = pick(base, keys);
       if (Object.keys(old).length === keys.length && ctx.offerUndo) {
-        ctx.offerUndo({ kind: 'crm', where: 'panel', text: '已保存客户资料' }, () => { undoSave({ id: data.id, keys, old, saved: r.customer, peer, accId: snapAcc, chatKey: snapChatKey }); });
+        ctx.offerUndo({ kind: 'crm', where: 'panel', text: '已保存客户资料' }, () => { undoSave({ id: data.id, keys, old, saved: r.customer, peer, accId: snapAcc, chatKey: snapChatKey, snapMember }); });
       }
     }
     if (r.ok) {
@@ -551,11 +611,20 @@ function setupCustomerIpc(ctx, opts = {}) {
     }
     const fields = isObj(data.fields) ? { ...data.fields } : {};
     delete fields.phone; // 电话就是这个号码
+    const allowedTypes = resolveProductTypes({
+      can: found.entry.can,
+      product_types: found.entry.product_types,
+      productLine: found.entry.productLine,
+    });
+    if (typeof fields.product_type === 'string' && fields.product_type.trim() === '假发' && !allowedTypes.includes('假发')) {
+      return { error: errOf(classify(400, { error: 'bad_input' })) };
+    }
     const r = await client.create(peer, name, fields);
     const c = classify(r.status, r.json, r.retryAfter, now());
     if (c.kind === 'ok') {
       const customer = cleanCustomer(r.json.customer);
       if (!customer) return { error: errOf(classify(200, { ok: false })) };
+      inflight.delete(cache.key(peer)); // 丢弃新建期间在途的慢查询旧回包
       rememberCustomer(customer);
       cache.set(peer, { ...found.entry, customers: [customer] });
       setNotice(peer, '');
@@ -667,11 +736,12 @@ function setupCustomerIpc(ctx, opts = {}) {
       if (matchCustomerQuery(c, qLower, qDigits)) addHit(c);
     }
 
-    // 3. 输入含完整国际号码时直接查来财 customers/lookup；否则从本机客户名单找匹配号码并经来财验证
+    // 3. 输入含完整国际号码时直接查来财 customers/lookup（若命中空客户负缓存则绕过负缓存实时重查一次）；否则从本机客户名单找匹配号码并经来财验证
     const peersToLookup = [];
-    if (PEER.test(qDigits) && !entryOf(qDigits)) peersToLookup.push(qDigits);
-    else if (PEER.test(qDigits) && entryOf(qDigits)) {
-      for (const c of entryOf(qDigits).customers || []) addHit(c);
+    if (PEER.test(qDigits)) {
+      const cached = entryOf(qDigits);
+      if (!cached || !Array.isArray(cached.customers) || cached.customers.length === 0) peersToLookup.push(qDigits);
+      else for (const c of cached.customers) addHit(c);
     }
     if (q && byId.size < 10 && ctx.customerStore && typeof ctx.customerStore.list === 'function') {
       try {
@@ -780,13 +850,23 @@ function setupCustomerIpc(ctx, opts = {}) {
     if (!entryOf(v.peer) && !inflight.has(cache.key(v.peer)) && !v.timer) lookup(accId);
   }
   // 开关后来才打开（ai/status 晚回）、换了成员、缓存清了：没换对话也要去查，不然一直「读取中…」。
-  // 出错（phase error）的不自己重查，等用户点「重试」；工作台没开时等 crm:get
+  // 429 冷却到期后自动重查自愈；其它出错（phase error）等用户点「重试」；工作台没开时等 crm:get
   let kicking = false;
   function kick(accId) {
     if (kicking || !gate() || !panelOn()) return;
     sync();
     const v = view(accId);
-    if (v.chat !== 'peer' || v.phase === 'error') return;
+    if (v.chat !== 'peer') return;
+    if (v.phase === 'error') {
+      const kind = v.error && v.error.kind;
+      const retryAt = (v.error && Number(v.error.until)) || until.lookup || 0;
+      if (kind === 'rate' && !limited('lookup') && now() >= retryAt) {
+        v.phase = 'loading';
+        v.error = null;
+      } else {
+        return;
+      }
+    }
     if (v.phase === 'loading' && entryOf(v.peer) && !inflight.has(cache.key(v.peer))) {
       v.phase = 'ready';
       v.error = null;
@@ -807,17 +887,22 @@ function setupCustomerIpc(ctx, opts = {}) {
     const readTitle = typeof read.title === 'string' ? read.title.trim() : '';
     const viewTitle = typeof v.title === 'string' ? v.title.trim() : '';
 
-    if (v.jid.startsWith('peer:')) {
-      if (readJid) {
+    if (readJid) {
+      if (!v.jid.startsWith('peer:')) {
+        if (readJid === v.jid) return true;
+        // 仅当 readJid 为同号码的电话 JID（@c.us/@s.whatsapp.net）时才允许匹配；两个不同 @lid 严禁落入标题兜底
         const parsed = fromChatId(readJid);
-        if (parsed.group) return false;
-        return !!parsed.digits && parsed.digits === v.peer;
+        return !parsed.group && !!parsed.digits && parsed.digits === v.peer;
       }
-      return read.oneToOne === true && !!viewTitle && readTitle === viewTitle;
+      const parsed = fromChatId(readJid);
+      if (parsed.group) return false;
+      return !!parsed.digits && parsed.digits === v.peer;
     }
 
-    if (readJid) return readJid === v.jid;
-    return read.oneToOne === true && !!viewTitle && readTitle === viewTitle;
+    // 无前缀 DOM（!readJid）下：标题本身就是当前客户精确国际号码可直接放行；普通人名必须有消息锚点佐证，无锚点一律 fail-closed
+    if (read.oneToOne !== true || !viewTitle || readTitle !== viewTitle) return false;
+    if (fromText(readTitle) === v.peer) return true;
+    return hasMsgOverlap(v.msgIds, read);
   }
 
   function chatMatchesView(v, lc) {
@@ -875,7 +960,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     lastChats.delete(accId);
     clearTimeout(v.timer);
     const nextSwitchKey = chatJid ? `switch:${chatJid}` : (typeof info.chatKey === 'string' && info.chatKey ? `switch:${info.chatKey}` : `switch:${++chatSeq}`);
-    Object.assign(v, { chat: 'switching', peer: '', jid: chatJid, chatKey: nextSwitchKey, title, phase: 'loading', error: null, notice: '', timer: null });
+    Object.assign(v, { chat: 'switching', peer: '', jid: chatJid, chatKey: nextSwitchKey, title, msgIds: [], phase: 'loading', error: null, notice: '', timer: null });
     push(accId);
     if (typeof ctx.pokePeer === 'function') {
       try { ctx.pokePeer(accId); } catch {}
@@ -1050,7 +1135,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     if (typeof accId !== 'string' || !accId) return null;
     if (ctx.activeId && accId !== ctx.activeId) return null;
     const v = views.get(accId);
-    if (!v || v.chat === 'none' || v.chat === 'group') return null;
+    if (!v || v.chat === 'none' || v.chat === 'group' || v.chat === 'switching') return null;
     if (isGroupJid(v.jid)) return null;
 
     if (typeof hint === 'string') {
@@ -1069,23 +1154,22 @@ function setupCustomerIpc(ctx, opts = {}) {
         if (v.chat === 'peer') {
           const sameJid = !!v.jid && !v.jid.startsWith('peer:') && hJid === v.jid;
           if (!sameJid) {
+            // v.jid 与 hJid 均非空且不等（如异 @lid 同名）严禁落入标题兜底，仅放行同号码电话 JID
             const parsed = fromChatId(hJid);
-            if (parsed.group) return null;
-            if (parsed.digits) {
-              if (parsed.digits !== v.peer) return null;
-            } else if (!hTitle || !vTitle || hTitle !== vTitle) {
-              return null;
-            }
+            if (parsed.group || !parsed.digits || parsed.digits !== v.peer) return null;
           }
         } else if (v.jid) {
           if (hJid !== v.jid) return null;
         } else if (!hTitle || !vTitle || hTitle !== vTitle) {
           return null;
         }
-      } else if (hTitle) {
-        if (!vTitle || hTitle !== vTitle) return null;
       } else if (!hChatKey && !hPeer) {
-        return null;
+        // !hJid 时：peer 视图无消息锚点佐证一律 fail-closed；unknown 视图需标题匹配
+        if (v.chat === 'peer') {
+          if (!hTitle || !vTitle || hTitle !== vTitle || !hasMsgOverlap(v.msgIds, hint)) return null;
+        } else if (!hTitle || !vTitle || hTitle !== vTitle) {
+          return null;
+        }
       }
     } else if (hint !== null && hint !== undefined) {
       return null;
@@ -1095,10 +1179,18 @@ function setupCustomerIpc(ctx, opts = {}) {
       if (!v.peer) return null;
       const entry = entryOf(v.peer);
       if (!entry || !Array.isArray(entry.customers) || entry.customers.length !== 1) return null;
-      return entry.customers[0];
+      return filterCustomerForMember(entry.customers[0], {
+        can: entry.can,
+        product_types: entry.product_types,
+        productLine: entry.productLine,
+      });
     }
     if (v.chat === 'unknown') {
-      return getManualBind(accId, v.chatKey);
+      const bound = getManualBind(accId, v.chatKey);
+      if (!bound) return null;
+      return filterCustomerForMember(bound, lastCan
+        ? { can: lastCan, product_types: lastProductTypes, productLine: lastProductLine }
+        : { can: { wig: false } });
     }
     return null;
   }

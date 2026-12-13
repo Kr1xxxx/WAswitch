@@ -5,10 +5,13 @@ const { isSafeLink } = require('./links');
 const POLL_INTERVAL_MS = 45 * 1000;
 const REQUEST_TIMEOUT_MS = 15 * 1000;
 const MAX_BACKOFF_MS = 5 * 60 * 1000;
+const FORBIDDEN_BACKOFF_MS = 10 * 60 * 1000;
 const MAX_SEEN_IDS = 200;
 const MAX_ACTIVE_NOTIFICATIONS = 50;
 const MAX_BODY = 1024 * 1024;
 const ALLOWED_HOST = 'laicrm.com';
+const LOCKED_TITLE = '收到一笔新付款';
+const LOCKED_BODY = '解锁后查看';
 
 function cleanText(raw) {
   return typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
@@ -73,9 +76,15 @@ class PaymentNotifier {
     getAuth,
     Notification,
     openExternal,
+    isLocked = () => false,
+    isDnd = () => false,
+    isUpgradeLocked = () => false,
+    onAuthFailure = null,
+    onUpgradeRequired = null,
     pollIntervalMs = POLL_INTERVAL_MS,
     timeoutMs = REQUEST_TIMEOUT_MS,
     maxBackoffMs = MAX_BACKOFF_MS,
+    forbiddenBackoffMs = FORBIDDEN_BACKOFF_MS,
     maxSeenIds = MAX_SEEN_IDS,
     now = Date.now,
     timers = { setTimeout, clearTimeout },
@@ -84,9 +93,15 @@ class PaymentNotifier {
     this.getAuth = getAuth;
     this.Notification = Notification;
     this.openExternal = openExternal;
+    this.isLocked = isLocked;
+    this.isDnd = isDnd;
+    this.isUpgradeLocked = isUpgradeLocked;
+    this.onAuthFailure = onAuthFailure;
+    this.onUpgradeRequired = onUpgradeRequired;
     this.pollIntervalMs = pollIntervalMs;
     this.timeoutMs = timeoutMs;
     this.maxBackoffMs = maxBackoffMs;
+    this.forbiddenBackoffMs = forbiddenBackoffMs;
     this.maxSeenIds = maxSeenIds;
     this.now = now;
     this.timers = timers;
@@ -104,6 +119,38 @@ class PaymentNotifier {
     this.backoffMs = 0;
     this.rateHits = 0;
     this.activeNotifications = new Set();
+  }
+
+  readLocked() {
+    try { return typeof this.isLocked === 'function' && this.isLocked() === true; } catch { return false; }
+  }
+
+  readDnd() {
+    try { return typeof this.isDnd === 'function' && this.isDnd() === true; } catch { return false; }
+  }
+
+  readUpgradeLocked() {
+    try { return typeof this.isUpgradeLocked === 'function' && this.isUpgradeLocked() === true; } catch { return false; }
+  }
+
+  // 聊天锁开启时立即关闭所有已弹出的明文收款通知（不抹游标，不停止轮询）
+  onLockChanged(lockedNow = this.readLocked()) {
+    if (!lockedNow) return;
+    for (const n of [...this.activeNotifications]) {
+      if (n && n._wsPlain === true) {
+        this.activeNotifications.delete(n);
+        try { if (typeof n.close === 'function') n.close(); } catch {}
+      }
+    }
+  }
+
+  pausePolling() {
+    this.clearTimer();
+    if (this.abortCtl) {
+      const ctl = this.abortCtl;
+      this.abortCtl = null;
+      try { ctl.abort(); } catch {}
+    }
   }
 
   readAuth() {
@@ -174,12 +221,20 @@ class PaymentNotifier {
       return false;
     }
     if (this.rejectedSessionKey && auth.key === this.rejectedSessionKey) return false;
+    // 426 必更新锁屏期间暂停轮询，但绝不调用 reset() 抹掉 cursor，避免解除后漏单
+    if (this.readUpgradeLocked()) {
+      this.pausePolling();
+      return false;
+    }
     if (this.phase === 'idle' || this.sessionKey !== auth.key) {
       this.reset();
       this.sessionKey = auth.key;
       this.phase = 'priming';
       this.poll();
       return true;
+    }
+    if (!this.inflight && this.timer === null) {
+      this.poll();
     }
     return true;
   }
@@ -212,6 +267,7 @@ class PaymentNotifier {
   }
 
   showNotification(payment, shownEpoch) {
+    if (this.readDnd()) return false;
     const Notif = this.Notification;
     if (typeof Notif !== 'function') return false;
     try {
@@ -219,14 +275,18 @@ class PaymentNotifier {
     } catch {
       return false;
     }
-    const { title, body } = formatPaymentNotification(payment);
-    const safeUrl = safePaymentUrl(payment.url);
+    const lockedNow = this.readLocked();
+    const { title, body } = lockedNow
+      ? { title: LOCKED_TITLE, body: LOCKED_BODY }
+      : formatPaymentNotification(payment);
+    const safeUrl = lockedNow ? '' : safePaymentUrl(payment.url);
     let n;
     try {
       n = new Notif({ title, body });
     } catch {
       return false;
     }
+    n._wsPlain = !lockedNow;
     if (this.activeNotifications.size >= MAX_ACTIVE_NOTIFICATIONS) {
       const oldest = this.activeNotifications.values().next().value;
       this.activeNotifications.delete(oldest);
@@ -235,6 +295,7 @@ class PaymentNotifier {
     const release = () => { this.activeNotifications.delete(n); };
     const onClick = () => {
       release();
+      if (lockedNow || this.readLocked() || this.readUpgradeLocked()) return;
       if (!safeUrl || this.stopped || this.epoch !== shownEpoch || this.phase === 'idle') return;
       if (!this.readAuth() || typeof this.openExternal !== 'function') return;
       try {
@@ -258,6 +319,10 @@ class PaymentNotifier {
 
   poll() {
     if (this.stopped || this.phase === 'idle') return Promise.resolve({ skipped: true });
+    if (this.readUpgradeLocked()) {
+      this.pausePolling();
+      return Promise.resolve({ skipped: true, paused: true });
+    }
     if (this.inflight) return this.inflight;
 
     const auth = this.readAuth();
@@ -315,10 +380,44 @@ class PaymentNotifier {
 
       if (isStale()) return { ok: false, stale: true };
 
+      const readJsonBody = async () => {
+        try {
+          const raw = typeof res.text === 'function' ? await res.text() : '';
+          if (typeof raw !== 'string' || raw.length > MAX_BODY) return null;
+          const parsed = JSON.parse(raw);
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+        } catch {
+          return null;
+        }
+      };
+
       const status = Number(res && res.status) || 0;
       if (status === 401 || status === 403) {
-        this.reset({ rejectedKey: reqKey });
-        return { ok: false, status, stopped: true };
+        const errData = await readJsonBody();
+        if (isStale()) return { ok: false, stale: true };
+        let authRes = null;
+        if (typeof this.onAuthFailure === 'function') {
+          try { authRes = this.onAuthFailure(status, errData, auth.token); } catch {}
+        }
+        const revokedOrDisabled = status === 401
+          || !!(authRes && (authRes.revoked || authRes.loggedOut || authRes.disabled))
+          || !!(errData && (errData.revoked === true || errData.disabled === true || errData.error === 'revoked' || errData.error === 'disabled'));
+        if (revokedOrDisabled) {
+          this.reset({ rejectedKey: reqKey });
+          return { ok: false, status, stopped: true };
+        }
+        // 非吊销/非停用的普通业务 403（如暂未开通收款权限）：保留会话与游标，长间隔退避以便后续自动恢复
+        this.schedule(this.forbiddenBackoffMs);
+        return { ok: false, status: 403, backoffMs: this.forbiddenBackoffMs };
+      }
+      if (status === 426) {
+        const errData = await readJsonBody();
+        if (isStale()) return { ok: false, stale: true };
+        if (typeof this.onUpgradeRequired === 'function') {
+          try { this.onUpgradeRequired(errData && errData.min_version); } catch {}
+        }
+        if (!isStale() && !this.readUpgradeLocked()) this.schedule(this.pollIntervalMs);
+        return { ok: false, status: 426 };
       }
       if (status === 429) {
         const retryHeader = res && res.headers && typeof res.headers.get === 'function' ? res.headers.get('retry-after') : null;
@@ -370,6 +469,7 @@ class PaymentNotifier {
 
       if (nextCursor) this.cursor = nextCursor;
       const items = Array.isArray(data.payments) ? data.payments : [];
+      const dndNow = this.readDnd();
       let notified = 0;
       for (const p of items) {
         if (isStale()) return { ok: false, stale: true };
@@ -377,10 +477,10 @@ class PaymentNotifier {
         const id = cleanText(p.id);
         if (!id) continue;
         if (!this.rememberSeen(id)) continue;
-        if (this.showNotification(p, reqEpoch)) notified += 1;
+        if (!dndNow && this.showNotification(p, reqEpoch)) notified += 1;
       }
 
-      if (!isStale()) this.schedule(this.pollIntervalMs);
+      if (!isStale() && !this.readUpgradeLocked()) this.schedule(this.pollIntervalMs);
       return { ok: true, notified };
     })().finally(() => {
       this.timers.clearTimeout(reqTimer);
@@ -398,7 +498,10 @@ module.exports = {
   POLL_INTERVAL_MS,
   REQUEST_TIMEOUT_MS,
   MAX_BACKOFF_MS,
+  FORBIDDEN_BACKOFF_MS,
   MAX_SEEN_IDS,
+  LOCKED_TITLE,
+  LOCKED_BODY,
   safePaymentUrl,
   formatPaymentNotification,
   parseRetryAfterMs,

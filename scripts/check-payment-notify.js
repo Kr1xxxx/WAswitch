@@ -454,20 +454,33 @@ function samplePayment(over = {}) {
     assert.strictEqual(pn.sync(), false, '失效令牌未更换前 sync() 不重复狂刷');
     assert.strictEqual(calls.length, callsBefore);
 
-    // 403 同样立即停机清空
-    let status403 = 403;
-    const pn403 = new PaymentNotifier({
-      fetchImpl: async () => ({ status: status403, headers: { get: () => 'application/json' }, text: async () => '{"ok":false}' }),
+    // 403 revoked/disabled 立即停机清空；普通业务 403 改用长间隔退避不永久拉黑
+    const pn403Revoked = new PaymentNotifier({
+      fetchImpl: async () => ({ status: 403, headers: { get: () => 'application/json' }, text: async () => '{"ok":false,"revoked":true}' }),
       getAuth: () => ({ server: 'https://laicrm.com', token: 'tok-revoked', member: 'claire@example.com' }),
       Notification: FakeNotification,
       openExternal: () => Promise.resolve(),
       timers: ft.timers,
     });
-    pn403.start();
-    const r403 = await pn403.inflight;
-    assert.strictEqual(r403.stopped, true);
-    assert.strictEqual(pn403.phase, 'idle');
-    assert.strictEqual(pn403.cursor, '');
+    pn403Revoked.start();
+    const r403Revoked = await pn403Revoked.inflight;
+    assert.strictEqual(r403Revoked.stopped, true);
+    assert.strictEqual(pn403Revoked.phase, 'idle');
+    assert.strictEqual(pn403Revoked.cursor, '');
+
+    const pn403Biz = new PaymentNotifier({
+      fetchImpl: async () => ({ status: 403, headers: { get: () => 'application/json' }, text: async () => '{"ok":false,"error":"forbidden"}' }),
+      getAuth: () => ({ server: 'https://laicrm.com', token: 'tok-biz', member: 'claire@example.com' }),
+      Notification: FakeNotification,
+      openExternal: () => Promise.resolve(),
+      timers: ft.timers,
+      forbiddenBackoffMs: 600_000,
+    });
+    pn403Biz.start();
+    const r403Biz = await pn403Biz.inflight;
+    assert.strictEqual(r403Biz.backoffMs, 600_000, '普通业务 403 改用长间隔退避');
+    assert.strictEqual(pn403Biz.rejectedSessionKey, '', '普通业务 403 不永久拉黑会话');
+    pn403Biz.stop();
 
     // stop()（退出应用）后永不重启
     pn.stop();
@@ -524,11 +537,11 @@ function samplePayment(over = {}) {
     assert.strictEqual(r404.status, 404);
     assert.deepStrictEqual(ft.delays(), [45_000]);
 
-    // 426：完全静默，绝不触发强更
+    // 426：联动 onUpgradeRequired 通知强更
     ft.fireNext();
     const r426 = await pn.inflight;
     assert.strictEqual(r426.status, 426);
-    assert.strictEqual(upgradeHits, 0);
+    assert.strictEqual(upgradeHits, 1);
     assert.deepStrictEqual(ft.delays(), [45_000]);
 
     // 429 带 Retry-After: 120 -> 120s
@@ -576,7 +589,7 @@ function samplePayment(over = {}) {
     assert.deepStrictEqual(ft.delays(), [45_000]);
 
     assert.strictEqual(shown.length, 0);
-    assert.strictEqual(upgradeHits, 0);
+    assert.strictEqual(upgradeHits, 1);
   });
 
   await test('Notification.isSupported() 为 false 时安全降级不崩溃', async () => {
@@ -603,8 +616,7 @@ function samplePayment(over = {}) {
     const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
     const modSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'payment-notify.js'), 'utf8');
 
-    // payment-notify.js 绝不触碰强更提示或 team.request
-    assert.ok(!/onUpgradeRequired|noteUpgrade/.test(modSrc), 'payment-notify.js 不触发全局强更弹窗');
+    // payment-notify.js 绝不含中点，且通过回调联动 onAuthFailure / onUpgradeRequired
     assert.ok(!/[\u00B7\u30FB\uFF65\u2027\u22C5\u2219]/.test(modSrc), 'payment-notify.js 不含中点');
 
     // main.js 接线断言

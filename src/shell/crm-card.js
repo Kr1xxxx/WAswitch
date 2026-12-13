@@ -664,7 +664,11 @@ function create(api) {
   }
   function errorNote(err) {
     const k = err.kind;
-    if (k === 'rate') return note(err.text || '操作太频繁，稍后再试', 'plain');
+    if (k === 'rate') {
+      const btn = el('button', { class: 'lc-ghost', type: 'button', onclick: () => api.refresh && api.refresh(true) }, '重试');
+      countdown(btn, '重试', err.until || rateUntil());
+      return el('div', { class: 'lc-note plain' }, el('span', null, err.text || '操作太频繁，稍后再试'), btn);
+    }
     if (k === 'offline') return note(err.text || '连不上来财', 'bad', true);
     if (k === 'busy') return note(err.text || '来财正忙', 'bad', true);
     if (k === 'failed') return note(err.text || '保存没成功', 'bad', true);
@@ -2118,7 +2122,11 @@ function create(api) {
     if (nextSession !== null) watchSessionEpoch = nextSession;
     const contextChanged = peer !== prevPeer || acc !== prevAcc || jid !== prevJid || chat !== prevChat || chatKey !== prevChatKey || !on;
     if (switching) {
-      if (contextChanged || !on || chat === 'switching' || (state && (state.phase === 'loading' || (state.phase === 'ready' && acc === switching.accountId))) || (switching.accountId === acc && (!switching.chatKey || switching.chatKey === chatKey || switching.chatKey === jid))) {
+      const sameAcc = acc === switching.accountId;
+      const alignedByKey = !!(switching.chatKey && (switching.chatKey === chatKey || switching.chatKey === jid));
+      const alignedByTitle = !!(switching.title && state && state.title === switching.title && (!switching.chatKey || switching.chatKey === switching.title || switching.chatKey === chatKey || switching.chatKey === jid));
+      const alignedEmpty = !switching.title && !switching.chatKey && state && state.chat === 'none';
+      if (contextChanged || !on || chat === 'switching' || (state && state.phase === 'loading') || (sameAcc && (alignedByKey || alignedByTitle || alignedEmpty))) {
         switching = null;
       }
     }

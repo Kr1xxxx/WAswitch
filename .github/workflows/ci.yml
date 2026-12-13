@@ -240,6 +240,8 @@ jobs:
         run: node scripts/check-crm-extract.js && xvfb-run -a -s "-screen 0 1920x2000x24" npx electron --no-sandbox scripts/check-crm-extract-ui.js
       - name: P0 回归自检（426 强更自救、轻量号断登 CRM 回补与 altPn、终态禁重连、Windows 译文归属隔离）
         run: node scripts/check-p0-426.js && xvfb-run -a -s "-screen 0 1920x1200x24" node scripts/check-p0-426-ui.js && node scripts/check-p0-crm-lite.mjs && node scripts/check-p0-lite-terminal.js && node scripts/check-p0-trstore-isolation.js
+      - name: 683 安全与状态边界回归自检（WA-01~WA-10：零串客采集与切聊、团队隔离与 403 停号、收款通知/426 锁屏、内存回收前刷快照与 429 自愈）
+        run: node scripts/check-security-683.js
 
   # 汇总：名字仍叫 checks，PR 上看到的检查名不变。三组都成功才算过，有一组失败、取消或没跑都算失败。
   checks:

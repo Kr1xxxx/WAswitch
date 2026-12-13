@@ -285,6 +285,10 @@ class McpModule {
     if (await this.ensureLoaded()) this.mcp.openSettings();
   }
 
+  closeSettings() {
+    if (this.mcp && typeof this.mcp.closeSettings === 'function') this.mcp.closeSettings();
+  }
+
   resetEnabled() {
     this.wasEnabled = false;
     const file = path.join(this.o.dataDir, 'mcp.json');

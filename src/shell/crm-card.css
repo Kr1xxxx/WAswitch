@@ -226,7 +226,7 @@
 
 /* ---------- WAswitch 加的 ---------- */
 .cc-card { flex: none; user-select: none; }
-.lc-card button, .lc-card dt, .lc-card .lc-label, .lc-card h3, .lc-card h4, .lc-copy { user-select: none; }
+.lc-card button, .lc-note button, .lc-card dt, .lc-card .lc-label, .lc-card h3, .lc-card h4, .lc-copy { user-select: none; }
 .lc-in, .lc-ta { user-select: text; }
 /* 卡上的字可以选中复制（壳默认禁选） */
 .lc-field dd, .lc-cfield dd, .lc-pin p, .lc-contact-title strong, .lc-ro, .lc-say, .lc-note, .lc-taken .lc-num, .lc-unlinked-phone > span, .lc-unlinked-nick, .lc-match-info strong, .lc-match-info span, .lc-addr-text, .lc-social-val { user-select: text; }

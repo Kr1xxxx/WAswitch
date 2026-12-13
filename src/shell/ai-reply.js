@@ -160,6 +160,18 @@ function arSave() {
   ar.timer = setTimeout(arFlush, 300);
 }
 window.addEventListener('beforeunload', arFlush);
+function arResetSession() {
+  clearTimeout(ar.timer);
+  ar.timer = null;
+  arStop();
+  ar.acc = null;
+  ar.key = '';
+  ar.emptyTitle = '';
+  arLoad(null);
+  ar.sent = '';
+  if (arVisible()) arRender(true);
+}
+if (window.wa && window.wa.onDockClear) window.wa.onDockClear(arResetSession);
 
 // 内部按安全上限裁剪轮次（不暴露「留几轮」设置）
 function arTrim() {
@@ -223,6 +235,18 @@ function arAdopt(st) {
   }
   const key = st.accountId ? `${st.accountId}|${st.chatKey || ''}` : '';
   const title = String(st.title || '');
+  if (!st.accountId || st.readable === 'nochat' || st.readable === 'qr') {
+    if (ar.key || ar.turns.length || ar.ask || ar.busy) {
+      arStop();
+      ar.menuOpen = false;
+      ar.acc = st.accountId || null;
+      ar.key = '';
+      ar.emptyTitle = '';
+      arLoad(null);
+      ar.sent = '';
+    }
+    return;
+  }
   if (key === ar.key) {
     if (!key || st.chatKey || !title) {
       arSyncIncoming(st);
@@ -293,7 +317,8 @@ async function arSend(text, label = '') {
   arGapEnd();
   const typed = !label;
   const target = arTarget(st);
-  const p = { run: ++ar.run };
+  const sentKey = st.accountId ? `${st.accountId}|${st.chatKey || ''}` : '';
+  const p = { run: ++ar.run, key: sentKey };
   const turns = ar.turns.map((t) => ({ ...t }));
   const prevSeen = ar.seenIncoming;
   const curSig = arIncomingSig(st);
@@ -320,7 +345,7 @@ async function arSend(text, label = '') {
     if (active && active.id && active.id !== 'auto') req.model = active.id;
     r = await window.wa.trReply(req);
   } catch { r = null; }
-  if (p.run !== ar.run) return;
+  if (p.run !== ar.run || ar.key !== p.key) return;
   const sayText = r && (typeof r.say === 'string' && r.say.trim() ? r.say.trim() : (typeof r.answer === 'string' && r.answer.trim() ? r.answer.trim() : ''));
   const replyText = r && typeof r.reply === 'string' && r.reply.trim() ? r.reply.trim() : '';
   if (!r || r.error || (!replyText && !sayText)) return arFail(r, typed ? text : '');

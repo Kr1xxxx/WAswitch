@@ -98,12 +98,21 @@ class WebReader {
   }
 }
 
+const RAW_MSG_ID = /^[0-9A-Za-z_-]{12,64}$/;
+
 // 一次读到的对话（readOpenChat 的结果，或 wa-page.js 的 takeChatSnaps 存下的一份）收进上传队列。
 // peerNumber(peer)：编号里没有号码时查这个对话的号码（主进程给 peer-clock.js 的 webPeerNumber）；
 // still()：查完号码后再问一次还要不要收（采集关了就不收）。返回 { n: 进队列的条数, got }
 async function collectRead({ accId, r, reader, queue, now = Date.now, peerNumber = async () => '', still = () => true }) {
   const peer = { chat: r.chat, title: r.title, group: r.group, digits: '' };
-  if (r.msgs.length && !r.group && !phoneOfChat(r.chat)) peer.digits = await peerNumber({ ...peer, oneToOne: r.oneToOne });
+  if (r.msgs.length && !r.group && !phoneOfChat(r.chat)) {
+    const msgIds = [];
+    for (const m of r.msgs) {
+      if (m && typeof m.raw === 'string' && RAW_MSG_ID.test(m.raw)) msgIds.push(m.raw);
+    }
+    const tailIds = msgIds.slice(-8);
+    peer.digits = await peerNumber({ ...peer, oneToOne: r.oneToOne, ...(tailIds.length ? { msgIds: tailIds } : {}) });
+  }
   if (!still()) return { n: 0, got: null };
   const got = reader.collect(accId, r.msgs, queue.since(accId), now(), r.title, peer); // 对话标题 = 对方的 WhatsApp 名字
   let n = 0;

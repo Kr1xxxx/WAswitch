@@ -148,12 +148,17 @@ function setupTranslateIpc(ctx) {
       }
       const meta = stillSameChat ? afterMeta : null;
       const crmCustomer = stillSameChat && typeof ctx.crmMatched === 'function'
-        ? ctx.crmMatched(acc.id, meta ? { jid: meta.jid, title: meta.title || v.title, group: meta.group } : { title: v.title })
+        ? ctx.crmMatched(acc.id, meta ? { jid: meta.jid, title: meta.title || v.title, group: meta.group, msgIds: meta.msgIds } : { title: v.title })
         : null;
       const replyCtx = buildReplyContext({ msgs: chatMsgs, note: c ? c.note : '', crmCustomer, turns: talk, ask: a, target, limit });
       const raw = effectiveModel !== 'auto'
         ? await ctx.translator.reply(replyCtx, run.ac.signal, { model: effectiveModel })
         : await ctx.translator.reply(replyCtx, run.ac.signal);
+      if (run.ac.signal.aborted) return { error: '已取消', kind: 'cancel' };
+      const finalView = floatCore.viewOf(acc.id);
+      if (accountId !== ctx.activeId || (finalView.chatKey || '') !== reqChatKey) {
+        return { error: '对话变了，请重新点', kind: 'input' };
+      }
       const r = parseReply(raw);
       return r || { error: '没写出来，再试一次', kind: 'other' };
     } catch (e) {
@@ -598,29 +603,40 @@ function setupTranslateIpc(ctx) {
         try { if (ctx.followupSeen) ctx.followupSeen(target.acc.id, target.lite ? liteChat(target.acc.id).jid : null, r); } catch (e) { console.warn('待跟进', e && e.message); }
         const cfg = ctx.translator.load();
         const liteJid = target.lite ? String(liteChat(target.acc.id).jid || '') : '';
-        const prevChatKey = floatCore.viewOf(target.acc.id).chatKey;
+        const prevView = floatCore.viewOf(target.acc.id);
+        const prevChatKey = prevView.chatKey || '';
+        const prevTitle = prevView.title || '';
         const ingestRead = target.lite
           ? { ...r, chat: liteJid, group: /@(?:g\.us|broadcast|newsletter)$/.test(liteJid) }
           : r;
         let changed = floatCore.ingest(target.acc.id, ingestRead, { auto: floatAuto(target.acc.id), dailyCap: cfg.dailyCap });
-        const nextChatKey = floatCore.viewOf(target.acc.id).chatKey;
-        if (prevChatKey && nextChatKey && prevChatKey !== nextChatKey && typeof ctx.onChatSwitch === 'function') {
-          try { ctx.onChatSwitch(target.acc.id, { chat: ingestRead.chat || '', title: ingestRead.title || '', chatKey: nextChatKey }); } catch {}
+        const nextView = floatCore.viewOf(target.acc.id);
+        const nextChatKey = nextView.chatKey || '';
+        const nextTitle = nextView.title || '';
+        if ((prevChatKey !== nextChatKey || prevTitle !== nextTitle) && (prevChatKey || prevTitle || nextChatKey || nextTitle) && typeof ctx.onChatSwitch === 'function') {
+          try { ctx.onChatSwitch(target.acc.id, { chat: ingestRead.chat || '', title: nextTitle, chatKey: nextChatKey }); } catch {}
         }
         if (changed) changed = rememberDetected(target.acc.id) || changed;
         if (changed || was !== 'ok') pushFloat();
         inlineSoon(); // 每次读到都放一遍：WhatsApp 重画了气泡、译文块被冲掉时补回来（没变就不动页面）
       } else if (r.why === 'nochat' || r.why === 'qr') {
         if (inlineRead && inlineRead.accId === target.acc.id) { inlineRead = null; inlineLiteClear(target.acc.id); }
+        const cleared = floatCore.clearChat(target.acc.id);
+        if ((cleared || floatReadable === 'ok') && typeof ctx.onChatSwitch === 'function') {
+          try { ctx.onChatSwitch(target.acc.id, { chat: '', title: '', chatKey: '' }); } catch {}
+        }
         // 没打开对话：不算失败，0.3 秒后再看（没有 #main，页面变化等不到，用户一点开对话要马上显示）
         // 还在二维码页没登录：不算失败，3 秒后再看
         floatFails = 0;
         delay = r.why === 'nochat' && !target.lite ? 300 : 3000; // 轻量号靠 liteChanged 唤醒，不用轮询
-        if (floatReadable !== r.why) { floatReadable = r.why; pushFloat(); }
+        if (floatReadable !== r.why || cleared) { floatReadable = r.why; pushFloat(); }
       } else {
         // 读不出消息，但标题换了（换到了读不出来的对话）：翻译页跟着换到这个对话，上一个对话的消息不再挂着
         if (floatCore.readFailed(target.acc.id, r)) {
           if (inlineRead && inlineRead.accId === target.acc.id) inlineRead = null;
+          if (typeof ctx.onChatSwitch === 'function') {
+            try { ctx.onChatSwitch(target.acc.id, { chat: '', title: (r && typeof r.title === 'string' ? r.title : ''), chatKey: '' }); } catch {}
+          }
           pushFloat();
         }
         // 读不到，或对话里有消息行但一条都认不出来：连续 3 次就放慢到 30 秒一次，并提示
@@ -850,6 +866,15 @@ function setupTranslateIpc(ctx) {
     get aiReplies() { return aiReplies; },
     // 删号：这个号的草稿和 AI 回复一起删
     forgetDrafts(id) { draftStore().forgetAccount(id); aiStore().forgetAccount(id); },
+    // 退登/换人/停用：清空本机全部回复草稿与 AI 多轮记录，并通知渲染层清内存态
+    clearSessionDrafts() {
+      if (replyRun) replyRun.ac.abort();
+      draftStore().clearAll();
+      aiStore().clearAll();
+      trDrafts.clear();
+      const wc = ctx.shellView && ctx.shellView.webContents;
+      if (wc && !wc.isDestroyed()) wc.send('dock:clear-session');
+    },
   };
 }
 

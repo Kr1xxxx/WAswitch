@@ -163,6 +163,20 @@ function dockAdopt(st) {
   dockLoadDraft(st.draft, st.title);
 }
 window.addEventListener('beforeunload', dockDraftFlush);
+function dockResetSession() {
+  clearTimeout(dk.draftTimer);
+  dk.draftTimer = null;
+  dockReset();
+  dk.acc = null;
+  dk.draftKey = '';
+  dk.draftSent = '';
+  dk.draftUsed = '';
+  dk.typingBase = null;
+  dk.lastInput = 0;
+  dk.redraw = true;
+  if (dockVisible()) dockRender(true);
+}
+if (window.wa && window.wa.onDockClear) window.wa.onDockClear(dockResetSession);
 
 function dockReset() {
   Object.assign(dk, { text: '', out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', forTitle: null, warn: [], msg: '', bad: false, unread: 0, seenTitle: null, pill: false, info: null, ai: false });
