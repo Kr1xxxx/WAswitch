@@ -764,6 +764,9 @@ const SEL_TEXT_FN = `function wsSelText(r, pre) {
 }`;
 
 const TR_SPACER = 64; // 译文末尾留出 WhatsApp 右下角时间的位置（px）
+// 译文末尾小铅笔的图形：拷自 src/icons/icons.js 的 pencil（Lucide），改图标两处一起改（scripts/check-icons.js 查两边一样）。
+// 这段代码要放进 WhatsApp 网页里跑，那边没有 icons.js，所以拷一份
+const PENCIL_D = ['M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z', 'm15 5 4 4'];
 // 样式放在页面 head 里的一个 <style data-wasw-style>（全部拿掉时一起拿掉）。字号、圆角用软件的变量名，值由主进程从 fonts.css、tokens.css 读出来给。
 // 颜色有浅、深两套（PAINT_CODE 里按 WhatsApp 原文的字色选一套，只换这一段样式文字）：深色那套是 Radix 的深色色阶，只给这一块用，软件自己的界面不做深色
 const TR_CSS = (K) => [
@@ -778,7 +781,7 @@ const TR_CSS = (K) => [
   `[data-wasw-tr] button[data-wasw-edit] { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin: 0 0 0 4px; padding: 0; vertical-align: -5px; background: transparent; color: ${K.text}; visibility: hidden; }`,
   `[data-wasw-tr] button[data-wasw-edit]:hover { background: ${K.btnHover}; color: ${K.strong}; }`,
   '[data-id]:hover [data-wasw-tr] button[data-wasw-edit], [data-wasw-tr] button[data-wasw-edit]:focus-visible, [data-wasw-tr] button[data-wasw-edit][aria-expanded="true"] { visibility: visible; }',
-  '[data-wasw-tr] button[data-wasw-edit] svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }',
+  '[data-wasw-tr] button[data-wasw-edit] svg { display: block; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }',
   `[data-wasw-tr] [data-wasw-pad] { display: inline-block; width: ${TR_SPACER}px; height: 1px; }`,
 ].join('\n');
 const PAINT_CODE = (list, look) => `(() => {
@@ -940,7 +943,7 @@ const PAINT_CODE = (list, look) => `(() => {
     svg.setAttribute('width', '14');
     svg.setAttribute('height', '14');
     svg.setAttribute('aria-hidden', 'true');
-    for (const d of ['M5 19h3.6L18.8 8.8a2.3 2.3 0 0 0-3.6-3.6L5 15.4z', 'M13.6 6.8l3.6 3.6']) {
+    for (const d of ${JSON.stringify(PENCIL_D)}) {
       const p = document.createElementNS(NS, 'path');
       p.setAttribute('d', d);
       svg.append(p);
@@ -1747,5 +1750,5 @@ async function readSelection(wc) {
   }
 }
 
-module.exports = { takeChatSnaps, MAX_MSGS_LIMIT, SELECTORS, loginState, pageShown, readChatList, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
+module.exports = { PENCIL_D, takeChatSnaps, MAX_MSGS_LIMIT, SELECTORS, loginState, pageShown, readChatList, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
 
