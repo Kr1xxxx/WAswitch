@@ -36,22 +36,45 @@ app.whenReady().then(async () => {
     const accView = await waitFor(() => win.contentView.children.slice(1).find((v) => rec.get(v) && rec.get(v).bounds));
     check(rec.get(accView).radius === 10, `WhatsApp 页面圆角 10（卡片 14 − 4），实际 ${rec.get(accView).radius}`);
     const state = () => js("({ collapsed: !!s.collapsed, panel: !!s.panelOpen })");
+    // 软件界面那一侧量到的卡片内容区（#body 减去 #panel）和窗口大小
+    const dom = () => js(`(() => { const box = (el) => { const q = el.getBoundingClientRect(); return { l: q.left, t: q.top, r: q.right, b: q.bottom }; };
+      const p = document.getElementById('panel'); return { w: innerWidth, h: innerHeight, body: box(document.getElementById('body')), panel: p.hidden ? null : box(p) }; })()`);
+    const near = (a, e) => Math.abs(a - e) <= 0.5;
+    const fits = (b, r) => { const right = r.panel ? r.panel.l : r.body.r; return near(b.x, r.body.l + 4) && near(b.y, r.body.t + 4) && near(b.x + b.width, right - 4) && near(b.y + b.height, r.body.b - 4); };
+    // 主进程的 layout() 和界面的重排是两个进程，慢机器上界面可能晚好几秒：等到真的对上为止（有上限），不睡固定时间
+    const settle = async (cond, ms) => { for (let t0 = Date.now(); Date.now() - t0 < ms;) { const v = await cond(); if (v) return v; await sleep(50); } return null; };
+    const diag = async () => JSON.stringify({ win: win.getContentBounds(), shellView: shell.getBounds(), view: rec.get(accView).bounds, dom: await dom() });
+    const sized = (w, h) => async () => { const r = await dom(); return r.w === w && r.h === h; };
     for (const [w, h] of [[1440, 900], [900, 600]]) {
       win.setContentSize(w, h);
-      await waitFor(async () => { const [cw] = win.getContentSize(); return cw === w; });
+      // 主进程这边：窗口到了这个大小（900×600 是最小尺寸），layout() 把界面那层也设成整个窗口
+      const mainOk = await settle(() => { const [cw, ch] = win.getContentSize(); const sb = shell.getBounds(); return cw === w && ch === h && sb.x === 0 && sb.y === 0 && sb.width === w && sb.height === h; }, 15000);
+      check(!!mainOk, `主进程把窗口和界面那层都设成 ${w}×${h}${mainOk ? '' : `：${await diag()}`}`);
+      if (!mainOk) continue;
+      // 界面那一侧（另一个进程）按新大小排好。没有显卡、CPU 又被占满时（GitHub 的 Linux 机器；本机把 Electron 和 8 个死循环
+      // 绑在同一个核上能复现），界面进程一帧都画不出来（requestAnimationFrame 一直不来），新大小一直到不了界面，innerWidth
+      // 停在旧值，等多久、再改一次窗口大小都没用。把界面那层藏一下再显示，新大小马上就到。这只是让测试量得到界面的排版，
+      // 不碰 main.js 给 WhatsApp 页面的位置（下面照样逐项查）
+      let landed = await settle(sized(w, h), 5000);
+      if (!landed) {
+        out(`说明：界面没跟上窗口大小（${await diag()}），藏一下再显示`);
+        shell.setVisible(false);
+        shell.setVisible(true);
+        landed = await settle(sized(w, h), 15000);
+      }
+      check(!!landed, `界面按 ${w}×${h} 排好${landed ? '' : `：${await diag()}`}`);
+      if (!landed) continue;
       for (const collapsed of [false, true]) {
         for (const panel of [true, false]) {
-          for (let i = 0; i < 3 && (await state()).collapsed !== collapsed; i++) { await js('window.wa.toggleCollapse()'); await sleep(300); }
+          if ((await state()).collapsed !== collapsed) {
+            await js('window.wa.toggleCollapse()');
+            await settle(async () => (await state()).collapsed === collapsed, 15000);
+          }
           await js(`window.wa.panelToggle(${panel})`);
-          await waitFor(async () => { const st = await state(); return st.collapsed === collapsed && st.panel === panel; }, 5000);
-          await sleep(300);
-          const b = rec.get(accView).bounds;
-          const r = await js(`(() => { const box = (el) => { const q = el.getBoundingClientRect(); return { l: q.left, t: q.top, r: q.right, b: q.bottom }; };
-            const p = document.getElementById('panel'); return { body: box(document.getElementById('body')), panel: p.hidden ? null : box(p) }; })()`);
-          const right = r.panel ? r.panel.l : r.body.r;
-          const near = (a, e) => Math.abs(a - e) <= 0.5;
-          const ok = near(b.x, r.body.l + 4) && near(b.y, r.body.t + 4) && near(b.x + b.width, right - 4) && near(b.y + b.height, r.body.b - 4);
-          check(ok && !!r.panel === panel, `${w}×${h} 侧栏${collapsed ? '收起' : '展开'} 工作台${panel ? '开' : '关'}：页面四边各收 4px（页面 ${JSON.stringify(b)}，卡片内容区 ${JSON.stringify(r)}）`);
+          const want = await settle(async () => { const st = await state(); return st.collapsed === collapsed && st.panel === panel; }, 15000);
+          // 主进程给的位置和界面排出来的内容区对上（两边都可能还在变：等到对上或超时）
+          const r = want && await settle(async () => { const d = await dom(); return d.w === w && d.h === h && !!d.panel === panel && fits(rec.get(accView).bounds, d) ? d : null; }, 15000);
+          check(!!r, `${w}×${h} 侧栏${collapsed ? '收起' : '展开'} 工作台${panel ? '开' : '关'}：页面四边各收 4px（${r ? `页面 ${JSON.stringify(rec.get(accView).bounds)}，卡片内容区 ${JSON.stringify(r)}` : `没对上：${await diag()}`}）`);
         }
       }
     }

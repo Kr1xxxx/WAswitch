@@ -2,26 +2,8 @@
 // 网页号的小视图（seltr.js）和轻量号聊天页（shell 的 lite.js）共用这一份，样式在 card.css。
 // 只用 textContent 放文字，不拼 HTML。
 (function (root) {
-  const SVG = 'http://www.w3.org/2000/svg';
-  // 图标和 shell.js 的 translate / copy / check 同一套
-  const ICONS = {
-    translate: ['M4 5h9M8.5 3v2M6 5c.6 3 2.6 5.6 5.5 7M11 5c-.7 3.4-3 6.4-6.5 8', 'M13 21l4-9 4 9M14.5 18h5'],
-    copy: ['M6.5 8h7A2.5 2.5 0 0 1 16 10.5v7a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 4 17.5v-7A2.5 2.5 0 0 1 6.5 8z', 'M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2'],
-    check: ['M5 12.5l4.5 4.5L19 7.5'],
-  };
-  function icon(name) {
-    const svg = document.createElementNS(SVG, 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('width', '16');
-    svg.setAttribute('height', '16');
-    svg.setAttribute('aria-hidden', 'true');
-    for (const d of ICONS[name]) {
-      const p = document.createElementNS(SVG, 'path');
-      p.setAttribute('d', d);
-      svg.append(p);
-    }
-    return svg;
-  }
+  // 图标用全软件那一套（src/icons/icons.js，Lucide），页面上要先载入 icons.js
+  const icon = (name) => root.Icons.svg(name, 16);
   function el(tag, cls, text) {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -68,7 +50,7 @@
         if (st.copyOnly) { box.append(cp); return; }
         const b = el('button', 'sc-go');
         b.type = 'button';
-        b.append(icon('translate'), el('span', '', '翻译'));
+        b.append(icon('languages'), el('span', '', '翻译'));
         keep(b);
         b.addEventListener('click', () => handlers.go());
         box.append(cp, b);

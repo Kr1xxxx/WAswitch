@@ -53,7 +53,7 @@
     #undoMsg.bad { color: var(--danger); }
     button.copy-ok, button.copy-ok:hover { color: var(--green-11); border-color: var(--green-6); background: var(--green-2); display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; }
     .copy-ok svg { animation: copy-pop var(--fx) var(--fx-ease); }
-    .copy-ok svg path { stroke-dasharray: 21; stroke-dashoffset: 21; animation: copy-draw var(--fx) var(--fx-ease) forwards; }
+    .copy-ok svg path { stroke-dasharray: 23; stroke-dashoffset: 23; /* 对勾（Lucide check）全长约 22.6 */ animation: copy-draw var(--fx) var(--fx-ease) forwards; }
     @keyframes copy-pop { from { transform: scale(.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
     @keyframes copy-draw { to { stroke-dashoffset: 0; } }
     @media (prefers-reduced-motion: reduce) { .copy-ok svg, .copy-ok svg path { animation: none; stroke-dashoffset: 0; } }
@@ -148,6 +148,7 @@
     <ul id="aiLog" class="ailog"></ul>
   </section>
 
+  <script src="../icons/icons.js"></script>
   <script src="../shell/tr-info.js"></script>
   <script src="settings.js"></script>
 </body>

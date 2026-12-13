@@ -837,7 +837,6 @@ body.wa-view #panel { border-left-color: transparent; }
 .dk-keyhint { margin-left: auto; font-size: var(--fs-s); color: var(--sand-10); white-space: nowrap; user-select: none; }
 .dk-card .dk-in::placeholder, .dk-card .dk-out::placeholder { color: var(--sand-10); opacity: 1; }
 .dk-tool { width: 18px; height: 18px; margin-left: 1px; border: 0; background: transparent; color: var(--sand-12); display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
-.dk-tool svg { stroke-width: 1.6; }
 .dk-tool:hover { color: var(--sand-12); opacity: .65; }
 .dk-tool:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-s); }
 .dk-outhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; row-gap: 4px; }
@@ -850,7 +849,6 @@ body.wa-view #panel { border-left-color: transparent; }
 .dk-btn:hover:not(:disabled) { border-color: var(--sand-8); background: var(--well); }
 .dk-btn:disabled { opacity: .5; cursor: default; }
 .dk-swap { flex: none; width: 26px; height: 26px; border: 0; border-radius: var(--r-s); background: transparent; color: var(--soft); display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
-.dk-swap svg { stroke-width: 1.6; }
 .dk-swap:hover:not(:disabled) { background: var(--sand-a3); }
 .dk-swap:disabled { opacity: .4; cursor: default; }
 /* 窗口窄时先让两个下拉框变短（文字省略），按钮保持一行；实在放不下按钮整体换到下一行，不会一个字一个字地折 */
@@ -1014,7 +1012,7 @@ body.wa-view #panel { border-left-color: transparent; }
 .pn-btn.copy-ok { border-color: var(--green-6); background: var(--green-2); display: inline-flex; justify-content: center; align-items: center; vertical-align: middle; }
 /* 复制对勾：放大淡入和描线同时进行，都是 --fx ease-out，不回弹 */
 .copy-ok svg { animation: copy-pop var(--fx) var(--fx-ease); }
-.copy-ok svg path { stroke-dasharray: 21; stroke-dashoffset: 21; animation: copy-draw var(--fx) var(--fx-ease) forwards; }
+.copy-ok svg path { stroke-dasharray: 23; stroke-dashoffset: 23; /* 对勾（Lucide check）全长约 22.6 */ animation: copy-draw var(--fx) var(--fx-ease) forwards; }
 .copy-back > * { animation: copy-back var(--fx) var(--fx-ease); }
 @keyframes copy-pop { from { transform: scale(.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 @keyframes copy-draw { to { stroke-dashoffset: 0; } }
