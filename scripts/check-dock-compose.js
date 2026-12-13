@@ -4,7 +4,8 @@
 //    正在写回复时来了新消息，回复框的焦点也不掉；
 // 3) 两个文本框只有一层白框（细线、14 圆角），没有「回车翻译 / Shift + 回车换行」；
 // 4) 任何时候只有一个黑色主按钮：没有译文时是「翻译」（翻译中是「翻译中… 取消」），有译文以后是「放进输入框」；
-//    没有译文时「放进输入框」真的不能点、提示还在；空输入、翻译中、翻好、重新翻译中、出错、把译文删空都看一遍；底部按钮高 40。
+//    没有译文时「放进输入框」真的不能点、提示还在；空输入、翻译中、翻好、重新翻译中、出错、纠错建议（采用、不用）、把译文删空都看一遍；
+//    纠错建议等着选时主按钮是「采用」；两位数的重试倒数不折行；底部按钮高 40。
 // 真的 shell 页面 + 假的主进程（fixtures/dock-fake-preload.js），窗口 900×600，工作台 350px。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-dock-compose.js
 const path = require('path');
@@ -138,6 +139,12 @@ const run = async () => {
   btn('翻译').click();
   await wait(50);
   out.busy = state();
+  // 来财太忙、等着重试：两位数的倒数「15 秒后重试… 取消」也和两个语言下拉框在一行
+  dockWait(15000);
+  await wait(50);
+  const oh = q('.dk-compose .dk-outhead');
+  out.busyWait = { text: q('.dk-cancel').textContent, rowH: Math.round(oh.getBoundingClientRect().height), btnH: Math.round(q('.dk-cancel').getBoundingClientRect().height), sameRow: Math.abs(q('.dk-cancel').getBoundingClientRect().top - oh.querySelector('.dk-bar').getBoundingClientRect().top) <= 2 };
+  dockWait(0);
   done({ text: 'Hallo Emma', warn: [] });
   await wait(80);
   out.translated = { ...state(), normal: ['纠错', '重新翻译'].every((t) => btn(t) && getComputedStyle(btn(t)).backgroundColor !== black) };
@@ -148,6 +155,24 @@ const run = async () => {
   done({ error: '翻译失败' });
   await wait(80);
   out.errorWithOut = state();
+  // 纠错建议等着选：主按钮是「采用」，「放进输入框」是普通按钮、照样能点；不用、采用以后回到「放进输入框」
+  const outEl = q('.dk-out');
+  outEl.focus();
+  outEl.value += '!';
+  outEl.dispatchEvent(new Event('input', { bubbles: true }));
+  outEl.blur();
+  window.__trRun = async () => ({ text: 'Hallo Emma, gern.', warn: [] });
+  btn('纠错').click();
+  await wait(100);
+  out.suggest = { ...state(), box: !!q('.dk-compose .dk-suggest') };
+  btn('不用').click();
+  await wait(80);
+  out.suggestDrop = { ...state(), box: !!q('.dk-compose .dk-suggest') };
+  btn('纠错').click();
+  await wait(100);
+  btn('采用').click();
+  await wait(80);
+  out.suggestTake = { ...state(), box: !!q('.dk-compose .dk-suggest'), out: q('.dk-out').value };
   // 把译文删空：「放进输入框」不能点，「重新翻译」变成主按钮
   const outBox = q('.dk-out');
   outBox.focus();
@@ -204,6 +229,14 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.translated.normal, true, '「纠错」「重新翻译」是普通按钮');
   one(r.rebusy, '放进输入框', true, '重新翻译中');
   one(r.errorWithOut, '放进输入框', false, '重新翻译出错（旧译文还在）');
+  one(r.suggest, '采用', false, '纠错建议等着选');
+  assert.strictEqual(r.suggest.box, true, '纠错建议出来了');
+  one(r.suggestDrop, '放进输入框', false, '纠错建议点了不用');
+  assert.strictEqual(r.suggestDrop.box, false);
+  one(r.suggestTake, '放进输入框', false, '纠错建议点了采用');
+  assert.deepStrictEqual([r.suggestTake.box, r.suggestTake.out], [false, 'Hallo Emma, gern.'], '采用以后译文换成建议');
+  assert.strictEqual(r.busyWait.text, '15 秒后重试… 取消');
+  assert(r.busyWait.sameRow && r.busyWait.rowH <= 30 && r.busyWait.btnH <= 28, `两位数倒数时按钮和语言下拉框在一行、不折行：${JSON.stringify(r.busyWait)}`);
   one(r.cleared, '重新翻译', true, '把译文删空');
   console.log('翻译页写回复自检通过（页签只放页签、开关在「回复」那一行、一层白框、任何时候一个黑色主按钮、底部按钮高 40）');
   app.exit(0);

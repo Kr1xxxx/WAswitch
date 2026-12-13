@@ -867,6 +867,14 @@ function arBox() {
         h('div', { class: 'ar-box-right' }, quick, send))));
 }
 
+// 左下地方不够时模型名会被挤：至少留 6 个字宽，名字比这短就按名字本身的宽（CSS 的 min-width 写不出「取两者小的」）
+function arFitModelName(host) {
+  const name = host.querySelector('.ar-model-name');
+  if (!name) return;
+  const six = 6 * parseFloat(getComputedStyle(name).fontSize);
+  name.style.minWidth = `${Math.min(six, name.scrollWidth)}px`;
+}
+
 // 原地同步底部新消息提示条：在输入区聚焦或选区保护暂缓全量重绘时，仍可即时增删 .ar-banners 且不碰 textarea
 function arSyncBanners(host) {
   const wrap = host && host.querySelector('.ar');
@@ -971,6 +979,7 @@ function arRender(force = false) {
   }
   const talk = arTalk(st);
   host.replaceChildren(h('div', { class: 'ar' }, ...kids(talk, arBanners(), arBox())));
+  arFitModelName(host);
   const follow = (fn, els) => { fn(); const ro = new ResizeObserver(fn); els.forEach((b) => ro.observe(b)); setTimeout(() => ro.disconnect(), 400); };
   if (ar.bottom || atEnd) {
     follow(() => { talk.scrollTop = talk.scrollHeight; }, talk.querySelectorAll('.ar-latest, .ar-empty, .ar-card'));
