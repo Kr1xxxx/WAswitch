@@ -56,6 +56,7 @@
     "check:colors": "node scripts/check-colors.js",
     "make:colors": "node scripts/make-colors.js",
     "check:radius-motion": "node scripts/check-radius-motion.js",
+    "check:control-heights": "node scripts/check-control-heights.js",
     "check:visual": "node scripts/check-visual.js",
     "check:dock-scroll": "electron scripts/check-dock-scroll.js",
     "check:dock-info": "electron scripts/check-dock-info.js",

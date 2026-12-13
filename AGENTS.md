@@ -49,6 +49,18 @@
 
 圆角只能写 `0`、`inherit` 或这四个变量。套在里面、贴着外框角的圆角要同心：内圆角 = 外圆角 − 内边距（14 − 8 = 6，10 − 4 = 6）。按视觉对齐，不只按盒子对齐（图标、圆形按钮要看起来居中）。
 
+### 控件高度：三档
+
+按钮、下拉框、输入框的高只用 `src/tokens.css` 的三个变量（shen 2026-12-13）：
+
+| 变量 | 大小 | 用在 |
+| --- | --- | --- |
+| `--h-l` | 40px | 页面和面板的主按钮；和它同一排的按钮、输入框跟着 40 |
+| `--h-m` | 32px | 普通按钮、下拉框、输入框、图标按钮 |
+| `--h-s` | 26px | 行内小按钮、标签和分段按钮里的按钮 |
+
+`height`、`min-height` 写 `var(--h-*)` 或拿它算（`calc(var(--h-m) - 8px)`）。列表行、头像、角标、开关不算控件。`check:control-heights` 会查。
+
 ## 4. 线：0.5px
 
 边框、分割线、描边一律 `var(--hair)`：高分屏 0.5px，普通屏 1px（Windows 100% 缩放下 0.5px 会变淡或消失）。焦点环、选项卡下划线、选中环、转圈、图标线条可以粗一些。
@@ -113,6 +125,7 @@ npm run check:middot        # 没有中点「·」
 npm run check:ime-enter     # 回车处理带输入法守卫
 npm run check:font-sizes    # 只有四种字号
 npm run check:radius-motion # 圆角四档、动效 250ms ease-out
+npm run check:control-heights # 按钮、下拉框、输入框只有 40 / 32 / 26 三种高
 npm run check:colors        # 只用 Radix 颜色
 xvfb-run -a npx electron --no-sandbox scripts/check-container-layout.js   # 没有按窗口宽高写的 @media
 xvfb-run -a -s "-screen 0 1920x2000x24" npm run check:visual   # 组件总览页和基准图逐像素一致

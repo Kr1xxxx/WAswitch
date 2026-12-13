@@ -66,10 +66,10 @@
 /* ---------- 卡（来财 lcd-card k-card） ---------- */
 .lc-card { background: var(--lai-surface); border: var(--hair) solid var(--lai-border); border-radius: var(--r-l); color: var(--lai-text); font-size: var(--fs-m); line-height: 20px; }
 .lc-summary { padding: 14px 16px 16px; }
-.lc-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; min-height: 28px; }
+.lc-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; min-height: var(--h-s); }
 .lc-head h3, .lc-sec-head h3 { flex: 1; min-width: 56px; margin: 0; font-size: var(--fs-s); font-weight: 550; line-height: 22px; color: var(--lai-text-2); white-space: nowrap; }
 .lc-head-acts { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 2px; }
-.lc-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 9px; border: var(--hair) solid transparent; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); font-weight: 550; line-height: 14px; color: var(--lai-text-2); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
+.lc-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: var(--h-s); padding: 0 9px; border: var(--hair) solid transparent; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); font-weight: 550; line-height: 14px; color: var(--lai-text-2); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
 .lc-ghost:hover:not(:disabled) { background: var(--lai-hover); color: var(--lai-text); }
 .lc-ghost:disabled { opacity: .45; cursor: default; }
 /* 标题行的按钮一种样子：灰字，悬停深一点（2026-12-13） */
@@ -78,11 +78,11 @@
 /* 「新建订单」在客户资料卡最下面，一整行普通按钮 */
 .lc-summary > .lc-order { margin-top: 12px; }
 .lc-ic { width: 28px; padding: 0; }
-.lc-primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 14px; border: var(--hair) solid var(--lai-accent); border-radius: var(--r-m); background: var(--lai-accent); font: inherit; font-size: var(--fs-m); font-weight: 600; color: var(--lai-text); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
+.lc-primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--h-m); padding: 0 14px; border: var(--hair) solid var(--lai-accent); border-radius: var(--r-m); background: var(--lai-accent); font: inherit; font-size: var(--fs-m); font-weight: 600; color: var(--lai-text); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
 .lc-primary:hover:not(:disabled) { background: var(--lai-accent-hover); }
 .lc-primary:disabled { opacity: .5; cursor: default; }
-.lc-primary.wide { width: 100%; height: 36px; }
-.lc-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 14px; border: var(--hair) solid var(--lai-field); border-radius: var(--r-m); background: var(--lai-surface); font: inherit; font-size: var(--fs-m); font-weight: 500; color: var(--lai-text); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease), border-color var(--fx) var(--fx-ease); }
+.lc-primary.wide { width: 100%; height: var(--h-l); }
+.lc-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--h-m); padding: 0 14px; border: var(--hair) solid var(--lai-field); border-radius: var(--r-m); background: var(--lai-surface); font: inherit; font-size: var(--fs-m); font-weight: 500; color: var(--lai-text); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease), border-color var(--fx) var(--fx-ease); }
 .lc-secondary:hover:not(:disabled) { background: var(--lai-hover); border-color: var(--lai-field-hover); }
 .lc-secondary:disabled { opacity: .5; cursor: default; }
 .lc-secondary.wide { width: 100%; }
@@ -108,7 +108,7 @@
 .lc-copy.ok, .lc-copy.ok:hover { color: var(--green-11); }
 .lc-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 24px; margin-top: -2px; }
 .lc-tag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--r-s); background: var(--lai-chip); font-size: var(--fs-s); font-weight: 550; color: var(--lai-text); white-space: nowrap; }
-.lc-addtag { width: 24px; height: 24px; }
+.lc-addtag { width: 24px; height: var(--h-s); }
 
 /* 展开更多资料（来财 lcd-facts-more） */
 .lc-more-wrap { margin-top: 12px; padding-top: 8px; border-top: var(--hair) solid var(--lai-border); }
@@ -164,7 +164,7 @@
 .lc-ce > label, .lc-ce > .lc-label { font-weight: 550; color: var(--lai-text); line-height: 20px; }
 .lc-ce .lc-ro { color: var(--lai-text-2); font-weight: 450; }
 .lc-in, .lc-sel, .lc-ta { width: 100%; min-width: 0; border: var(--hair) solid var(--lai-field); border-radius: var(--r-m); background: var(--lai-surface); font: inherit; font-size: var(--fs-m); color: var(--lai-text); }
-.lc-in, .lc-sel { height: 32px; padding: 0 10px 0 12px; }
+.lc-in, .lc-sel { height: var(--h-m); padding: 0 10px 0 12px; }
 .lc-in[readonly] { background: var(--lai-hover); color: var(--lai-text-2); }
 .lc-in.bad, .lc-ta.bad { border-color: var(--lai-danger); }
 .lc-sel { -webkit-appearance: none; appearance: none; padding-right: 30px; background: var(--lai-surface) var(--icon-chevron) no-repeat right 10px center / 12px 12px; }
@@ -178,7 +178,7 @@
 .lc-row2 .lc-in { flex: 1; }
 .lc-err { font-size: var(--fs-s); line-height: 18px; color: var(--lai-danger); }
 .lc-pills { display: flex; flex-wrap: wrap; gap: 8px; }
-.lc-pill { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: var(--hair) solid var(--lai-border); border-radius: var(--r-full); background: var(--lai-surface); font: inherit; font-size: var(--fs-s); font-weight: 500; line-height: 1; color: var(--lai-text-2); white-space: nowrap; }
+.lc-pill { display: inline-flex; align-items: center; gap: 6px; height: var(--h-m); padding: 0 12px; border: var(--hair) solid var(--lai-border); border-radius: var(--r-full); background: var(--lai-surface); font: inherit; font-size: var(--fs-s); font-weight: 500; line-height: 1; color: var(--lai-text-2); white-space: nowrap; }
 .lc-pill i { width: 6px; height: 6px; border-radius: var(--r-full); background: var(--lai-text-2); flex: none; }
 .lc-pill.on { background: var(--lai-text); border-color: var(--lai-text); color: var(--lai-surface); }
 .lc-pill.on i { box-shadow: 0 0 0 1px var(--lai-surface); }
@@ -188,12 +188,12 @@
 .lc-pill[data-t=stripe] i { background: var(--lai-pay-stripe); }
 .lc-pill[data-t=cash] i { background: var(--lai-pay-cash); }
 .lc-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 3px; border-radius: var(--r-m); background: var(--lai-hover); }
-.lc-seg button { height: 26px; padding: 0 4px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-m); font-weight: 500; color: var(--lai-text-2); white-space: nowrap; }
+.lc-seg button { height: var(--h-s); padding: 0 4px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-m); font-weight: 500; color: var(--lai-text-2); white-space: nowrap; }
 .lc-seg button.on { background: var(--lai-surface); color: var(--lai-text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--lai-field); }
-.lc-chipedit { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 32px; padding: 3px 6px; border: var(--hair) solid var(--lai-field); border-radius: var(--r-m); background: var(--lai-surface); }
+.lc-chipedit { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: var(--h-m); padding: 3px 6px; border: var(--hair) solid var(--lai-field); border-radius: var(--r-m); background: var(--lai-surface); }
 .lc-chipedit .lc-tag { padding-right: 2px; gap: 2px; }
 .lc-chipedit .lc-tag button { width: 16px; height: 16px; padding: 0; border: 0; border-radius: var(--r-s); background: transparent; color: var(--lai-text-2); display: flex; align-items: center; justify-content: center; }
-.lc-chipedit input { flex: 1; min-width: 60px; height: 24px; border: 0; padding: 0 4px; font: inherit; font-size: var(--fs-m); background: transparent; }
+.lc-chipedit input { flex: 1; min-width: 60px; height: calc(var(--h-m) - 8px); border: 0; padding: 0 4px; font: inherit; font-size: var(--fs-m); background: transparent; }
 .lc-chipedit input::placeholder, .lc-in::placeholder { color: var(--lai-text-2); opacity: .7; }
 .lc-foldbtn { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: transparent; font: inherit; font-size: var(--fs-s); font-weight: 550; color: var(--lai-text-2); white-space: nowrap; }
 .lc-foldbtn .lc-caret { transform: translateY(-3px); }
@@ -206,13 +206,13 @@
 .lc-conf { padding: 8px 10px; border: var(--hair) solid var(--lai-warn-line); border-radius: var(--r-m); background: var(--lai-warn-bg); font-size: var(--fs-s); line-height: 18px; color: var(--lai-warn); overflow-wrap: anywhere; }
 .lc-conf span { color: var(--lai-text); }
 .lc-conf .lc-acts { margin-top: 6px; justify-content: flex-start; }
-.lc-conf .lc-ghost, .lc-conf .lc-primary { height: 26px; font-size: var(--fs-s); padding: 0 10px; }
+.lc-conf .lc-ghost, .lc-conf .lc-primary { height: var(--h-s); font-size: var(--fs-s); padding: 0 10px; }
 
 /* 状态条 */
 .lc-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: var(--r-m); font-size: var(--fs-s); }
 .lc-note.bad { background: var(--red-3); color: var(--lai-danger); }
 .lc-note.plain { background: var(--lai-hover); color: var(--lai-text-2); }
-.lc-note .lc-ghost { height: 24px; padding: 0 8px; font-size: var(--fs-s); }
+.lc-note .lc-ghost { height: var(--h-s); padding: 0 8px; font-size: var(--fs-s); }
 .lc-say { font-size: var(--fs-m); color: var(--lai-text); }
 .lc-num { font-size: var(--fs-s); color: var(--lai-text-2); font-variant-numeric: tabular-nums; }
 .lc-stack { display: flex; flex-direction: column; gap: 8px; }
@@ -237,7 +237,7 @@
 .lc-field dd.lc-items { display: flex; flex-direction: column; gap: 2px; }
 .lc-link { color: var(--lai-primary); text-decoration: none; overflow-wrap: anywhere; }
 .lc-link:hover { text-decoration: underline; }
-.lc-tagin { width: 96px; height: 24px; padding: 0 8px; font-size: var(--fs-s); }
+.lc-tagin { width: 96px; height: var(--h-s); padding: 0 8px; font-size: var(--fs-s); }
 .lc-head .lc-switch { font-size: var(--fs-s); padding: 0 8px; }
 .lc-seg button:disabled { opacity: .45; cursor: default; }
 .lc-ce .lc-ro { overflow-wrap: anywhere; }
@@ -271,14 +271,14 @@
 .lc-fill-vals { min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-s); line-height: 18px; user-select: text; overflow-wrap: anywhere; }
 .lc-fill-old { color: var(--lai-text-2); }
 .lc-fill-new { color: var(--lai-text); font-weight: 550; }
-.lc-fill-box .lc-ghost, .lc-fill-box .lc-primary { height: 28px; padding: 0 10px; font-size: var(--fs-s); }
+.lc-fill-box .lc-ghost, .lc-fill-box .lc-primary { height: var(--h-m); padding: 0 10px; font-size: var(--fs-s); }
 .lc-watch { padding: 10px 12px; border: var(--hair) solid var(--lai-warn-line); border-radius: var(--r-m); background: var(--lai-warn-bg); display: flex; flex-direction: column; gap: 8px; }
 .lc-watch-list { display: flex; flex-direction: column; gap: 6px; }
 .lc-watch-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .lc-watch-tag { font-size: var(--fs-s); font-weight: 600; color: var(--lai-warn); white-space: nowrap; user-select: none; }
 .lc-watch-val { font-size: var(--fs-m); font-weight: 500; color: var(--lai-text); user-select: text; overflow-wrap: anywhere; }
 .lc-watch-acts { gap: 6px; }
-.lc-watch-acts .lc-ghost, .lc-watch-acts .lc-primary { height: 26px; padding: 0 10px; font-size: var(--fs-s); }
+.lc-watch-acts .lc-ghost, .lc-watch-acts .lc-primary { height: var(--h-s); padding: 0 10px; font-size: var(--fs-s); }
 .lc-watch-dot { position: absolute; top: -1px; right: -8px; width: 6px; height: 6px; border-radius: var(--r-full); background: var(--orange-9); pointer-events: none; }
 
 /* ---------- 状态 B：识出号码但未建档（来财暖纸克制空态） ---------- */
@@ -308,7 +308,7 @@
 /* ---------- 状态 C 手动关联条与「关联已有客户」轻搜索面板 ---------- */
 .lc-bound-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border: var(--hair) solid var(--lai-border); border-radius: var(--r-m); background: var(--lai-surface); font-size: var(--fs-s); color: var(--lai-text-2); }
 .lc-bound-bar-acts { display: flex; align-items: center; gap: 2px; flex: none; }
-.lc-bound-bar .lc-ghost { height: 24px; padding: 0 7px; font-size: var(--fs-s); }
+.lc-bound-bar .lc-ghost { height: var(--h-s); padding: 0 7px; font-size: var(--fs-s); }
 .lc-subpanel { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
 .lc-subpanel .lc-head { margin-bottom: 0; }
 .lc-match-list { display: flex; flex-direction: column; gap: 6px; }

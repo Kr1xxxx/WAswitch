@@ -58,7 +58,7 @@ time { margin-left: auto; color: var(--nt-sub); font-size: var(--fs-s); white-sp
 
 .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .acts.one { grid-template-columns: 1fr; }
-.btn { border: 0; background: var(--nt-btn); color: var(--nt-ink); font: 500 var(--fs-s)/1 var(--font-ui); padding: 8px 12px; border-radius: var(--r-s); cursor: pointer; }
+.btn { height: var(--h-s); border: 0; background: var(--nt-btn); color: var(--nt-ink); font: 500 var(--fs-s)/1 var(--font-ui); padding: 0 12px; border-radius: var(--r-s); cursor: pointer; }
 .btn:hover { background: var(--nt-btn-h); }
 .btn.pri { background: var(--wa); color: var(--wa-ink); }
 .btn.pri:hover { background: var(--sand-11); }
