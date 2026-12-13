@@ -637,19 +637,27 @@ function create(api) {
   }
   function errorNote(err) {
     const k = err.kind;
-    if (k === 'rate') return note(err.text || '操作太频繁，稍后再试', 'plain');
+    if (k === 'rate') {
+      const until = err.until || rateUntil();
+      const left = until ? until - now() : 0;
+      const btn = el('button', { class: 'lc-ghost', type: 'button', onclick: () => api.refresh && api.refresh(true) }, '重试');
+      countdown(btn, '重试', until, { gap: false });
+      const msg = left <= 0 ? '操作太频繁，现在可重试' : (err.text || '操作太频繁，稍后再试');
+      return el('div', { class: 'lc-note plain' }, el('span', null, msg), btn);
+    }
     if (k === 'offline') return note(err.text || '连不上来财', 'bad', true);
     if (k === 'busy') return note(err.text || '来财正忙', 'bad', true);
     if (k === 'failed') return note(err.text || '保存没成功', 'bad', true);
     return note(err.text || '保存没成功', 'bad');
   }
-  function countdown(btn, label, until = rateUntil()) {
+  function countdown(btn, label, until = rateUntil(), { gap = true } = {}) {
     const left = until ? until - now() : 0;
     if (left <= 0) return btn;
     btn.disabled = true;
     const n = el('span', { class: 'lc-num' }, mmss(left));
     btn.textContent = '';
-    btn.append(label, el('span', { class: 'lc-gap' }), n);
+    if (gap) btn.append(label, el('span', { class: 'lc-gap' }), n);
+    else btn.append(label, n);
     countNodes.push({ n, until });
     return btn;
   }
@@ -2053,16 +2061,50 @@ function create(api) {
     abortClientExtract();
   }
 
+  const switchDigits = (s) => {
+    const d = String(s || '').replace(/\D/g, '');
+    return d.length >= 7 && d.length <= 15 ? d : '';
+  };
+  const snapOf = (s) => (s ? {
+    accountId: accOf(s),
+    chat: s.chat || '',
+    peer: s.peer || '',
+    jid: s.jid || '',
+    chatKey: s.chatKey || '',
+    title: s.title || '',
+    phase: s.phase || '',
+  } : null);
+
   function onChatSwitching(nextCtx) {
     if (!state || !state.on) return;
     const nextAcc = nextCtx && typeof nextCtx.accountId === 'string' ? nextCtx.accountId : accOf(state);
     const nextKey = nextCtx && typeof nextCtx.chatKey === 'string' ? nextCtx.chatKey : '';
     const nextTitle = nextCtx && typeof nextCtx.title === 'string' ? nextCtx.title : '';
     if (nextAcc === accOf(state) && nextKey && nextKey === (state.chatKey || state.jid || '')) return;
-    switching = { accountId: nextAcc, chatKey: nextKey, title: nextTitle };
+    const prev = (switching && switching.prev) || snapOf(state);
+    const staleTitles = new Set(switching && switching.staleTitles ? switching.staleTitles : []);
+    const stalePeers = new Set(switching && switching.stalePeers ? switching.stalePeers : []);
+    if (prev && prev.title) staleTitles.add(prev.title);
+    if (prev && prev.peer) stalePeers.add(prev.peer);
+    if (switching && switching.title) staleTitles.add(switching.title);
+    const oldSwDigits = switching ? switchDigits(switching.title) : '';
+    if (oldSwDigits) stalePeers.add(oldSwDigits);
+    if (nextTitle) staleTitles.delete(nextTitle);
+    const nextDigits = switchDigits(nextTitle);
+    if (nextDigits) stalePeers.delete(nextDigits);
+    const afterSeq = state && Number.isFinite(state.seq) ? state.seq : -1;
+    switching = { accountId: nextAcc, chatKey: nextKey, title: nextTitle, prev, afterSeq, staleTitles, stalePeers };
     resetTransientForSwitch();
     render(true);
   }
+
+  function clearSwitching() {
+    if (!switching) return;
+    switching = null;
+    render(true);
+  }
+
+  function isSwitching() { return !!switching; }
 
   function update(s) {
     const prevPeer = state && state.peer;
@@ -2091,8 +2133,36 @@ function create(api) {
     if (nextSession !== null) watchSessionEpoch = nextSession;
     const contextChanged = peer !== prevPeer || acc !== prevAcc || jid !== prevJid || chat !== prevChat || chatKey !== prevChatKey || !on;
     if (switching) {
-      if (contextChanged || !on || chat === 'switching' || (state && (state.phase === 'loading' || (state.phase === 'ready' && acc === switching.accountId))) || (switching.accountId === acc && (!switching.chatKey || switching.chatKey === chatKey || switching.chatKey === jid))) {
+      if (!on) {
         switching = null;
+      } else {
+        const sameAcc = acc === switching.accountId;
+        const curTitle = (state && typeof state.title === 'string') ? state.title : '';
+        const swTitle = switching.title || '';
+        const swDigits = switchDigits(swTitle);
+        const phoneMatch = !!(swDigits && peer && swDigits === peer);
+        const isStaleTitle = !!(curTitle && switching.staleTitles && switching.staleTitles.has(curTitle) && curTitle !== swTitle && !phoneMatch);
+        const isStalePeer = !!(!curTitle && peer && switching.stalePeers && switching.stalePeers.has(peer) && !phoneMatch);
+        const isStaleTarget = isStaleTitle || isStalePeer;
+        const prev = switching.prev;
+        const curPhase = (state && state.phase) || '';
+        const sameAsPrev = !!(prev
+          && acc === prev.accountId
+          && (chat || '') === prev.chat
+          && (peer || '') === prev.peer
+          && (jid || '') === prev.jid
+          && (chatKey || '') === prev.chatKey
+          && curTitle === prev.title
+          && curPhase === prev.phase);
+        const newerSeq = !!(switching.afterSeq >= 0 && state && Number.isFinite(state.seq) && state.seq > switching.afterSeq);
+        const alignedEmpty = !!(sameAcc && !swTitle && !switching.chatKey && (chat === 'none' || chat === 'unknown'));
+        if (sameAcc) {
+          if (chat === 'switching' || (curPhase === 'loading' && !isStaleTarget)) {
+            switching = null;
+          } else if (!isStaleTarget && (!sameAsPrev || newerSeq || alignedEmpty)) {
+            switching = null;
+          }
+        }
       }
     }
     if (contextChanged) {
@@ -2134,6 +2204,8 @@ function create(api) {
     },
     update,
     onChatSwitching,
+    clearSwitching,
+    isSwitching,
     busy() { return !!form; },
     tick,
   };

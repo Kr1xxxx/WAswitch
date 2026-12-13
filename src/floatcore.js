@@ -76,6 +76,7 @@ const chatHash = (accId, dataId) => hashOf(accId, `chat|${chatOf(dataId)}`);
 const PHONE_CHAT = /@(?:c\.us|s\.whatsapp\.net)$/;
 const REAL_JID = /^[^_\s]+@(?:c\.us|s\.whatsapp\.net|g\.us|lid|broadcast|newsletter)$/i;
 const GROUP_JID = /@(?:g\.us|broadcast|newsletter)$/i;
+const RAW_MSG_ID = /^[0-9A-Za-z_-]{12,64}$/;
 // 按本机日期算“今天”（北京时间 0 点换天，不是 UTC）
 const today = (now) => { const d = new Date(now); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
 
@@ -266,10 +267,19 @@ class FloatCore {
   acc(accId) {
     let st = this.accs.get(accId);
     if (!st) {
-      st = { chat: '', rawChat: '', group: false, title: '', items: new Map(), hist: new Map(), view: [], recent: [], seen: [], newest: 0, minute: [], day: { d: '', n: 0 }, paused: '', voiceFails: 0 };
+      st = { chat: '', baseChat: '', msgSubKeys: new Map(), rawChat: '', rawMsgIds: [], group: false, title: '', items: new Map(), hist: new Map(), view: [], recent: [], seen: [], newest: 0, minute: [], day: { d: '', n: 0 }, paused: '', voiceFails: 0 };
       this.accs.set(accId, st);
     }
     return st;
+  }
+
+  // 进入 nochat / qr 时清空当前对话上下文，避免旧客状态悬停
+  clearChat(accId) {
+    const st = this.accs.get(accId);
+    if (!st) return false;
+    const had = !!(st.chat || st.title || st.view.length || st.recent.length);
+    Object.assign(st, { chat: '', baseChat: '', rawChat: '', rawMsgIds: [], group: false, title: '', view: [], recent: [], seen: [], newest: 0 });
+    return had;
   }
 
   // 这次没读出消息（nomatch 等），但读到了对话标题，而且和现在记的不一样：用户换到了一个读不出来的对话。
@@ -279,7 +289,7 @@ class FloatCore {
     const title = read && typeof read.title === 'string' ? read.title : '';
     const st = this.accs.get(accId);
     if (!title || (st ? st.title : '') === title) return false;
-    Object.assign(this.acc(accId), { chat: '', rawChat: '', group: false, title, view: [], recent: [], seen: [], newest: 0 });
+    Object.assign(this.acc(accId), { chat: '', baseChat: '', rawChat: '', rawMsgIds: [], group: false, title, view: [], recent: [], seen: [], newest: 0 });
     return true;
   }
 
@@ -363,12 +373,57 @@ class FloatCore {
     const st = this.acc(accId);
     st.opts = opts; // 往上翻看到的、翻的时候文字变了的，重翻时按这个（见 history、stale）
     const msgs = (read.msgs || []).filter((m) => m && typeof m.id === 'string');
-    this.learnAlias(accId, st, msgs);
-    // st.chat：这个对话的正式 hash（别名都归到它）
-    const chat = msgs.length ? this.canon(accId, chatHash(accId, msgs[msgs.length - 1].id)) : '';
-    const newChat = chat !== st.chat;
+    const readChat = read && typeof read.chat === 'string' ? read.chat.trim() : '';
+    const msgChat = msgs.length ? chatOf(msgs[msgs.length - 1].id) : '';
+    const rawChat = REAL_JID.test(readChat) ? readChat : (REAL_JID.test(msgChat) ? msgChat : '');
+    const group = (read && read.group === true) || GROUP_JID.test(readChat) || GROUP_JID.test(rawChat);
+    const rawMsgIds = [];
+    for (const m of msgs) {
+      if (typeof m.raw === 'string' && RAW_MSG_ID.test(m.raw)) rawMsgIds.push(m.raw);
+    }
+    const tailRawIds = rawMsgIds.slice(-8);
     const hs = msgs.map((m) => msgHash(accId, m.id));
     const newest = Math.max(0, ...msgs.map((m) => (m.t && Number.isFinite(m.t.at) ? m.t.at : 0)));
+    const baseChat = msgs.length ? this.canon(accId, chatHash(accId, msgs[msgs.length - 1].id)) : '';
+    const isTitleOnly = msgs.length > 0 && !rawChat && String(msgChat).startsWith('chat:');
+    let chat = '';
+    if (isTitleOnly) {
+      // 1) 先查已知子键（当前 st.seen、内存 st.msgSubKeys、磁盘 store.seenChat），命中异客子键绝不走 behind()
+      let knownChat = '';
+      if (st.chat && baseChat && baseChat === st.baseChat && group === st.group && st.seen.length > 0 && hs.some((h) => st.seen.includes(h))) {
+        knownChat = st.chat;
+      } else {
+        for (let i = hs.length - 1; i >= 0; i -= 1) {
+          const rec = st.msgSubKeys.get(hs[i]);
+          if (rec && rec.group === group && rec.ck) { knownChat = this.canon(accId, rec.ck); break; }
+        }
+        if (!knownChat && this.deps.store && this.deps.store.seenChat) {
+          for (let i = hs.length - 1; i >= 0; i -= 1) {
+            const seen = this.deps.store.seenChat(accId, hs[i]);
+            if (seen) { knownChat = this.canon(accId, seen); break; }
+          }
+        }
+      }
+      // 2) 未命中异客子键且处于明确滚动截断态（bottom===false 或 bottom===null && st.seen.length>=20）才判 behind()，防同客上滚误旋转
+      const hitOtherKnown = !!(knownChat && st.chat && knownChat !== st.chat);
+      const scrollTruncated = read.bottom === false || (read.bottom === null && st.seen.length >= 20);
+      if (!hitOtherKnown && st.chat && baseChat && baseChat === st.baseChat && group === st.group && scrollTruncated && this.behind(st, read, hs, newest)) {
+        return false;
+      }
+      chat = knownChat || (group ? hashOf(accId, `chat-sub|${baseChat}|g|${hs[0]}`) : hashOf(accId, `chat-sub|${baseChat}|${hs[0]}`));
+      if (chat) {
+        for (const h of hs) {
+          st.msgSubKeys.delete(h);
+          st.msgSubKeys.set(h, { ck: chat, group });
+        }
+        while (st.msgSubKeys.size > 2000) st.msgSubKeys.delete(st.msgSubKeys.keys().next().value);
+      }
+      this.learnAlias(accId, st, msgs, true, chat, baseChat);
+    } else {
+      this.learnAlias(accId, st, msgs, false, '', baseChat);
+      chat = msgs.length ? this.canon(accId, chatHash(accId, msgs[msgs.length - 1].id)) : '';
+    }
+    const newChat = chat !== st.chat;
     if (!newChat && this.behind(st, read, hs, newest)) return false;
     const fresh = [];
     const views = new Map(); // 对话 -> 翻译栏记录（sameMessage 用，这次读页面里只读一次）
@@ -422,7 +477,7 @@ class FloatCore {
         else if (had.text && !isVoice(had) && (had.state === 'manual' || had.state === 'queued' || had.state === 'wait') && String(m.text).trim() && String(m.text) !== had.text && !folded(String(m.text), had.text)) { had.text = String(m.text); delete had.k; filled = true; }
         continue;
       }
-      const item = { h, ck: this.canon(accId, chatHash(accId, m.id)), text: String(m.text), t: hhmm(m.t), state: 'manual', tr: '', err: '', warn: [], note: '' };
+      const item = { h, ck: isTitleOnly ? chat : this.canon(accId, chatHash(accId, m.id)), text: String(m.text), t: hhmm(m.t), state: 'manual', tr: '', err: '', warn: [], note: '' };
       if (isVoice(m)) {
         // 语音：按消息编号存（没有原文 hash）；以前转过、翻过的直接用转出来的文字和译文
         // 网页号：下载要用 data-id（只留在主进程）；时长认不出（0）时用以前存下的
@@ -488,14 +543,12 @@ class FloatCore {
       if (room && kept.length) view = [...kept.slice(-room), ...view];
     }
     // 刚打开（切回、重启后）这个对话：读页面只读得到最后 20 条，以前翻译栏上更早的译文按存的记录补在上面
-    if (newChat && chat) view = [...this.restore(accId, st, chat, view, msgs), ...view];
-    const readChat = read && typeof read.chat === 'string' ? read.chat.trim() : '';
-    const msgChat = msgs.length ? chatOf(msgs[msgs.length - 1].id) : '';
-    const rawChat = REAL_JID.test(readChat) ? readChat : (REAL_JID.test(msgChat) ? msgChat : '');
-    const group = (read && read.group === true) || GROUP_JID.test(readChat) || GROUP_JID.test(rawChat);
+    if (newChat && chat) view = [...this.restore(accId, st, chat, view, msgs, isTitleOnly), ...view];
     const changed = newChat || filled || fresh.length > 0 || view.join() !== st.view.join() || st.title !== (read.title || '');
     st.chat = chat;
+    st.baseChat = baseChat;
     st.rawChat = rawChat;
+    st.rawMsgIds = tailRawIds;
     st.group = group;
     st.title = read.title || '';
     st.recent = recent;
@@ -604,8 +657,21 @@ class FloatCore {
   // b. 一条客户消息以前在另一个编号下见过（这次运行里看 st.items，重启后看存着的最近消息索引）。
   //    页面编号没有前缀时对话按标题认：标题变了（顶栏读到的变了、改了备注名）也这样归到原来的对话，不重翻。
   // 每条读到的客户消息都记进索引（只有 hash），以后换了编号也认得出
-  learnAlias(accId, st, msgs) {
+  learnAlias(accId, st, msgs, isTitleOnly = false, subKey = '', baseChat = '') {
     const store = this.deps.store;
+    if (isTitleOnly) {
+      let titleChangedSameChat = !!(st.chat && subKey && subKey === st.chat && st.baseChat && baseChat && baseChat !== st.baseChat);
+      if (store && store.markSeen && subKey) {
+        const canonSub = store.canon ? store.canon(accId, subKey) : subKey;
+        for (const m of msgs) {
+          if (!keyedId(m.id)) continue;
+          const h = msgHash(accId, m.id);
+          store.markSeen(accId, h, canonSub);
+        }
+      }
+      if (titleChangedSameChat) (this.deps.log || console.log)('译文记录：同一个对话换了编号，沿用原来的译文');
+      return;
+    }
     if (!store || !store.link) return;
     let learned = false;
     const chats = [...new Set(msgs.map((m) => chatOf(m.id)))];
@@ -627,7 +693,7 @@ class FloatCore {
   }
 
   // 存的记录里，比这次读到的都早的、有译文的消息：放回 st.items，返回它们的 hash（按原来的顺序）
-  restore(accId, st, ck, view, msgs) {
+  restore(accId, st, ck, view, msgs, isTitleOnly = false) {
     const store = this.deps.store;
     if (!store || !store.getView) return [];
     const saved = store.getView(accId, ck);
@@ -638,6 +704,8 @@ class FloatCore {
     const readKeys = new Set(msgs.filter((m) => !m.out).flatMap((m) => (isVoice(m) && !String(m.text || '').trim()
       ? [textKey(`voice:${msgKey(m.id)}`), textKey(`voice:${m.id}`)] : [textKey(String(m.text || ''))])));
     const at = view.length ? saved.findIndex((x) => x.h === view[0]) : -1;
+    // 无前缀 DOM 标题对话与旧 _view 零衔接时禁止整表回填，防跨客残留
+    if (isTitleOnly && at < 0) return [];
     const older = (at >= 0 ? saved.slice(0, at) : saved).filter((x) => !inRead.has(x.h) && (at >= 0 || !readKeys.has(x.k)));
     const out = [];
     for (const x of older) {
@@ -1119,7 +1187,7 @@ class FloatCore {
       if (item && retold(item, String(m.text)) && this.retext(accId, st, item, String(m.text), st.opts)) redo = true;
       if (!item) {
         const context = msgs.slice(Math.max(0, i - CONTEXT_N), i).filter((x) => String(x.text || '').trim()).map((x) => ({ out: !!x.out, text: String(x.text).slice(0, 1000) }));
-        item = this.histItem(accId, m, h, views, context);
+        item = this.histItem(accId, m, h, views, context, st);
         st.hist.set(h, item);
       }
       out.set(h, item);
@@ -1136,9 +1204,12 @@ class FloatCore {
   }
 
   // 往上翻看到的一条旧消息：和 ingest 一样从存的记录里认，认不出就是「翻译」按钮
-  histItem(accId, m, h, views, ctx) {
+  histItem(accId, m, h, views, ctx, st = null) {
     const store = this.deps.store;
-    const item = { h, ck: this.canon(accId, chatHash(accId, m.id)), text: String(m.text), t: hhmm(m.t), state: 'manual', tr: '', err: '', warn: [], note: '', hist: true, ctx };
+    const mc = chatOf(m.id);
+    const titleOnly = !REAL_JID.test(mc) && String(mc).startsWith('chat:');
+    const mapped = titleOnly && st ? ((st.msgSubKeys && st.msgSubKeys.get(h)?.ck) || st.chat) : '';
+    const item = { h, ck: mapped ? this.canon(accId, mapped) : this.canon(accId, chatHash(accId, m.id)), text: String(m.text), t: hhmm(m.t), state: 'manual', tr: '', err: '', warn: [], note: '', hist: true, ctx };
     if (isVoice(m)) {
       Object.assign(item, { text: '', voice: m.voice, src: m.src || webSrc(m), k: textKey(`voice:${msgKey(m.id)}`) });
       const saved = store ? store.getKey(accId, item.ck, item.k) : null;
@@ -1160,8 +1231,8 @@ class FloatCore {
   // 仅供主进程内部模块（如 AI 回复核对 CRM 客户）同步读取当前对话原始标识，绝不传给渲染层
   chatMetaOf(accId) {
     const st = this.accs.get(accId);
-    if (!st) return { chatKey: '', jid: '', title: '', group: false };
-    return { chatKey: st.chat || '', jid: st.rawChat || '', title: st.title || '', group: !!st.group };
+    if (!st) return { chatKey: '', jid: '', title: '', group: false, msgIds: [] };
+    return { chatKey: st.chat || '', jid: st.rawChat || '', title: st.title || '', group: !!st.group, msgIds: Array.isArray(st.rawMsgIds) ? [...st.rawMsgIds] : [] };
   }
 
   // 给悬浮窗看的：当前对话里收到的消息（不含 data-id）

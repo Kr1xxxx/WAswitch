@@ -48,9 +48,17 @@ function setupMcp({ hooks, lockLocalPage, uiDir = __dirname, bridgeArgs, onStatu
     return { ...rest, snippets: shown };
   }
 
-  // 用 handle() 注册，dispose() 时一起注销
+  // 用 handle() 注册，dispose() 时一起注销；严格校验仅允许独立 MCP 设置窗调用，拒绝其它 WebContents 越权
   const channels = [];
-  const handle = (ch, fn) => { ipcMain.removeHandler(ch); ipcMain.handle(ch, fn); channels.push(ch); };
+  const fromSettings = (e) => !!(win && !win.isDestroyed() && e && e.sender === win.webContents);
+  const handle = (ch, fn) => {
+    ipcMain.removeHandler(ch);
+    ipcMain.handle(ch, (e, ...args) => {
+      if (!fromSettings(e)) throw new Error('not allowed');
+      return fn(e, ...args);
+    });
+    channels.push(ch);
+  };
   handle('mcp:status', () => view());
   handle('mcp:set-enabled', async (_e, on) => { await controller.setEnabled(on); return view(); });
   handle('mcp:regenerate', async () => { await controller.regenerateToken(); return view(); });
@@ -91,6 +99,10 @@ function setupMcp({ hooks, lockLocalPage, uiDir = __dirname, bridgeArgs, onStatu
     win.on('closed', () => { win = null; });
   }
 
+  function closeSettings() {
+    if (win && !win.isDestroyed()) win.close();
+  }
+
   async function dispose() {
     if (win && !win.isDestroyed()) win.destroy();
     win = null;
@@ -98,7 +110,7 @@ function setupMcp({ hooks, lockLocalPage, uiDir = __dirname, bridgeArgs, onStatu
     await controller.close();
   }
 
-  return { controller, openSettings, init: () => controller.init(), close: () => controller.close(), dispose };
+  return { controller, openSettings, closeSettings, init: () => controller.init(), close: () => controller.close(), dispose };
 }
 
 module.exports = { setupMcp };

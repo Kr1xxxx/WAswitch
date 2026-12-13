@@ -173,6 +173,14 @@ class AiReplyStore {
     if (n) this.touch();
   }
 
+  // 退登/换人/停用：立即清空内存与磁盘中的全部 AI 多轮对话记录（保留偏好）
+  clearAll() {
+    this.load();
+    this.data = new Map();
+    this.dirty = true;
+    this.flush();
+  }
+
   touch() {
     this.dirty = true;
     if (this.timer) return;

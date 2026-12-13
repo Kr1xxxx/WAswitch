@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('wa', {
   crmOpenOrder: (customerId) => ipcRenderer.invoke('crm:open-order', { customerId }),
   crmWatchDismiss: (data) => ipcRenderer.invoke('crm:watch-dismiss', data),
   onDock: (cb) => ipcRenderer.on('dock:state', (_e, st) => cb(st)),
+  onDockClear: (cb) => ipcRenderer.on('dock:clear-session', () => cb()),
   // 轻量号：每条收到的消息下面显示的译文（设置里选了「消息下面」时）
   onLiteTr: (cb) => ipcRenderer.on('lite:tr', (_e, d) => cb(d)),
   // 语音转文字：主进程把下载好的语音给界面解码（见 shell/voice.js）

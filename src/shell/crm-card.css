@@ -211,7 +211,11 @@
 .lc-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: var(--r-m); font-size: var(--fs-s); }
 .lc-note.bad { background: var(--red-3); color: var(--lai-danger); }
 .lc-note.plain { background: var(--lai-hover); color: var(--lai-text-2); }
-.lc-note .lc-ghost { height: 24px; padding: 0 8px; font-size: var(--fs-s); }
+.lc-note .lc-ghost { height: 24px; padding: 0 8px; gap: 4px; font-size: var(--fs-s); flex: none; }
+.lc-note.plain .lc-ghost:not(:disabled) { background: var(--lai-surface); border-color: var(--lai-field); color: var(--lai-text); transition: background-color var(--fx) var(--fx-ease), border-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
+.lc-note.plain .lc-ghost:not(:disabled):hover { background: var(--lai-page); border-color: var(--lai-field-hover); color: var(--lai-text); }
+.lc-note.plain .lc-ghost:disabled { opacity: .65; color: var(--lai-text); background: transparent; border-color: transparent; }
+.lc-note.plain .lc-ghost:disabled .lc-num { color: inherit; }
 .lc-say { font-size: var(--fs-m); color: var(--lai-text); }
 .lc-num { font-size: var(--fs-s); color: var(--lai-text-2); font-variant-numeric: tabular-nums; }
 .lc-stack { display: flex; flex-direction: column; gap: 8px; }
@@ -226,7 +230,7 @@
 
 /* ---------- WAswitch 加的 ---------- */
 .cc-card { flex: none; user-select: none; }
-.lc-card button, .lc-card dt, .lc-card .lc-label, .lc-card h3, .lc-card h4, .lc-copy { user-select: none; }
+.lc-card button, .lc-note button, .lc-card dt, .lc-card .lc-label, .lc-card h3, .lc-card h4, .lc-copy { user-select: none; }
 .lc-in, .lc-ta { user-select: text; }
 /* 卡上的字可以选中复制（壳默认禁选） */
 .lc-field dd, .lc-cfield dd, .lc-pin p, .lc-contact-title strong, .lc-ro, .lc-say, .lc-note, .lc-taken .lc-num, .lc-unlinked-phone > span, .lc-unlinked-nick, .lc-match-info strong, .lc-match-info span, .lc-addr-text, .lc-social-val { user-select: text; }

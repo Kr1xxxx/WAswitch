@@ -552,14 +552,19 @@ test('[B-1] fail-closed 聊天身份校验：拦截 peer: 跨客串单、轻量�
   const rOk2 = await h.handlers['crm:extract']({ mode: 'fill', accountId: 'a', peer: DE, jid: `peer:${DE}`, customerId: cA.id });
   assert.equal(rOk2.ok, true, 'peer:A + 空 JID + 同标题 oneToOne:true 合法放行');
 
-  // 6) 真实 JID 视图下空 readJid + oneToOne:false 拒绝，空 readJid + 同标题 oneToOne:true 放行
-  await h.open(`${DE}@c.us`, 'Lena Schneider');
-  h.readChatFn = async () => ({ ok: true, chat: '', title: 'Lena Schneider', oneToOne: false, msgs: [{ id: 'no1', out: false, text: 'x@salon.example' }] });
+  // 6) 真实 JID 视图下空 readJid：无消息锚点佐证一律 fail-closed（防同名新客串单），带重叠消息锚点且 oneToOne:true 才放行
+  await h.open(`${DE}@c.us`, 'Lena Schneider', { msgIds: ['3EB0ANCHOR1111111111'] });
+  h.readChatFn = async () => ({ ok: true, chat: '', title: 'Lena Schneider', oneToOne: false, msgs: [{ id: 'no1', raw: '3EB0ANCHOR1111111111', out: false, text: 'x@salon.example' }] });
   const rBadReal = await h.handlers['crm:extract']({ mode: 'fill', accountId: 'a', peer: DE, jid: `${DE}@c.us`, customerId: cA.id });
   assert.equal(rBadReal.ok, false);
   assert.equal(rBadReal.stale, true);
 
   h.readChatFn = async () => ({ ok: true, chat: '', title: 'Lena Schneider', oneToOne: true, msgs: [{ id: 'ok3', out: false, text: 'x@salon.example' }] });
+  const rNoAnchor = await h.handlers['crm:extract']({ mode: 'fill', accountId: 'a', peer: DE, jid: `${DE}@c.us`, customerId: cA.id });
+  assert.equal(rNoAnchor.ok, false);
+  assert.equal(rNoAnchor.stale, true, '空 readJid 普通人名无消息锚点佐证必须 fail-closed');
+
+  h.readChatFn = async () => ({ ok: true, chat: '', title: 'Lena Schneider', oneToOne: true, msgs: [{ id: 'ok4', raw: '3EB0ANCHOR1111111111', out: false, text: 'x@salon.example' }] });
   const rGoodReal = await h.handlers['crm:extract']({ mode: 'fill', accountId: 'a', peer: DE, jid: `${DE}@c.us`, customerId: cA.id });
   assert.equal(rGoodReal.ok, true);
 });

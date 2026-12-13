@@ -510,25 +510,25 @@ test('peer-clock：新版无前缀对话弱缓存（why:name）在新线索出�
   const pc = setupPeerClock(ctx);
   pc.stop();
 
-  // 第 1 拍：消息尚未渲染（msgIds 为空），按名字回退 why:'name' -> 顶栏 Chicago，但客户卡保持 unknown
+  // 第 1 拍：消息尚未渲染（msgIds 为空），按名字回退 why:'name' -> 顶栏 Chicago，但客户卡保持 unknown，且不写入共享 weakTitle 缓存
   await pc.tick();
   assert.equal(zones.at(-1).zone.place, 'Chicago');
   assert.equal(h.last().chat, 'unknown');
   assert.equal(calls, 1);
-  // 同一状态下不重复查库
-  await pc.tick();
-  assert.equal(calls, 1);
-
-  // 第 2 拍：消息渲染完成（带 msgIds）-> 绕过弱缓存重新校验，升级为 msg:message，客户卡立即认出号码
-  wc.page = { chat: '', title: 'US Jane Doe 备注', msgIds: ['3EB0USA000000001'], pair: null, drawerPhone: '' };
+  // why:'name' 不写入共享 weakTitle，避免跨客缓存污染，再次 tick 会重新查询
   await pc.tick();
   assert.equal(calls, 2);
+
+  // 第 2 拍：消息渲染完成（带 msgIds）-> 升级为 msg:message，客户卡立即认出号码
+  wc.page = { chat: '', title: 'US Jane Doe 备注', msgIds: ['3EB0USA000000001'], pair: null, drawerPhone: '' };
+  await pc.tick();
+  assert.equal(calls, 3);
   assert.equal(h.last().chat, 'peer');
   assert.equal(h.last().peer, '13125550100');
   assert.equal(h.last().jid, '13125550100@c.us');
   // 已校验结果进入长缓存，不再重复查库
   await pc.tick();
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
 
   // 空对话：先未开抽屉（why:'name' -> unknown），再打开「聯絡人資料」抽屉（带 drawerPhone）-> 立即升级为 drawer:contact
   wc.page = { chat: '', title: 'US Mary Roe 备注', msgIds: [], pair: null, drawerPhone: '' };
@@ -635,13 +635,14 @@ test('peer-clock [B1/B2/I1]：同名互切、群与同名个人互切、过渡�
   assert.equal(h.last().peer, '13055550166', '加载出 msgIds 后必须以权威反查结果覆盖 drawer:contact');
   assert.equal(h.last().jid, '13055550166@c.us');
 
-  // I1：活跃未映射对话在 MISS_MS 内连续 5 拍新消息，lookupPeerPhone 仅首拍查 1 次，不得每条新消息反复穿透全库扫描
+  // I1：活跃未映射对话在 MISS_MS 内连续 5 拍滚动新消息，lookupPeerPhone 仅首拍查 1 次，不得每条新消息反复穿透全库扫描
   const nUnmapStart = lookups.length;
   for (let i = 1; i <= 5; i += 1) {
-    wc.page = { chat: '', title: 'Active Unmapped Peer', msgIds: [`3EB0UNMAP_MSG_000${i}`], pair: null, drawerPhone: '' };
+    const winIds = Array.from({ length: i }, (_, k) => `3EB0UNMAP_MSG_000${k + 1}`);
+    wc.page = { chat: '', title: 'Active Unmapped Peer', msgIds: winIds, pair: null, drawerPhone: '' };
     await pc.tick();
   }
-  assert.equal(lookups.length - nUnmapStart, 1, '活跃未映射无前缀对话 5 拍新消息在 MISS_MS 内只能查 1 次');
+  assert.equal(lookups.length - nUnmapStart, 1, '活跃未映射无前缀对话 5 拍滚动新消息在 MISS_MS 内只能查 1 次');
   const nLidUnmapStart = lookups.length;
   for (let i = 1; i <= 5; i += 1) {
     wc.page = { chat: '55599988877766@lid', title: 'Active Unmapped Lid', msgIds: [`3EB0UNMAPLID_000${i}`], pair: null, drawerPhone: '' };

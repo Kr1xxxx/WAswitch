@@ -506,12 +506,14 @@ app.whenReady().then(async () => {
     await click('.lc-note.bad .lc-ghost');
     check(JSON.stringify(await calls('refresh')) === JSON.stringify([true]), '点重试重新查');
     await mk(`${F}.state({ phase: 'ready', customers: [], error: { kind: 'rate', text: '操作太频繁，3 分钟后再试', until: ${F}.NOW + 179000 } })`);
-    check((await texts('.lc-note.plain')).join() === '操作太频繁，3 分钟后再试' && (await texts('.lc-create')).join() === '新建客户2:59' && await js(() => document.querySelector('.lc-create').disabled), '429：说几分钟后再试，按钮倒计时 2:59');
+    check((await texts('.lc-note.plain > span')).join() === '操作太频繁，3 分钟后再试' && (await texts('.lc-note.plain .lc-ghost')).join() === '重试2:59' && await js(() => document.querySelector('.lc-note.plain .lc-ghost').disabled) && (await texts('.lc-create')).join() === '新建客户2:59' && await js(() => document.querySelector('.lc-create').disabled), '429：说几分钟后再试，重试与新建按钮均倒计时 2:59');
     await page('window.__n = document.querySelector(".lc-create .lc-num"); 1');
     await page(`card.tick(${F}.NOW + 2000); 1`);
     check((await page('window.__n.textContent')) === '2:57' && await page('document.querySelector(".lc-create .lc-num") === window.__n'), '倒计时跟着走，不重画');
     await page(`window.__now = ${F}.NOW + 180000; card.tick(${F}.NOW + 180000); 1`);
-    check(!(await js(() => document.querySelector('.lc-create').disabled)) && (await texts('.lc-create')).join() === '新建客户', '时间到了按钮恢复');
+    check(!(await js(() => document.querySelector('.lc-create').disabled)) && (await texts('.lc-create')).join() === '新建客户' && !(await js(() => document.querySelector('.lc-note.plain .lc-ghost').disabled)) && (await texts('.lc-note.plain .lc-ghost')).join() === '重试' && (await texts('.lc-note.plain > span')).join() === '操作太频繁，现在可重试', '时间到了新建与重试按钮恢复可点，且左侧文案切为「操作太频繁，现在可重试」');
+    await click('.lc-note.plain .lc-ghost');
+    check(JSON.stringify(await calls('refresh')) === JSON.stringify([true]), '429 冷却后点重试触发强制刷新');
     await page(`window.__now = ${F}.NOW; 1`);
     await mk(`${F}.state({ phase: 'error', error: { kind: 'busy', text: '来财正忙' } })`);
     check((await texts('.lc-note.bad')).join() === '来财正忙重试', '503：「来财正忙」和重试');

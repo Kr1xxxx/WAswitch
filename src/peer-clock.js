@@ -9,7 +9,10 @@ const { peerZone, customerPhone, fromChatId, fromText } = require('./customer-ti
 const EVERY = 2000;
 const FOUND_MS = 10 * 60 * 1000; // 查到的号码记 10 分钟
 const MISS_MS = 60 * 1000; // 查不到的 1 分钟后再查（可能刚打开、本地数据还没写好）
+const PENDING_PHONE_MIN_MS = 500; // 连续 2 帧晋升 msg:stable 的最小间隔下限，防 pokePending 0ms 重入误晋升
 const PENDING_PHONE_TTL_MS = 10 * 1000; // 改备注名导致的单聊 title_mismatch：连续 2 帧稳定在 10 秒内才晋升 msg:stable
+const RAW_MSG_ID = /^[0-9A-Za-z_-]{12,64}$/;
+const TRUSTED_WHY = /^(?:lid:|msg:|drawer:)/;
 const normPendingTitle = (s) => String(s || '').normalize('NFKC').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufe0e\ufe0f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 // 查过的号码按身份锚点记一会儿，顶栏和 CRM 采集共用。号码只在主进程里用，不写日志
@@ -66,10 +69,35 @@ function getCached(accId, r, isLiteAcc = false) {
   const wHit = weakTitle.get(`${accId}||${title}`);
   if (!wHit || wHit.until <= now) return null;
   const tier = isLiteAcc ? '' : tierOf(r, false);
-  return tier === wHit.tier ? wHit : null;
+  if (tier !== wHit.tier) return null;
+  const wMsgIds = Array.isArray(wHit.msgIds) ? wHit.msgIds : [];
+  if (msgIds.length && wMsgIds.length) {
+    if (!msgIds.some((id) => wMsgIds.includes(id))) return null;
+    const merged = [...wMsgIds];
+    for (const id of msgIds) if (!merged.includes(id)) merged.push(id);
+    wHit.msgIds = merged.slice(-16);
+  }
+  return wHit;
+}
+
+function resolveAnchoredCandidate(accId, title, msgIds, candidate) {
+  const nt = normPendingTitle(title);
+  const candDigits = candidate && typeof candidate.digits === 'string' && /^[1-9]\d{7,14}$/.test(candidate.digits) ? candidate.digits : '';
+  const candChat = candidate && typeof candidate.chat === 'string' && candidate.chat && !/@(?:g\.us|broadcast|newsletter)$/.test(candidate.chat) ? candidate.chat : '';
+  if (!nt || !Array.isArray(msgIds) || !msgIds.length || !candDigits || !candChat) return null;
+  const cacheNow = Date.now();
+  let matched = false;
+  for (const m of msgIds) {
+    const b = byMsg.get(`${accId}|${m}`);
+    if (!b || b.until <= cacheNow || !VERIFIED_WHY.test(b.why)) continue;
+    if (b.digits !== candDigits || b.chat !== candChat) return null;
+    if (normPendingTitle(b.title) === nt) matched = true;
+  }
+  return matched ? { digits: candDigits, chat: candChat, why: 'msg:stable' } : null;
 }
 
 function putCached(accId, r, digits, why = '', resolvedChat = '', isLiteAcc = false) {
+  if (String(why || '') === 'name') return;
   const now = Date.now();
   const chat = String((r && r.chat) || '');
   const title = String((r && r.title) || '');
@@ -124,6 +152,7 @@ function putCached(accId, r, digits, why = '', resolvedChat = '', isLiteAcc = fa
     digits,
     why: cleanWhy,
     chat: rc,
+    msgIds: msgIds.filter((x) => typeof x === 'string' && x),
     tier: isLiteAcc ? '' : tierOf(r, false),
     until: now + MISS_MS,
   });
@@ -141,18 +170,38 @@ async function webPeerNumber(wc, accId, r) {
   if (id.digits) return id.digits;
   const t = fromText(r.title);
   if (t) return t;
-  if (!r.chat && !r.title) return '';
-  if (!r.chat && r.oneToOne !== true) return '';
-  const q = { chat: r.chat || '', title: r.title || '' };
+  const msgIds = Array.isArray(r.msgIds)
+    ? r.msgIds.filter((x) => typeof x === 'string' && RAW_MSG_ID.test(x)).slice(-8)
+    : [];
+  if (!r.chat && !r.title && !msgIds.length) return '';
+  if (!r.chat && r.oneToOne !== true && !msgIds.length) return '';
+  const q = { chat: r.chat || '', title: r.title || '', ...(msgIds.length ? { msgIds } : {}) };
   const hit = getCached(accId, q, false);
-  if (hit) return hit.why === 'group' ? '' : hit.digits;
+  if (hit) {
+    if (hit.why === 'group') return '';
+    return TRUSTED_WHY.test(String(hit.why || '')) && /^\d{7,15}$/.test(String(hit.digits || '')) ? hit.digits : '';
+  }
   let digits = '';
   let why = '';
   let chat = '';
-  try { ({ digits, why, chat = '' } = await waPage.lookupPeerPhone(wc, q)); } catch { digits = ''; }
-  if (!/^\d{7,15}$/.test(String(digits || ''))) digits = '';
-  putCached(accId, q, digits, why, chat, false);
-  return why === 'group' ? '' : digits;
+  let candidate = null;
+  try { ({ digits, why, chat = '', candidate = null } = await waPage.lookupPeerPhone(wc, q)); } catch { digits = ''; }
+  if (String(why || '') === 'title_mismatch' && !digits && msgIds.length && candidate) {
+    const anchored = resolveAnchoredCandidate(accId, q.title, msgIds, candidate);
+    if (anchored) {
+      digits = anchored.digits;
+      chat = anchored.chat;
+      why = anchored.why;
+    }
+  }
+  const whyStr = String(why || '');
+  const trusted = TRUSTED_WHY.test(whyStr);
+  if (!trusted || !/^\d{7,15}$/.test(String(digits || ''))) digits = '';
+  // 严禁按名字猜号（why === 'name'）：既不采纳也不写入 weakTitle 缓存，防跨客串单或污染后续查询
+  if (whyStr !== 'name') {
+    putCached(accId, q, digits, trusted || whyStr === 'group' ? whyStr : (whyStr || 'notfound'), chat, false);
+  }
+  return trusted ? digits : '';
 }
 
 function setupPeerClock(ctx) {
@@ -199,24 +248,17 @@ function setupPeerClock(ctx) {
     const candChat = candidate && typeof candidate.chat === 'string' && candidate.chat && !/@(?:g\.us|broadcast|newsletter)$/.test(candidate.chat) ? candidate.chat : '';
     if (!liteAcc && why === 'title_mismatch' && !digits && nt && msgIds.length && candDigits && candChat) {
       const now = nowFn();
-      const cacheNow = Date.now();
-      const anchored = msgIds.some((m) => {
-        const b = byMsg.get(`${acc.id}|${m}`);
-        return !!b
-          && b.until > cacheNow
-          && VERIFIED_WHY.test(b.why)
-          && normPendingTitle(b.title) === nt
-          && b.digits === candDigits
-          && b.chat === candChat;
-      });
+      const anchored = !!resolveAnchoredCandidate(acc.id, r.title, msgIds, candidate);
       const prev = pendingPhone;
       const hasSharedMsg = !!prev && prev.msgIds.some((m) => msgIds.includes(m));
-      if (anchored || (prev && prev.accId === acc.id && prev.nt === nt && hasSharedMsg && prev.digits === candDigits && prev.chat === candChat && now - prev.at <= PENDING_PHONE_TTL_MS)) {
+      const sameCandidate = !!(prev && prev.accId === acc.id && prev.nt === nt && hasSharedMsg && prev.digits === candDigits && prev.chat === candChat);
+      const elapsed = prev ? now - prev.at : -1;
+      if (anchored || (sameCandidate && elapsed >= PENDING_PHONE_MIN_MS && elapsed <= PENDING_PHONE_TTL_MS)) {
         digits = candDigits;
         chat = candChat;
         why = 'msg:stable';
         pendingPhone = null;
-      } else {
+      } else if (!(sameCandidate && elapsed >= 0 && elapsed < PENDING_PHONE_MIN_MS)) {
         pendingPhone = { accId: acc.id, nt, msgIds: [...msgIds], digits: candDigits, chat: candChat, at: now };
       }
     } else {
@@ -251,6 +293,7 @@ function setupPeerClock(ctx) {
   }
 
   let pokePending = false;
+  let readGen = 0; // 单调递增代次：切聊/切号 poke 时推进，丢弃迟到的旧 tick 回包
   async function tick() {
     if (busy) { pokePending = true; return; }
     if (ctx.page !== 'account' || ctx.locked || !ctx.win || !ctx.win.isVisible() || ctx.win.isMinimized()) return;
@@ -258,12 +301,22 @@ function setupPeerClock(ctx) {
     if (!acc || problems.has(acc.id)) { pendingPhone = null; return; }
     busy = true;
     pokePending = false;
+    const gen = ++readGen;
     try {
       const r = await read(acc);
-      if (acc.id !== ctx.activeId) { pendingPhone = null; return; }
+      if (gen !== readGen || acc.id !== ctx.activeId) { pendingPhone = null; return; }
       // 客户资料卡（crm/customer-ipc.js）：当前对话和查到的号码，由它按规则认号码
       if (typeof ctx.onPeer === 'function') {
-        try { ctx.onPeer(acc.id, r ? { chat: r.chat || '', title: r.title || '', digits: r.lookedUp || '', why: r.why || '' } : null); } catch (e) { console.warn(`客户资料卡：${e && e.message}`); }
+        const peerMsgIds = r && Array.isArray(r.msgIds) ? r.msgIds.filter((x) => typeof x === 'string' && RAW_MSG_ID.test(x)).slice(-8) : [];
+        try {
+          ctx.onPeer(acc.id, r ? {
+            chat: r.chat || '',
+            title: r.title || '',
+            digits: r.lookedUp || '',
+            why: r.why || '',
+            ...(peerMsgIds.length ? { msgIds: peerMsgIds } : {}),
+          } : null);
+        } catch (e) { console.warn(`客户资料卡：${e && e.message}`); }
       }
       if (!r) { send(acc.id, null); return; }
       const customers = ctx.customerStore ? ctx.customerStore.list().filter((c) => !parkedCustomer(c)) : [];
@@ -284,6 +337,7 @@ function setupPeerClock(ctx) {
   let readFor = '';
   const poke = (accId) => {
     if (accId && accId !== ctx.activeId) return;
+    readGen += 1; // 立即使在途旧读失效，防切聊/切号后旧回包倒推覆盖
     readAt = Date.now();
     readFor = ctx.activeId;
     tick();
