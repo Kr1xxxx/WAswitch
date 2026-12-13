@@ -6,7 +6,7 @@
 //    含【交期】等待填项仅柔和标黄，绝不阻断「放进输入框」；点完「放进输入框」不清空右侧对话记录（7 天内持久保留）。
 // 5) 底部暖纸双层同心输入盒：左下角仅在多模型可用（>=2 个具体模型）时显示轻量模型触发器与向上单选菜单，单模型/老服务端整块隐藏；右下角放唯一的「帮我回」起草按钮与圆形发送/停止按钮；客户发来新消息时在输入盒上方显示单行纯轻提示条。
 // 6) 复制粘贴友好：arRender 内置活跃选区重绘保护，防止 2 秒轮询冲掉拖选文字。
-// 这个文件在 shell.js 之前加载，用到的 h、kids、s、pn、dk、$panel、panelInsert、showUndo、rawDetail 等在运行时调用。
+// 这个文件在 shell.js 之前加载，用到的 h、icon、kids、s、pn、dk、$panel、panelInsert、showUndo、rawDetail 等在运行时调用。
 
 const AR_GAP = /【[^】\n]{1,20}】/g; // AI 留的待填项（价格、交期等）
 const AR_KEEP_MAX = 20; // 与 ai-replies.js 的 ROUNDS_MAX 保持一致
@@ -570,22 +570,6 @@ function arMostlyZh(text) {
 const arZhText = (zh) => String(zh || '').split(/(【[^】\n]{1,20}】)/).map((x, i) => (i % 2 ? h('span', { class: 'ar-tok' }, x) : x)).filter(Boolean);
 const arShowZh = (v) => { const zh = String(v.zh || '').trim(); return !!zh && zh !== String(v.reply || '').trim() && !arMostlyZh(v.reply); };
 
-const AR_ICONS = {
-  send: '<path d="M12 19V5M6 11l6-6 6 6"/>',
-  stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>',
-  chev: '<path d="M3 4.5l3 3 3-3"/>',
-  check: '<path d="M3.5 8.5l3 3 6-6.5"/>',
-};
-function arIcon(name, size = 16) {
-  const span = document.createElement('span');
-  span.setAttribute('aria-hidden', 'true');
-  span.style.display = 'flex';
-  const vb = name === 'chev' ? '0 0 12 12' : name === 'check' ? '0 0 16 16' : '0 0 24 24';
-  const sw = name === 'chev' ? '1.5' : name === 'check' ? '1.8' : '2';
-  span.innerHTML = `<svg width="${size}" height="${size}" viewBox="${vb}" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round">${AR_ICONS[name]}</svg>`;
-  return span;
-}
-
 // 建议回复白卡：外文回复（支持微调与复制，待填项标黄）+ 中文意思 + 独立「放进输入框」与「复制」
 function arDraftCard(v, idx) {
   const box = h('textarea', { class: 'ar-reply', 'data-k': `reply-${idx}`, maxlength: '4000', readonly: ar.busy, 'aria-label': '回复' }, v.reply);
@@ -817,7 +801,7 @@ function arModelMenu(active) {
       h('span', { class: 'ar-mi-name' }, item.label),
       h('span', { class: 'ar-mi-right' },
         item.hint ? h('span', { class: 'ar-mi-hint' }, item.hint) : null,
-        h('span', { class: 'ar-mi-chk', 'aria-hidden': 'true' }, arIcon('check', 14))));
+        h('span', { class: 'ar-mi-chk', 'aria-hidden': 'true' }, icon('check', 14))));
     }));
 }
 
@@ -845,7 +829,7 @@ function arBox() {
       title: '停止生成',
       'aria-label': '停止生成',
       onclick: () => window.wa.trReplyCancel(),
-    }, arIcon('stop', 14));
+    }, icon('square', 12));
   } else {
     send = h('button', {
       class: 'ar-send',
@@ -855,7 +839,7 @@ function arBox() {
       'aria-label': '发给 AI',
       disabled: off || blank(),
       onclick: () => arSend(ask.value),
-    }, arIcon('send', 15));
+    }, icon('arrow-up', 16));
     const sync = () => { send.disabled = off || blank(); };
     ask.addEventListener('input', sync);
     ask.addEventListener('keyup', sync);
@@ -876,7 +860,7 @@ function arBox() {
   },
   h('span', { class: 'ar-model-name' }, active.label),
   active.hint ? h('span', { class: 'ar-model-hint' }, active.hint) : null,
-  h('span', { class: 'ar-model-chev', 'aria-hidden': 'true' }, arIcon('chev', 12))) : null;
+  h('span', { class: 'ar-model-chev', 'aria-hidden': 'true' }, icon('chevron-down', 12))) : null;
 
   const canDraft = arCanQuickDraft();
   const quick = h('button', {

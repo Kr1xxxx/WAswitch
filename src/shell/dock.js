@@ -378,7 +378,7 @@ function dockLangBar() {
     }
     if (dk.out.trim()) Object.assign(dk, { text: dk.out, out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', warn: [], forTitle: null });
     dockRender(true);
-  } }, icon('swap', 18));
+  } }, icon('arrow-right-left', 18));
   swapBtn.setAttribute('aria-pressed', String(lt.swapped));
   return h('div', { class: 'dk-bar' }, src, swapBtn, tgt);
 }
@@ -524,7 +524,7 @@ window.addEventListener('resize', dockInfoSoon);
 // 语音：箭头换成语音图标，点它展开识别出的原文（shen 2026-10-29）；voice 是悬停提示「语音 0:23」
 function dockOrig(key, text, hasTr, voice = '') {
   if (!hasTr) return { box: h('span', { class: 'dk-orig' }, text), btn: null };
-  const btn = voice ? h('button', { class: 'dk-fold-btn dk-voice-btn' }, icon('voice', 14)) : h('button', { class: 'dk-fold-btn' });
+  const btn = voice ? h('button', { class: 'dk-fold-btn dk-voice-btn' }, icon('audio-lines', 14)) : h('button', { class: 'dk-fold-btn' });
   const body = h('span', { class: 'dk-orig dk-fold-text' }, text);
   const box = h('span', { class: 'dk-fold' }, body);
   const set = (o) => {
@@ -564,7 +564,7 @@ const dockVoiceLen = (s) => { const n = Math.max(0, Math.round(Number(s) || 0));
 const dockVoiceName = (it) => (typeof it.voice !== 'number' ? '' : it.voice > 0 ? `语音 ${dockVoiceLen(it.voice)}` : '语音');
 function dockVoiceTag(it) {
   const name = dockVoiceName(it);
-  return name ? h('span', { class: 'dk-voice', title: name, role: 'img', 'aria-label': name }, icon('voice', 14)) : null;
+  return name ? h('span', { class: 'dk-voice', title: name, role: 'img', 'aria-label': name }, icon('audio-lines', 14)) : null;
 }
 
 function dockItemRow(it, last) {
@@ -608,7 +608,7 @@ function dockPillSync(box) {
     dk.pill = false; dk.stick = true;
     if (list) { list.scrollTop = list.scrollHeight; list._setTop = list.scrollTop; }
     dockPillSync(box);
-  } }, icon('down', 14), '新消息');
+  } }, icon('chevron-down', 14), '新消息');
   box.append(play ? fxPlay(pill, 'fx-fade') : pill);
 }
 

@@ -146,6 +146,10 @@ const GAP = 8; // 右侧卡片和窗口边缘的间距
 const TOPBAR = 44; // 卡片顶栏高度
 const AIBAR = 44; // “AI 想切换账号”横幅的高度
 const PANEL_W = 350; // 右侧工作台（客户资料 / 翻译 / AI 回复）的宽度；要和 shell.css 的 #panel 一致
+// WhatsApp 页面在卡片里四边各收 4px，露出卡片的暖纸底；圆角 10 = 卡片圆角 --r-l（14）− 4，和卡片左下角同心。
+// Electron 只能四个角一起设圆角，所以四周都留边（顶栏底线、工作台左线在有 WhatsApp 页面时去掉，见 shell.css 的 body.wa-view）
+const VIEW_INSET = 4;
+const VIEW_RADIUS = 10;
 // 窗口窄时给 WhatsApp 让地方：小于 1200 宽侧栏自动只显示图标，小于 1000 宽工作台默认收起（设计复查第 1 条）。
 // 窄窗口里用户自己点开的，这次保持打开，直到窗口再变宽
 const NARROW_SIDE = 1200;
@@ -1412,11 +1416,12 @@ function layout() {
   const top = TOPBAR + (aiRequest ? AIBAR : 0);
   const onAccount = page === 'account';
   // 不在账号页（设置、内存页等）时账号页面都藏着，保持原来的尺寸，回来时 WhatsApp 不用重新排版
+  // 卡片里顶栏下面、工作台左边那块（#body 减去 #panel），四边再各收 VIEW_INSET
   const bounds = onAccount || !lastViewBounds ? {
-    x: side,
-    y: GAP + top,
-    width: Math.max(0, width - side - GAP - (panelShown() ? PANEL_W : 0)),
-    height: Math.max(0, height - GAP * 2 - top),
+    x: side + VIEW_INSET,
+    y: GAP + top + VIEW_INSET,
+    width: Math.max(0, width - side - GAP - (panelShown() ? PANEL_W : 0) - VIEW_INSET * 2),
+    height: Math.max(0, height - GAP * 2 - top - VIEW_INSET * 2),
   } : lastViewBounds;
   if (onAccount) lastViewBounds = bounds;
   const winHidden = !win.isVisible() || win.isMinimized();
@@ -2204,7 +2209,7 @@ async function createView(acc, loadDelay = 0) {
     // spellcheck 在这里打开，真正开不开由 session 的开关决定（applySpellcheck），切换时不用重开页面
     webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true },
   });
-  if (typeof view.setBorderRadius === 'function') view.setBorderRadius(14);
+  if (typeof view.setBorderRadius === 'function') view.setBorderRadius(VIEW_RADIUS);
   const wc = view.webContents;
   wc.setWebRTCIPHandlingPolicy(webrtcPolicy(acc));
   setupNavigationGuards(wc);

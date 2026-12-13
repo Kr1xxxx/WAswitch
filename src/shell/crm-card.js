@@ -433,36 +433,9 @@ const helpers = { clock, scheduleTag, daysFromToday, shortDay, followOptions, le
 // ---------- 画 ----------
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const ICONS = {
-  pin: 'M9 4h6M10 4v6l-3 4h10l-3-4V4M12 14v6',
-  copy: 'M9 9h11v11H9zM5 15V5a1 1 0 0 1 1-1h9',
-  check: 'M5 12.5l4.5 4.5L19 7.5',
-  clock: 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z',
-  mail: 'M3 6h18v12H3zM3 7l9 6 9-6',
-  phone: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A16 16 0 0 1 4 5a1 1 0 0 1 1-1',
-  place: 'M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11zM12 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
-  case: 'M4 8h16v11H4zM9 8V5h6v3',
-  caret: 'M7 10l5 5 5-5',
-  plus: 'M12 5v14M5 12h14',
-  x: 'M7 7l10 10M17 7 7 17',
-  userPlus: 'M15 20v-1.5a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4V20M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM19 8v6M16 11h6',
-  link: 'M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L10.9 5M14 11a5 5 0 0 0-7.07 0L4.8 13.12a5 5 0 0 0 7.07 7.07L13.1 19',
-  social: 'M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z',
-  spark: 'M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6-5.6-1.9 5.6-1.9z',
-  cardOff: 'M3 5h18v14H3zM7 10h4M7 14h6M16.5 13a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z',
-};
-const ROW_ICON = { email: 'mail', phone: 'phone', address: 'place', contactTitle: 'case', socialAccount: 'social', social: 'social' };
-
-function icon(name, size = 14) {
-  const s = document.createElementNS(SVG_NS, 'svg');
-  s.setAttribute('width', String(size)); s.setAttribute('height', String(size)); s.setAttribute('viewBox', '0 0 24 24');
-  s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor'); s.setAttribute('stroke-width', '1.9');
-  s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round'); s.setAttribute('aria-hidden', 'true');
-  const p = document.createElementNS(SVG_NS, 'path');
-  p.setAttribute('d', ICONS[name]);
-  s.append(p);
-  return s;
-}
+// 图标用软件统一的那套（src/icons/icons.js，Lucide），页面先引入它；node 自检只测纯函数，不画图标
+const ROW_ICON = { email: 'mail', phone: 'phone', address: 'map-pin', contactTitle: 'briefcase', socialAccount: 'at-sign', social: 'at-sign' };
+const icon = (name, size = 14) => root.Icons.svg(name, size);
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -476,7 +449,7 @@ function el(tag, attrs, ...kids) {
   for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) e.append(c instanceof Node ? c : document.createTextNode(String(c)));
   return e;
 }
-const caret = () => el('span', { class: 'lc-caret', 'aria-hidden': 'true' }, icon('caret', 12));
+const caret = () => el('span', { class: 'lc-caret', 'aria-hidden': 'true' }, icon('chevron-down', 12));
 function levelBadge(letter, grade) {
   const st = levelStyle(grade);
   const s = document.createElementNS(SVG_NS, 'svg');
@@ -1879,7 +1852,7 @@ function create(api) {
     const title = textOf(s.title);
     const titleIsNumber = !title || digitsOf(title) === s.peer || /^[+\d\s().-]+$/.test(title);
     const top = el('div', { class: 'lc-unlinked-top' },
-      el('div', { class: 'lc-icon-box', 'aria-hidden': 'true' }, icon('userPlus', 18)),
+      el('div', { class: 'lc-icon-box', 'aria-hidden': 'true' }, icon('user-plus', 18)),
       el('div', { class: 'lc-unlinked-meta' },
         el('div', { class: 'lc-unlinked-phone' }, el('span', null, phoneText), copyBtn(phoneText)),
         !titleIsNumber ? el('div', { class: 'lc-unlinked-nick' }, `WhatsApp 昵称：${title}`) : null));
@@ -1911,7 +1884,7 @@ function create(api) {
     if (!rows.length) return null;
     return el('section', { class: 'lc-card lc-clue', 'aria-label': '聊天识别线索' },
       el('div', { class: 'lc-clue-head' },
-        el('span', { class: 'lc-clue-title' }, icon('spark', 13), el('span', null, '聊天识别到线索')),
+        el('span', { class: 'lc-clue-title' }, icon('sparkle', 13), el('span', null, '聊天识别到线索')),
         el('span', { class: 'lc-clue-badge' }, '新建时自动预填')),
       el('dl', { class: 'lc-facts' }, ...rows));
   }
@@ -1927,7 +1900,7 @@ function create(api) {
       }
     }
     return el('section', { class: 'lc-card lc-empty-card', 'aria-label': titleText },
-      el('div', { class: 'lc-empty-icon', 'aria-hidden': 'true' }, icon('cardOff', 19)),
+      el('div', { class: 'lc-empty-icon', 'aria-hidden': 'true' }, icon('id-card', 19)),
       el('h4', null, titleText),
       descText ? el('p', null, descText) : null,
       stack && stack.childNodes.length ? stack : null);

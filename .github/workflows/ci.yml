@@ -120,6 +120,10 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y xvfb fonts-dejavu-core fonts-dejavu-mono
       - name: 卡片、翻译页按自己的大小排版（容器查询）
         run: xvfb-run -a npx electron --no-sandbox scripts/check-container-layout.js
+      - name: 图标只有一套（Lucide）、名字都在表里；侧栏号码只写尾号
+        run: npm run check:icons
+      - name: WhatsApp 页面在卡片里四边各收 4px、圆角 10（窗口大小、侧栏、工作台各种组合）
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" npm run check:view-inset
       - name: 选中文字翻译按钮（只读选区、按钮位置）
         run: xvfb-run -a npx electron --no-sandbox scripts/check-sel-translate.js
       - name: 选中文字后小视图不抢键盘焦点（第一次 Ctrl+C 就复制得到）、译文窗复制

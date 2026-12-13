@@ -796,7 +796,9 @@ test('WA-07 UI: crm-card switching 遮罩不因旧客 ready 态 1ms 击穿；tra
   const origDoc = global.document;
   const origSel = global.getSelection;
   const origNode = global.Node;
+  const origIcons = global.Icons;
   global.Node = FakeNode;
+  global.Icons = { svg: () => makeEl('svg') };
   global.document = {
     createElement: (t) => makeEl(t),
     createElementNS: (_ns, t) => makeEl(t),
@@ -837,6 +839,7 @@ test('WA-07 UI: crm-card switching 遮罩不因旧客 ready 态 1ms 击穿；tra
     global.document = origDoc;
     global.getSelection = origSel;
     global.Node = origNode;
+    global.Icons = origIcons;
   }
 });
 
@@ -1347,7 +1350,9 @@ test('R1 设计 P0 & P1-4: crm-card 真实 16 位 hex chatKey 切聊遮罩 loadi
   const origDoc = global.document;
   const origSel = global.getSelection;
   const origNode = global.Node;
+  const origIcons = global.Icons;
   global.Node = FakeNode;
+  global.Icons = { svg: () => makeEl('svg') };
   global.document = {
     createElement: (t) => makeEl(t),
     createElementNS: (_ns, t) => makeEl(t),
@@ -1428,5 +1433,6 @@ test('R1 设计 P0 & P1-4: crm-card 真实 16 位 hex chatKey 切聊遮罩 loadi
     global.document = origDoc;
     global.getSelection = origSel;
     global.Node = origNode;
+    global.Icons = origIcons;
   }
 });
