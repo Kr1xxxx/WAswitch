@@ -1,6 +1,6 @@
 // 自检：工作台里的来财客户卡（shell.js 的 crm* 和 renderPanel 客户资料页、去翻译页黑钮改 6px 提示点、换对话稳停当前页签）。
 // 真的 shell 页面 + 假的主进程（fixtures/dock-fake-preload.js），客户卡的假数据用 fixtures/crm-states.js，不连来财。
-// 查：翻译页老客那一条（字、点了去客户资料）；未建档新客单聊不放 .cc-strip.act 黑钮，改为「客户资料」页签右上 6px 暖橙轻点，建档后立即消失；
+// 查：翻译页和 AI 回复页老客那一条（字、点了去客户资料；客户资料页不放；没有底色和下横线）；未建档新客单聊不放 .cc-strip.act 黑钮，改为「客户资料」页签右上 6px 暖橙轻点，建档后立即消失；
 // 换对话无论是否在编辑表单均稳停当前页签不回跳翻译；客户资料页只有一个滚动区，卡和本地列表一起滚，导入导出固定在下面；
 // 字不被裁、不一字一行；撤销条在滚动区里面。窗口 900×600，工作台 350px。
 // 用法：xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-crm-panel.js（SHOT_DIR=目录 时存截图）
@@ -176,13 +176,20 @@ app.whenReady().then(async () => {
     await page(`__app({ panelTab: 'customers' }); 1`);
     await sleep(100);
 
-    // ---------- 「AI 回复」页：没有那一条，翻译页照旧有 ----------
+    // ---------- 「AI 回复」页：和翻译页一样有那一条；客户资料页没有 ----------
+    check(!(await page('!!__q("#panel .cc-strip")')), '客户资料页没有客户那一条（这一页本身就是这个客户）');
     await page(`__app({ panelTab: 'ai' }); 1`);
     await sleep(200);
-    check(await page('!!__q("#panel .ar-host")') && !(await page('!!__q("#panel .cc-strip")')), 'AI 回复页没有客户那一条');
+    check(await page('!!__q("#panel .ar-host")') && (await page('[...document.getElementById("panel").children].map((e) => e.classList[0]).slice(0, 3).join()')) === 'wb-tabs,cc-strip,ar-host', 'AI 回复页也有客户那一条，在页签下面');
     await page(`__pushCrm({ customers: [CrmFake.customer({ next_follow: __tomorrow() })] }); 1`);
     await sleep(50);
-    check(!(await page('!!__q("#panel .cc-strip")')), 'AI 回复页上来了新的客户状态：也不加那一条');
+    check((await page('__text("#panel > .cc-strip")')) === 'Salon Schneider报价中下次跟进 明天' && (await page('document.querySelectorAll("#panel > .cc-strip").length')) === 1, 'AI 回复页上来了新的客户状态：那一条跟着换，不多出一条');
+    // 那一条是一行字：没有底色、没有下横线，悬停才有淡底
+    const look = await page('(() => { const el = __q("#panel > .cc-strip"); const cs = getComputedStyle(el); return { bg: cs.backgroundColor, line: cs.borderBottomWidth, h: el.getBoundingClientRect().height }; })()');
+    check(look.bg === 'rgba(0, 0, 0, 0)' && look.line === '0px' && look.h <= 32, `那一条没有底色和下横线（${JSON.stringify(look)}）`);
+    await page('window.__panelTabs = []; __q("#panel > .cc-strip").click(); 1');
+    await sleep(50);
+    check(JSON.stringify(await page('window.__panelTabs')) === '["customers"]', 'AI 回复页点那一条打开客户资料');
     lay = await page('__layout()');
     check(!lay.oneChar.length && !lay.clipped.length, `AI 回复页：没有一字一行、没有被裁的字（${JSON.stringify(lay)}）`);
     await shot('ai-tab.png');

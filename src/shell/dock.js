@@ -672,7 +672,7 @@ function dockScrollRestore(mark) {
   list._setTop = list.scrollTop;
 }
 
-// 自动翻译开关（和收到用的模式，有两个以上才显示）放在工作台标签栏右边，翻译页没有单独的一行（shen 2026-10-27）
+// 自动翻译开关（和收到用的模式，有两个以上才显示）放在「回复」那一行右边；页签那一行只放页签（2026-12-13）
 function dockTabTools() {
   const box = h('span', { class: 'wb-tools' });
   const st = dk.st;
@@ -687,9 +687,9 @@ function dockTabTools() {
   box.append(...kids(inSel, h('label', { class: 'dk-auto', title: '自动翻译这个号当前对话里新收到的消息' }, '自动翻译', sw)));
   return box;
 }
-// 状态变了就换标签栏右边的开关；焦点正在开关或下拉上时只改状态，不换元素（不然键盘焦点会丢）
+// 状态变了就换「回复」那一行右边的开关；焦点正在开关或下拉上时只改状态，不换元素（不然键盘焦点会丢）
 function dockSyncTabTools() {
-  const old = $panel.querySelector('.wb-tabs .wb-tools');
+  const old = $panel.querySelector('.dk-head .wb-tools');
   if (!old) return;
   if (old.contains(document.activeElement) && dk.st) {
     const sw = old.querySelector('.dk-switch');
@@ -701,22 +701,29 @@ function dockSyncTabTools() {
   old.replaceWith(dockTabTools());
 }
 
-// 参考样式：灰色圆角框，复制图标在框内左下角，和输入区同一块灰底（shen 2026-10-26 去掉朗读）
-// hint：右下角的小字（字符串），或者直接给一个元素（译文框用来放“已手动修改”这类状态）
-function dockField(box, getText, hint) {
+// 一层白框（细线、14 圆角），复制图标在框内左下角（shen 2026-10-26 去掉朗读；2026-12-13 去掉里面那层灰底和按键提示）
+// status：右下角放的元素（译文框用来放“已手动修改”这类状态）
+function dockField(box, getText, status) {
   const copyBtn = h('button', { class: 'dk-tool', title: '复制', 'aria-label': '复制', onclick: async () => {
     const text = getText();
     if (!text) return;
     if (await window.wa.panelCopy(text)) copyFlash(copyBtn);
   } }, icon('copy', 18));
-  return h('div', { class: 'dk-card' }, h('div', { class: 'dk-field' }, box,
-    h('div', { class: 'dk-tools' }, copyBtn, typeof hint === 'string' ? h('span', { class: 'dk-keyhint' }, hint) : hint || null)));
+  return h('div', { class: 'dk-card' }, box, h('div', { class: 'dk-tools' }, copyBtn, status || null));
+}
+
+// 这一块任何时候只有一个黑色主按钮：没有译文时是「翻译」（翻译中是它变成的「翻译中… 取消」），
+// 有译文以后是「放进输入框」；没有译文时「放进输入框」不能点。译文框被删空了也跟着换
+function dockActsSync(root) {
+  const has = !!dk.out.trim();
+  const ins = root.querySelector('.dk-insert');
+  if (ins) { ins.disabled = dk.busy || !has; ins.classList.toggle('primary', has); }
+  const go = root.querySelector('.dk-go');
+  if (go) go.classList.toggle('primary', !has);
 }
 
 function dockCompose() {
   const st = dk.st;
-  // 按键提示常驻在框内右下角，打了字也看得到；Mac 和 Windows 键盘上都有 Shift 和回车，用同一句（shen 2026-10-27）
-  const keyHint = h('span', { class: 'dk-keyhint' }, ...segs('回车翻译', 'Shift + 回车换行'));
   const input = h('textarea', { class: 'dk-in', maxlength: '4000', rows: '3', 'aria-label': '要回的话（中文翻成客户的语言，英文翻成中文）', 'aria-description': '回车翻译，Shift + 回车换行' }, dk.text);
   input.addEventListener('input', () => { dockTyped(); dk.text = input.value; dockDraftQueue(); });
   input.addEventListener('focus', dockFocused);
@@ -734,6 +741,7 @@ function dockCompose() {
     dk.out = out.value;
     dockDraftQueue();
     if (!dk.edited) { dk.edited = true; editedTag.hidden = false; status.querySelectorAll('.dk-fixed, .dk-dim').forEach((x) => x.remove()); }
+    dockActsSync(compose);
   });
   const stale = dk.out && !dk.edited && dk.src !== dk.text;
   // 译文的状态放在译文框右下角（像收到消息气泡那样），上面那行只留语言、模型和两个按钮，窄的时候不会把字挤成两行（shen 2026-10-27）
@@ -741,20 +749,33 @@ function dockCompose() {
   const status = h('span', { class: 'dk-status' }, editedTag,
     dk.fixed && !dk.edited ? h('span', { class: 'dk-fixed' }, '已纠错') : null,
     stale ? h('span', { class: 'dk-dim' }, '原文改过了') : null);
-  return h('div', { class: 'dk-compose' },
-    h('div', { class: 'dk-head' }, h('span', { class: 'dk-label' }, '回复')),
-    dockField(input, () => input.value, keyHint),
+  const compose = h('div', { class: 'dk-compose' },
+    h('div', { class: 'dk-head' }, h('span', { class: 'dk-label' }, '回复'), dockTabTools()),
+    dockField(input, () => input.value),
     h('div', { class: 'dk-outhead' },
       dockLangBar(),
-      dk.busy ? h('button', { class: 'dk-btn dk-cancel', onclick: () => window.wa.trCancel() }, dockBusyText())
+      dk.busy ? h('button', { class: 'dk-btn dk-go dk-cancel', onclick: () => window.wa.trCancel() }, dockBusyText())
         : h('span', { class: 'dk-row' },
           dk.out ? h('button', { class: 'dk-btn', disabled: dk.busy, title: 'AI 对照原文和聊天上下文校对下面的译文（改过的只给建议）', onclick: dockFix }, '纠错') : null,
-          h('button', { class: 'dk-btn', disabled: dk.busy, title: dk.out ? '按现在的原文重新调模型翻一版，会替换下面的译文和记下的译文' : '翻译（这句以前翻过就直接用记下的）', onclick: () => dockTranslate(false, !!dk.out && dk.src === dk.text) }, dk.out ? '重新翻译' : '翻译'))),
+          h('button', { class: 'dk-btn dk-go', disabled: dk.busy, title: dk.out ? '按现在的原文重新调模型翻一版，会替换下面的译文和记下的译文' : '翻译（这句以前翻过就直接用记下的）', onclick: () => dockTranslate(false, !!dk.out && dk.src === dk.text) }, dk.out ? '重新翻译' : '翻译'))),
     dockField(out, () => out.value, status),
     dk.suggest ? dockSuggestBox(dk.suggest, () => { dk.out = dk.suggest; dk.suggest = ''; dk.edited = false; dk.fixed = true; dockRender(true); }, () => { dk.suggest = ''; dockRender(true); }) : null,
     dk.warn.length ? h('div', { class: 'tr-warn' }, `原文没有：${dk.warn.slice(0, 3).join('、')}`) : null,
     h('div', { class: 'dk-acts' },
-      h('button', { class: 'btn primary dk-insert', disabled: dk.busy, title: '放进当前聊天框（会占用剪贴板），不会发送，发送自己按', onclick: dockInsertKey }, '放进输入框')));
+      h('button', { class: 'btn dk-insert', title: '放进当前聊天框（会占用剪贴板），不会发送，发送自己按', onclick: dockInsertKey }, '放进输入框')));
+  dockActsSync(compose);
+  return compose;
+}
+
+// 换掉 root 下面的几块，留着的（正在写的回复、正在改的译文）不拿出来再放回去：拿出来焦点就丢了（打着字、开关上的焦点都会掉）
+function dockKeepChildren(root, want) {
+  for (const c of [...root.children]) if (!want.includes(c)) c.remove();
+  let ref = null;
+  for (let i = want.length - 1; i >= 0; i--) {
+    const el = want[i];
+    if (el.parentNode !== root || el.nextSibling !== ref) root.insertBefore(el, ref);
+    ref = el;
+  }
 }
 
 // force=false：只刷新状态条和消息列表，正在写的回复不动
@@ -809,13 +830,17 @@ function dockRenderBody(force) {
     const list = dk.editing ? root.querySelector('.dk-listbox') : null; // 正在改译文：消息列表先不动
     dockPillSync(list);
     root.classList.toggle('dk-inline', !!st.inline);
-    root.replaceChildren(...kids(list || dockIncoming(), msg, keep));
+    dockKeepChildren(root, kids(list || dockIncoming(), msg, keep));
     dockScrollRestore(mark);
     return;
   }
   const el = h('div', { class: st.inline ? 'dk dk-inline' : 'dk' }, ...kids(dockIncoming(), msg, dockCompose()));
   const focusIn = root && document.activeElement && document.activeElement.classList.contains('dk-in');
+  // 焦点在「回复」那一行的自动翻译开关或模式下拉上：换成新的以后焦点放回同一个（键盘用户不丢位置）
+  const tool = root && document.activeElement && document.activeElement.closest('.dk-head .wb-tools') ? ['dk-switch', 'dk-mini'].find((c) => document.activeElement.classList.contains(c)) : '';
   host.replaceChildren(el);
   dockScrollRestore(mark);
   if (focusIn) { const box = el.querySelector('.dk-in'); box.focus(); box.selectionStart = box.selectionEnd = box.value.length; }
+  const toolEl = tool && el.querySelector(`.dk-head .${tool}`);
+  if (toolEl) toolEl.focus({ preventScroll: true });
 }

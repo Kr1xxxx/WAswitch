@@ -51,6 +51,7 @@
     </div>
     <div class="line">
       <button class="dk-btn">翻译</button>
+      <button class="dk-btn primary">翻译</button>
       <button class="dk-btn" data-force="hover">纠错</button>
       <button class="dk-btn" disabled>取消</button>
       <button class="dk-swap" aria-label="对调"><i data-ico="arrow-right-left" data-size="16"></i></button>
@@ -170,7 +171,7 @@
   </section>
   <section data-shot="workbench">
     <h2>工作台</h2>
-    <div style="width: 350px; height: 92px; display: flex; flex-direction: column; gap: 8px; flex: none">
+    <div style="width: 350px; height: 100px; display: flex; flex-direction: column; flex: none">
       <div class="wb-tabs" role="tablist">
         <button class="tb-tab on" role="tab" data-tab="customers"><span class="tb-lbl">客户资料<span class="crm-dot" title="当前新客尚未存到来财"></span></span></button>
         <button class="tb-tab" role="tab" data-tab="translate">翻译<span class="tb-badge">3</span></button>
@@ -180,16 +181,8 @@
         <button class="tb-tab" role="tab" data-tab="customers"><span class="tb-lbl">客户资料<span class="crm-dot" title="当前新客尚未存到来财"></span></span></button>
         <button class="tb-tab" role="tab" data-tab="translate">翻译</button>
         <button class="tb-tab on" role="tab" data-tab="ai">AI 回复</button>
-        <span class="grow"></span>
-        <span class="wb-tools ar-tab-tools">
-          <select class="ar-msgs-sel" aria-label="AI 读最近几条聊天"><option value="20" selected>20 条</option></select>
-          <button class="ar-link ar-new-chat" type="button">新对话</button>
-        </span>
       </div>
     </div>
-    <div class="dk-card"><div class="dk-field"><textarea class="dk-in" rows="3" aria-label="要回的话" placeholder="要回的话"></textarea><div class="dk-tools"><button class="dk-tool" aria-label="复制"><i data-ico="copy" data-size="18"></i></button><span class="dk-keyhint">回车翻译</span></div></div></div>
-    <div class="dk-card"><div class="dk-field"><textarea class="dk-out" rows="3" aria-label="译文">Hi Emma, the 13x4 lace front in natural black is back in stock. Shall I send you the price list?</textarea><div class="dk-tools"><button class="dk-tool" aria-label="复制"><i data-ico="copy" data-size="18"></i></button></div></div></div>
-    <div class="dk-card"><div class="dk-field"><textarea class="dk-out" rows="3" aria-label="译文，聚焦" data-force="focus focus-visible">Hi Emma, the 13x4 lace front in natural black is back in stock. Shall I send you the price list?</textarea><div class="dk-tools"><button class="dk-tool" aria-label="复制"><i data-ico="copy" data-size="18"></i></button></div></div></div>
     <div class="line"><textarea class="dk-in" rows="2" aria-label="改译文">Thanks Lukas, I will check with our warehouse today.</textarea></div>
     <div class="line">
       <div class="dk-item"><span class="dk-trline"><span class="dk-voice" title="语音 0:23" role="img" aria-label="语音 0:23"><i data-ico="audio-lines" data-size="14"></i></span><span><button class="dk-link">转文字</button><span class="dk-spacer" aria-hidden="true"></span></span></span><span class="dk-meta"><span class="dk-time">09:41</span></span></div>
@@ -206,6 +199,24 @@
     </div>
   </section>
 
+  <section data-shot="workbench-compose">
+    <h2>工作台：写回复</h2>
+    <!-- 翻译页写回复：「回复」那一行右边是自动翻译开关；没有译文时「翻译」是黑色主按钮、「放进输入框」不能点 -->
+    <div class="dk-compose" style="width: 350px; border-top: 0; padding-bottom: 0">
+      <div class="dk-head"><span class="dk-label">回复</span><span class="wb-tools"><select class="dk-mini" aria-label="收到用的模式"><option>收到</option></select><label class="dk-auto">自动翻译<input type="checkbox" class="dk-switch" role="switch" aria-label="自动翻译收到的消息" checked></label></span></div>
+      <div class="dk-card"><textarea class="dk-in" rows="3" aria-label="要回的话"></textarea><div class="dk-tools"><button class="dk-tool" aria-label="复制"><i data-ico="copy" data-size="18"></i></button></div></div>
+      <div class="dk-outhead"><div class="dk-bar"><select class="dk-lang dk-bar-sel" aria-label="原文是哪种语言"><option>自动检测</option></select><button class="dk-swap" aria-label="对调语言"><i data-ico="arrow-right-left" data-size="18"></i></button><select class="dk-lang dk-bar-sel" aria-label="翻成哪种语言"><option>自动选择</option></select></div><span class="dk-row"><button class="dk-btn dk-go primary">翻译</button></span></div>
+      <div class="dk-acts"><button class="btn dk-insert" disabled title="放进当前聊天框">放进输入框</button></div>
+    </div>
+    <!-- 有译文以后：「放进输入框」是黑色主按钮，「纠错」「重新翻译」是普通按钮 -->
+    <div class="dk-compose" style="width: 350px; border-top: 0; padding-bottom: 0">
+      <div class="dk-outhead"><div class="dk-bar"><select class="dk-lang dk-bar-sel" aria-label="原文是哪种语言"><option>自动检测</option></select><button class="dk-swap" aria-label="对调语言"><i data-ico="arrow-right-left" data-size="18"></i></button><select class="dk-lang dk-bar-sel" aria-label="翻成哪种语言"><option>自动选择</option></select></div><span class="dk-row"><button class="dk-btn">纠错</button><button class="dk-btn dk-go">重新翻译</button></span></div>
+      <div class="dk-acts"><button class="btn dk-insert primary" title="放进当前聊天框">放进输入框</button></div>
+    </div>
+    <div class="dk-card"><textarea class="dk-out" rows="3" aria-label="译文">Hi Emma, the 13x4 lace front in natural black is back in stock. Shall I send you the price list?</textarea><div class="dk-tools"><button class="dk-tool" aria-label="复制"><i data-ico="copy" data-size="18"></i></button></div></div>
+    <div class="dk-card"><textarea class="dk-out" rows="3" aria-label="译文，聚焦" data-force="focus focus-visible">Hi Emma, the 13x4 lace front in natural black is back in stock. Shall I send you the price list?</textarea><div class="dk-tools"><button class="dk-tool" aria-label="复制"><i data-ico="copy" data-size="18"></i></button></div></div>
+  </section>
+
   <section data-shot="ai-reply">
     <h2>AI 回复</h2>
     <div class="ar" style="width: 350px; height: 760px; flex: none">
@@ -213,11 +224,6 @@
         <button class="tb-tab" role="tab" data-tab="customers"><span class="tb-lbl">客户资料<span class="crm-dot" title="当前新客尚未存到来财"></span></span></button>
         <button class="tb-tab" role="tab" data-tab="translate">翻译</button>
         <button class="tb-tab on" role="tab" data-tab="ai">AI 回复</button>
-        <span class="grow"></span>
-        <span class="wb-tools ar-tab-tools">
-          <select class="ar-msgs-sel" aria-label="AI 读最近几条聊天"><option value="20" selected>20 条</option></select>
-          <button class="ar-link ar-new-chat" type="button">新对话</button>
-        </span>
       </div>
       <div class="ar-talk" role="log" aria-label="和 AI 的对话" style="overflow: visible">
         <div class="ar-round-block">
@@ -240,21 +246,16 @@
         <div class="ar-note bad"><span>服务器暂时连不上，请稍后再试</span><details class="err-raw"><summary>详细信息</summary><code>HTTP 502</code></details></div>
       </div>
       <div class="ar-composer">
-        <div class="ar-shell">
-          <div class="ar-box">
-            <textarea class="ar-ask" rows="1" aria-label="发给 AI 的话">加一句可以开发票</textarea>
-            <div class="ar-box-bar">
-              <div class="ar-box-left">
-                <button class="ar-model-trig" type="button" aria-haspopup="menu" aria-expanded="false">
-                  <span class="ar-model-name">自动</span>
-                  <span class="ar-model-hint">推荐</span>
-                  <span class="ar-model-chev" aria-hidden="true"><i data-ico="chevron-down" data-size="12"></i></span>
-                </button>
-              </div>
-              <div class="ar-box-right">
-                <button class="ar-quick" type="button">帮我回</button>
-                <button class="ar-send" type="button" aria-label="发给 AI"><i data-ico="arrow-up" data-size="16"></i></button>
-              </div>
+        <div class="ar-box">
+          <textarea class="ar-ask" rows="1" aria-label="发给 AI 的话">加一句可以开发票</textarea>
+          <div class="ar-box-bar">
+            <div class="ar-box-left">
+              <select class="ar-msgs-sel" aria-label="AI 读最近几条聊天"><option value="20" selected>20 条</option></select>
+              <button class="ar-link ar-new-chat" type="button">新对话</button>
+            </div>
+            <div class="ar-box-right">
+              <button class="ar-quick" type="button">帮我回</button>
+              <button class="ar-send" type="button" aria-label="发给 AI"><i data-ico="arrow-up" data-size="16"></i></button>
             </div>
           </div>
         </div>
@@ -274,15 +275,16 @@
         </div>
         <div class="ar-banners"><div class="ar-new-bar"><span class="ar-new-dot" aria-hidden="true"></span><span class="ar-new-text">客户发了新消息，下一轮按最新内容回复</span></div></div>
         <div class="ar-composer">
-          <div class="ar-shell">
-            <div class="ar-box">
-              <div class="ar-over">本月 AI 回复额度已用完，请找管理员</div>
-              <div class="ar-box-bar">
-                <div class="ar-box-left"></div>
-                <div class="ar-box-right">
-                  <button class="ar-quick" type="button" disabled>帮我回</button>
-                  <button class="ar-send stop" type="button" aria-label="停止生成"><i data-ico="square" data-size="12"></i></button>
-                </div>
+          <div class="ar-box">
+            <div class="ar-over">本月 AI 回复额度已用完，请找管理员</div>
+            <div class="ar-box-bar">
+              <div class="ar-box-left">
+                <select class="ar-msgs-sel" aria-label="AI 读最近几条聊天" disabled><option value="20" selected>20 条</option></select>
+                <button class="ar-link ar-new-chat" type="button" disabled>新对话</button>
+              </div>
+              <div class="ar-box-right">
+                <button class="ar-quick" type="button" disabled>帮我回</button>
+                <button class="ar-send stop" type="button" aria-label="停止生成"><i data-ico="square" data-size="12"></i></button>
               </div>
             </div>
           </div>
@@ -296,21 +298,20 @@
             <button class="ar-model-item" type="button" role="menuitemradio" aria-checked="false"><span class="ar-mi-name">DeepSeek Chat</span><span class="ar-mi-right"><span class="ar-mi-hint">均衡</span><span class="ar-mi-chk" aria-hidden="true"><i data-ico="check" data-size="14"></i></span></span></button>
             <button class="ar-model-item" type="button" role="menuitemradio" aria-checked="false"><span class="ar-mi-name">Claude Sonnet 5.5</span><span class="ar-mi-right"><span class="ar-mi-hint">均衡</span><span class="ar-mi-chk" aria-hidden="true"><i data-ico="check" data-size="14"></i></span></span></button>
           </div>
-          <div class="ar-shell">
-            <div class="ar-box">
-              <textarea class="ar-ask" rows="1" aria-label="发给 AI 的话" placeholder="直接问我怎么回，或写要点按回车发送"></textarea>
-              <div class="ar-box-bar">
-                <div class="ar-box-left">
-                  <button class="ar-model-trig" type="button" aria-haspopup="menu" aria-expanded="true">
-                    <span class="ar-model-name">自动</span>
-                    <span class="ar-model-hint">推荐</span>
-                    <span class="ar-model-chev" aria-hidden="true"><i data-ico="chevron-down" data-size="12"></i></span>
-                  </button>
-                </div>
-                <div class="ar-box-right">
-                  <button class="ar-quick" type="button">帮我回</button>
-                  <button class="ar-send" type="button" disabled aria-label="发给 AI"><i data-ico="arrow-up" data-size="16"></i></button>
-                </div>
+          <div class="ar-box">
+            <textarea class="ar-ask" rows="1" aria-label="发给 AI 的话" placeholder="直接问我怎么回，或写要点按回车发送"></textarea>
+            <div class="ar-box-bar">
+              <div class="ar-box-left">
+                <button class="ar-model-trig" type="button" aria-haspopup="menu" aria-expanded="true">
+                  <span class="ar-model-name">自动</span>
+                  <span class="ar-model-hint">推荐</span>
+                  <span class="ar-model-chev" aria-hidden="true"><i data-ico="chevron-down" data-size="12"></i></span>
+                </button>
+                <select class="ar-msgs-sel" aria-label="AI 读最近几条聊天"><option value="20" selected>20 条</option></select>
+              </div>
+              <div class="ar-box-right">
+                <button class="ar-quick" type="button">帮我回</button>
+                <button class="ar-send" type="button" disabled aria-label="发给 AI"><i data-ico="arrow-up" data-size="16"></i></button>
               </div>
             </div>
           </div>

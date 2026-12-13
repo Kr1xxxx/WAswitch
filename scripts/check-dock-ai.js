@@ -1,6 +1,6 @@
 // 工作台「AI 回复」自然滚动对话流版 Electron 自检（src/shell/ai-reply.js）：
 // 覆盖：
-// 1) 顶栏极简一行（读最近 10/20/40 条 + 新对话），彻底无「留 N 轮」下拉框；
+// 1) 页签那一行只放页签；读最近 10/20/40 条 + 新对话在输入框左下（没有对话时不显示新对话），彻底无「留 N 轮」下拉框；
 // 2) 未开聊（0 轮）：客户刚发来最近 3 句（无重复起草大按钮），支持有原话/无原话两种空态，底部输入框支持直接打字回车、空框 Tab 或点「帮我回」开聊；
 // 3) 纯 say（先问后答/拒答）无白卡无按钮；say + reply + zh 混合同轮合一；
 // 4) 开聊后（>= 1 轮）：隐藏顶部客户原话区，所有轮次从旧到新全部自然展开滚动，彻底无折叠条；历史建议卡可直接点「放进输入框 / 换一版 / 复制」；
@@ -67,12 +67,15 @@ const helpers = () => {
     const tabs = document.querySelector('.wb-tabs');
     const panel = document.querySelector('#panel').getBoundingClientRect();
     const one = (el) => { const r = el.getBoundingClientRect(); const lh = parseFloat(getComputedStyle(el).lineHeight) || 21; return r.height < lh * 1.9 || el.classList.contains('tb-tab'); };
-    const labels = [...document.querySelectorAll('#panel .tb-tab, #panel .wb-tabs button, #panel .wb-tabs select, #panel .ar-acts button, #panel .ar-gap-note, #panel .ar-new-text, #panel .ar-model-trig, #panel .ar-quick')].filter((el) => el.offsetParent);
-    const clipped = [...document.querySelectorAll('#panel .wb-tabs button, #panel .wb-tabs select, #panel .ar-acts button, #panel .ar-new-text, #panel .ar-quick')].filter((el) => el.offsetParent && el.scrollWidth > el.clientWidth + 1);
+    const labels = [...document.querySelectorAll('#panel .tb-tab, #panel .wb-tabs button, #panel .ar-box-left button, #panel .ar-box-left select, #panel .ar-acts button, #panel .ar-gap-note, #panel .ar-new-text, #panel .ar-model-trig, #panel .ar-quick')].filter((el) => el.offsetParent);
+    const clipped = [...document.querySelectorAll('#panel .wb-tabs button, #panel .ar-box-left .ar-new-chat, #panel .ar-box-left select, #panel .ar-acts button, #panel .ar-new-text, #panel .ar-quick')].filter((el) => el.offsetParent && el.scrollWidth > el.clientWidth + 1);
+    // 输入框底栏左右两块不能叠在一起（左边条数、新对话、模型，右边帮我回和发送）
+    const left = document.querySelector('.ar-box-left');
+    const leftLast = left ? [...left.children].filter((el) => el.offsetParent).pop() : null;
     const bar = document.querySelector('.ar-composer');
     const trig = document.querySelector('.ar-model-trig');
     const right = document.querySelector('.ar-box-right');
-    const barOverlap = !!(trig && right && trig.offsetParent && right.offsetParent && trig.getBoundingClientRect().right > right.getBoundingClientRect().left + 0.5);
+    const barOverlap = !!(right && right.offsetParent && [trig, leftLast].some((el) => el && el.offsetParent && el.getBoundingClientRect().right > right.getBoundingClientRect().left + 0.5));
     return {
       pw: Math.round(panel.width),
       fits: tabs.scrollWidth <= tabs.clientWidth,
@@ -90,35 +93,36 @@ const run = async () => {
   const Z1 = window.__Z1;
   const out = {};
 
-  // 1) 无权限隐藏页签；非 AI 页签时隐藏 .ar-tab-tools
+  // 1) 无权限隐藏页签；翻译页上没有条数和新对话；页签那一行只放页签
   window.__tab('translate');
   window.__push({ aiReply: false });
   await window.__wait(200);
   out.noCap = window.__tabs();
-  out.toolsOnTranslate = !!document.querySelector('.wb-tabs .ar-tab-tools');
+  out.toolsOnTranslate = !!document.querySelector('#panel .ar-msgs-sel, #panel .ar-new-chat');
   window.__push({ aiReply: true });
   await window.__wait(100);
   out.cap = window.__tabs();
   window.__tab('ai');
   await window.__wait(200);
 
-  // 2) 未开聊 0 轮：无独立 .ar-head 子顶栏；10/20/40 条 + 新对话收进 .wb-tabs 末尾空槽；无「留 N 轮」；底部暖纸双层同心底盒 + 多模型触发器
-  const sels = [...document.querySelectorAll('.wb-tabs .ar-msgs-sel')];
-  const shellCs = getComputedStyle(document.querySelector('.ar-shell'));
+  // 2) 未开聊 0 轮：无独立 .ar-head 子顶栏；10/20/40 条在输入框左下，没有对话时不显示新对话；无「留 N 轮」；底部一层白输入框 + 多模型触发器
+  const sels = [...document.querySelectorAll('#panel .ar-msgs-sel')];
   const boxCs = getComputedStyle(document.querySelector('.ar-box'));
   const barCs = getComputedStyle(document.querySelector('.ar-box-bar'));
   out.idle = {
     hasOldHead: !!document.querySelector('.ar-head'),
+    tabRowOnlyTabs: [...document.querySelector('.wb-tabs').children].every((el) => el.classList.contains('tb-tab')),
+    selsInBox: sels.every((x) => !!x.closest('.ar-box .ar-box-left')),
     sels: sels.map((x) => ({ value: x.value, text: x.selectedOptions[0].textContent })),
     hasKeep: document.body.textContent.includes('留 5 轮') || document.querySelectorAll('.ar-foot select').length > 0,
-    newBtnDisabled: window.__btn('新对话').disabled,
+    newBtnHidden: window.__btn('新对话').hidden && !window.__btn('新对话').offsetParent,
     quotes: [...document.querySelectorAll('.ar-empty .ar-q')].map((x) => x.textContent),
     hasDraftCta: !!document.querySelector('.ar-draft-cta') || !!window.__btn('帮我起草一条回复'),
     hasNewBtn: !!document.querySelector('.ar-new-btn'),
     hasQuickBtn: !!document.querySelector('.ar-quick') && !document.querySelector('.ar-quick').disabled,
     placeholder: document.querySelector('.ar-ask').placeholder,
     sendDisabled: window.__btn('发给 AI').disabled,
-    shellRadius: shellCs.borderRadius,
+    hasShell: !!document.querySelector('.ar-shell'),
     boxRadius: boxCs.borderRadius,
     barTopBorder: barCs.borderTopWidth,
     modelTrigText: document.querySelector('.ar-model-trig') ? document.querySelector('.ar-model-trig').textContent.trim() : '',
@@ -245,7 +249,8 @@ const run = async () => {
     sayText: document.querySelector('.ar-latest .ar-ai-say').textContent,
     hasCard: !!document.querySelector('.ar-latest .ar-card'),
     hasPut: !!document.querySelector('.ar-latest .ar-put'),
-    newBtnDisabled: window.__btn('新对话').disabled,
+    newBtnShown: !window.__btn('新对话').hidden && !!window.__btn('新对话').offsetParent && !window.__btn('新对话').disabled,
+    newBtnInBox: !!window.__btn('新对话').closest('.ar-box .ar-box-left'),
   };
 
   // 3) 第 2 轮（先切回「自动」验证 auto 省略 model 且等待文案不生硬）：返回 say + reply + zh（含【交期】【运费】待填项），第 1 轮与第 2 轮全部自然顺序展开（无折叠条）
@@ -290,8 +295,8 @@ const run = async () => {
       copy: fs('.ar-latest .ar-copy'),
       quick: fs('.ar-quick'),
       gapNote: fs('.ar-latest .ar-gap-note'),
-      msgsSel: fs('.wb-tabs .ar-msgs-sel'),
-      newChat: fs('.wb-tabs .ar-new-chat'),
+      msgsSel: fs('.ar-box-left .ar-msgs-sel'),
+      newChat: fs('.ar-box-left .ar-new-chat'),
     },
     lay: window.__layout(),
   };
@@ -424,10 +429,13 @@ const run = async () => {
     latestSayAfter: document.querySelector('.ar-latest .ar-ai-say').textContent,
   };
 
-  // 9) 顶栏「新对话」清空回到 0 轮空态（重新展示最新原话预览、无重复大按钮）并给撤销条，点撤销完整恢复全部 4 轮且隐藏顶部原话
+  // 9) 输入框左下「新对话」清空回到 0 轮空态（重新展示最新原话预览、无重复大按钮）并给撤销条，点撤销完整恢复全部 4 轮且隐藏顶部原话
+  window.__btn('新对话').focus();
   window.__btn('新对话').click();
   await window.__wait(150);
   const afterClear = {
+    newBtnHidden: window.__btn('新对话').hidden,
+    focusOnAsk: document.activeElement === document.querySelector('.ar-ask'),
     isEmpty: !!document.querySelector('.ar-empty'),
     emptyQuotes: [...document.querySelectorAll('.ar-empty .ar-q')].map((x) => x.textContent),
     undoText: document.querySelector('.undo-text') ? document.querySelector('.undo-text').textContent : '',
@@ -441,27 +449,38 @@ const run = async () => {
     hasQuotesAfterUndo: !!document.querySelector('.ar-q'),
   };
 
-  // 10) 页签栏末尾切换「40 条」发送 aiPrefs
+  // 10) 输入框左下切换「40 条」发送 aiPrefs；重画后新的下拉框还是 40 条、焦点还在它上面
   window.__aiPrefs = [];
-  const msgSel = document.querySelector('.wb-tabs .ar-msgs-sel');
+  const msgSel = document.querySelector('.ar-box-left .ar-msgs-sel');
+  msgSel.focus();
   msgSel.value = '40';
   msgSel.dispatchEvent(new Event('change', { bubbles: true }));
   await window.__wait(100);
   out.prefsChange = window.__aiPrefs.slice();
+  const selAfter = document.querySelector('.ar-box-left .ar-msgs-sel');
+  out.prefsSelAfter = { value: selAfter.value, focused: document.activeElement === selAfter };
+  // 下拉框有焦点时界面不整块重画：主进程推来的条数照样跟上（arSyncBoxTools）；看完把推来的设置放回原样，后面的步骤照旧
+  const prevPrefs = window.__over.aiPrefs;
+  selAfter.blur();
+  window.__push({ aiPrefs: { msgs: 10, model: 'auto' } });
+  await window.__wait(100);
+  out.prefsSyncNoFocus = document.querySelector('.ar-box-left .ar-msgs-sel').value;
+  window.__push({ aiPrefs: prevPrefs });
+  await window.__wait(100);
 
   // 11) 额度用完与恢复
   window.__push({ aiOver: true });
   await window.__wait(100);
   out.over = {
     overText: document.querySelector('.ar-over') ? document.querySelector('.ar-over').textContent : '',
-    selDisabled: document.querySelector('.wb-tabs .ar-msgs-sel').disabled,
+    selDisabled: document.querySelector('.ar-box-left .ar-msgs-sel').disabled,
     putStillEnabled: !document.querySelector('.ar-latest .ar-put').disabled,
     regenDisabled: document.querySelector('.ar-latest .ar-regen').disabled,
     quickDisabled: document.querySelector('.ar-quick').disabled,
   };
   window.__push({ aiOver: false });
   await window.__wait(100);
-  out.overRecover = { hasAsk: !!document.querySelector('.ar-ask'), selDisabled: document.querySelector('.wb-tabs .ar-msgs-sel').disabled };
+  out.overRecover = { hasAsk: !!document.querySelector('.ar-ask'), selDisabled: document.querySelector('.ar-box-left .ar-msgs-sel').disabled };
 
   // 12) 客户写中文时不重复渲染中文意思
   window.__push({
@@ -873,21 +892,23 @@ app.whenReady().then(async () => {
 
   assert.deepStrictEqual(errs, [], `控制台有报错：${JSON.stringify(errs)}`);
   assert(!r.noCap.includes('AI 回复') && r.cap.includes('AI 回复'));
-  assert.strictEqual(r.toolsOnTranslate, false, '非 AI 页签时不显示条数/新对话槽位');
+  assert.strictEqual(r.toolsOnTranslate, false, '翻译页上没有条数和新对话');
 
   // 0 轮空态 + 暖纸双层同心底盒 + 页签栏末尾槽位校验
   assert.strictEqual(r.idle.hasOldHead, false, '彻底移除独立 36px .ar-head 子顶栏');
+  assert.strictEqual(r.idle.tabRowOnlyTabs, true, '页签那一行只放页签');
+  assert.strictEqual(r.idle.selsInBox, true, '条数下拉在输入框左下');
   assert.deepStrictEqual(r.idle.sels, [{ value: '20', text: '20 条' }]);
   assert.strictEqual(r.idle.hasKeep, false, '彻底移除留 N 轮下拉框');
-  assert.strictEqual(r.idle.newBtnDisabled, true);
+  assert.strictEqual(r.idle.newBtnHidden, true, '没有对话时不显示「新对话」（不是置灰）');
   assert.strictEqual(r.idle.quotes.length, 3, '最多展示客户刚发来最近 3 句');
   assert.strictEqual(r.idle.hasDraftCta, false, '0 轮空态彻底移除重复大按钮 .ar-draft-cta');
   assert.strictEqual(r.idle.hasNewBtn, false, 'DOM 中不得存在 .ar-new-btn');
   assert.strictEqual(r.idle.hasQuickBtn, true, '底部唯一常驻「帮我回」按钮可用');
   assert(r.idle.placeholder.includes('回车'), `底部框应有清晰引导 placeholder：${r.idle.placeholder}`);
   assert.strictEqual(r.idle.sendDisabled, true);
-  assert.strictEqual(r.idle.shellRadius, '14px', '外层暖纸壳圆角 14px');
-  assert.strictEqual(r.idle.boxRadius, '10px', '内层白盒同心圆角 10px');
+  assert.strictEqual(r.idle.hasShell, false, '输入框只有一层，没有外面的暖纸壳');
+  assert.strictEqual(r.idle.boxRadius, '14px', '输入框圆角 14px');
   assert.strictEqual(r.idle.barTopBorder, '0px', '底栏无内部水平分割线');
   assert(r.idle.modelTrigText.includes('自动') && r.idle.modelTrigText.includes('推荐'), `左下角显示模型触发器：${r.idle.modelTrigText}`);
   assert.deepStrictEqual([r.idle.lay.pw, r.idle.lay.fits, r.idle.lay.wrapped, r.idle.lay.clipped, r.idle.lay.barOverlap, r.idle.lay.pinned, r.idle.lay.noXScroll], [350, true, [], [], false, true, true], JSON.stringify(r.idle.lay));
@@ -925,7 +946,8 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.round1PureSay.sayText, '请问这批 0.07 D 卷每盒单价和交期怎么定？');
   assert.strictEqual(r.round1PureSay.hasCard, false);
   assert.strictEqual(r.round1PureSay.hasPut, false);
-  assert.strictEqual(r.round1PureSay.newBtnDisabled, false);
+  assert.strictEqual(r.round1PureSay.newBtnShown, true, '有了对话「新对话」出现且可点');
+  assert.strictEqual(r.round1PureSay.newBtnInBox, true, '「新对话」在输入框左下');
 
   // 第 2 轮混合 + 两轮全部自然展开 + 统一字号与字重校验
   assert.strictEqual(r.round2Mixed.pendAutoText, '正在起草…', 'N-2：自动模式等待文案简洁不拼「自动」');
@@ -1007,12 +1029,16 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.clearUndo.afterClear.isEmpty, true);
   assert.deepStrictEqual(r.clearUndo.afterClear.emptyQuotes, ['Can we do 60 pcs in 18" and 40 pcs in 20"?'], '清空回 0 轮空态后展示客户最新原话预览');
   assert.strictEqual(r.clearUndo.afterClear.undoText, '已开启新对话');
+  assert.strictEqual(r.clearUndo.afterClear.newBtnHidden, true, '清空后「新对话」藏起来');
+  assert.strictEqual(r.clearUndo.afterClear.focusOnAsk, true, '点了「新对话」焦点落到输入框，不掉到页面上');
   assert.strictEqual(r.clearUndo.restoredRounds, 4, '点撤销完整恢复全部 4 轮自然对话流');
   assert.strictEqual(r.clearUndo.hasFoldAfterUndo, false);
   assert.strictEqual(r.clearUndo.hasQuotesAfterUndo, false);
 
   // 顶栏读最近 40 条偏好
   assert.deepStrictEqual(r.prefsChange, [{ msgs: 40 }]);
+  assert.deepStrictEqual(r.prefsSelAfter, { value: '40', focused: true }, '换了条数重画后，新的下拉框是 40 条、焦点还在它上面');
+  assert.strictEqual(r.prefsSyncNoFocus, '10', '主进程推来的条数跟到输入框左下的下拉框');
 
   // 额度用完与恢复
   assert.strictEqual(r.over.overText, '本月 AI 回复额度已用完，请找管理员');
