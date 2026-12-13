@@ -118,6 +118,8 @@ body.collapsed .row { justify-content: center; padding: 0; }
 :is(#side, .side-surface) .sub.bad { color: var(--charcoal-red-11); }
 :is(#side, .side-surface) .sub.warn { color: var(--charcoal-amber-11); }
 :is(#side, .side-surface) .mute { color: var(--side-muted); display: inline-flex; align-items: center; }
+/* 收起时不显示静音图标：上一条带 #side，要同样带上才压得过 */
+body.collapsed :is(#side, .side-surface) .mute { display: none; }
 /* 几段并排的短文字用间距隔开，不用中点（segs()，shen 2026-10-28） */
 .seg + .seg { margin-left: 8px; }
 .count { color: var(--charcoal-10); font-variant-numeric: tabular-nums; }
@@ -126,11 +128,9 @@ body.collapsed .row { justify-content: center; padding: 0; }
 :is(#side, .side-surface) .pill { background: var(--side-text); color: var(--tint); }
 :is(#side, .side-surface) .pill.quiet { background: var(--charcoal-5); color: var(--side-muted); }
 .side-label { display: flex; align-items: center; justify-content: space-between; }
-.side-label .add-btn { width: 22px; height: 22px; margin: -2px -2px -2px 0; border: var(--hair) solid var(--side-border); border-radius: var(--r-s); background: var(--side-surface); color: var(--side-muted); box-shadow: inset 0 1px 0 var(--white-a1); }
-.side-label .add-btn:hover { background: var(--side-active); color: var(--side-text); }
-.side-label .add-btn.on { background: var(--side-active); border-color: var(--charcoal-7); color: var(--side-text); }
+.side-label .add-btn { width: 26px; height: 26px; margin: -4px -4px -4px 0; border-radius: var(--r-s); }
 body.collapsed .side-label { justify-content: center; padding: 2px 0; }
-body.collapsed .side-label .add-btn { margin: 0; width: 28px; height: 28px; border-radius: var(--r-s); }
+body.collapsed .side-label .add-btn { margin: 0; width: 28px; height: 28px; }
 .link-btn, .dk-link, .preset-refresh, .tp-link {
   /* 文字按钮：全 app 一种样子。sand 11 字，悬停加 sand-a3 底，不加下划线。
      左右 4px 内边距用负外边距抵掉，字的位置和没有底色时一样 */
@@ -157,12 +157,15 @@ input[type="checkbox"]:not([role="switch"]):checked:disabled { border-color: var
 .group-head .pill { height: 16px; font-size: var(--fs-s); }
 .group-name { flex: 1; min-width: 0; height: 20px; font: inherit; font-size: var(--fs-s); padding: 0 4px; border: var(--hair) solid var(--charcoal-7); border-radius: var(--r-s); background: var(--side-surface); color: var(--side-text); }
 body.collapsed .group-head { justify-content: center; padding: 0; height: 14px; margin-top: 4px; }
-body.collapsed .group-head .gname, body.collapsed .group-head .mute { display: none; }
+body.collapsed .group-head .gname { display: none; }
+/* 收起时组头是一条短分隔线：点它照样折叠、展开，悬停提示照旧 */
+body.collapsed .group-head::before { content: ''; width: 20px; border-top: var(--hair) solid var(--charcoal-7); }
+body.collapsed .group-head:hover::before { border-top-color: var(--side-muted); }
 .row.dragging { opacity: .4; }
 .row.drop { box-shadow: inset 0 2px 0 var(--side-text); }
 .group-head.drop, .side-label.drop { background: var(--charcoal-5); color: var(--side-text); }
 .side-label.drop { border-radius: var(--r-s); }
-body.collapsed .meta, body.collapsed .pill, body.collapsed .mute, body.collapsed .text { display: none; }
+body.collapsed .meta, body.collapsed .pill, body.collapsed .text { display: none; }
 .grow { flex: 1; }
 .membox { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: var(--hair) solid var(--side-border); border-radius: var(--r-l); background: var(--side-surface); box-shadow: inset 0 1px 0 var(--white-a1); font-size: var(--fs-s); color: var(--side-muted); }
 .membox .top { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
@@ -173,8 +176,7 @@ body.collapsed .meta, body.collapsed .pill, body.collapsed .mute, body.collapsed
 .bars { height: 4px; border-radius: var(--r-full); background: var(--charcoal-4); display: flex; overflow: hidden; }
 body.collapsed .membox { display: none; }
 .foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 2px; }
-:is(#side, .side-surface) .foot .icon-btn { width: 32px; height: 32px; border: var(--hair) solid var(--side-border); border-radius: var(--r-s); background: var(--side-surface); box-shadow: inset 0 1px 0 var(--white-a1); }
-:is(#side, .side-surface) .foot .icon-btn:hover, :is(#side, .side-surface) .foot .icon-btn.on { background: var(--side-active); color: var(--side-text); }
+:is(#side, .side-surface) .foot .icon-btn { width: 32px; height: 32px; }
 body.collapsed .foot { flex-direction: column; justify-content: center; gap: 6px; }
 .icon-btn.upd-check:disabled { opacity: .4; }
 .icon-btn.upd-check.busy span { animation: spin .9s linear infinite; }
@@ -674,6 +676,9 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
 #body > #content, #body > #lock { flex: 1; min-width: 0; }
 #panel { flex: none; width: 350px; border-left: var(--hair) solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--paper); font-size: var(--fs-m); }
 #panel[hidden] { display: none; }
+/* 账号页上有 WhatsApp 页面时：页面四周留 4px 暖纸、自己带圆角（main.js 的 VIEW_INSET），顶栏底线和工作台左线不要了 */
+body.wa-view #topbar { border-bottom-color: transparent; }
+body.wa-view #panel { border-left-color: transparent; }
 .pn-tools { display: flex; gap: 6px; padding: 8px 10px; align-items: center; }
 .pn-tools .pn-btn { height: 30px; }
 .pn-tools input[type=search] { flex: 1; min-width: 0; height: 30px; border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 0 8px; font: inherit; background: var(--white); }
@@ -696,8 +701,8 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
 #topbar .top-acts { display: flex; align-items: center; gap: 4px; padding-left: 8px; margin-left: 2px; border-left: var(--hair) solid var(--line); height: 22px; }
 #topbar .icon-btn { width: 30px; height: 30px; border: var(--hair) solid transparent; border-radius: var(--r-s); color: var(--soft); }
 #topbar .icon-btn:hover { background: var(--sand-a3); color: var(--text); }
-#topbar .icon-btn.on { background: var(--white); border-color: var(--gold-5); color: var(--text); box-shadow: 0 1px 0 var(--gold-4); }
-#topbar .icon-btn.on:hover { background: var(--well); border-color: var(--sand-7); }
+#topbar .icon-btn.on { background: var(--sand-a3); color: var(--text); }
+#topbar .icon-btn.on:hover { background: var(--sand-a4); }
 /* 翻译 */
 .pn-form.tr { padding: 8px 0 0; }
 .tr-row { display: flex; gap: 6px; align-items: center; }
@@ -832,7 +837,6 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
 .dk-keyhint { margin-left: auto; font-size: var(--fs-s); color: var(--sand-10); white-space: nowrap; user-select: none; }
 .dk-card .dk-in::placeholder, .dk-card .dk-out::placeholder { color: var(--sand-10); opacity: 1; }
 .dk-tool { width: 18px; height: 18px; margin-left: 1px; border: 0; background: transparent; color: var(--sand-12); display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
-.dk-tool svg { stroke-width: 1.6; }
 .dk-tool:hover { color: var(--sand-12); opacity: .65; }
 .dk-tool:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-s); }
 .dk-outhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; row-gap: 4px; }
@@ -845,7 +849,6 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
 .dk-btn:hover:not(:disabled) { border-color: var(--sand-8); background: var(--well); }
 .dk-btn:disabled { opacity: .5; cursor: default; }
 .dk-swap { flex: none; width: 26px; height: 26px; border: 0; border-radius: var(--r-s); background: transparent; color: var(--soft); display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
-.dk-swap svg { stroke-width: 1.6; }
 .dk-swap:hover:not(:disabled) { background: var(--sand-a3); }
 .dk-swap:disabled { opacity: .4; cursor: default; }
 /* 窗口窄时先让两个下拉框变短（文字省略），按钮保持一行；实在放不下按钮整体换到下一行，不会一个字一个字地折 */
@@ -981,6 +984,8 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
 .ar-send:hover:not(:disabled) { background: var(--sand-11); }
 .ar-send:disabled { background: var(--gold-4); color: var(--sand-9); cursor: default; }
 .ar-send.stop { background: var(--sand-12); color: var(--white); }
+/* 停止：实心方块（Lucide 的 square 填上颜色） */
+.ar-send.stop svg rect { fill: currentColor; }
 .ar-send.stop:hover { background: var(--sand-11); }
 /* 向上弹出同心圆角模型单选菜单（14px 外角 - 8px 内垫 = 6px 行角） */
 .ar-model-menu { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 25; width: 248px; max-width: 100%; max-height: 240px; overflow-y: auto; padding: 8px; border-radius: var(--r-l); border: var(--hair) solid var(--sand-6); background: var(--white); box-shadow: 0 8px 24px var(--sand-a4); display: flex; flex-direction: column; gap: 2px; }
@@ -1007,7 +1012,7 @@ button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
 .pn-btn.copy-ok { border-color: var(--green-6); background: var(--green-2); display: inline-flex; justify-content: center; align-items: center; vertical-align: middle; }
 /* 复制对勾：放大淡入和描线同时进行，都是 --fx ease-out，不回弹 */
 .copy-ok svg { animation: copy-pop var(--fx) var(--fx-ease); }
-.copy-ok svg path { stroke-dasharray: 21; stroke-dashoffset: 21; animation: copy-draw var(--fx) var(--fx-ease) forwards; }
+.copy-ok svg path { stroke-dasharray: 23; stroke-dashoffset: 23; /* 对勾（Lucide check）全长约 22.6 */ animation: copy-draw var(--fx) var(--fx-ease) forwards; }
 .copy-back > * { animation: copy-back var(--fx) var(--fx-ease); }
 @keyframes copy-pop { from { transform: scale(.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 @keyframes copy-draw { to { stroke-dashoffset: 0; } }
@@ -1062,8 +1067,11 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
 
 /* ---------- 左侧栏「工具」入口 ---------- */
 #side .side-tools { margin-top: 10px; }
-.avatar.tool { background: var(--charcoal-3); color: var(--side-text); border: var(--hair) solid var(--side-border); }
-.row.tool-row.on .avatar.tool { background: var(--charcoal-5); border-color: var(--charcoal-7); }
+/* 三个工具行和账号行一样的行距，比账号行矮；图标不带框，常态淡、悬停和选中亮 */
+.tool-list { flex: none; display: flex; flex-direction: column; gap: 3px; }
+.row.tool-row { height: 36px; }
+.avatar.tool { color: var(--side-muted); }
+.row.tool-row:hover .avatar.tool, .row.tool-row.on .avatar.tool { color: var(--side-text); }
 .tool-row .name { flex: 1; min-width: 0; }
 
 /* ---------- 待回复 ---------- */
