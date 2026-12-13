@@ -4,7 +4,6 @@
   const zone = document.getElementById('zone');
   // App 图标（品牌图，和 assets/logo.svg 同一张，不走界面配色）
   const logo = (cls) => { const img = document.createElement('img'); img.src = '../../assets/logo.svg'; img.alt = ''; img.className = cls; return img; };
-  const LOCK = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
   const seen = new Set(); // 已经画过的卡片，只有新卡片带滑入动画
   let state = { cards: [], more: 0, platform: 'darwin' };
 
@@ -14,14 +13,6 @@
     if (text != null) el.textContent = text;
     return el;
   };
-  const svg = (markup, cls) => {
-    const tpl = document.createElement('template');
-    tpl.innerHTML = markup; // 只用上面写死的锁图标
-    const el = tpl.content.firstElementChild;
-    if (cls) el.setAttribute('class', cls);
-    return el;
-  };
-
   // 一小时内写“现在”“N 分钟前”；更早的按本机日历日：今天 20:45，昨天 昨天 20:45，
   // 今年更早 10月28日 20:45，不是今年 2025年10月28日 20:45（和 shell/tr-info.js 的 when 同一套写法）。
   // 卡片不再自动收走，隔夜还在的卡片只写钟点会被当成今天。
@@ -43,7 +34,7 @@
     const a = c.avatar || {};
     if (a.lock) {
       const el = h('span', 'av lock');
-      el.append(svg(LOCK), logo('badge'));
+      el.append(Icons.svg('lock', 18), logo('badge')); // 图标：src/icons/icons.js
       return el;
     }
     if (a.logo) {

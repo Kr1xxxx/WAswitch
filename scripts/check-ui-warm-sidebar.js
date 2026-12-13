@@ -117,6 +117,8 @@ app.whenReady().then(async () => {
         exitChipBg: exitChip ? getComputedStyle(exitChip).backgroundColor : '',
         exitHasLed: !!exitLed,
         activeTopBtnBg: activeTopBtn ? getComputedStyle(activeTopBtn).backgroundColor : '',
+        activeTopBtnBorder: activeTopBtn ? getComputedStyle(activeTopBtn).borderTopColor : '',
+        wantSandA3: (() => { const x = document.createElement('i'); x.style.background = 'var(--sand-a3)'; document.body.append(x); const c = getComputedStyle(x).backgroundColor; x.remove(); return c; })(),
       };
     });
     assert.strictEqual(theme.bodyBg, wantSideBg, `切到 ${id} 后窗口底色应恒为深炭 ${wantSideBg}，实际 ${theme.bodyBg}`);
@@ -135,8 +137,87 @@ app.whenReady().then(async () => {
     assert.strictEqual(theme.kindWrap, 'nowrap', '轻量角标不换行');
     assert.strictEqual(theme.exitHasLed, true, '顶栏线路键帽应带 Micro-LED');
     if (id === 'a1' || id === 'a2') assert.strictEqual(theme.exitChipBg, 'rgb(255, 255, 255)', `正常线路键帽应为白底，实际 ${theme.exitChipBg}`);
-    assert.strictEqual(theme.activeTopBtnBg, 'rgb(255, 255, 255)', `顶栏展开态工作台按钮应为白底键帽，实际 ${theme.activeTopBtnBg}`);
+    assert.strictEqual(theme.activeTopBtnBg, theme.wantSandA3, `顶栏展开态工作台按钮应为淡底 sand-a3（不描边），实际 ${theme.activeTopBtnBg}`);
+    assert.strictEqual(theme.activeTopBtnBorder, 'rgba(0, 0, 0, 0)', `顶栏展开态工作台按钮不描边，实际 ${theme.activeTopBtnBorder}`);
   }
+
+  // 1a) WhatsApp 页面四周留 4px、自己带圆角：有页面的账号页去掉顶栏底线和工作台左线；出错页、轻量号、翻译页照旧有线
+  const lines = async () => js(() => {
+    const top = document.querySelector('#topbar');
+    const panel = document.querySelector('#panel');
+    return {
+      waView: document.body.classList.contains('wa-view'),
+      top: top && !top.hidden ? getComputedStyle(top).borderBottomColor : '',
+      panel: panel && !panel.hidden ? getComputedStyle(panel).borderLeftColor : '',
+    };
+  });
+  const NONE = 'rgba(0, 0, 0, 0)';
+  await push({ activeId: 'a1', page: 'account', panelOpen: true });
+  let ln = await lines();
+  assert(ln.waView && ln.top === NONE && ln.panel === NONE, `网页号账号页：顶栏底线、工作台左线都去掉，实际 ${JSON.stringify(ln)}`);
+  for (const [patch, what] of [[{ activeId: 'a3' }, '出错页'], [{ activeId: 'a4' }, '轻量号'], [{ activeId: 'a1', locked: true }, '锁着']]) {
+    await push({ page: 'account', panelOpen: true, ...patch });
+    ln = await lines();
+    assert(!ln.waView && (ln.top === '' || ln.top !== NONE) && (ln.panel === '' || ln.panel !== NONE), `${what}没有 WhatsApp 页面，线照旧：${JSON.stringify(ln)}`);
+  }
+  await push({ activeId: 'a1', page: 'translate', panelOpen: false });
+  assert.strictEqual((await lines()).waView, false, '翻译页不算有 WhatsApp 页面');
+
+  // 1a') 侧栏号码只写尾号（完整号码在悬停提示里）；问题行照旧写问题
+  await push({ activeId: 'a1', page: 'account' });
+  const subs = await js(() => Object.fromEntries([...document.querySelectorAll('#side .row.acc-row')].map((r) => [r.querySelector('.name-text').textContent, [r.querySelector('.sub') ? r.querySelector('.sub').textContent : '', r.title]])));
+  assert.strictEqual(subs['Lukas DE'][0], '尾号 6789', `侧栏号码只写尾号：${JSON.stringify(subs)}`);
+  assert(subs['Lukas DE'][1].includes('+49 151 2345 6789'), `完整号码还在悬停提示里：${JSON.stringify(subs)}`);
+  assert.strictEqual(subs['Sophie FR'][0], '代理连不上', '有问题的号照旧写问题');
+
+  // 1a'') 工具行、底部按钮、「账号」旁的 +：不带框；工具行 36 高、行距和账号行一样
+  const tools = await js(() => {
+    const cs = (el) => getComputedStyle(el);
+    const rows = [...document.querySelectorAll('#side .tool-row')];
+    const acc = [...document.querySelectorAll('#side .list .acc-row')].slice(0, 2);
+    const boxes = [...document.querySelectorAll('#side .avatar.tool, #side .foot .icon-btn, #side .add-btn')];
+    return {
+      heights: rows.map((r) => r.getBoundingClientRect().height),
+      gaps: rows.slice(1).map((r, i) => r.getBoundingClientRect().top - rows[i].getBoundingClientRect().bottom),
+      accGap: acc[1].getBoundingClientRect().top - acc[0].getBoundingClientRect().bottom,
+      boxed: boxes.filter((b) => cs(b).borderTopWidth !== '0px' && cs(b).borderTopColor !== 'rgba(0, 0, 0, 0)' || cs(b).backgroundColor !== 'rgba(0, 0, 0, 0)' || cs(b).boxShadow !== 'none').map((b) => b.className),
+      iconSizes: boxes.map((b) => b.querySelector('svg').getAttribute('width')),
+      toolColor: cs(document.querySelector('#side .avatar.tool')).color,
+    };
+  });
+  assert.deepStrictEqual(tools.heights, [36, 36, 36], `工具行 36 高：${JSON.stringify(tools)}`);
+  assert(tools.gaps.every((g) => g === tools.accGap), `工具行行距和账号行一样：${JSON.stringify(tools)}`);
+  assert.deepStrictEqual(tools.boxed, [], `工具图标、底部按钮、+ 不带边框和底色：${JSON.stringify(tools)}`);
+  assert(tools.iconSizes.every((x) => x === '18'), `这些图标 18px：${JSON.stringify(tools)}`);
+  assert.strictEqual(tools.toolColor, hexToRgb(RADIX.hexDark('sand', 11)), `工具图标常态是 --side-muted：${JSON.stringify(tools)}`);
+
+  // 1a''') 侧栏收起：静音的号不露静音图标、头像和别的号一样居中；收起的分组头是一条短线，点它照样折叠展开
+  await js(() => {
+    const o = window.wa;
+    window.wa = new Proxy(o, { get: (t, k) => (k === 'groupToggle' ? (id) => window.__calls.push(['groupToggle', id]) : t[k]) });
+  });
+  await push({ activeId: 'a1', page: 'account', collapsed: true, groups: [{ id: 'g1', name: '欧洲客户', collapsed: false, muted: true, count: 2, unread: 0 }],
+    accounts: accounts.map((a) => (a.id === 'a2' ? { ...a, groupMuted: true } : a)) });
+  const col = await js(() => {
+    const vis = (el) => getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0;
+    const center = (el) => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
+    const rows = [...document.querySelectorAll('#side .row.acc-row')].slice(0, 4);
+    const head = document.querySelector('#side .group-head');
+    const line = getComputedStyle(head, '::before');
+    return {
+      muteShown: [...document.querySelectorAll('#side .mute')].filter(vis).length,
+      off: rows.map((r) => Math.abs(center(r.querySelector('.avatar')) - center(r))),
+      head: { title: head.title, chev: !!head.querySelector('.gchev'), name: vis(head.querySelector('.gname')), lineW: line.width, lineTop: line.borderTopWidth, lineStyle: line.borderTopStyle, lineColor: line.borderTopColor },
+    };
+  });
+  assert.strictEqual(col.muteShown, 0, `收起时不显示静音图标：${JSON.stringify(col)}`);
+  assert(col.off.every((d) => d < 0.6), `收起时每个头像都居中（静音的号不歪）：${JSON.stringify(col)}`);
+  assert(!col.head.chev && !col.head.name && col.head.lineW === '20px' && col.head.lineStyle === 'solid' && parseFloat(col.head.lineTop) > 0
+    && col.head.lineColor === hexToRgb(RADIX.hexDark('sand', 7)), `收起的分组头是一条短线：${JSON.stringify(col.head)}`);
+  assert(col.head.title.startsWith('欧洲客户'), `收起的分组头仍有悬停提示：${col.head.title}`);
+  await js(() => { window.__calls.length = 0; document.querySelector('#side .group-head').click(); });
+  assert.deepStrictEqual(await js(() => window.__calls), [['groupToggle', 'g1']], '点收起的分组头照样折叠展开');
+  await push({ collapsed: false });
 
   // 1b) 轻量号 Micro-LED 纳入 liteStatus：仅 open 亮绿，reconnecting / connecting / 空状态亮琥珀警示灯
   const liteCases = [
