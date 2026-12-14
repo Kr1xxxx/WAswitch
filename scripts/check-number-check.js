@@ -642,10 +642,12 @@ function makeH(doc) {
   // ===== 8. [B-1] 性能与 ReDoS 防护：2500~8000 字恶意输入严格 < 5ms =====
   {
     const { performance } = require('perf_hooks');
-    // 预热 V8 JIT（含多候选西语路径），避免首调编译毛刺影响微基准
-    for (let w = 0; w < 5; w += 1) {
+    // 预热 V8 JIT（达到 TurboFan 优化阈值，避免把首调编译开销计入微基准）
+    const warmEsA = '1,500 '.repeat(120);
+    const warmEsB = '1500 '.repeat(120);
+    for (let w = 0; w < 20; w += 1) {
       NC.checkNumbers('Price $2.35 for 500 boxes', '价格 2.35 美金 500 盒', { sourceLang: 'en', targetLang: 'zh' });
-      NC.checkNumbers('1,500 1,500 1,500', '1500 1500 1500', { sourceLang: 'es', targetLang: 'zh' });
+      NC.checkNumbers(warmEsA, warmEsB, { sourceLang: 'es', targetLang: 'zh' });
     }
     const perfCases = [
       ['1-repeat-2500', '1'.repeat(2500), '1'.repeat(2500), { sourceLang: 'en', targetLang: 'zh' }],

@@ -148,9 +148,15 @@
     // 5. 带分隔符手机号（7-15 位，已由 extraContacts 覆盖；跳过法/俄语空格千分位大数与后跟货币/单位的数量）
     if (/[+\-() ]/.test(s)) {
       s = s.replace(/(?<![\d.$€£¥￥])(?:\+\d[\d\s\-()]{6,18}\d|\(\d{2,4}\)\s*\d[\d\s\-]{4,14}\d|\d{2,4}[-\s]\d{3,4}[-\s]\d{3,4}(?:[-\s]\d{1,4})?)(?!\d)/g, (m, off, full) => {
-        const digits = m.replace(/\D/g, '');
-        if (digits.length < 7 || digits.length > 15) return m;
-        if (!/[+\-()]/.test(m)) {
+        let digitCount = 0;
+        let hasPhonePunct = false;
+        for (let k = 0; k < m.length; k += 1) {
+          const ch = m.charCodeAt(k);
+          if (ch >= 48 && ch <= 57) digitCount += 1;
+          else if (ch === 43 || ch === 45 || ch === 40 || ch === 41) hasPhonePunct = true;
+        }
+        if (digitCount < 7 || digitCount > 15) return m;
+        if (!hasPhonePunct) {
           const after = full.slice(off + m.length, off + m.length + 16);
           if (TRAILING_QTY_OR_UNIT.test(after)) return m;
           if (locale && locale.spaceThousands && SPACE_THOUSANDS_RE.test(m)) return m;
@@ -291,16 +297,27 @@
     return { unit: '', text: '', len: 0 };
   }
 
+  function parseUintSlice(s, from, to) {
+    let n = 0;
+    for (let i = from; i < to; i += 1) {
+      const d = s.charCodeAt(i) - 48;
+      if (d < 0 || d > 9) return NaN;
+      n = n * 10 + d;
+    }
+    return n;
+  }
+
   function parseLocaleNumber(raw, locale) {
     const s = raw;
-    if (!s) return null;
+    const len = s.length;
+    if (!len) return null;
 
     const firstDot = s.indexOf('.');
     const firstComma = s.indexOf(',');
     const hasSpace = s.indexOf(' ') >= 0 || s.indexOf('\u00a0') >= 0 || s.indexOf('\u202f') >= 0;
 
     if (firstDot < 0 && firstComma < 0 && !hasSpace) {
-      const v = Number(s);
+      const v = len <= 15 ? parseUintSlice(s, 0, len) : Number(s);
       return Number.isFinite(v) ? [v] : null;
     }
 
@@ -338,9 +355,11 @@
         }
         return null;
       }
-      if (firstDot >= 1 && firstDot <= 3 && s.length - firstDot === 4 && s.charCodeAt(0) !== 48) {
-        const asThousand = Number(s.replace('.', ''));
-        const asDecimal = Number(s);
+      if (firstDot >= 1 && firstDot <= 3 && len - firstDot === 4 && s.charCodeAt(0) !== 48) {
+        const left = parseUintSlice(s, 0, firstDot);
+        const right = parseUintSlice(s, firstDot + 1, len);
+        const asThousand = left * 1000 + right;
+        const asDecimal = left + right / 1000;
         if (locale.mode === 'euro') return [asThousand];
         if (locale.mode === 'dot') return [asDecimal];
         return [asDecimal, asThousand];
@@ -358,11 +377,12 @@
       return null;
     }
     // 单逗号三位：如 1,500（en/zh 视千分位；西语/欧陆/未知视歧义，两种解释均算一致）
-    if (firstComma >= 1 && firstComma <= 3 && s.length - firstComma === 4 && s.charCodeAt(0) !== 48) {
-      const asThousand = Number(s.replace(',', ''));
-      const asDecimal = Number(s.replace(',', '.'));
+    if (firstComma >= 1 && firstComma <= 3 && len - firstComma === 4 && s.charCodeAt(0) !== 48) {
+      const left = parseUintSlice(s, 0, firstComma);
+      const right = parseUintSlice(s, firstComma + 1, len);
+      const asThousand = left * 1000 + right;
       if (locale.mode === 'dot') return [asThousand];
-      return [asDecimal, asThousand];
+      return [left + right / 1000, asThousand];
     }
     const v = Number(s.replace(',', '.'));
     return Number.isFinite(v) ? [v] : null;
@@ -372,24 +392,79 @@
     return Math.round(n * 1e9) / 1e9;
   }
 
+  const NO_SCALE = Object.freeze({ mult: 1, len: 0, text: '' });
+  const NO_SUFFIX = Object.freeze({ unit: '', text: '', len: 0 });
+  const isDigitCode = (c) => c >= 48 && c <= 57;
+  const isSpaceThousandSep = (c, allowSpace) => c === 160 || c === 8239 || (allowSpace && c === 32);
+
+  function scanNumberEnd(body, start, bodyLen, allowSpace) {
+    // 尝试匹配千分位空格/不换行空格分组：[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?
+    const c0 = body.charCodeAt(start);
+    if (c0 >= 49 && c0 <= 57) {
+      let p = start + 1;
+      while (p < bodyLen && p - start < 3 && isDigitCode(body.charCodeAt(p))) p += 1;
+      if (p < bodyLen && isSpaceThousandSep(body.charCodeAt(p), allowSpace)) {
+        let q = p;
+        let groups = 0;
+        while (
+          q + 3 < bodyLen
+          && isSpaceThousandSep(body.charCodeAt(q), allowSpace)
+          && isDigitCode(body.charCodeAt(q + 1))
+          && isDigitCode(body.charCodeAt(q + 2))
+          && isDigitCode(body.charCodeAt(q + 3))
+          && (q + 4 >= bodyLen || !isDigitCode(body.charCodeAt(q + 4)))
+        ) {
+          q += 4;
+          groups += 1;
+        }
+        if (groups > 0) {
+          if (q + 1 < bodyLen && (body.charCodeAt(q) === 44 || (!allowSpace && body.charCodeAt(q) === 46)) && isDigitCode(body.charCodeAt(q + 1))) {
+            q += 2;
+            while (q < bodyLen && isDigitCode(body.charCodeAt(q))) q += 1;
+          }
+          return q;
+        }
+      }
+    }
+    // 普通数字：\d+(?:[.,]\d+)*
+    let p = start + 1;
+    while (p < bodyLen && isDigitCode(body.charCodeAt(p))) p += 1;
+    while (p + 1 < bodyLen) {
+      const sep = body.charCodeAt(p);
+      if ((sep === 46 || sep === 44 || (allowSpace && (sep === 160 || sep === 8239))) && isDigitCode(body.charCodeAt(p + 1))) {
+        p += 2;
+        while (p < bodyLen && isDigitCode(body.charCodeAt(p))) p += 1;
+      } else {
+        break;
+      }
+    }
+    return p;
+  }
+
   function extractNumbers(rawText, lang) {
     const norm = normalizeChars(rawText);
     const locale = resolveLocale(lang, norm);
     const masked = maskNoise(norm, locale);
     const { text: body, tokens: curlTokens } = extractCurls(masked);
 
-    const numRe = locale.spaceThousands
-      ? /(?:\b[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+(?:,\d+)?|\d+(?:[.,\u00a0\u202f]\d+)*)/g
-      : /(?:\b[1-9]\d{0,2}(?:[\u00a0\u202f]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)*)/g;
-
     const rawNums = [];
     const bodyLen = body.length;
+    const allowSpace = locale.spaceThousands;
     let hasSpecUnit = false;
-    for (const m of body.matchAll(numRe)) {
-      const numStr = m[0];
-      const start = m.index;
-      const end = start + numStr.length;
+    let hasSingleOne = false;
+    let hasLeadZeroDec = false;
 
+    for (let pos = 0; pos < bodyLen; ) {
+      const ch = body.charCodeAt(pos);
+      if (ch < 48 || ch > 57) {
+        pos += 1;
+        continue;
+      }
+      const start = pos;
+      const end = scanNumberEnd(body, start, bodyLen, allowSpace);
+      pos = end;
+
+      const numStr = body.slice(start, end);
       const baseVals = parseLocaleNumber(numStr, locale);
       if (!baseVals || !baseVals.length) continue;
 
@@ -407,8 +482,8 @@
       }
 
       // 后置量级与单位快筛：后一个非空字符是数字或标点时直接跳过全部后置正则
-      let scale = { mult: 1, len: 0, text: '' };
-      let suffix = { unit: '', text: '', len: 0 };
+      let scale = NO_SCALE;
+      let suffix = NO_SUFFIX;
       let after = '';
       if (end < bodyLen) {
         let ap = end;
@@ -433,6 +508,9 @@
       if (scale.text) display = `${display}${scale.text}`;
       const rawUnit = SPEC_UNITS.has(unit) && suffix.text ? after.slice(scale.len, scale.len + suffix.len) : '';
       if (rawUnit) display = `${display}${rawUnit}`;
+
+      if (unit === '' && values.length === 1 && values[0] === 1 && scale.len === 0 && numStr.length === 1) hasSingleOne = true;
+      if (unit === '' && numStr.length >= 3 && numStr.length <= 4 && numStr.charCodeAt(0) === 48 && numStr.charCodeAt(1) === 46) hasLeadZeroDec = true;
 
       rawNums.push({
         kind: 'num',
@@ -473,8 +551,7 @@
     }
 
     // 美睫粗度简写兼容：上下文含卷度或 mm/D 规格时，0.03-0.25 裸小数可与带 mm 互认（如 0.07 D curl 12mm <-> 0.07mm D卷 12mm）
-    const hasLashSpec = curlTokens.length > 0 || rawNums.some((t) => t.unit === 'mm' || t.unit === 'd');
-    if (hasLashSpec) {
+    if (hasLeadZeroDec && (curlTokens.length > 0 || hasSpecUnit)) {
       for (const t of rawNums) {
         if (t.unit === '' && /^0\.\d{1,2}$/.test(t.numStr) && t.values.length === 1 && t.values[0] > 0 && t.values[0] <= 0.3) {
           t.altUnits = t.altUnits ? (t.altUnits.includes('mm') ? t.altUnits : t.altUnits.concat('mm')) : ['mm'];
@@ -483,15 +560,21 @@
     }
 
     // 跳过单个无单位的「1」（因 one / 一个 常译成文字）
-    const numTokens = [];
-    for (const t of rawNums) {
-      if (t.unit === '' && t.values.length === 1 && t.values[0] === 1 && t.scaleLen === 0 && !/[.,]/.test(t.numStr)) {
-        continue;
+    let out = rawNums;
+    if (hasSingleOne) {
+      out = [];
+      for (let i = 0; i < rawNums.length; i += 1) {
+        const t = rawNums[i];
+        if (t.unit === '' && t.values.length === 1 && t.values[0] === 1 && t.scaleLen === 0 && !/[.,]/.test(t.numStr)) {
+          continue;
+        }
+        out.push(t);
       }
-      numTokens.push({ kind: 'num', values: t.values, unit: t.unit, altUnits: t.altUnits, raw: t.raw });
     }
-
-    return [...numTokens, ...curlTokens];
+    if (curlTokens.length) {
+      for (let i = 0; i < curlTokens.length; i += 1) out.push(curlTokens[i]);
+    }
+    return out;
   }
 
   function valsMatch(aVals, bVals) {
@@ -527,75 +610,135 @@
     const m = dstTokens.length;
     const matchedL = new Uint8Array(n);
     const matchedR = new Uint8Array(m);
+    let leftUnmatched = n;
+    let rightUnmatched = m;
 
-    // 阶段 1：O(n+m) 精确签名桶 1:1 抵消（覆盖单值、卷度与完全相同的多候选 token）
-    const exactSig = (t) => (t.kind === 'curl' ? `c|${t.values[0]}` : `n|${t.unit}|${t.values.join(',')}`);
-    const dstExact = new Map();
+    // 阶段 1：O(n+m) 精确桶 1:1 抵消（纯裸单值/双值数字直走数值 Map 零字符串拼接，其余走签名桶）
+    const dstPlain = new Map(); // number -> number[]
+    const dstPlain2 = new Map(); // values[1] -> number[]（用于 1,500 等双候选裸数）
+    const dstExact = new Map(); // string -> number[]
+    const exactSig = (t) => (t.kind === 'curl' ? `c|${t.values[0]}` : `n|${t.unit}|${t.values.length === 1 ? t.values[0] : `${t.values[0]},${t.values[1]}`}`);
     for (let j = 0; j < m; j += 1) {
-      const k = exactSig(dstTokens[j]);
-      let bucket = dstExact.get(k);
-      if (!bucket) { bucket = []; dstExact.set(k, bucket); }
-      bucket.push(j);
+      const t = dstTokens[j];
+      if (t.kind === 'num' && t.unit === '' && t.values.length === 1) {
+        const v = t.values[0];
+        let b = dstPlain.get(v);
+        if (!b) { b = []; dstPlain.set(v, b); }
+        b.push(j);
+      } else if (t.kind === 'num' && t.unit === '' && t.values.length === 2) {
+        const v = t.values[1];
+        let b = dstPlain2.get(v);
+        if (!b) { b = []; dstPlain2.set(v, b); }
+        b.push(j);
+      } else {
+        const k = exactSig(t);
+        let b = dstExact.get(k);
+        if (!b) { b = []; dstExact.set(k, b); }
+        b.push(j);
+      }
     }
     for (let i = 0; i < n; i += 1) {
-      const bucket = dstExact.get(exactSig(srcTokens[i]));
-      if (bucket && bucket.length) {
-        const j = bucket.pop();
+      const t = srcTokens[i];
+      let j = -1;
+      if (t.kind === 'num' && t.unit === '' && t.values.length === 1) {
+        if (dstPlain.size) {
+          const b = dstPlain.get(t.values[0]);
+          if (b && b.length) j = b.pop();
+        }
+      } else if (t.kind === 'num' && t.unit === '' && t.values.length === 2) {
+        if (dstPlain2.size) {
+          const b = dstPlain2.get(t.values[1]);
+          if (b && b.length) {
+            for (let p = b.length - 1; p >= 0; p -= 1) {
+              if (dstTokens[b[p]].values[0] === t.values[0]) {
+                j = b[p];
+                b.splice(p, 1);
+                break;
+              }
+            }
+          }
+        }
+      } else if (dstExact.size) {
+        const b = dstExact.get(exactSig(t));
+        if (b && b.length) j = b.pop();
+      }
+      if (j >= 0) {
         matchedL[i] = 1;
         matchedR[j] = 1;
+        leftUnmatched -= 1;
+        rightUnmatched -= 1;
       }
     }
+    if (leftUnmatched === 0 && rightUnmatched === 0) return { missing: [], extra: [] };
 
     // 阶段 2：O(n+m) 按数值哈希桶匹配剩余兼容 token（先同单位、再跨货币/可选单位，覆盖 es 1,500 x1333 <-> 1500 x1333）
-    const dstByVal = new Map(); // val -> { list: number[], head: number }
-    for (let j = 0; j < m; j += 1) {
-      if (matchedR[j] || dstTokens[j].kind !== 'num') continue;
-      for (const v of dstTokens[j].values) {
-        let entry = dstByVal.get(v);
-        if (!entry) { entry = { list: [], head: 0 }; dstByVal.set(v, entry); }
-        entry.list.push(j);
+    if (leftUnmatched > 0 && rightUnmatched > 0) {
+      const dstByVal = new Map(); // val -> { list: number[], head: number }
+      let srcHasSingle = false;
+      let srcHasMulti = false;
+      for (let i = 0; i < n; i += 1) {
+        if (matchedL[i] || srcTokens[i].kind !== 'num') continue;
+        if (srcTokens[i].values.length > 1) srcHasMulti = true;
+        else srcHasSingle = true;
       }
-    }
+      for (let j = 0; j < m; j += 1) {
+        if (matchedR[j] || dstTokens[j].kind !== 'num') continue;
+        const vals = dstTokens[j].values;
+        for (let k = 0; k < vals.length; k += 1) {
+          const v = vals[k];
+          let entry = dstByVal.get(v);
+          if (!entry) { entry = { list: [], head: 0 }; dstByVal.set(v, entry); }
+          entry.list.push(j);
+        }
+      }
 
-    const pickFromBucket = (srcTok, requireSameUnit) => {
-      for (const v of srcTok.values) {
-        const entry = dstByVal.get(v);
-        if (!entry) continue;
-        while (entry.head < entry.list.length && matchedR[entry.list[entry.head]]) entry.head += 1;
-        for (let p = entry.head; p < entry.list.length; p += 1) {
-          const j = entry.list[p];
-          if (matchedR[j]) continue;
-          const dstTok = dstTokens[j];
-          if (requireSameUnit ? dstTok.unit === srcTok.unit : unitsCompatible(srcTok, dstTok)) {
-            return j;
+      const pickFromBucket = (srcTok, requireSameUnit) => {
+        const vals = srcTok.values;
+        for (let k = 0; k < vals.length; k += 1) {
+          const entry = dstByVal.get(vals[k]);
+          if (!entry) continue;
+          const list = entry.list;
+          while (entry.head < list.length && matchedR[list[entry.head]]) entry.head += 1;
+          for (let p = entry.head; p < list.length; p += 1) {
+            const j = list[p];
+            if (matchedR[j]) continue;
+            const dstTok = dstTokens[j];
+            if (requireSameUnit ? dstTok.unit === srcTok.unit : unitsCompatible(srcTok, dstTok)) {
+              if (p === entry.head) entry.head += 1;
+              return j;
+            }
+          }
+        }
+        return -1;
+      };
+
+      // 先处理单值 token，再处理多候选歧义 token，避免歧义 token 抢占精确单值的槽位
+      for (let multi = 0; multi <= 1 && leftUnmatched > 0 && rightUnmatched > 0; multi += 1) {
+        if (multi === 0 && !srcHasSingle) continue;
+        if (multi === 1 && !srcHasMulti) continue;
+        for (let sameUnit = 1; sameUnit >= 0 && leftUnmatched > 0 && rightUnmatched > 0; sameUnit -= 1) {
+          for (let i = 0; i < n && rightUnmatched > 0; i += 1) {
+            if (matchedL[i] || srcTokens[i].kind !== 'num') continue;
+            if ((srcTokens[i].values.length > 1 ? 1 : 0) !== multi) continue;
+            const j = pickFromBucket(srcTokens[i], sameUnit === 1);
+            if (j >= 0) {
+              matchedL[i] = 1;
+              matchedR[j] = 1;
+              leftUnmatched -= 1;
+              rightUnmatched -= 1;
+            }
           }
         }
       }
-      return -1;
-    };
-
-    // 先处理单值 token，再处理多候选歧义 token，避免歧义 token 抢占精确单值的槽位
-    for (const multi of [false, true]) {
-      for (const sameUnit of [true, false]) {
-        for (let i = 0; i < n; i += 1) {
-          if (matchedL[i] || srcTokens[i].kind !== 'num') continue;
-          if ((srcTokens[i].values.length > 1) !== multi) continue;
-          const j = pickFromBucket(srcTokens[i], sameUnit);
-          if (j >= 0) {
-            matchedL[i] = 1;
-            matchedR[j] = 1;
-          }
-        }
-      }
     }
+    if (leftUnmatched === 0 && rightUnmatched === 0) return { missing: [], extra: [] };
 
     // 阶段 3：若仍有少量未抵消 token（<= KUHN_CAP），补跑二分图增广路处理极端歧义交叉配对
-    const remL = [];
-    const remR = [];
-    for (let i = 0; i < n; i += 1) if (!matchedL[i]) remL.push(i);
-    for (let j = 0; j < m; j += 1) if (!matchedR[j]) remR.push(j);
-
-    if (remL.length > 0 && remR.length > 0 && remL.length <= KUHN_CAP && remR.length <= KUHN_CAP) {
+    if (leftUnmatched > 0 && rightUnmatched > 0 && leftUnmatched <= KUHN_CAP && rightUnmatched <= KUHN_CAP) {
+      const remL = [];
+      const remR = [];
+      for (let i = 0; i < n; i += 1) if (!matchedL[i]) remL.push(i);
+      for (let j = 0; j < m; j += 1) if (!matchedR[j]) remR.push(j);
       const adj = remL.map((li) => {
         const edges = [];
         for (let r = 0; r < remR.length; r += 1) {
