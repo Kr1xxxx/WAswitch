@@ -942,6 +942,165 @@ async function main() {
     });
   });
 
+  // 9. R2 [P0 Blocker-1 & Important-1] 对抗回归：部分命中截断未核验尾端 msgIds；reset() 清全量缓存；退登/关聊/异常态按账号隔离清负缓存
+  await test('9. R2 对抗回归：部分命中仅向 onPeer 透传已验证前缀 msgIds（零重叠防串客）；reset()/退登/关聊/problems 清负缓存且不误删他号', async () => {
+    await withClock(1_700_000_000_000, async (clock) => {
+      let lookupCalls = 0;
+      let nextResp = { digits: '', chat: '', why: 'notfound', stores: [] };
+      const wcA = { isDestroyed: () => false, page: null };
+      const wcB = { isDestroyed: () => false, page: null };
+      const fakeWaPage = {
+        readChatPeer: async (wc) => wc.page,
+        lookupPeerPhone: async () => { lookupCalls += 1; return nextResp; },
+      };
+      const { setupPeerClock } = loadPeerClock(fakeWaPage);
+      const sent = [];
+      const peers = [];
+      const problems = new Set();
+      let liteJid = '55500011122233@lid';
+      let liteCalls = 0;
+      const views = new Map([
+        ['acc-r2-a', { webContents: wcA }],
+        ['acc-r2-b', { webContents: wcB }],
+      ]);
+      const ctx = {
+        page: 'account',
+        locked: false,
+        activeId: 'acc-r2-a',
+        win: { isVisible: () => true, isMinimized: () => false },
+        shellView: { webContents: { isDestroyed: () => false, send: (ch, msg) => sent.push({ ch, msg }) } },
+        customerStore: { list: () => [] },
+        findAcc: (id) => (id === 'acc-r2-lite' ? { id, mode: 'lite' } : { id, mode: 'web' }),
+        isLite: (a) => a.mode === 'lite',
+        views,
+        problems,
+        parkedCustomer: () => false,
+        liteChat: () => ({ jid: liteJid, view: liteJid ? { jid: liteJid, title: 'Lite Peer' } : null }),
+        liteHost: { peerNumber: async () => { liteCalls += 1; return ''; } },
+        now: () => clock.now(),
+        onPeer: (id, info) => peers.push({ id, info }),
+      };
+      const pc = setupPeerClock(ctx);
+      pc.stop();
+
+      // (9a) P0 Blocker-1：部分命中过渡帧 [A2, A3, B1, B2] 发给 onPeer 的 info.msgIds 严格仅含已验证前缀 [A2, A3]
+      wcA.page = { chat: '', title: 'Alex Smith', msgIds: ['3EB0R2A00000000001', '3EB0R2A00000000002', '3EB0R2A00000000003'], pair: null, drawerPhone: '' };
+      nextResp = { digits: '13125550111', chat: '13125550111@c.us', why: 'msg:message', stores: [] };
+      await pc.tick();
+      assert.strictEqual(lookupCalls, 1);
+      assert.deepStrictEqual(peers.at(-1).info.msgIds, ['3EB0R2A00000000001', '3EB0R2A00000000002', '3EB0R2A00000000003']);
+
+      // 混入未核验的 B1/B2 过渡帧：0 次扫库，但 onPeer 收到的 info.msgIds 严格截断为 [A2, A3]，绝不含 B1/B2
+      clock.advance(2000);
+      wcA.page = { chat: '', title: 'Alex Smith', msgIds: ['3EB0R2A00000000002', '3EB0R2A00000000003', '3EB0R2B00000000001', '3EB0R2B00000000002'], pair: null, drawerPhone: '' };
+      await pc.tick();
+      assert.strictEqual(lookupCalls, 1, '部分命中仍应保持 0 次扫库');
+      const partialPeerMsgIds = peers.at(-1).info.msgIds || [];
+      assert.deepStrictEqual(partialPeerMsgIds, ['3EB0R2A00000000002', '3EB0R2A00000000003'], '部分命中透传给 onPeer 的 msgIds 必须严格截断未核验尾端 B1/B2');
+      // 落稳到纯 [B1, B2] 帧时，与上拍 onPeer 的 msgIds 重叠严格为 0
+      const settledB = ['3EB0R2B00000000001', '3EB0R2B00000000002'];
+      assert.strictEqual(settledB.some((id) => partialPeerMsgIds.includes(id)), false, '纯 [B1, B2] 帧与部分命中透传的 msgIds 重叠必须为 0');
+
+      // (9b) Important-1：pc.reset() 清空 byMsg、5 分钟负缓存与 last（保留 W3 last='' 兼容）
+      // 先为 acc-r2-b 打出 5 分钟负缓存
+      ctx.activeId = 'acc-r2-b';
+      wcB.page = { chat: '77700011122233@lid', title: 'Reset Backoff Peer', msgIds: [], pair: null, drawerPhone: '' };
+      nextResp = { digits: '', chat: '', why: 'notfound', stores: [] };
+      await pc.tick(); // #1 -> 60s
+      clock.advance(60_000); await pc.tick(); // #2 -> 60s
+      clock.advance(60_000); await pc.tick(); // #3 -> 120s
+      clock.advance(120_000); await pc.tick(); // #4 -> 240s
+      clock.advance(240_000); await pc.tick(); // #5 -> 300s
+      const callsAtB5 = lookupCalls;
+      clock.advance(10_000);
+      await pc.tick();
+      assert.strictEqual(lookupCalls, callsAtB5, 'reset 前 acc-r2-b 应处于 300s 退避内');
+
+      // 切回 acc-r2-a 确认 reset 前命中 byMsg 且 last 去重不重发
+      ctx.activeId = 'acc-r2-a';
+      wcA.page = { chat: '', title: 'Alex Smith', msgIds: ['3EB0R2A00000000001', '3EB0R2A00000000002', '3EB0R2A00000000003'], pair: null, drawerPhone: '' };
+      nextResp = { digits: '13125550111', chat: '13125550111@c.us', why: 'msg:message', stores: [] };
+      await pc.tick();
+      const sentOnA = sent.length;
+      const callsOnA = lookupCalls;
+      await pc.tick();
+      assert.strictEqual(sent.length, sentOnA, 'reset 前同值去重不重发');
+      assert.strictEqual(lookupCalls, callsOnA, 'reset 前命中 byMsg 不重查');
+
+      // 调用 pc.reset()：清空 byMsg、5 分钟负缓存与 last
+      pc.reset();
+      await pc.tick();
+      assert.strictEqual(sent.length, sentOnA + 1, 'pc.reset() 后必须保留 last="" 兼容并重新下发 peer:zone');
+      assert.strictEqual(lookupCalls, callsOnA + 1, 'pc.reset() 必须清空 byMsg 强制重新查库');
+      // 切到 acc-r2-b：5 分钟负缓存与退避计数均已清空，立即重查且新一次仅 60s
+      ctx.activeId = 'acc-r2-b';
+      nextResp = { digits: '', chat: '', why: 'notfound', stores: [] };
+      const callsBeforeBRe = lookupCalls;
+      await pc.tick();
+      assert.strictEqual(lookupCalls, callsBeforeBRe + 1, 'pc.reset() 必须清空 5 分钟负缓存，acc-r2-b 立即重查');
+      clock.advance(60_000);
+      await pc.tick();
+      assert.strictEqual(lookupCalls, callsBeforeBRe + 2, 'pc.reset() 后退避计数已归零，重新从 60s 起算');
+
+      // (9c) 退登/关聊（!r）、problems.has(acc.id)、!lc.jid 清理本账号负缓存与退避，绝不误删他号缓存
+      // 先在 acc-r2-a 和 acc-r2-b 各自建立 120s 负缓存
+      ctx.activeId = 'acc-r2-a';
+      wcA.page = { chat: '88800011122233@lid', title: 'Logout Peer A', msgIds: [], pair: null, drawerPhone: '' };
+      await pc.tick(); // #1
+      clock.advance(60_000); await pc.tick(); // #2
+      clock.advance(60_000); await pc.tick(); // #3 -> 120s
+      ctx.activeId = 'acc-r2-b';
+      wcB.page = { chat: '77700011122233@lid', title: 'Reset Backoff Peer', msgIds: [], pair: null, drawerPhone: '' };
+      await pc.tick(); // 刷新 acc-r2-b 负缓存（60s+ 内有效）
+      const callsBothCached = lookupCalls;
+
+      // acc-r2-a 退登回二维码页 / Esc 关聊（readChatPeer 返回 null）
+      ctx.activeId = 'acc-r2-a';
+      wcA.page = null;
+      clock.advance(5000);
+      await pc.tick();
+      // acc-r2-a 重新打开原对话：负缓存与 120s 退避必须已清空，立即重查且首次仅 60s
+      wcA.page = { chat: '88800011122233@lid', title: 'Logout Peer A', msgIds: [], pair: null, drawerPhone: '' };
+      await pc.tick();
+      assert.strictEqual(lookupCalls, callsBothCached + 1, '!r（退登/关聊）后 acc-r2-a 负缓存与退避必须已清空并立即重查');
+      // 同时核实 acc-r2-b 负缓存未被误删
+      ctx.activeId = 'acc-r2-b';
+      await pc.tick();
+      assert.strictEqual(lookupCalls, callsBothCached + 1, '清理 acc-r2-a 负缓存时绝不能误删 acc-r2-b 缓存');
+
+      // problems.has(acc.id) 清理本账号负缓存
+      ctx.activeId = 'acc-r2-a';
+      problems.add('acc-r2-a');
+      await pc.tick();
+      problems.delete('acc-r2-a');
+      const callsBeforeProbRe = lookupCalls;
+      await pc.tick();
+      assert.strictEqual(lookupCalls, callsBeforeProbRe + 1, 'problems.has(acc.id) 必须清理本账号负缓存');
+
+      // 轻量号 !lc.jid 清理本账号负缓存
+      ctx.activeId = 'acc-r2-lite';
+      liteJid = '55500011122233@lid';
+      await pc.tick(); // #1 -> 60s 负缓存
+      const liteAfter1 = liteCalls;
+      await pc.tick();
+      assert.strictEqual(liteCalls, liteAfter1, '轻量号负缓存生效');
+      liteJid = '';
+      await pc.tick(); // !lc.jid 清理负缓存
+      liteJid = '55500011122233@lid';
+      await pc.tick();
+      assert.strictEqual(liteCalls, liteAfter1 + 1, '轻量号 !lc.jid 必须清理本账号负缓存');
+
+      // 视图销毁/不存在时清理本账号负缓存
+      ctx.activeId = 'acc-r2-a';
+      const callsBeforeDestroyed = lookupCalls;
+      views.delete('acc-r2-a');
+      await pc.tick();
+      views.set('acc-r2-a', { webContents: wcA });
+      await pc.tick();
+      assert.strictEqual(lookupCalls, callsBeforeDestroyed + 1, '视图不存在/已销毁时必须清理本账号负缓存');
+    });
+  });
+
   console.log(failures ? `\n共 ${failures} 项失败` : '\ncheck-peer-cache 全部通过');
   process.exit(failures ? 1 : 0);
 }

@@ -60,13 +60,13 @@ function trimMap(map, limit, now) {
 }
 
 function resetNotFound(accId) {
-  const st = notFoundState.get(accId);
-  if (!st) return;
+  if (!accId) return;
   notFoundState.delete(accId);
-  const map = st.cacheKind === 'byChat' ? byChat : st.cacheKind === 'weakTitle' ? weakTitle : st.cacheKind === 'byPair' ? byPair : null;
-  if (map) {
-    const hit = map.get(st.cacheKey);
-    if (hit && !VERIFIED_WHY.test(String(hit.why || ''))) map.delete(st.cacheKey);
+  const prefix = `${accId}|`;
+  for (const map of [byChat, byPair, weakTitle]) {
+    for (const [k, v] of map) {
+      if (k.startsWith(prefix) && (!v || !VERIFIED_WHY.test(String(v.why || '')))) map.delete(k);
+    }
   }
 }
 
@@ -162,7 +162,7 @@ function getCached(accId, r, isLiteAcc = false, { allowPartial = false, capMissM
         const hitCount = firstMiss;
         const missCount = msgIds.length - firstMiss;
         if (hitCount >= MIN_PARTIAL_ANCHORS && missCount >= 1 && missCount <= MAX_PARTIAL_TAIL_MISS) {
-          return common;
+          return { ...common, verifiedMsgIds: msgIds.slice(0, firstMiss) };
         }
       }
     }
@@ -357,7 +357,15 @@ function setupPeerClock(ctx) {
     if (id.group || id.digits || fromText(r.title)) { pendingPhone = null; return none; }
     if (!r.chat && !r.title) { pendingPhone = null; return none; }
     const hit = getCached(acc.id, r, liteAcc, { allowPartial: true, capMissMs: false });
-    if (hit) { pendingPhone = null; return { digits: hit.digits, why: hit.why || '', chat: hit.chat || '' }; }
+    if (hit) {
+      pendingPhone = null;
+      return {
+        digits: hit.digits,
+        why: hit.why || '',
+        chat: hit.chat || '',
+        ...(Array.isArray(hit.verifiedMsgIds) ? { verifiedMsgIds: hit.verifiedMsgIds } : {}),
+      };
+    }
     let digits = '';
     let why = '';
     let chat = '';
@@ -406,17 +414,23 @@ function setupPeerClock(ctx) {
     if (isLite(acc)) {
       pendingPhone = null;
       const lc = liteChat(acc.id);
-      if (!lc.jid) return null;
+      if (!lc.jid) { resetNotFound(acc.id); return null; }
       const r = { chat: lc.jid, title: lc.view && lc.view.jid === lc.jid ? lc.view.title || '' : '' };
       const l = await lookup(acc, r, null);
       return { ...r, lookedUp: l.digits, why: l.why };
     }
     const view = views.get(acc.id);
-    if (!view || view.webContents.isDestroyed()) { pendingPhone = null; return null; }
+    if (!view || view.webContents.isDestroyed()) { pendingPhone = null; resetNotFound(acc.id); return null; }
     const r = await waPage.readChatPeer(view.webContents);
-    if (!r) { pendingPhone = null; return null; }
+    if (!r) { pendingPhone = null; resetNotFound(acc.id); return null; }
     const l = await lookup(acc, r, view.webContents);
-    return { ...r, chat: r.chat || l.chat || '', lookedUp: l.digits, why: l.why };
+    return {
+      ...r,
+      ...(Array.isArray(l.verifiedMsgIds) ? { msgIds: l.verifiedMsgIds } : {}),
+      chat: r.chat || l.chat || '',
+      lookedUp: l.digits,
+      why: l.why,
+    };
   }
 
   let pokePending = false;
@@ -425,7 +439,7 @@ function setupPeerClock(ctx) {
     if (busy) { pokePending = true; return; }
     if (ctx.page !== 'account' || ctx.locked || !ctx.win || !ctx.win.isVisible() || ctx.win.isMinimized()) return;
     const acc = findAcc(ctx.activeId);
-    if (!acc || problems.has(acc.id)) { pendingPhone = null; return; }
+    if (!acc || problems.has(acc.id)) { pendingPhone = null; if (acc) resetNotFound(acc.id); else if (ctx.activeId) resetNotFound(ctx.activeId); return; }
     busy = true;
     pokePending = false;
     const gen = ++readGen;
@@ -476,7 +490,17 @@ function setupPeerClock(ctx) {
     readFor = ctx.activeId;
     tick();
   }, 500);
-  const reset = () => { last = ''; };
+  const reset = () => {
+    last = '';
+    pendingPhone = null;
+    logged.clear();
+    byChat.clear();
+    byMsg.clear();
+    byPair.clear();
+    byDrawer.clear();
+    weakTitle.clear();
+    notFoundState.clear();
+  };
   return { tick, poke, reset, stop: () => { clearInterval(timer); pendingPhone = null; pokePending = false; } };
 }
 
