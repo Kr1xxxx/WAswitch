@@ -47,6 +47,7 @@ const MAX_DEVICES = 20; // devices 表（邮箱 → 设备）最多记这么多�
 const DEFAULT_POLICY = 'required'; // 没问到策略时按必须登录
 const JOIN_RETRY_MIN_MS = 5 * 1000; // 加入后有号没拿到团队号：5 秒后再试，之后翻倍
 const JOIN_RETRY_MAX_MS = 5 * 60 * 1000;
+const PERSIST_RETRY_MS = 3000; // team.json 写盘被锁时的短退避补写间隔
 const UPGRADE_TEXT = '这个版本太旧，请更新 WAswitch';
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 function cleanMinVersion(v) {
@@ -105,6 +106,9 @@ class TeamSync {
     this.upgradeRequired = false;
     this.minVersion = '';
     this.noWrite = false; // 启动时 team.json 读不出来：这次运行不写它（见 load）
+    this.persistFailing = false;
+    this.persistDirty = false;
+    this.persistRetryTimer = null;
     this.state = this.load();
     // 以前登录的是别的后台（旧版连的 wa.laicrm.com）：那边给的团队号在来财不认，当作还没加入的号，登录后重新自动加入。
     // 本机队列留着，等重新加入、来财同意同步后接着传（teamKeepQueue）。已经被收回（隐藏）的号不动
@@ -178,10 +182,48 @@ class TeamSync {
       return empty;
     }
   }
+  clearPersistRetry() {
+    if (this.persistRetryTimer) {
+      this.timers.clearTimeout(this.persistRetryTimer);
+      this.persistRetryTimer = null;
+    }
+  }
+  schedulePersistRetry() {
+    if (this.noWrite || this.persistRetryTimer) return;
+    this.persistRetryTimer = this.timers.setTimeout(() => {
+      this.persistRetryTimer = null;
+      if (this.persistDirty) this.persist();
+    }, PERSIST_RETRY_MS);
+    if (this.persistRetryTimer && this.persistRetryTimer.unref) this.persistRetryTimer.unref();
+  }
   persist() {
-    if (this.noWrite) return;
+    if (this.noWrite) return false;
     const file = this.file();
-    writeJsonAtomic(file, this.state, 2, { mode: 0o600 });
+    try {
+      writeJsonAtomic(file, this.state, 2, { mode: 0o600 });
+      this.persistFailing = false;
+      this.persistDirty = false;
+      this.clearPersistRetry();
+      return true;
+    } catch (e) {
+      // 退登/停号/停设备（!token 或 revoked）时 JSON 变小：原子写遇 ENOSPC 等失败时尝试原地覆写，
+      // 无需额外分配新磁盘块并完整保留 deviceId / removed，防止重启后旧 Token 复活
+      if (!this.state.token || this.state.revoked) {
+        try { fs.unlinkSync(`${file}.tmp`); } catch {}
+        try {
+          fs.writeFileSync(file, JSON.stringify(this.state, null, 2), { mode: 0o600 });
+          this.persistFailing = false;
+          this.persistDirty = false;
+          this.clearPersistRetry();
+          return true;
+        } catch { /* 原地覆写仍失败（如文件锁），继续走下方脏态短退避重试 */ }
+      }
+      if (!this.persistFailing) console.warn(`${path.basename(file)} 保存失败：${e && (e.code || e.message) ? (e.code || e.message) : e}`);
+      this.persistFailing = true;
+      this.persistDirty = true;
+      this.schedulePersistRetry();
+      return false;
+    }
   }
   tokenPlain() {
     if (!canEncrypt(this.safe)) return '';
@@ -328,6 +370,7 @@ class TeamSync {
 
   // 问后台现在要不要登录（不带令牌）。连不上就用上次记下的
   async fetchPolicy() {
+    if (this.persistDirty) this.persist();
     let r;
     try { r = await this.request('GET', '/api/device/policy'); } catch { return { offline: true }; }
     if (r.status === 426) return { offline: true, upgradeRequired: true, status: 426, error: UPGRADE_TEXT, ...(this.minVersion ? { minVersion: this.minVersion } : {}) };
@@ -572,7 +615,12 @@ class TeamSync {
     this.fetchPolicy();
     this.schedule(this.joined() ? 5000 : IDLE_CHECK_MS);
   }
-  stop() { if (this.timer) this.timers.clearTimeout(this.timer); this.timer = null; this.dueAt = 0; }
+  stop() {
+    if (this.timer) this.timers.clearTimeout(this.timer);
+    this.timer = null;
+    this.dueAt = 0;
+    this.clearPersistRetry();
+  }
   schedule(ms) {
     if (this.timer) this.timers.clearTimeout(this.timer);
     this.dueAt = this.now() + ms;
@@ -581,6 +629,7 @@ class TeamSync {
   }
 
   async syncNow() {
+    if (this.persistDirty) this.persist();
     // 没登录：只问一下策略（管理员可能刚改成必须登录），过一会再问
     if (!this.joined()) {
       await this.fetchPolicy();

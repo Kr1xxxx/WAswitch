@@ -351,7 +351,8 @@ function setupPeerClock(ctx) {
     readFor = ctx.activeId;
     tick();
   }, 500);
-  return { tick, poke, stop: () => { clearInterval(timer); pendingPhone = null; pokePending = false; } };
+  const reset = () => { last = ''; };
+  return { tick, poke, reset, stop: () => { clearInterval(timer); pendingPhone = null; pokePending = false; } };
 }
 
 module.exports = { setupPeerClock, webPeerNumber };
