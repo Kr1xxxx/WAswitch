@@ -179,9 +179,17 @@ class TeamSync {
     }
   }
   persist() {
-    if (this.noWrite) return;
+    if (this.noWrite) return false;
     const file = this.file();
-    writeJsonAtomic(file, this.state, 2, { mode: 0o600 });
+    try {
+      writeJsonAtomic(file, this.state, 2, { mode: 0o600 });
+      this.persistFailing = false;
+      return true;
+    } catch (e) {
+      if (!this.persistFailing) console.warn(`${path.basename(file)} 保存失败：${e && (e.code || e.message) ? (e.code || e.message) : e}`);
+      this.persistFailing = true;
+      return false;
+    }
   }
   tokenPlain() {
     if (!canEncrypt(this.safe)) return '';
