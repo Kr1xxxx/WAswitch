@@ -871,6 +871,7 @@ async function runUndo(o) {
 }
 // 也给只存在界面里的东西用（翻译页的最近记录）：onUndo 自己放回去，onGone 在撤销条没点就消失时调用
 function showUndo(text, where, onUndo, onGone) {
+  if (s && (s.locked || isUpgradePage() || s.loginLocked)) return;
   hideUndo();
   undoGone = onGone || null;
   const btn = h('button', { class: 'undo-btn', type: 'button', onclick: () => { undoGone = null; hideUndo(); onUndo(); } }, '撤销');
@@ -2997,6 +2998,7 @@ function upgradePage() {
 // 锁定状态一直保留：从设置页切回任何账号，看到的还是锁屏卡片，要右滑解锁才能看聊天。
 // 收到 426 必须更新时优先整页展示「必须更新」锁屏引导页。
 function renderLock() {
+  if (s.locked || isUpgradePage() || s.loginLocked) hideUndo();
   if (isUpgradePage()) {
     const was = !$lock.hidden && $lock.firstElementChild?.classList.contains('upgrade-page');
     $lock.hidden = false;
@@ -3032,7 +3034,8 @@ function render(forceContent = false) {
   renderTop();
   renderLock();
   renderPanel();
-  placeUndo(); // 换页、开关面板以后“撤销”跟着挪
+  if (s.locked || isUpgradePage() || s.loginLocked) hideUndo();
+  else placeUndo(); // 换页、开关面板以后“撤销”跟着挪
   // 刚进 设置 › 翻译：重新读一次配置（面板或悬浮窗里可能拨过某个号的自动翻译）
   const onTr = s.page === 'settings' && (settingsTab === 'translate' || settingsTab === 'quick');
   if (fxChanged('tr-view', onTr, false) && onTr && tr.cfg) trLoad();

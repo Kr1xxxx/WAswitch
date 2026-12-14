@@ -39,6 +39,9 @@ const cleanKey = (name) => String(name || '').replace(/\s+/g, ' ').trim().slice(
 // 待跟进按这个 key 记：对话列表和打开的对话顶上，名字前后的方向符号不一定一样，去掉再比
 const todoKey = (name) => cleanKey(String(name || '').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ''));
 
+const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const isPlainObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
 class Unreplied {
   constructor({ now = Date.now, load = () => null, save = () => {} } = {}) {
     this.now = now;
@@ -46,12 +49,12 @@ class Unreplied {
     this.byAcc = new Map(); // 账号 id -> Map(对话 key -> { name, since, hits, sig, unread, dismissed, digits?, jid?, last?, doneAt?, how?, back?, keep?, outAt? })
     this.todos = new Map(); // 账号 id -> Map(对话 key -> { name, sig, at, what?, due?, done?, doneAt?, how?, keep?, digits?, jid? })
     const data = load();
-    if (data && typeof data === 'object' && data.v === 1 && data.accounts && typeof data.accounts === 'object') {
+    if (isPlainObj(data) && data.v === 1 && isPlainObj(data.accounts)) {
       for (const [id, chats] of Object.entries(data.accounts)) {
-        if (!chats || typeof chats !== 'object') continue;
+        if (BAD_KEYS.has(id) || !isPlainObj(chats)) continue;
         const m = new Map();
         for (const [key, e] of Object.entries(chats)) {
-          if (!e || typeof e !== 'object' || !Number.isFinite(e.since) || typeof e.name !== 'string') continue;
+          if (BAD_KEYS.has(key) || !isPlainObj(e) || !Number.isFinite(e.since) || typeof e.name !== 'string') continue;
           m.set(key, {
             name: e.name.slice(0, 100), since: e.since, hits: Number(e.hits) || 0, sig: String(e.sig || ''), unread: Number(e.unread) || 0, dismissed: e.dismissed === true,
             ...(typeof e.digits === 'string' && /^\d{7,15}$/.test(e.digits) ? { digits: e.digits } : {}),
@@ -65,13 +68,16 @@ class Unreplied {
         }
         if (m.size) this.byAcc.set(String(id), m);
       }
-      const todos = data.todos && typeof data.todos === 'object' ? data.todos : {};
+      const todos = isPlainObj(data.todos) ? data.todos : {};
       for (const [id, chats] of Object.entries(todos)) {
-        if (!chats || typeof chats !== 'object') continue;
+        if (BAD_KEYS.has(id) || !isPlainObj(chats)) continue;
         const m = new Map();
         for (const [key, e] of Object.entries(chats)) {
+          if (BAD_KEYS.has(key) || !isPlainObj(e)) continue;
+          const normKey = todoKey(key);
+          if (!normKey || BAD_KEYS.has(normKey)) continue;
           const t = cleanTodo(e);
-          if (t) m.set(key, t);
+          if (t) m.set(normKey, t);
         }
         if (m.size) this.todos.set(String(id), m);
       }
@@ -80,9 +86,16 @@ class Unreplied {
 
   toJSON() {
     const accounts = {};
-    for (const [id, m] of this.byAcc) accounts[id] = Object.fromEntries(m);
+    for (const [id, m] of this.byAcc) {
+      if (BAD_KEYS.has(id)) continue;
+      accounts[id] = Object.fromEntries([...m.entries()].filter(([k]) => !BAD_KEYS.has(k)));
+    }
     const todos = {};
-    for (const [id, m] of this.todos) if (m.size) todos[id] = Object.fromEntries(m);
+    for (const [id, m] of this.todos) {
+      if (BAD_KEYS.has(id) || !m.size) continue;
+      const entries = [...m.entries()].filter(([k]) => !BAD_KEYS.has(k));
+      if (entries.length) todos[id] = Object.fromEntries(entries);
+    }
     return { v: 1, accounts, todos };
   }
 
@@ -322,21 +335,38 @@ class Unreplied {
 
   get(id, key) { return this.byAcc.get(String(id))?.get(String(key)) || null; }
   getTodo(id, key) { return this.todos.get(String(id))?.get(todoKey(key)) || null; }
-  // 打开对话用：待回复那条，没有就用待跟进那条（名字、号码、轻量号的 jid）
-  entry(id, key) { return this.get(id, key) || this.getTodo(id, key); }
+  // 打开对话用：待回复那条，没有就用待跟进那条（名字、号码、轻量号的 jid）；按成员归属隔离他人手动跟进
+  entry(id, key, member = undefined) {
+    const e = this.get(id, key);
+    if (e) return e;
+    const t = this.getTodo(id, key);
+    return t && todoVisibleForMember(t, member) ? t : null;
+  }
 
-  // 待跟进：这个对话看过的那个结尾（followup.js 用来判断同一个结尾不再看）
-  analyzed(id, key) { return this.getTodo(id, key)?.sig || ''; }
+  // 待跟进：这个对话看过的那个结尾（followup.js 用来判断同一个结尾不再看）；他人隐藏的手动跟进不参与
+  analyzed(id, key, member = undefined) {
+    const t = this.getTodo(id, key);
+    if (!t || !todoVisibleForMember(t, member)) return '';
+    return t.sig || '';
+  }
 
   // AI 看完了一个对话：info = { name, digits?, jid? }；result 是 followup.js parseTodo 的结果（null 当没有）；
   // sig = 看的那个结尾的编号，lastAt = 我们最后说话的时间。soon 和待回复一样过 30 分钟列
-  setTodo(id, key, info, result, { sig, lastAt } = {}) {
+  setTodo(id, key, info, result, { sig, lastAt } = {}, member = undefined) {
     key = todoKey(key);
     if (!id || !key || typeof sig !== 'string' || !Number.isFinite(lastAt)) return false;
     let m = this.todos.get(String(id));
     if (!m) { m = new Map(); this.todos.set(String(id), m); }
     const existing = m.get(String(key));
-    if (existing && existing.manual === true && !existing.done) return false;
+    // 当前成员的进行中手动跟进不被 AI 覆盖，但同步推进 sig，防止 followup 每 45-60s 无限循环调 LLM
+    if (existing && existing.manual === true && !existing.done && todoVisibleForMember(existing, member)) {
+      const nextSig = sig.slice(0, 300);
+      if (existing.sig !== nextSig) {
+        m.set(String(key), { ...existing, sig: nextSig });
+        this.changed();
+      }
+      return false;
+    }
     const base = {
       name: String((info && info.name) || key).slice(0, 100), sig: sig.slice(0, 300), at: lastAt,
       ...(info && typeof info.digits === 'string' && /^\d{7,15}$/.test(info.digits) ? { digits: info.digits } : {}),
@@ -390,14 +420,14 @@ class Unreplied {
     return t;
   }
 
-  // 一键取消手动稍后跟进：只删 todos 里的 manual 项，绝不误伤自动检测的待回复（byAcc）和 AI 待跟进
-  cancelManual(id, key) {
+  // 一键取消手动稍后跟进：只删 todos 里归属当前成员的 manual 项，绝不误伤自动检测的待回复（byAcc）、AI 待跟进或他人条目
+  cancelManual(id, key, member = undefined) {
     const accId = String(id || '');
     const k = todoKey(key);
     if (!accId || !k) return null;
     const m = this.todos.get(accId);
     const t = m && m.get(k);
-    if (!t || t.manual !== true) return null;
+    if (!t || t.manual !== true || !todoVisibleForMember(t, member)) return null;
     m.delete(k);
     if (!m.size) this.todos.delete(accId);
     this.changed();
@@ -420,6 +450,21 @@ class Unreplied {
     return removed;
   }
 
+  // 清理已不存在或已停用账号（!isValidAccount(accId)）在磁盘上残留的手动跟进项
+  pruneManualAccounts(isValidAccount) {
+    if (typeof isValidAccount !== 'function') return 0;
+    let removed = 0;
+    for (const [accId, m] of [...this.todos.entries()]) {
+      if (isValidAccount(accId)) continue;
+      for (const [k, t] of [...m.entries()]) {
+        if (t && t.manual === true) { m.delete(k); removed += 1; }
+      }
+      if (!m.size) this.todos.delete(accId);
+    }
+    if (removed) this.changed();
+    return removed;
+  }
+
   // 账号停用（parkAccount）：只清该账号关联的手动跟进项，保留非手动缓存
   dropManual(id) {
     const accId = String(id || '');
@@ -435,10 +480,11 @@ class Unreplied {
   }
 
   // 点了圆圈（办完了）：待回复那条、待跟进那条都挪到已完成。返回原来的，什么都没有返回 null。
-  // 待跟进只在已经列出来（到期了、行上看得到那句）时才一起办完：还没到期的（比如明天 9:00 的）照样到时间出现
-  done(id, key) {
+  // 待跟进只在已经列出来（到期了、行上看得到那句）且归属当前成员时才一起办完：还没到期的（比如明天 9:00 的）照样到时间出现
+  done(id, key, member = undefined) {
     const e = this.get(id, key);
-    const t = this.getTodo(id, key);
+    const tRaw = this.getTodo(id, key);
+    const t = tRaw && todoVisibleForMember(tRaw, member) ? tRaw : null;
     const now = this.now();
     const at = Math.floor(now / MIN) * MIN;
     const old = { reply: e && !e.dismissed ? e : null, todo: t && todoShown(t, now) ? t : null };
@@ -450,15 +496,16 @@ class Unreplied {
   }
 
   // 已完成那行点了绿勾：放回原来那一段（kind 是那一行写的 reply / todo，不给就两种都放回）。
-  // 回过的（how: 'replied'）记 keep，不然下一次读列表又会自己挪回已完成
-  restore(id, key, kind = null) {
+  // 回过的（how: 'replied'）记 keep，不然下一次读列表又会自己挪回已完成；他人手动项不可操作
+  restore(id, key, kind = null, member = undefined) {
     let dirty = false;
     const e = kind === 'todo' ? null : this.get(id, key);
     if (e && e.dismissed && e.doneAt) {
       this.acc(String(id)).set(String(key), { ...active(e), ...(e.how === 'replied' ? { keep: true } : {}) });
       dirty = true;
     }
-    const t = kind === 'reply' ? null : this.getTodo(id, key);
+    const tRaw = kind === 'reply' ? null : this.getTodo(id, key);
+    const t = tRaw && todoVisibleForMember(tRaw, member) ? tRaw : null;
     if (t && t.done && t.doneAt) {
       const { done, doneAt, how, ...rest } = t;
       this.todos.get(String(id)).set(todoKey(key), { ...rest, ...(how === 'replied' || t.manual ? { keep: true } : {}) });
@@ -574,7 +621,8 @@ const normTitle = (t) => String(t || '').replace(/[\u200e\u200f\u202a-\u202e\u20
 function createUnrepliedOpener(deps) {
   async function open(accountId, key, force = false) {
     const acc = deps.findAcc(accountId);
-    const e = acc ? deps.store().entry(accountId, key) : null;
+    const member = typeof deps.member === 'function' ? deps.member() : undefined;
+    const e = acc ? deps.store().entry(accountId, key, member) : null;
     if (!acc || !e || deps.locked()) return { result: 'gone' };
     if (deps.isLite(acc)) {
       await deps.activate(accountId);
@@ -809,7 +857,8 @@ function createManualFollowupController(deps) {
 
   function cancel(accountId, key) {
     if (locked() || typeof accountId !== 'string' || typeof key !== 'string') return { ok: false };
-    const removed = deps.store().cancelManual(accountId, key);
+    if (deps.findAcc && !deps.findAcc(accountId)) return { ok: false };
+    const removed = deps.store().cancelManual(accountId, key, memberNow());
     if (!removed) return { ok: false };
     onChanged();
     return { ok: true };
@@ -876,13 +925,29 @@ function createManualFollowupController(deps) {
   function onParkAccount(id) {
     if (!id) return;
     deps.store().dropManual(id);
+    flushNow();
     onChanged();
   }
 
   function onRemoveAccount(id) {
     if (!id) return;
     deps.store().drop(id);
+    flushNow();
     onChanged();
+  }
+
+  // 启动或团队状态刷新（如 optional 策略 403 revoked -> !enrolled）时，收敛清理成员失配与已停用/不存在账号的手动残余并立即落盘
+  function reconcile() {
+    const store = deps.store();
+    const r1 = store.pruneManual(memberNow());
+    const allowAccPrune = typeof deps.canPruneAccounts === 'function' ? !!deps.canPruneAccounts() : true;
+    const r2 = allowAccPrune && deps.findAcc ? store.pruneManualAccounts((id) => !!deps.findAcc(id)) : 0;
+    const removed = r1 + r2;
+    if (removed) {
+      flushNow();
+      onChanged();
+    }
+    return removed;
   }
 
   return {
@@ -896,6 +961,7 @@ function createManualFollowupController(deps) {
     onLogin,
     onParkAccount,
     onRemoveAccount,
+    reconcile,
   };
 }
 

@@ -4,10 +4,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { writeJsonAtomic } = require('../src/atomic');
+const { Followup } = require('../src/followup');
 const unrepliedMod = require('../src/unreplied');
 
 const {
   Unreplied,
+  createUnrepliedOpener,
   createManualFollowupController,
   manualPresetTimes,
   peerNextMorningMs,
@@ -417,6 +419,238 @@ function zonedParts(ms, tz) {
     assert(/function parkAccount\(acc\)\s*\{[\s\S]{0,900}manualFollowup\.onParkAccount\(acc\.id\)/.test(mainSrc), 'parkAccount 必须清理该号手动稍后跟进');
     assert(shellSrc.includes('unrepliedManualCancel'), 'shell.js 必须接入一键取消手动跟进');
     assert(shellSrc.includes('ur-cancel-btn'), 'shell.js 待回复列表必须渲染手动跟进取消按钮');
+  }
+
+  // =========================================================================
+  // 8) Carbon High R1 回归矩阵（Blocker-1~3 / Important-1~2 / Nit-1）
+  // =========================================================================
+  {
+    const root = path.join(__dirname, '..');
+    const mainSrc = fs.readFileSync(path.join(root, 'src', 'main.js'), 'utf8');
+    const shellSrc = fs.readFileSync(path.join(root, 'src', 'shell', 'shell.js'), 'utf8');
+
+    // [Blocker-1] pushState 内部安全检查 upgradeLocked / uiPrivacyLocked，不破坏 check-self-heal.js
+    const pushIdx = mainSrc.indexOf('function pushState()');
+    const pushEnd = mainSrc.indexOf('function builtDateTaipei()', pushIdx);
+    const pushBlock = mainSrc.slice(pushIdx, pushEnd);
+    assert(pushBlock.includes("typeof upgradeLocked === 'function'"), 'Blocker-1: pushState 必须安全回退检查 upgradeLocked');
+    assert(pushBlock.includes("typeof uiPrivacyLocked === 'function'"), 'Blocker-1: pushState 必须安全回退检查 uiPrivacyLocked');
+
+    // [Blocker-2] 手动跟进对话我方发新消息后，连续多轮 Followup.observe/tick 不会无限循环调 LLM
+    {
+      let now = Date.UTC(2026, 10, 18, 10, 0, 0);
+      const u = new Unreplied({ now: () => now });
+      const remindAt = now + 4 * H;
+      u.setManual('a1', 'Emma Wilson', { name: 'Emma Wilson' }, { remindAt, what: '今天下午跟进', member: 'alice@example.com' });
+
+      let llmCalls = 0;
+      const fu = new Followup({
+        now: () => now,
+        analyzed: (id, key) => u.analyzed(id, key, 'alice@example.com'),
+        supported: () => true,
+        idle: () => true,
+        send: async () => { llmCalls += 1; return '{"todo": false}'; },
+        onResult: (id, key, info, res, meta) => u.setTodo(id, key, info, res, meta, 'alice@example.com'),
+      });
+      const msgs = [
+        { id: 'false_447700900123@c.us_M1', out: false, text: 'Price?', t: { at: now - 2 * MIN } },
+        { id: 'true_447700900123@c.us_M2', out: true, text: 'Will send later today.', t: { at: now } },
+      ];
+      // 第 1 轮触发一次分析后，setTodo 虽返回 false 保留手动项，但必须推进 existing.sig 防止后续重复分析
+      fu.observe('a1', 'Emma Wilson', { name: 'Emma Wilson', group: false }, msgs);
+      now += 46 * 1000;
+      assert.strictEqual(await fu.tick(), true, 'Blocker-2: 首轮分析运行一次');
+      assert.strictEqual(llmCalls, 1);
+      assert.strictEqual(u.getTodo('a1', 'Emma Wilson').manual, true, 'Blocker-2: 手动跟进未被覆盖');
+      assert.strictEqual(u.getTodo('a1', 'Emma Wilson').sig, 'true_447700900123@c.us_M2', 'Blocker-2: existing.sig 必须同步更新为当前消息结尾');
+
+      // 连续 5 轮再 observe 同一个结尾：绝对不能再次触发 LLM
+      for (let i = 0; i < 5; i++) {
+        now += 60 * 1000;
+        fu.observe('a1', 'Emma Wilson', { name: 'Emma Wilson', group: false }, msgs);
+        now += 46 * 1000;
+        assert.strictEqual(await fu.tick(), false, `Blocker-2: 第 ${i + 2} 轮不得重复调 LLM`);
+      }
+      assert.strictEqual(llmCalls, 1, 'Blocker-2: 同一结尾累计只调 1 次 LLM，杜绝无限循环');
+    }
+
+    // [Blocker-3a] 426 升级锁穿透：unrepliedOpener.locked 必须接 uiPrivacyLocked()，unreplied:open 入口必须拦截 uiPrivacyLocked()
+    {
+      const openerIdx = mainSrc.indexOf('const unrepliedOpener = createUnrepliedOpener(');
+      const openerBlock = mainSrc.slice(openerIdx, openerIdx + 600);
+      assert(openerBlock.includes('locked: () => uiPrivacyLocked()'), 'Blocker-3a: createUnrepliedOpener 必须使用 uiPrivacyLocked()');
+      assert(/handleShell\('unreplied:open',[\s\S]{0,180}if\s*\(uiPrivacyLocked\(\)\)\s*return\s*\{\s*result:\s*'gone'\s*\}/.test(mainSrc), 'Blocker-3a: unreplied:open 入口必须拦截 uiPrivacyLocked()');
+    }
+
+    // [Blocker-3b] onParkAccount / onRemoveAccount 立即 flushNow；reconcile 在启动/!enrolled 时清理并落盘
+    {
+      let now = Date.UTC(2026, 10, 18, 10, 0, 0);
+      let member = 'alice@example.com';
+      let flushes = 0;
+      const accs = new Map([['a1', { id: 'a1', mode: 'web' }], ['a2', { id: 'a2', mode: 'web' }]]);
+      const store = new Unreplied({ now: () => now });
+      const ctrl = createManualFollowupController({
+        store: () => store,
+        now: () => now,
+        locked: () => false,
+        findAcc: (id) => accs.get(id) || null,
+        currentMember: () => member,
+        resolveChat: async () => null,
+        flushNow: () => { flushes += 1; },
+        onChanged: () => {},
+      });
+
+      store.setManual('a1', 'Emma', { name: 'Emma' }, { remindAt: now + H, member: 'alice@example.com' });
+      const fBeforePark = flushes;
+      ctrl.onParkAccount('a1');
+      assert.strictEqual(store.getTodo('a1', 'Emma'), null);
+      assert(flushes > fBeforePark, 'Blocker-3b: onParkAccount 必须立即 flushNow');
+
+      store.setManual('a2', 'Lukas', { name: 'Lukas' }, { remindAt: now + H, member: 'alice@example.com' });
+      const fBeforeRemove = flushes;
+      ctrl.onRemoveAccount('a2');
+      assert.strictEqual(store.getTodo('a2', 'Lukas'), null);
+      assert(flushes > fBeforeRemove, 'Blocker-3b: onRemoveAccount 必须立即 flushNow');
+
+      // reconcile: !team.enrolled() (member === '') 清理带 member 的手动项，同时清理已停用/不存在账号的手动项并立即刷盘
+      store.setManual('a1', 'TeamItem', { name: 'TeamItem' }, { remindAt: now + H, member: 'alice@example.com' });
+      store.setManual('ghost', 'GhostItem', { name: 'GhostItem' }, { remindAt: now + H, member: '' });
+      store.setManual('a2', 'LocalValid', { name: 'LocalValid' }, { remindAt: now + H, member: '' });
+      member = '';
+      const fBeforeReconcile = flushes;
+      const removed = ctrl.reconcile();
+      assert.strictEqual(removed, 2, 'Blocker-3b: reconcile 应清理 1 条退登团队项 + 1 条无效账号残余');
+      assert.strictEqual(store.getTodo('a1', 'TeamItem'), null);
+      assert.strictEqual(store.getTodo('ghost', 'GhostItem'), null);
+      assert(store.getTodo('a2', 'LocalValid'), '有效账号本地无 member 项保留');
+      assert(flushes > fBeforeReconcile, 'Blocker-3b: reconcile 清理后必须立即 flushNow');
+
+      // main.js setupTeam 与 hooks.refresh 必须接入 manualFollowup.reconcile()
+      assert(/function setupTeam\(\)[\s\S]*?manualFollowup\.reconcile\(\)/.test(mainSrc), 'Blocker-3b: setupTeam 必须调用 manualFollowup.reconcile()');
+      assert(/refresh:\s*\(\)\s*=>\s*\{[\s\S]{0,400}manualFollowup\.reconcile\(\)/.test(mainSrc), 'Blocker-3b: team hooks.refresh 必须调用 manualFollowup.reconcile()');
+    }
+
+    // [Blocker-3c] 账号存在性校验 + 成员归属隔离（entry / cancelManual / done / restore / setTodo / opener）
+    {
+      let now = Date.UTC(2026, 10, 18, 12, 0, 0);
+      let member = 'bob@example.com';
+      const accs = new Map([['a1', { id: 'a1', mode: 'web' }]]);
+      const store = new Unreplied({ now: () => now });
+      store.setManual('a1', 'AliceClient', { name: 'AliceClient', digits: '447700900123' }, { remindAt: now - MIN, what: '今天下午跟进', member: 'alice@example.com' });
+      store.setManual('parked1', 'ParkedClient', { name: 'ParkedClient' }, { remindAt: now - MIN, what: '稍后跟进', member: 'bob@example.com' });
+
+      // bob 视角不可见且不可操作 alice 的手动项
+      assert.strictEqual(store.entry('a1', 'AliceClient', 'bob@example.com'), null, 'Blocker-3c: entry 必须按成员隔离');
+      assert.strictEqual(store.cancelManual('a1', 'AliceClient', 'bob@example.com'), null, 'Blocker-3c: cancelManual 不得删他人手动项');
+      assert.strictEqual(store.done('a1', 'AliceClient', 'bob@example.com'), null, 'Blocker-3c: done 不得完成他人手动项');
+      assert(store.getTodo('a1', 'AliceClient'), 'alice 条目未被 bob 改动');
+
+      // bob 视角下 createUnrepliedOpener 也不能打开 alice 隐藏项
+      const opener = createUnrepliedOpener({
+        store: () => store,
+        findAcc: (id) => accs.get(id) || null,
+        isLite: () => false,
+        locked: () => false,
+        member: () => member,
+        webContents: () => ({}),
+        waPage: { readChatPeer: async () => null, lookupPeerPhone: async () => ({ digits: '' }), composeState: async () => ({ box: true, empty: true }) },
+        activate: async () => {},
+        liteOpen: () => {},
+        openNumber: async () => ({ result: 'opened' }),
+      });
+      assert.deepStrictEqual(await opener.open('a1', 'AliceClient'), { result: 'gone' }, 'Blocker-3c: opener 拒绝打开他人隐藏手动项');
+
+      // ctrl.cancel 拒绝已停用/不存在账号，且拒绝跨成员取消
+      const ctrl = createManualFollowupController({
+        store: () => store,
+        now: () => now,
+        locked: () => false,
+        findAcc: (id) => accs.get(id) || null,
+        currentMember: () => member,
+        resolveChat: async () => null,
+        flushNow: () => {},
+        onChanged: () => {},
+      });
+      assert.deepStrictEqual(ctrl.cancel('parked1', 'ParkedClient'), { ok: false }, 'Blocker-3c: ctrl.cancel 必须拒绝已停用/不存在账号');
+      assert.deepStrictEqual(ctrl.cancel('a1', 'AliceClient'), { ok: false }, 'Blocker-3c: ctrl.cancel 必须拒绝取消他人手动项');
+
+      // done + restore 成员隔离：alice 完成后，bob 不能 restore
+      assert(store.done('a1', 'AliceClient', 'alice@example.com'), 'alice 本人可完成');
+      assert.strictEqual(store.restore('a1', 'AliceClient', 'todo', 'bob@example.com'), false, 'Blocker-3c: bob 不得 restore alice 的已完成手动项');
+      assert.strictEqual(store.restore('a1', 'AliceClient', 'todo', 'alice@example.com'), true, 'alice 本人可 restore');
+
+      // setTodo 不被他人隐藏手动项锁死：bob 正常覆盖
+      assert.strictEqual(store.setTodo('a1', 'AliceClient', { name: 'AliceClient' }, { todo: true, what: 'Bob新待办', when: 'soon' }, { sig: 'bob-sig-1', lastAt: now }, 'bob@example.com'), true, 'Blocker-3c: bob 的 setTodo 绝不被 alice 隐藏项锁死');
+      assert.strictEqual(store.getTodo('a1', 'AliceClient').what, 'Bob新待办');
+
+      // main.js unreplied:dismiss / unreplied:restore 必须校验 findAcc 且传入 currentMember()
+      assert(/handleShell\('unreplied:dismiss'[\s\S]{0,280}findAcc\(data\.accountId\)[\s\S]{0,160}done\(data\.accountId,\s*data\.key,\s*currentMember\(\)\)/.test(mainSrc), 'Blocker-3c: unreplied:dismiss 必须校验 findAcc 并传 currentMember()');
+      assert(/handleShell\('unreplied:restore'[\s\S]{0,280}findAcc\(data\.accountId\)[\s\S]{0,180}restore\(data\.accountId,\s*data\.key,\s*kind,\s*currentMember\(\)\)/.test(mainSrc), 'Blocker-3c: unreplied:restore 必须校验 findAcc 并传 currentMember()');
+    }
+
+    // [Important-1] resolveActiveChatForManual 登录态/当前页/当前号与异步返回二次复核
+    {
+      const fnIdx = mainSrc.indexOf('const canResolveManual =');
+      const fnEnd = mainSrc.indexOf('const manualFollowup = createManualFollowupController(', fnIdx);
+      const fnBlock = mainSrc.slice(fnIdx, fnEnd);
+      assert(fnIdx > 0 && fnBlock.includes("page === 'account'") && fnBlock.includes('acc.id === activeId') && fnBlock.includes("loginStates.get(acc.id) === 'logged_in'"), 'Important-1: resolveActiveChatForManual 入口必须校验账号页/当前号/已登录');
+      assert(fnBlock.includes("!liteHost || liteStates.get(acc.id)?.status !== 'open'"), 'Important-1: Lite 号必须要求 liteStates === open');
+      const afterRead = fnBlock.slice(fnBlock.indexOf('waPage.readChatPeer'));
+      assert(afterRead.includes('canResolveManual('), 'Important-1: readChatPeer 返回后必须二次复核活动号/锁屏/登录态');
+    }
+
+    // [Important-2] activeContextMenu 关闭与点击守卫 + shell.js 锁屏/426/loginLocked 隐藏撤销条
+    {
+      assert(mainSrc.includes('let activeContextMenu = null'), 'Important-2: main.js 必须追踪 activeContextMenu');
+      assert(mainSrc.includes('function closeContextMenu()'), 'Important-2: main.js 必须提供 closeContextMenu()');
+      assert(/function setLocked\(on\)[\s\S]{0,500}closeContextMenu\(\)/.test(mainSrc), 'Important-2: setLocked(true) 必须关闭残留菜单');
+      assert(/function refresh\(\)[\s\S]{0,450}closeContextMenu\(\)/.test(mainSrc), 'Important-2: 426 升级锁必须关闭残留菜单');
+      assert(/async function checkLoginLock\(\)[\s\S]{0,500}closeContextMenu\(\)/.test(mainSrc), 'Important-2: checkLoginLock 必须关闭残留菜单');
+      assert(/function parkAccount\(acc\)[\s\S]{0,450}closeContextMenu\(\)/.test(mainSrc), 'Important-2: parkAccount 必须关闭残留菜单');
+      assert(/personChanged:\s*\(\)\s*=>\s*\{[\s\S]{0,500}closeContextMenu\(\)/.test(mainSrc), 'Important-2: personChanged 必须关闭残留菜单');
+      assert(/onTokenGone:\s*\(\)\s*=>\s*\{[\s\S]{0,500}closeContextMenu\(\)/.test(mainSrc), 'Important-2: onTokenGone 必须关闭残留菜单');
+      assert(/handleShell\('team:logout'[\s\S]{0,600}closeContextMenu\(\)/.test(mainSrc), 'Important-2: team:logout 必须关闭残留菜单');
+      assert(/function renderLock\(\)\s*\{[\s\S]{0,200}hideUndo\(\)/.test(shellSrc), 'Important-2: renderLock 锁屏/426/loginLocked 时必须 hideUndo()');
+      assert(/function render\([\s\S]{0,700}hideUndo\(\)/.test(shellSrc), 'Important-2: render 锁屏/426/loginLocked 时必须 hideUndo()');
+    }
+
+    // [Nit-1] 磁盘 JSON 加载跳过 __proto__/constructor/prototype 与非纯对象，todos 键统一 todoKey 归一化
+    {
+      const now = Date.UTC(2026, 10, 18, 12, 0, 0);
+      const rawJson = JSON.parse(`{
+        "v": 1,
+        "accounts": {
+          "__proto__": { "Bad": { "name": "Bad", "since": ${now - H}, "hits": 2 } },
+          "constructor": { "Bad": { "name": "Bad", "since": ${now - H}, "hits": 2 } },
+          "prototype": { "Bad": { "name": "Bad", "since": ${now - H}, "hits": 2 } },
+          "arrAcc": [1, 2, 3],
+          "a1": {
+            "__proto__": { "name": "Bad", "since": ${now - H}, "hits": 2 },
+            "Good": { "name": "Good", "since": ${now - H}, "hits": 2, "sig": "11:00", "unread": 1, "dismissed": false }
+          }
+        },
+        "todos": {
+          "__proto__": { "Bad": { "name": "Bad", "sig": "manual", "at": ${now}, "manual": true, "remindAt": ${now} } },
+          "constructor": { "Bad": { "name": "Bad", "sig": "manual", "at": ${now}, "manual": true, "remindAt": ${now} } },
+          "arrTodo": [1, 2],
+          "a1": {
+            "\\u200e+49 151 2345678\\u200f": { "name": "+49 151 2345678", "sig": "manual", "at": ${now}, "what": "稍后跟进", "manual": true, "keep": true, "remindAt": ${now}, "member": "alice@example.com" }
+          }
+        }
+      }`);
+      const loaded = new Unreplied({ now: () => now, load: () => rawJson });
+      assert.strictEqual(loaded.byAcc.has('__proto__'), false, 'Nit-1: accounts 跳过 __proto__');
+      assert.strictEqual(loaded.byAcc.has('constructor'), false, 'Nit-1: accounts 跳过 constructor');
+      assert.strictEqual(loaded.byAcc.has('prototype'), false, 'Nit-1: accounts 跳过 prototype');
+      assert.strictEqual(loaded.byAcc.has('arrAcc'), false, 'Nit-1: accounts 跳过数组');
+      assert.strictEqual(loaded.byAcc.get('a1').has('__proto__'), false, 'Nit-1: 内层跳过 __proto__');
+      assert(loaded.get('a1', 'Good'), 'Nit-1: 正常账号条目保留');
+      assert.strictEqual(loaded.todos.has('__proto__'), false, 'Nit-1: todos 跳过 __proto__');
+      assert.strictEqual(loaded.todos.has('constructor'), false, 'Nit-1: todos 跳过 constructor');
+      assert.strictEqual(loaded.todos.has('arrTodo'), false, 'Nit-1: todos 跳过数组');
+      assert(loaded.todos.get('a1').has('+49 151 2345678'), 'Nit-1: 磁盘 todos 键必须经 todoKey 归一化');
+      assert.strictEqual(loaded.todos.get('a1').has('\u200e+49 151 2345678\u200f'), false, 'Nit-1: 原始带方向符键不应残留');
+    }
   }
 
   console.log('check-manual-followup: ok');
