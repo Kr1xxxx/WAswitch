@@ -114,6 +114,7 @@ await check('main.js：轻量号 loggedOut 落盘 rebackfill，重扫码（进�
       fillOriginalsSoon() {},
       noteLoggedIn() {},
       setDetectedPhone() {},
+      clearDetectedPhone() {},
       waPage: { parseWid: () => '' },
       mcp: null,
       team: null,

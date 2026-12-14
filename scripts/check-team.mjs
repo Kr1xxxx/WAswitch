@@ -540,6 +540,33 @@ await test('来财：登录后同步，本机的号自动加入；/join 出错�
   const sync = L.calls.filter((c) => c.path === '/api/device/sync').pop().body;
   assert.deepEqual(sync.status.map((x) => x.phone), ['+49301234567', '']);
 });
+await test('自己的号码：登录后读到的优先；手填没写国家码的不当成 +1 上报', async () => {
+  const UUID = (n) => `00000000-0000-4000-8000-00000000001${n}`;
+  const L = laicai((p, b) => {
+    if (p === '/api/device/login') return [200, { device_id: UUID(9), token: 'K'.repeat(43), user: { name: 'Emma Schulz' }, allow_private: false, login: 'optional' }];
+    if (p === '/api/device/join') return [200, { accounts: b.accounts.map((a, i) => ({ local_id: a.local_id, team_id: UUID(i + 1) })) }];
+    if (p === '/api/device/sync') return [200, { ok: true, device_id: UUID(9), seats: [], cursor: 0, more: false, allow_private: false, login: 'optional', user: { name: 'Emma Schulz' }, confirm_hides: false, next_sync_s: 120, server_time: clock.t }];
+    return null;
+  });
+  const accs = [
+    acc('1', 'Sales A', { phone: '138 0000 0000', phoneManual: true, phoneDetected: '+8613800000000' }), // 手填没国家码，读到过
+    acc('2', 'Sales B', { phone: '139 0000 0000', phoneManual: true }), // 手填没国家码，还没读到
+    acc('3', 'Sales C', { phone: '+1 555 010 0000', phoneManual: true, phoneDetected: '+15550100001' }), // 手填的和读到的不一样：读到的为准
+    acc('4', 'Sales D', { phone: '0086 137 0000 0000', phoneManual: true }), // 手填 00 开头
+  ];
+  const T = new TeamSync({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'team-own-')), safeStorage: fakeSafe, server: SERVER, fetchImpl: L.fetchLai, now: () => clock.t,
+    timers: { setTimeout: () => ({}), clearTimeout: () => {} },
+    hooks: { ...A.team.hooks, accounts: () => accs, save: () => {}, park: () => {}, unpark: () => {}, refresh: () => {} } });
+  assert.deepEqual(await T.login({ email: 'emma@example.com', code: '123456' }), { ok: true });
+  assert.deepEqual(await T.syncNow(), { ok: true });
+  const want = ['+8613800000000', '', '+15550100001', '+8613700000000'];
+  const joinBody = L.calls.filter((c) => c.path === '/api/device/join').pop().body;
+  assert.deepEqual(joinBody.accounts.map((a) => a.phone), want, '加入时');
+  await T.syncNow();
+  const sync = L.calls.filter((c) => c.path === '/api/device/sync').pop().body;
+  assert.deepEqual(sync.status.map((x) => x.phone), want, '同步时');
+  assert.ok(!JSON.stringify(L.calls).includes('+13900000000'), '没有猜成 +1 的号码');
+});
 await test('whenSynced：没登录马上结束；登录着马上开始第一次同步并等它（成功、失败都算），最多等 maxMs；翻译、客户卡发给来财前先等它，等的时候能取消', async () => {
   const UUID9 = '00000000-0000-4000-8000-000000000009';
   let syncStatus = 200;

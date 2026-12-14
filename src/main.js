@@ -48,6 +48,7 @@ const { makeInsert } = require('./compose-insert');
 const { fromLite } = require('./floatcore');
 const { createChatOpener } = require('./chat-open');
 const { parsePhone, ccOf } = require('./phone-parse');
+const { cleanDetected, ownNumber } = require('./own-phone');
 const { createOpenHistory, shownOpens } = require('./open-history');
 const { createMessageReader } = require('./read-messages');
 const { McpModule, loadExpected } = require('./mcp-module');
@@ -368,6 +369,10 @@ function loadAccounts() {
     // 手机号：登录后自动读到的，或用户在编辑里自己填的（phoneManual）。同样只在本机显示，不给 MCP
     acc.phone = cleanPhone(acc.phone);
     acc.phoneManual = acc.phoneManual === true && !!acc.phone;
+    // 登录后读到的号码另存一份（phoneDetected，'+数字'），手填的号码盖不掉它；上报团队、补国家码都以它为准。
+    // 老版本没有这个字段：没手填过的 phone 就是读到的，拿来当初值
+    acc.phoneDetected = cleanDetected(acc.phoneDetected);
+    if (!acc.phoneDetected && !acc.phoneManual && acc.phone.startsWith('+')) acc.phoneDetected = cleanDetected(`+${acc.phone.replace(/\D/g, '')}`);
     acc.color = RADIX.accountColor(acc.color) || COLORS[i % COLORS.length]; // 0.5.12 以前的旧颜色换成同位置的新颜色
     acc.proxy = typeof acc.proxy === 'string' ? acc.proxy : '';
     acc.proxyPassword = typeof acc.proxyPassword === 'string' ? acc.proxyPassword : '';
@@ -433,10 +438,22 @@ function applyPhone(acc, phone) {
   }
 }
 
-// 登录后读到的本号手机号。用户自己填过的不覆盖
+// 登录后读到的本号手机号：总是记进 phoneDetected；显示的 phone 只在用户没自己填过时跟着改
 function setDetectedPhone(acc, phone) {
-  if (!acc || !phone || acc.phoneManual || acc.phone === phone) return;
-  acc.phone = phone;
+  if (!acc || !phone) return;
+  let changed = false;
+  const detected = cleanDetected(phone);
+  if (detected && acc.phoneDetected !== detected) { acc.phoneDetected = detected; changed = true; }
+  if (!acc.phoneManual && acc.phone !== phone) { acc.phone = phone; changed = true; }
+  if (!changed) return;
+  saveAccounts();
+  pushState();
+}
+
+// 退出登录：读到的号码作废（下次登录再读）。手填的 phone 不动
+function clearDetectedPhone(acc) {
+  if (!acc || !acc.phoneDetected) return;
+  acc.phoneDetected = '';
   saveAccounts();
   pushState();
 }
@@ -1959,7 +1976,9 @@ async function checkLogin(acc) {
     const state = await waPage.loginState(view.webContents);
     if (state === 'unknown') return false;
     // 登录后读一次自己的手机号（只读 localStorage，见 wa-page.js）；掉线后重新登录再读
-    if (state === 'needs_qr') phoneRead.delete(acc.id);
+    // 停在扫码页：读到的号码作废（重新扫码的可能是另一个号）。已经清过就什么都不做，所以每次掉线只存一次；
+    // MCP 读对话前的检查可能先把状态改成要扫码，这里不看之前的状态，照样清
+    if (state === 'needs_qr') { phoneRead.delete(acc.id); clearDetectedPhone(acc); }
     if (state === 'logged_in' && !phoneRead.has(acc.id)) {
       const phone = await waPage.readOwnNumber(view.webContents);
       if (phone) { phoneRead.add(acc.id); setDetectedPhone(acc, phone); }
@@ -2539,6 +2558,7 @@ function bindLiteEvents() {
     }
     if (status !== 'open') resetLiteBackfill(id);
     if (status === 'loggedOut' && crmQueue && (crmOn(acc) || keepQueue(acc))) crmQueue.rebackfill(id);
+    if (status === 'loggedOut') { liteMe.delete(id); clearDetectedPhone(acc); } // 重新扫码的可能是另一个号
     if (status === 'open') { loginStates.set(id, 'logged_in'); noteLoggedIn(id, 'logged_in'); if (me) liteMe.set(id, me); setDetectedPhone(acc, waPage.parseWid(me)); }
     if (['qr', 'qrExpired', 'loggedOut'].includes(status)) loginStates.set(id, 'needs_qr');
     if (['qr', 'qrExpired', 'loggedOut'].includes(status)) mcp?.controller.gate.clearAccount(id);
@@ -3784,7 +3804,7 @@ handleShell('panel:insert', ({ accountId, text, chat } = {}) => insertText(accou
 const digitsMemo = new Map();
 const customerDigits = (c) => {
   const acc = c.accountId ? findAcc(c.accountId) : null;
-  const cc = acc ? ccOf(acc.phone) : '';
+  const cc = acc ? ccOf(ownNumber(acc)) : '';
   const key = `${cc}|${c.phone}`;
   if (!digitsMemo.has(key)) {
     if (digitsMemo.size > 3000) digitsMemo.clear();
@@ -3817,7 +3837,7 @@ function rememberNumber(accountId, digits, name) {
 handleShell('chat:numberInfo', ({ accountId, phone } = {}) => {
   const acc = typeof accountId === 'string' ? findAcc(accountId) : null;
   if (!acc || isLite(acc) || page !== 'opennum' || locked || loginLocked() || typeof phone !== 'string') return null;
-  const p = parsePhone(phone.slice(0, 80), ccOf(acc.phone));
+  const p = parsePhone(phone.slice(0, 80), ccOf(ownNumber(acc)));
   const out = { err: p.err, country: p.country, formatted: p.formatted, added: p.added, lenOk: p.lenOk, expect: p.expect, got: p.national.length, zone: null, customer: null };
   if (!p.digits) return out;
   const z = zoneOfNumber(p.digits);
@@ -3837,7 +3857,7 @@ handleShell('chat:openNumber', async ({ accountId, phone, name, force } = {}) =>
   if (locked) return { result: 'failed', reason: 'locked' };
   if (isLite(acc)) return { result: 'failed', reason: 'lite' };
   // 没写国家码的按这个号自己号码的国家码补（规则见 phone-parse.js），和号码框下面那一行显示的一样
-  const p = parsePhone(phone, ccOf(acc.phone));
+  const p = parsePhone(phone, ccOf(ownNumber(acc)));
   if (!p.digits) return { result: 'failed', reason: p.err === 'need_cc' ? 'need_cc' : 'bad_phone' };
   const digits = p.digits;
   // 输入框有字时 openForUser 先停下、不切号；要打开时它把页面切到这个号（和点侧栏的号一样会离开开聊页）

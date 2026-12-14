@@ -21,6 +21,7 @@ const { canEncrypt } = require('../secure-storage');
 const { writeJsonAtomic, readJsonRetry } = require('../atomic');
 const errtext = require('../errtext');
 const RADIX = require('../colors/radix');
+const { teamPhone } = require('../own-phone');
 
 const PROTOCOL = 1;
 const FILE = 'team.json';
@@ -54,10 +55,9 @@ function cleanMinVersion(v) {
   return SEMVER_RE.test(s) ? s : '';
 }
 
-// 这个号自己的号码，给来财的格式：'+数字'；读不到或不像号码就是 ''
+// 这个号自己的号码，给团队后台的格式：'+数字'；登录后读到的优先，手填的没写国家码就是 ''（规则见 own-phone.js）
 function phoneOf(acc) {
-  const d = String((acc && acc.phone) || '').replace(/\D/g, '');
-  return /^[1-9]\d{5,14}$/.test(d) ? `+${d}` : '';
+  return teamPhone(acc);
 }
 
 function cleanServer(raw) {
