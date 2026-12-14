@@ -306,6 +306,10 @@ function makeH(doc) {
     NC.checkNumbers('价格 2.35', 'Preis 2,53', { sourceLang: 'zh', targetLang: 'de' }).message,
     '数字和原文不一样：2.35，2,53'
   );
+  assert.strictEqual(
+    NC.checkNumbers('Und Nummer 1 in 24 Zoll?', '你好，1 号还有货吗？', { sourceLang: 'de', targetLang: 'zh' }).message,
+    '数字和原文不一样：24 Zoll'
+  );
 
   // ===== 4. translate.js + outcache.js 缓存命中重算 & PR #489 上下文隔离 =====
   const T = require('../src/translate');

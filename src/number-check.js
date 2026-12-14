@@ -358,13 +358,11 @@
       const unit = suffix.unit || prefixCur;
       const values = baseVals.map((v) => cleanFloat(v * scale.mult));
 
-      // 展示用的精简原文片段
+      // 展示用的精简原文片段（保留规格单位在原文中的空格写法，如 12mm / 24 Zoll）
       let display = numStr;
       if (scale.text) display = `${numStr}${scale.text}`;
-      if (SPEC_UNITS.has(unit) && suffix.text) {
-        const sep = /^[A-Za-z%"″]/.test(suffix.text) ? '' : ' ';
-        display = `${display}${sep}${suffix.text}`;
-      }
+      const rawUnit = SPEC_UNITS.has(unit) && suffix.text ? after.slice(scale.len, scale.len + suffix.len) : '';
+      if (rawUnit) display = `${display}${rawUnit}`;
 
       rawNums.push({
         kind: 'num',
@@ -374,6 +372,7 @@
         numStr,
         scaleLen: scale.len,
         suffixText: suffix.text,
+        rawUnit,
         start,
         end: end + scale.len + suffix.len,
       });
@@ -389,10 +388,8 @@
         if (RANGE_CONN.test(between)) {
           cur.unit = next.unit;
           cur.suffixText = next.suffixText;
-          if (next.suffixText) {
-            const sep = /^[A-Za-z%"″]/.test(next.suffixText) ? '' : ' ';
-            cur.raw = `${cur.raw}${sep}${next.suffixText}`;
-          }
+          cur.rawUnit = next.rawUnit;
+          if (next.rawUnit) cur.raw = `${cur.raw}${next.rawUnit}`;
         }
       }
     }
