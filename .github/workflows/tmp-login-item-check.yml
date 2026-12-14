@@ -1,0 +1,24 @@
+# 临时：在 Windows 上看开机启动登记的注册表项（合并前删掉）
+name: tmp login item check
+
+on:
+  push:
+    branches: [claude/project-thread-nkxiuj]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  login-item:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 开机启动登记
+        run: npx electron scripts/tmp-login-item-check.js
