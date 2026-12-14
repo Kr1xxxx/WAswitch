@@ -1096,31 +1096,32 @@ function writeSizedFile(filePath, sizeBytes) {
     const p2 = startAccount(acc, 0);
     assert.strictEqual(p1, p2, '并发 startAccount 必须共享同一个在途 Promise');
     assert.strictEqual(viewStarting.get('a1'), p1);
+    await flush();
     assert.strictEqual(proxyCalls.length, 1);
 
-    // 9b: 旧代理 p1 卡在 proxy.apply 时，模拟 editor:save：destroyView -> 换新代理 -> startAccount 发起新构建 p3
+    // 9b: 旧代理 p1 卡在 proxy.apply 时，模拟 editor:save：destroyView -> 换新代理 -> startAccount 发起新构建 p3（串行排队不交叉）
     destroyView('a1');
     acc.proxy = 'socks5://127.0.0.1:7899';
     const p3 = startAccount(acc, 0);
     assert.notStrictEqual(p3, p1, 'destroyView 作废旧构建后，新 startAccount 必须开启新构建 Promise');
-    assert.strictEqual(proxyCalls.length, 2);
+    await flush();
+    assert.strictEqual(proxyCalls.length, 1, '旧 proxy.apply 未 settle 前新构建必须串行等待，不得并发交叉');
+
+    // 旧代理 p1 失败返回：必须被 viewBuildSeq 拦下，绝不建孤儿视图也不覆写 proxyReady / views；随后串行链放行新构建 p3
+    proxyResolvers[0]({ error: 'old proxy failed' });
+    await p1;
+    await flush();
+    assert.strictEqual(createdCount, 0, '旧代理过期返回不得构造任何 WebContentsView');
+    assert.strictEqual(proxyCalls.length, 2, '旧 proxy.apply settle 后新构建立刻接棒执行 proxy.apply');
     assert.strictEqual(proxyCalls[1], 'socks5://127.0.0.1:7899');
 
-    // 先让新代理 p3 完成建视图
     proxyResolvers[1]({ ok: true });
     const newView = await p3;
     assert.ok(newView, '新代理构建应成功创建视图');
     assert.strictEqual(views.get('a1'), newView);
+    assert.strictEqual(proxyReady.get('a1'), true, '新代理 proxyReady 必须为 true');
     assert.strictEqual(childViews.size, 1, '窗口内应仅有 1 个活视图');
     assert.strictEqual(createdCount, 1);
-
-    // 随后旧代理 p1 晚到返回错误结果：必须被 viewBuildSeq 拦下，绝不建孤儿视图也不覆写 proxyReady / views
-    proxyResolvers[0]({ error: 'old proxy failed' });
-    await p1;
-    assert.strictEqual(views.get('a1'), newView, '旧代理晚到不得覆写新视图');
-    assert.strictEqual(proxyReady.get('a1'), true, '旧代理晚到不得覆写新代理的 proxyReady 状态');
-    assert.strictEqual(childViews.size, 1, '旧代理晚到绝不能泄漏孤儿 WebContentsView');
-    assert.strictEqual(createdCount, 1, '旧代理晚到不得构造第二个 WebContentsView');
     assert.strictEqual(viewStarting.has('a1'), false);
 
     // 9c: 视图已存在时再次调 startAccount 幂等返回现有视图，不重建
@@ -1135,6 +1136,7 @@ function writeSizedFile(filePath, sizeBytes) {
     views.set('a1', orphanView);
     childViews.add(orphanView);
     const pFallback = createView(acc, 0);
+    await flush();
     proxyResolvers[proxyResolvers.length - 1]({ ok: true });
     const replacementView = await pFallback;
     assert.ok(replacementView && replacementView !== orphanView, '兜底清理旧视图后应继续完成新视图创建');
@@ -1267,6 +1269,365 @@ function writeSizedFile(filePath, sizeBytes) {
     bootQueued.clear();
     assert.strictEqual(ctx.__fns.updateWorkReason(), null, 'bootQueued 清空后 updateWorkReason 应返回 null');
     assert.strictEqual(ctx.__fns.updateBusyReason(), null, 'bootQueued 清空后 updateBusyReason 应返回 null');
+  });
+
+  await test('⑫ [R2 B-1] fingerprint.attach 遭 destroyView 打断平稳早退，单号异常隔离绝不中断后续排队账号 acc3/acc4 启动', async () => {
+    const bootStart = mainSrc.indexOf('const bootQueued = new Set();');
+    const bootEnd = mainSrc.indexOf('\nfunction accountStatus(id)', bootStart);
+    const bootBlock = mainSrc.slice(bootStart, bootEnd).replace('const bootQueued = new Set();', '');
+    const buildSeqStart = mainSrc.indexOf('const viewBuildSeq = new Map();');
+    const createEnd = mainSrc.indexOf('\n// ---------- 轻量模式 ----------', buildSeqStart);
+    const viewBlock = mainSrc.slice(buildSeqStart, createEnd);
+    const sStart = mainSrc.indexOf('const viewStarting = new Map();');
+    const sEnd = mainSrc.indexOf('\n// 主进程看到的轻量模式状态', sStart);
+    const startBlock = mainSrc.slice(sStart, sEnd);
+
+    const acc1 = { id: '1', name: 'A1', mode: 'web', proxy: '' };
+    const acc2 = { id: '2', name: 'A2', mode: 'web', proxy: '' };
+    const acc3 = { id: '3', name: 'A3', mode: 'web', proxy: '' };
+    const acc4 = { id: '4', name: 'A4', mode: 'web', proxy: '' };
+    const order = [acc1, acc2, acc3, acc4];
+    const views = new Map();
+    const bootQueued = new Set();
+    const loginStates = new Map([['1', 'logged_in'], ['2', 'logged_in'], ['3', 'logged_in'], ['4', 'logged_in']]);
+    const problems = new Map();
+    const loadUrlIds = [];
+    const warns = [];
+    const clock = makeFakeClock();
+    const childViews = new Set();
+
+    let rejectAttach2 = null;
+    let attach2Reached = null;
+    const attach2Wait = new Promise((r) => { attach2Reached = r; });
+
+    class FakeView {
+      constructor() {
+        this.closed = false;
+        const wc = new EventEmitter();
+        wc.setWebRTCIPHandlingPolicy = () => {};
+        wc.isDestroyed = () => this.closed;
+        wc.isLoading = () => false;
+        wc.getURL = () => 'https://web.whatsapp.com/';
+        wc.debugger = { isAttached: () => false, detach: () => {} };
+        wc.close = () => { this.closed = true; wc.emit('destroyed'); };
+        wc.loadURL = () => {
+          loadUrlIds.push(wc.__accId);
+          return Promise.resolve();
+        };
+        this.webContents = wc;
+      }
+      setBorderRadius() {}
+      setVisible() {}
+    }
+
+    const ctx = vm.createContext({
+      Set, Map, Array, Date, Math, String, Number, Boolean, Promise,
+      console: { log() {}, warn: (m) => warns.push(String(m)) },
+      setTimeout: clock.setTimeoutFn,
+      clearTimeout: clock.clearTimeoutFn,
+      WebContentsView: FakeView,
+      VIEW_RADIUS: 10,
+      WA_URL: 'https://web.whatsapp.com/',
+      RELOAD_QUIET_MAX_MS: 120000,
+      RELOAD_QUIET_MS: 5000,
+      TEAM_PROXY_PROBLEM: { kind: 'teamProxy' },
+      accounts: order,
+      bootQueued,
+      views,
+      liteStates: new Map(),
+      loginStates,
+      problems,
+      proxyReady: new Map(),
+      wcAccount: new Map(),
+      pendingLoad: new Set(),
+      blankCount: new Map(),
+      loadStartedAt: new Map(),
+      rebuilding: new Set(),
+      webLoadedAt: new Map(),
+      win: {
+        contentView: {
+          addChildView: (v) => childViews.add(v),
+          removeChildView: (v) => childViews.delete(v),
+        },
+      },
+      session: { fromPartition: () => ({ setUserAgent: () => {}, setSpellCheckerEnabled: () => {} }) },
+      fingerprint: {
+        resolve: () => ({ userAgent: 'UA', acceptLanguage: 'en-US' }),
+        attach: (wc) => {
+          if (wc.__accId === '2') {
+            attach2Reached();
+            return new Promise((_res, rej) => { rejectAttach2 = rej; });
+          }
+          return Promise.resolve();
+        },
+      },
+      proxy: { apply: async () => ({ ok: true }) },
+      downloads: { setup: () => {} },
+      setupPermissions: () => {},
+      applySpellcheck: () => {},
+      webrtcPolicy: () => 'disable_non_proxied_udp',
+      setupNavigationGuards: () => {},
+      setupPageMenu: (_wc, _ses, id) => { _wc.__accId = id; },
+      selTr: { watch: () => {} },
+      focusGuard: { watch: () => {} },
+      viewShown: () => true,
+      viewVisible: () => true,
+      throttled: () => false,
+      memory: { syncBackgroundThrottling: () => {} },
+      watchBlank: () => {},
+      syncWaSound: () => {},
+      notifier: { unread: new Map(), update: () => {}, hold: () => {} },
+      savedUnread: () => 0,
+      rememberUnread: () => {},
+      pushState: () => {},
+      armQrWatch: () => {},
+      waPage: { loginState: async () => 'logged_in' },
+      portProbeFor: async () => null,
+      loadProblem: () => ({ kind: 'network' }),
+      setProblem: (id, p) => { if (p) problems.set(id, p); else problems.delete(id); },
+      scheduleRetry: () => {},
+      clearRetry: () => {},
+      stepZoom: () => {},
+      applyZoom: () => {},
+      hangGuard: { resetHang: () => {}, onUnresponsive: () => {}, onRenderProcessGone: () => ({ action: 'ignore' }) },
+      netWatch: { forget: () => {} },
+      netEvent: () => {},
+      isParked: () => false,
+      isLite: () => false,
+      findAcc: (id) => order.find((a) => a.id === id) || null,
+      startLite: () => {},
+      refresh: () => {},
+      activeId: '1',
+      page: 'account',
+    });
+    vm.runInContext(`${bootBlock}\n${viewBlock}\n${startBlock}\nthis.__run = { runBootQueue, destroyView, createView };`, ctx);
+
+    // 12a: acc2 在 fingerprint.attach 期间被 destroyView 打断并抛 Object has been destroyed
+    const q = ctx.__run.runBootQueue(order, {
+      setTimeoutFn: clock.setTimeoutFn,
+      clearTimeoutFn: clock.clearTimeoutFn,
+      now: clock.now,
+    });
+    await flush();
+    await clock.advance(1000); // acc1 -> gap -> 进入 acc2
+    await attach2Wait;
+
+    // 模拟 editor:save / parkAccount / removeAccount 打断 acc2
+    ctx.__run.destroyView('2');
+    rejectAttach2(new Error('Object has been destroyed (ERR_ABORTED)'));
+    await flush();
+    await clock.advance(1000); // 进入 acc3
+    await clock.advance(1000); // 进入 acc4
+    await q;
+
+    assert.strictEqual(views.has('1'), true, 'acc1 应已建视图');
+    assert.strictEqual(views.has('2'), false, '被打断的 acc2 不得残留旧视图');
+    assert.strictEqual(views.has('3'), true, 'acc2 被打断抛错后，后续 acc3 必须照常启动');
+    assert.strictEqual(views.has('4'), true, 'acc2 被打断抛错后，后续 acc4 必须照常启动');
+    assert.deepStrictEqual(loadUrlIds, ['1', '3', '4'], '被打断的 acc2 不得 loadURL，acc3/acc4 正常 loadURL');
+    assert.strictEqual(bootQueued.size, 0);
+
+    // 12b: 即使单号 startAccount 抛出非预期异常，runBootQueue 也必须隔离异常继续启动后续账号
+    const started2 = [];
+    const bootQueued2 = new Set();
+    const warns2 = [];
+    const mod2 = loadBootQueueBlock({
+      bootQueued: bootQueued2,
+      views: new Map(),
+      loginStates: new Map(),
+      liteStates: new Map(),
+      problems: new Map(),
+      isLite: () => false,
+      isParked: () => false,
+      findAcc: (id) => order.find((a) => a.id === id) || null,
+      refresh: () => {},
+      console: { log() {}, warn: (m) => warns2.push(String(m)) },
+      startAccount: async (acc) => {
+        started2.push(acc.id);
+        if (acc.id === '2') throw new Error('unexpected start boom');
+      },
+    });
+    await mod2.runBootQueue(order, {
+      setTimeoutFn: clock.setTimeoutFn,
+      clearTimeoutFn: clock.clearTimeoutFn,
+      now: clock.now,
+      gapMs: 0,
+    });
+    assert.deepStrictEqual(started2, ['1', '2', '3', '4'], '单号异常不得阻断 acc3/acc4 启动');
+    assert.strictEqual(bootQueued2.size, 0, '单号异常后 bootQueued 仍必须清空');
+    assert.ok(warns2.some((w) => w.includes('unexpected start boom')), '单号异常应记录 warn 日志');
+  });
+
+  await test('⑬ [R2 I-1] 共享 persist:wa-<id> 会话上 proxy.apply 严格串行，杜绝旧重试/BLACKHOLE 跨代覆写新代理', async () => {
+    const buildSeqStart = mainSrc.indexOf('const viewBuildSeq = new Map();');
+    const createEnd = mainSrc.indexOf('\n// ---------- 轻量模式 ----------', buildSeqStart);
+    const viewBlock = mainSrc.slice(buildSeqStart, createEnd);
+    const sStart = mainSrc.indexOf('const viewStarting = new Map();');
+    const sEnd = mainSrc.indexOf('\n// 主进程看到的轻量模式状态', sStart);
+    const startBlock = mainSrc.slice(sStart, sEnd);
+    assert.ok(viewBlock.includes('proxyApplySeq'), 'src/main.js 必须维护 proxyApplySeq 会话串行链');
+
+    const acc = { id: 's1', name: 'Serial', mode: 'web', proxy: 'socks5://127.0.0.1:7891' };
+    const views = new Map();
+    const problems = new Map();
+    const proxyReady = new Map();
+    const childViews = new Set();
+
+    // 共享模拟 session：追踪并发数与最终生效的 ses.setProxy 配置
+    let activeApply = 0;
+    let maxConcurrentApply = 0;
+    const setProxyHistory = [];
+    let lastProxyConfig = null;
+    const sharedSes = {
+      setUserAgent: () => {},
+      setSpellCheckerEnabled: () => {},
+      async setProxy(cfg) {
+        setProxyHistory.push(cfg);
+        lastProxyConfig = cfg;
+      },
+    };
+
+    let releaseOldRetry = null;
+    let oldApplyStarted = null;
+    const oldApplyWait = new Promise((r) => { oldApplyStarted = r; });
+
+    class FakeView {
+      constructor() {
+        this.closed = false;
+        const wc = new EventEmitter();
+        wc.setWebRTCIPHandlingPolicy = () => {};
+        wc.isDestroyed = () => this.closed;
+        wc.debugger = { isAttached: () => false, detach: () => {} };
+        wc.close = () => { this.closed = true; };
+        wc.loadURL = () => Promise.resolve();
+        this.webContents = wc;
+      }
+      setBorderRadius() {}
+      setVisible() {}
+    }
+
+    const ctx = vm.createContext({
+      Set, Map, Array, Date, Math, String, Number, Boolean, Promise, console,
+      setTimeout: (fn) => ({ unref() {} }),
+      clearTimeout: () => {},
+      WebContentsView: FakeView,
+      VIEW_RADIUS: 10,
+      WA_URL: 'https://web.whatsapp.com/',
+      RELOAD_QUIET_MAX_MS: 120000,
+      RELOAD_QUIET_MS: 5000,
+      TEAM_PROXY_PROBLEM: { kind: 'teamProxy' },
+      accounts: [acc],
+      views,
+      problems,
+      proxyReady,
+      wcAccount: new Map(),
+      pendingLoad: new Set(),
+      blankCount: new Map(),
+      loadStartedAt: new Map(),
+      rebuilding: new Set(),
+      webLoadedAt: new Map(),
+      win: {
+        contentView: {
+          addChildView: (v) => childViews.add(v),
+          removeChildView: (v) => childViews.delete(v),
+        },
+      },
+      session: { fromPartition: () => sharedSes },
+      fingerprint: {
+        resolve: () => ({ userAgent: 'UA', acceptLanguage: 'en-US' }),
+        attach: async () => {},
+      },
+      proxy: {
+        // 真实模拟 proxy.js 的 attempt=0/1 重试与 BLACKHOLE 兜底写 ses.setProxy
+        apply: async (ses, raw) => {
+          activeApply += 1;
+          maxConcurrentApply = Math.max(maxConcurrentApply, activeApply);
+          try {
+            if (raw === 'socks5://127.0.0.1:7891') {
+              await ses.setProxy({ mode: 'fixed_servers', proxyRules: 'socks5://127.0.0.1:7891' });
+              oldApplyStarted();
+              await new Promise((r) => { releaseOldRetry = r; });
+              // 模拟 attempt=1 重试 + 异常走 BLACKHOLE 兜底
+              await ses.setProxy({ mode: 'fixed_servers', proxyRules: 'socks5://127.0.0.1:9' });
+              return { error: '断开旧连接没有回应' };
+            }
+            await ses.setProxy({ mode: 'fixed_servers', proxyRules: raw });
+            return { ok: true };
+          } finally {
+            activeApply -= 1;
+          }
+        },
+      },
+      downloads: { setup: () => {} },
+      setupPermissions: () => {},
+      applySpellcheck: () => {},
+      webrtcPolicy: () => 'disable_non_proxied_udp',
+      setupNavigationGuards: () => {},
+      setupPageMenu: () => {},
+      selTr: { watch: () => {} },
+      focusGuard: { watch: () => {} },
+      viewShown: () => true,
+      viewVisible: () => true,
+      throttled: () => false,
+      memory: { syncBackgroundThrottling: () => {} },
+      watchBlank: () => {},
+      syncWaSound: () => {},
+      notifier: { unread: new Map(), update: () => {}, hold: () => {} },
+      savedUnread: () => 0,
+      rememberUnread: () => {},
+      pushState: () => {},
+      armQrWatch: () => {},
+      waPage: { loginState: async () => 'logged_in' },
+      portProbeFor: async () => null,
+      loadProblem: () => ({ kind: 'network' }),
+      setProblem: (id, p) => { if (p) problems.set(id, p); else problems.delete(id); },
+      scheduleRetry: () => {},
+      clearRetry: () => {},
+      stepZoom: () => {},
+      applyZoom: () => {},
+      hangGuard: { resetHang: () => {}, onUnresponsive: () => {}, onRenderProcessGone: () => ({ action: 'ignore' }) },
+      netWatch: { forget: () => {} },
+      netEvent: () => {},
+      isParked: () => false,
+      isLite: () => false,
+      findAcc: (id) => (id === acc.id ? acc : null),
+      startLite: () => {},
+      refresh: () => {},
+      activeId: 's1',
+      page: 'account',
+    });
+    vm.runInContext(`${viewBlock}\n${startBlock}\nthis.__exports = { startAccount, destroyView, proxyApplySeq: typeof proxyApplySeq !== 'undefined' ? proxyApplySeq : null };`, ctx);
+    const { startAccount, destroyView, proxyApplySeq } = ctx.__exports;
+
+    // 1. 启动旧代理构建，卡在 closeConnections 重试前
+    const pOld = startAccount(acc, 0);
+    await oldApplyWait;
+    assert.strictEqual(setProxyHistory.length, 1);
+    assert.strictEqual(lastProxyConfig.proxyRules, 'socks5://127.0.0.1:7891');
+
+    // 2. 模拟 editor:save 改新代理并重建：必须排队等待旧 proxy.apply 结束，不得并发交叉写 ses.setProxy
+    destroyView('s1');
+    acc.proxy = 'socks5://127.0.0.1:7899';
+    const pNew = startAccount(acc, 0);
+    await flush();
+    assert.strictEqual(maxConcurrentApply, 1, '同一会话上绝对禁止并发执行 proxy.apply');
+    assert.strictEqual(setProxyHistory.length, 1, '旧 proxy.apply 未结束前，新 proxy.apply 必须排队等待');
+
+    // 3. 释放旧 proxy.apply（模拟其写入 BLACKHOLE 兜底并返回 error）
+    releaseOldRetry();
+    await Promise.all([pOld, pNew]);
+
+    assert.strictEqual(maxConcurrentApply, 1, '全过程 proxy.apply 最大并发数必须严格为 1');
+    assert.deepStrictEqual(
+      setProxyHistory.map((c) => c.proxyRules),
+      ['socks5://127.0.0.1:7891', 'socks5://127.0.0.1:9', 'socks5://127.0.0.1:7899'],
+      '旧代理 BLACKHOLE 必须先结束，新代理最后写入且不被覆写',
+    );
+    assert.strictEqual(lastProxyConfig.proxyRules, 'socks5://127.0.0.1:7899', '最终 ses 代理必须 100% 停在新代理');
+    assert.strictEqual(proxyReady.get('s1'), true);
+    assert.strictEqual(views.has('s1'), true);
+    assert.strictEqual(childViews.size, 1);
+    assert.strictEqual(proxyApplySeq.size, 0, '串行链完成后必须删键防内存泄漏');
   });
 
   finished = true;

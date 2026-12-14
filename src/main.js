@@ -1075,6 +1075,8 @@ async function runBootQueue(order, opts = {}) {
       }
       try {
         await startAccount(acc, 0);
+      } catch (e) {
+        console.warn(`启动账号 ${acc.id} 出错：${e && e.message ? e.message : e}`);
       } finally {
         dropBootQueued(acc.id, gen);
       }
@@ -2674,10 +2676,20 @@ waPage.setIsolatedObserver({
 });
 
 const viewBuildSeq = new Map(); // id -> 递增视图构建代数，防并发/重建时旧代理晚到覆写或孤儿视图泄漏
+const proxyApplySeq = new Map(); // id -> 同账号会话 proxy.apply 串行尾 Promise，防并发交叉覆写 ses.setProxy
 function nextViewBuildSeq(id) {
   const seq = (viewBuildSeq.get(id) || 0) + 1;
   viewBuildSeq.set(id, seq);
   return seq;
+}
+function runProxyApplySerial(id, fn) {
+  const prev = proxyApplySeq.get(id) || Promise.resolve();
+  const result = prev.then(fn);
+  const tail = result.then(() => {}, () => {}).finally(() => {
+    if (proxyApplySeq.get(id) === tail) proxyApplySeq.delete(id);
+  });
+  proxyApplySeq.set(id, tail);
+  return result;
 }
 
 async function createView(acc, loadDelay = 0) {
@@ -2690,9 +2702,12 @@ async function createView(acc, loadDelay = 0) {
   // 代理没设好之前先关掉拼写检查，免得词典下载走真实 IP
   ses.setSpellCheckerEnabled(false);
   downloads.setup(acc, ses);
-  const applied = await proxy.apply(ses, acc.proxy);
+  const applied = await runProxyApplySerial(acc.id, async () => {
+    if (isParked(acc) || !findAcc(acc.id) || viewBuildSeq.get(acc.id) !== mySeq) return null;
+    return proxy.apply(ses, acc.proxy);
+  });
   // 等代理的这一会儿号被停了（锁成登录页、被收回）、被删或已被更新的构建取代：不再建页面
-  if (isParked(acc) || !findAcc(acc.id) || viewBuildSeq.get(acc.id) !== mySeq) return;
+  if (!applied || isParked(acc) || !findAcc(acc.id) || viewBuildSeq.get(acc.id) !== mySeq) return;
   // 拼写检查每个号单独开关，默认关。代理设好了才打开（打开时 Windows 可能会下载词典）
   proxyReady.set(acc.id, !applied.error);
   if (!applied.error) applySpellcheck(acc, ses);
@@ -2843,7 +2858,12 @@ async function createView(acc, loadDelay = 0) {
     });
     return view;
   }
-  await fingerprint.attach(wc);
+  try {
+    await fingerprint.attach(wc);
+  } catch (e) {
+    if (isParked(acc) || !findAcc(acc.id) || viewBuildSeq.get(acc.id) !== mySeq || views.get(acc.id) !== view || wc.isDestroyed()) return;
+    throw e;
+  }
   if (isParked(acc) || !findAcc(acc.id) || viewBuildSeq.get(acc.id) !== mySeq || views.get(acc.id) !== view || wc.isDestroyed()) return;
   if (loadDelay) {
     pendingLoad.add(acc.id);
