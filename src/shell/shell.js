@@ -2407,6 +2407,41 @@ function setWhen(at) {
 let netLogCache = [];
 let netLogAt = 0;
 let netFilter = '';
+let diagCopied = false;
+let diagBusy = false;
+let diagTimer = null;
+let diagGen = 0;
+const isDiagLocked = () => !!(s && (s.locked || s.loginLocked || isUpgradePage()));
+function resetDiagCopy() {
+  if (!diagTimer && !diagCopied && !diagBusy) return;
+  diagGen += 1;
+  if (diagTimer) { clearTimeout(diagTimer); diagTimer = null; }
+  diagCopied = false;
+  diagBusy = false;
+}
+async function copyDiagInfo() {
+  if (diagBusy || isDiagLocked() || typeof window.wa?.diagCopy !== 'function') return;
+  const gen = ++diagGen;
+  diagBusy = true;
+  diagCopied = false;
+  if (diagTimer) { clearTimeout(diagTimer); diagTimer = null; }
+  render(true);
+  let res = null;
+  try { res = await window.wa.diagCopy(); } catch { res = null; }
+  if (gen !== diagGen) return;
+  diagBusy = false;
+  if (res && res.ok === true && !isDiagLocked() && s.page === 'settings' && settingsTab === 'net') {
+    diagCopied = true;
+    diagTimer = setTimeout(() => {
+      diagTimer = null;
+      diagCopied = false;
+      if (s.page === 'settings' && settingsTab === 'net') render(true);
+    }, 2000);
+  } else {
+    diagCopied = false;
+  }
+  if (s.page === 'settings' && settingsTab === 'net') render(true);
+}
 async function loadNetLog() {
   netLogAt = Date.now();
   try { netLogCache = await window.wa.netLog(); } catch { netLogCache = []; }
@@ -2452,7 +2487,8 @@ function netPage(page) {
           h('span', { class: `net-drops${drops ? ' bad' : ''}`, role: 'cell' }, drops ? `${drops} 次` : '0'),
           h('span', { class: a.problem ? 'net-soft bad' : 'net-soft', role: 'cell' }, a.problem ? a.problemShort : '正常'));
       })),
-    h('div', { class: 'hstack net-filter', style: { justifyContent: 'space-between' } }, filterSel,
+    h('div', { class: 'hstack net-filter' }, filterSel,
+      h('button', { class: 'btn', type: 'button', disabled: diagBusy || isDiagLocked(), onclick: copyDiagInfo }, diagCopied ? '已复制' : '复制诊断信息'),
       netLogCache.length ? h('button', { class: 'btn', onclick: async () => { await window.wa.netLogClear(); loadNetLog(); } }, '清空记录') : null),
     rows.length
       ? h('div', { class: 'box ov-log' }, rows.map((e) => {
@@ -2999,6 +3035,7 @@ function render(forceContent = false) {
   // 账号页上盖着 WhatsApp 页面（网页号、没出问题、没锁）：顶栏底线和工作台左线去掉（shell.css，main.js 的 VIEW_INSET）
   document.body.classList.toggle('wa-view', s.page === 'account' && !!acc && !acc.problem && acc.mode !== 'lite' && !s.locked && !isUpgradePage());
   if (s.page !== 'editor') liveColor = null;
+  if (s.page !== 'settings' || settingsTab !== 'net' || isDiagLocked()) resetDiagCopy();
   renderSide();
   renderAi();
   renderTop();

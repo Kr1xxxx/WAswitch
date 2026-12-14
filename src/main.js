@@ -78,6 +78,7 @@ const { zoneOfNumber } = require('./customer-time');
 const { OfflineWatch, LITE_OFFLINE, WEB_OFFLINE, offlineMessage } = require('./offline-watch');
 const { createNetWatch, formatOfflineNotice, netDownDetail } = require('./net-watch');
 const { createBlindWatch } = require('./blind-watch');
+const { buildDiagReport } = require('./diag-copy');
 
 // 页面缩放的几档（和 Chrome 一样），网页版号默认 90%
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
@@ -4091,6 +4092,47 @@ handleShell('netlog:clear', () => {
   const old = netLog.clear();
   if (old.length) offerUndo({ kind: 'netlog', where: 'body', text: '已清空连接记录' }, () => { netLog.restore(old); pushState(); });
   return true;
+});
+// 一键复制脱敏诊断信息：锁屏/未登录/必更新状态严格拦截，严禁读业务数据或写剪贴板
+handleShell('diag:copy', async () => {
+  if (uiPrivacyLocked()) return { ok: false };
+  const pcOnline = typeof electronNet === 'undefined' || electronNet.isOnline();
+  const diagAccounts = visibleAccounts().map((acc) => {
+    const problem = problems.get(acc.id);
+    const health = proxyHealth.get(acc.id);
+    return {
+      id: acc.id,
+      mode: isLite(acc) ? 'lite' : 'web',
+      hasProxy: !!acc.proxy,
+      exitCountry: acc.proxy && health ? health.country : '',
+      teamNeedsProxy: !!acc.teamNeedsProxy,
+      parked: isParked(acc),
+      problemKind: problem ? problem.kind : '',
+      needsQr: loginStates.get(acc.id) === 'needs_qr',
+      netDown: netDown.has(acc.id),
+      online: pcOnline,
+      blind: typeof blindWatch !== 'undefined' && blindWatch.isBlind(acc.id),
+      bootQueued: bootQueued.has(acc.id),
+      status: accountStatus(acc.id),
+    };
+  });
+  const events = netLog ? netLog.load().filter((e) => !isParkedId(e.id)) : [];
+  const { text, count } = buildDiagReport({
+    version: app.getVersion(),
+    platform: process.platform,
+    arch: process.arch,
+    release: os.release(),
+    now: Date.now(),
+    accounts: diagAccounts,
+    netLog: events,
+  });
+  if (!text) return { ok: false };
+  try {
+    await clipboard.writeText(text);
+    return { ok: true, count };
+  } catch {
+    return { ok: false };
+  }
 });
 // ---- 面板 ----
 onShell('panel:toggle', (on) => togglePanel(typeof on === 'boolean' ? on : !panelWanted()));
