@@ -220,7 +220,7 @@ function writeSizedFile(filePath, sizeBytes) {
     const readyBody = mainSrc.slice(readyIdx, mainSrc.indexOf('// ---------- 本地界面发来的操作 ----------', readyIdx));
     assert.ok(!readyBody.includes('await runBootQueue('), 'whenReady 中不得 await runBootQueue 阻塞后续后台守卫');
     assert.ok(readyBody.includes('const bootPromise = runBootQueue('), 'whenReady 必须异步启动 runBootQueue 并拿到 bootPromise');
-    assert.ok(readyBody.includes('const hiddenStart = shouldStartHidden()'), 'whenReady 应复用单次 shouldStartHidden()');
+    assert.ok(readyBody.includes("const hiddenStart = process.argv.includes('--hidden') || !win.isVisible()"), 'whenReady 应判断缩托盘启动态且不重复消费 shouldStartHidden()');
 
     const bootIdx = readyBody.indexOf('const bootPromise = runBootQueue(');
     const memIdx = readyBody.indexOf('memoryManager.start()');

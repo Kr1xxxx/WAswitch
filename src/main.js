@@ -4099,8 +4099,7 @@ app.whenReady().then(async () => {
   page = loginLocked() || promptLogin() ? 'login' : visibleAccounts().length ? 'account' : 'welcome';
   refresh();
   // 带 --hidden 启动时一般缩在托盘；要登录或还没有账号时照样弹出窗口（见 boot-window.js）
-  const hiddenStart = shouldStartHidden();
-  if (showAtBoot({ hiddenStart, page })) win.show();
+  if (showAtBoot({ hiddenStart: shouldStartHidden(), page })) win.show();
   if (dataStart.fallback) setTimeout(() => notifier.notifyApp('D 盘打不开', datadir.fallbackText(dataStart)), 5000);
   else if (dataStart.shared) setTimeout(() => notifier.notifyApp('账号数据已分开', datadir.fallbackText(dataStart)), 5000);
   if (crashedAtFromArgv()) setTimeout(() => { if (!quitting) notifier.notifyApp('WAswitch', '刚才出错，已自动重启'); }, 5000).unref?.();
@@ -4123,6 +4122,7 @@ app.whenReady().then(async () => {
   watchNetwork();
 
   // 非阻塞错峰启动：先打开当前账号，后续账号按就绪信号（上限 15 秒）与错峰间隔后台推进，不阻塞后台守卫
+  const hiddenStart = process.argv.includes('--hidden') || !win.isVisible();
   const order = visibleAccounts().sort((a, b) => (b.id === activeId) - (a.id === activeId)); // 正在看的号先开
   const bootPromise = runBootQueue(order, {
     checkAbort: () => loginLocked(),
