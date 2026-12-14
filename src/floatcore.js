@@ -11,7 +11,9 @@
 const crypto = require('crypto');
 const { textKey, cleanVia, VIEW_MAX } = require('./trstore');
 const { isChinese } = require('./langdetect');
+const { PREFIX: NUM_WARN_PREFIX, numberWarn } = require('./number-check');
 const TrInfo = require('./shell/tr-info');
+const restoredWarn = (text, tr, edited) => (!edited && text && tr ? numberWarn(text, tr, { targetLang: '中文' }) : []);
 
 const KEEP_PER_ACCOUNT = 200;
 const BACKFILL = 5; // 打开自动翻译或切到一个对话时，最近 5 条没翻的照常自动翻（算额度）
@@ -188,12 +190,23 @@ function inlineClicks(clicks, list, accId, activeId, counts) {
   return { run, repaint };
 }
 
+function inlineWarnText(list) {
+  if (!Array.isArray(list) || !list.length) return '';
+  const nums = list.filter((w) => typeof w === 'string' && w.startsWith(NUM_WARN_PREFIX));
+  const contacts = list.filter((w) => typeof w === 'string' && w && !w.startsWith(NUM_WARN_PREFIX));
+  const parts = [];
+  if (contacts.length) parts.push(`译文里有原文没有的内容：${contacts.slice(0, 3).join('、')}`);
+  if (nums.length) parts.push(nums[0]);
+  return parts.join('；');
+}
+
 // 一条消息下面显示什么：k = done（译文）| busy（翻译中）| error（原因 + 重试）| manual（「翻译」按钮）；不用翻的（skip）不显示
 function inlineEntry(it) {
   const voice = typeof it.voice === 'number' && !it.text;
-  if (it.state === 'done') return it.tr ? { k: 'done', t: it.tr } : null;
+  const w = inlineWarnText(it.warn);
+  if (it.state === 'done') return it.tr ? { k: 'done', t: it.tr, ...(w ? { w } : {}) } : null;
   // 已经有译文、正在纠错或纠错失败：气泡里照旧显示原来的译文（纠错的进度和报错在编辑小窗里）
-  if (it.tr && ['queued', 'running', 'error', 'wait'].includes(it.state)) return { k: 'done', t: it.tr };
+  if (it.tr && ['queued', 'running', 'error', 'wait'].includes(it.state)) return { k: 'done', t: it.tr, ...(w ? { w } : {}) };
   // skip（不翻）：语音转出来的是中文时，直接显示转出来的字（花了转写的钱，不能看不到）；别的不显示
   if (it.state === 'skip') return typeof it.voice === 'number' && String(it.text || '').trim() ? { k: 'done', t: it.text } : null;
   if (it.state === 'queued' || it.state === 'running') return { k: 'busy', t: voice ? '转文字中…' : '翻译中…' };
@@ -492,7 +505,8 @@ class FloatCore {
         }
         const saved = this.deps.store ? this.deps.store.getKey(accId, item.ck, item.k) : null;
         if (saved && typeof saved.text === 'string' && saved.text.trim()) {
-          Object.assign(item, { state: 'done', text: saved.text, tr: saved.edited ? saved.tr : dropGist(saved.tr), edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved) });
+          const tr = saved.edited ? saved.tr : dropGist(saved.tr);
+          Object.assign(item, { state: 'done', text: saved.text, tr, edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved), warn: restoredWarn(saved.text, tr, saved.edited) });
         }
         else {
           // 转过、还没翻成的：用存着的文字照常翻，不再转；以前没听出话的显示原因，用户点「重试」才再转
@@ -515,7 +529,7 @@ class FloatCore {
       }
       if (skip) item.state = 'skip';
       else if (saved) {
-        item.state = 'done'; item.tr = saved.edited || this.keepGist(item.text) ? saved.tr : dropGist(saved.tr); item.edited = !!saved.edited; item.fixed = !!saved.fixed; item.via = viaOf(saved);
+        item.state = 'done'; item.tr = saved.edited || this.keepGist(item.text) ? saved.tr : dropGist(saved.tr); item.edited = !!saved.edited; item.fixed = !!saved.fixed; item.via = viaOf(saved); item.warn = restoredWarn(item.text, item.tr, saved.edited);
         if (!saved.text) this.deps.store.fillText(accId, item.ck, textKey(item.text), item.text); // 以前存的没有原文：这次读到了，补上
       }
       st.items.set(h, item);
@@ -573,7 +587,7 @@ class FloatCore {
     if (item.edited) { if (item.tr) this.save(accId, item); return true; }
     // 从折起来的那段展开：翻好以后按折起来的文字也存一份全文的译文，重启后还没展开时就显示全文的
     item.short = folded(was, text) ? was : '';
-    Object.assign(item, { tr: '', err: '', errKind: '', errCode: '', warn: [], note: '', fixed: false, via: null, suggest: '', suggestVia: null, tries: 0, bg: false });
+    Object.assign(item, { tr: '', err: '', errKind: '', errCode: '', warn: [], note: '', fixed: false, via: null, suggest: '', suggestVia: null, suggestWarn: [], tries: 0, bg: false });
     if (item.state === 'running') return true;
     // 排着还没开始翻的（用户点了纠错、重新翻译）：拿掉，用户点的马上按新文字翻
     const i = this.queue.findIndex((q) => q.accId === accId && q.h === item.h && !q.taken);
@@ -590,7 +604,8 @@ class FloatCore {
     if (noTr(item.text)) { item.state = 'skip'; return; }
     const saved = this.deps.store && item.ck ? this.deps.store.get(accId, item.ck, item.text) : null;
     if (saved) {
-      Object.assign(item, { state: 'done', tr: saved.edited || this.keepGist(item.text) ? saved.tr : dropGist(saved.tr), edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved) });
+      const tr = saved.edited || this.keepGist(item.text) ? saved.tr : dropGist(saved.tr);
+      Object.assign(item, { state: 'done', tr, edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved), warn: restoredWarn(item.text, tr, saved.edited) });
       return;
     }
     item.redo = (item.redo || 0) + 1;
@@ -713,7 +728,8 @@ class FloatCore {
         // 语音的原文是转出来的文字，按消息编号存，hash 对不上原文
         const voice = typeof x.v === 'number';
         const text = typeof rec.text === 'string' && (voice || textKey(rec.text) === x.k) ? rec.text : '';
-        item = { h: x.h, ck, k: x.k, text, t: x.t, state: 'done', tr: rec.edited || this.keepGist(text) ? rec.tr : dropGist(rec.tr), edited: !!rec.edited, fixed: !!rec.fixed, via: viaOf(rec), err: '', warn: [], note: '', ...(voice ? { voice: x.v } : {}) };
+        const tr = rec.edited || this.keepGist(text) ? rec.tr : dropGist(rec.tr);
+        item = { h: x.h, ck, k: x.k, text, t: x.t, state: 'done', tr, edited: !!rec.edited, fixed: !!rec.fixed, via: viaOf(rec), err: '', warn: restoredWarn(text, tr, rec.edited), note: '', ...(voice ? { voice: x.v } : {}) };
         st.items.set(x.h, item);
       }
       out.push(x.h);
@@ -838,9 +854,20 @@ class FloatCore {
     const st = this.accs.get(accId);
     const item = st && this.itemOf(st, h);
     if (!item || !item.suggest) return false;
-    if (take) { item.tr = item.suggest; item.edited = false; item.fixed = true; item.warn = []; item.via = item.suggestVia || item.via; this.save(accId, item); }
+    if (take) {
+      item.tr = item.suggest;
+      item.edited = false;
+      item.fixed = true;
+      const baseWarn = Array.isArray(item.suggestWarn) ? item.suggestWarn : [];
+      const keep = baseWarn.filter((w) => typeof w === 'string' && !w.startsWith(NUM_WARN_PREFIX));
+      const nums = item.text ? numberWarn(item.text, item.tr, { targetLang: '中文' }) : [];
+      item.warn = nums.length ? keep.concat(nums) : keep;
+      item.via = item.suggestVia || item.via;
+      this.save(accId, item);
+    }
     item.suggest = '';
     item.suggestVia = null;
+    item.suggestWarn = [];
     this.onChange(accId);
     return true;
   }
@@ -851,7 +878,7 @@ class FloatCore {
     const item = st && this.itemOf(st, h);
     const t = String(text || '').slice(0, 4000);
     if (!item || !t.trim() || item.state === 'queued' || item.state === 'running' || item.state === 'skip') return false;
-    item.tr = t; item.state = 'done'; item.err = ''; item.warn = []; item.edited = true; item.suggest = ''; item.suggestVia = null;
+    item.tr = t; item.state = 'done'; item.err = ''; item.warn = []; item.edited = true; item.suggest = ''; item.suggestVia = null; item.suggestWarn = [];
     this.save(accId, item);
     this.onChange(accId);
     return true;
@@ -881,6 +908,7 @@ class FloatCore {
   fillItem(accId, item, text, quiet = false) {
     if (item.text || !item.k || !text.trim() || textKey(text) !== item.k) return false;
     item.text = text;
+    if (item.tr && !item.edited) item.warn = restoredWarn(item.text, item.tr, item.edited);
     if (this.deps.store && item.ck) this.deps.store.fillText(accId, item.ck, item.k, text);
     if (!quiet) this.onChange(accId);
     return true;
@@ -1077,13 +1105,13 @@ class FloatCore {
     if (this.accs.get(job.accId) !== st) return; // 号被删了或重建了
     if (item.text !== asked) { this.stale(job, st, item); this.onChange(job.accId); return; } // 翻的时候文字变了（见 retext）
     const via = r && r.text ? { at: this.now(), ms: Math.max(0, Math.round(this.now() - t0)), name: r.provider || '', model: r.model || '', fix: !!job.fix } : null;
-    if (r && r.text && job.fix && item.edited) { item.state = 'done'; item.suggest = r.text; item.suggestVia = via; item.err = ''; } // 手动改过的：纠错结果只当建议，让用户选
+    if (r && r.text && job.fix && item.edited) { item.state = 'done'; item.suggest = r.text; item.suggestVia = via; item.suggestWarn = Array.isArray(r.warn) ? r.warn : []; item.err = ''; } // 手动改过的：纠错结果只当建议，让用户选
     else if (job.retry && !(r && r.text)) this.retryFailed(job, item, r);
     else if (job.slow && !(r && r.text)) this.bgFailed(job, item, r, kept);
     else if (!(r && r.text) && !job.manual && !job.fix && this.retryLater(job, item, r)) { /* 自动翻译暂时失败：过一会儿再翻 */ }
     else if (r && r.text) {
       if (job.slow && !job.retry && job.round === this.bgRound) this.bgFails = 0; // 后台补翻这一轮翻成一条：重新计数（停下以前开始、晚回来的不算）
-      item.state = 'done'; item.tr = r.text; item.warn = r.warn || []; item.err = ''; item.edited = false; item.fixed = !!job.fix; item.suggest = ''; item.suggestVia = null; item.via = via; this.save(job.accId, item);
+      item.state = 'done'; item.tr = r.text; item.warn = r.warn || []; item.err = ''; item.edited = false; item.fixed = !!job.fix; item.suggest = ''; item.suggestVia = null; item.suggestWarn = []; item.via = via; this.save(job.accId, item);
       if (item.short && this.deps.store && item.ck) this.deps.store.putKey(job.accId, item.ck, textKey(item.short), { tr: item.tr, text: item.short, fixed: item.fixed, via });
       item.tries = 0;
     }
@@ -1209,7 +1237,8 @@ class FloatCore {
       Object.assign(item, { text: '', voice: m.voice, src: m.src || webSrc(m), k: textKey(`voice:${msgKey(m.id)}`) });
       const saved = store ? store.getKey(accId, item.ck, item.k) : null;
       if (saved && typeof saved.text === 'string' && saved.text.trim()) {
-        return Object.assign(item, { state: 'done', text: saved.text, tr: saved.edited ? saved.tr : dropGist(saved.tr), edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved) });
+        const tr = saved.edited ? saved.tr : dropGist(saved.tr);
+        return Object.assign(item, { state: 'done', text: saved.text, tr, edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved), warn: restoredWarn(saved.text, tr, saved.edited) });
       }
       const heard = store && store.getHeard ? store.getHeard(accId, item.ck, item.k) : null;
       if (heard !== null && !heard.trim()) return Object.assign(item, { state: 'error', err: '没听出说的话', errKind: 'empty' });
@@ -1219,7 +1248,10 @@ class FloatCore {
     }
     if (noTr(item.text)) { item.state = 'skip'; return item; }
     const saved = store ? store.get(accId, item.ck, item.text) || this.sameMessage(accId, item, views) : null;
-    if (saved) Object.assign(item, { state: 'done', tr: saved.edited || this.keepGist(item.text) ? saved.tr : dropGist(saved.tr), edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved) });
+    if (saved) {
+      const tr = saved.edited || this.keepGist(item.text) ? saved.tr : dropGist(saved.tr);
+      Object.assign(item, { state: 'done', tr, edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved), warn: restoredWarn(item.text, tr, saved.edited) });
+    }
     return item;
   }
 

@@ -767,7 +767,7 @@ const SEL_TEXT_FN = `function wsSelText(r, pre) {
     const el = n.nodeType === 1 ? n : n.parentElement;
     if (!el) continue;
     const tr = el.closest('[data-wasw-tr]');
-    if (tr && el.closest('button, [data-wasw-pad]')) continue;
+    if (tr && el.closest('button, [data-wasw-pad], [data-wasw-warn]')) { out.tr = true; continue; }
     if (!tr && el.closest('[role="button"], .quoted-mention')) continue;
     const unit = tr || el.closest(BODY) || el.closest(BODY_FALLBACK);
     if (!unit) continue;
@@ -812,6 +812,7 @@ const TR_CSS = (K) => [
   `[data-wasw-tr] { --hair: 1px; --fs-s: ${K.fsS}; --fs-m: ${K.fsM}; --r-s: ${K.rS}; display: block; margin-top: 6px; padding-top: 6px; border-top: var(--hair) solid ${K.line}; color: ${K.text}; font-size: var(--fs-m); font-weight: 400; line-height: 1.55; text-align: start; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }`,
   '@media (min-resolution: 2dppx) { [data-wasw-tr] { --hair: .5px; } }',
   `[data-wasw-tr] [data-wasw-bad] { color: ${K.bad}; }`,
+  `[data-wasw-tr] [data-wasw-warn] { margin-top: 4px; padding: 3px 6px; border: var(--hair) solid ${K.warnLine}; border-radius: var(--r-s); background: ${K.warnBg}; color: ${K.warn}; font-size: var(--fs-s); line-height: 1.45; user-select: none; }`,
   `[data-wasw-tr] button { font-family: inherit; font-size: var(--fs-s); line-height: 16px; padding: 2px 8px; margin: 0; border: 0; border-radius: var(--r-s); cursor: pointer; vertical-align: baseline; white-space: nowrap; background: ${K.btn}; color: ${K.strong}; }`,
   `[data-wasw-tr] button:hover { background: ${K.btnHover}; }`,
   `[data-wasw-tr] button:focus-visible { outline: 2px solid ${K.focus}; }`,
@@ -1011,7 +1012,7 @@ const PAINT_CODE = (list, look) => `(() => {
     for (const c of anchor.parent.children) if (c.hasAttribute('data-wasw-tr')) { node = c; break; }
     // WhatsApp 换了正文块（比如展开「阅读更多」后重建）时，旧块可能还挂在这条消息的别处：只留一块
     for (const x of msg.querySelectorAll('[data-wasw-tr]')) if (x !== node) { x.remove(); changed = true; }
-    const sig = [e.k, e.t, e.b, e.h, e.c || 0, e.o ? 1 : 0].join('|');
+    const sig = [e.k, e.t, e.b, e.h, e.c || 0, e.o ? 1 : 0, e.w || ''].join('|');
     if (node && node.getAttribute('data-sig') === sig) continue;
     if (!node) {
       node = document.createElement('div');
@@ -1020,7 +1021,15 @@ const PAINT_CODE = (list, look) => `(() => {
     }
     node.setAttribute('data-sig', sig);
     const kids = [];
-    if (e.k === 'done') kids.push(String(e.t || ''), pencil(e.h, !!e.o));
+    if (e.k === 'done') {
+      kids.push(String(e.t || ''), pencil(e.h, !!e.o));
+      if (e.w) {
+        const wn = document.createElement('div');
+        wn.setAttribute('data-wasw-warn', '');
+        wn.textContent = String(e.w);
+        kids.push(wn);
+      }
+    }
     else if (e.k === 'busy') kids.push(String(e.t || ''));
     else if (e.k === 'error') {
       const s = document.createElement('span');
@@ -1755,6 +1764,8 @@ const SELECTION_CODE = `(() => {
   const r = sel.getRangeAt(0);
   const inMain = (n) => { const el = n && (n.nodeType === 1 ? n : n.parentElement); return !!el && !!main && main.contains(el) && !el.closest('footer') && !el.isContentEditable; };
   if (!inMain(r.startContainer) || !inMain(r.endContainer)) return null;
+  const inWarn = (n) => { const el = n && (n.nodeType === 1 ? n : n.parentElement); return !!(el && el.closest('[data-wasw-warn]')); };
+  if (inWarn(r.startContainer) && inWarn(r.endContainer)) return null;
   const v = (${SEL_TEXT_FN})(r, false);
   const text = v.text || (v.tr ? '' : String(sel.toString() || '').trim());
   if (!text) return null;

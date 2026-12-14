@@ -118,7 +118,7 @@ function makeLitePage(id) {
   }
 
   // 一条消息下面的译文：done 译文；busy 翻译中；error 原因 + 重试；manual「翻译」按钮（点了和工作台里点一样）
-  const trSig = (e) => (e ? [e.k, e.t, e.b].join('\u0001') : '');
+  const trSig = (e) => (e ? [e.k, e.t, e.b, e.w || ''].join('\u0001') : '');
   function trLine(mid, me) {
     const e = !me && trs.get(String(mid));
     if (!e) return null;
@@ -126,7 +126,7 @@ function makeLitePage(id) {
       class: 'lite-tr-btn', type: 'button',
       onclick: (ev) => { ev.currentTarget.disabled = true; clicked.add(String(mid)); window.wa.dockItem(e.h); },
     }, label);
-    if (e.k === 'done') return h('div', { class: 'lite-tr' }, e.t, liteTrPencil(id, String(mid), e.h));
+    if (e.k === 'done') return h('div', { class: 'lite-tr' }, e.t, liteTrPencil(id, String(mid), e.h), e.w ? h('div', { class: 'tr-warn lite-tr-warn' }, e.w) : null);
     if (e.k === 'busy') return h('div', { class: 'lite-tr' }, e.t);
     if (e.k === 'error') return h('div', { class: 'lite-tr' }, h('span', { class: 'bad' }, e.t), ' ', btn(e.b));
     return h('div', { class: 'lite-tr' }, btn(e.b));
@@ -363,7 +363,7 @@ function makeLitePage(id) {
   // 主进程发来这个号当前对话的译文（list 为空 = 拿掉）。内容没变不重画
   function setTr(list) {
     const next = new Map((Array.isArray(list) ? list : []).filter((e) => e && typeof e.id === 'string').map((e) => [e.id, e]));
-    const key = [...next.values()].map((e) => [e.id, e.k, e.t, e.b].join('\u0001')).join('\u0002');
+    const key = [...next.values()].map((e) => [e.id, e.k, e.t, e.b, e.w || ''].join('\u0001')).join('\u0002');
     // 内容没变也要往下走一次的情况：点过的按钮还灰着（马上失败的重试，译文和之前一样），要换回能点的
     if (key === trKey && !clicked.size) return;
     trs = next;
@@ -565,6 +565,8 @@ function liteSelCheck(id, box) {
   const r = sel.getRangeAt(0);
   const inside = (n) => !!n && box.contains(n.nodeType === 1 ? n : n.parentElement);
   if (!inside(r.startContainer) || !inside(r.endContainer)) return liteSelHide();
+  const inWarn = (n) => { const e = n && (n.nodeType === 1 ? n : n.parentElement); return !!(e && e.closest('.lite-tr-warn')); };
+  if (inWarn(r.startContainer) && inWarn(r.endContainer)) return liteSelHide();
   const text = liteSelText(r) || String(sel.toString() || '').trim();
   if (!text) return liteSelHide();
   const rects = [...r.getClientRects()].filter((x) => x.width > 0 && x.height > 0);
