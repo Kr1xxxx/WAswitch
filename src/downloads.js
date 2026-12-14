@@ -41,8 +41,8 @@ function safeFileName(name, fallback) {
   return stem ? stem + ext : fallback;
 }
 
-// downloadsPath()：系统“下载”文件夹；getAccounts()：全部账号；findAcc(id)：按编号找号
-function createDownloads({ downloadsPath, getAccounts, findAcc, warn = console.warn }) {
+// downloadsPath()：系统“下载”文件夹；getAccounts()：全部账号；findAcc(id)：按编号找号；onDone({ accountId, fileName, savePath })：完成通知
+function createDownloads({ downloadsPath, getAccounts, findAcc, onDone, warn = console.warn }) {
   function downloadDirOf(acc) {
     const list = getAccounts();
     const baseOf = (a) => safeName(a.name, `account-${safeName(a.id, 'x')}`);
@@ -81,6 +81,24 @@ function createDownloads({ downloadsPath, getAccounts, findAcc, warn = console.w
     }
     return null;
   }
+  function isWithinDownloadDir(acc, filePath) {
+    if (!acc || typeof filePath !== 'string' || !filePath.trim()) return false;
+    const baseDir = path.resolve(downloadDirOf(acc));
+    const target = path.resolve(filePath);
+    const rel = path.relative(baseDir, target);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+    try {
+      if (fs.existsSync(baseDir) && fs.existsSync(target)) {
+        const realBase = fs.realpathSync(baseDir);
+        const realTarget = fs.realpathSync(target);
+        const realRel = path.relative(realBase, realTarget);
+        if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) return false;
+      }
+    } catch {
+      return false;
+    }
+    return true;
+  }
   const active = new Map(); // id -> 正在下载的文件数，下载中的账号不做内存回收
   const hooked = new WeakSet(); // 每个 session 只挂一次（视图重建时 session 不变）
   function setup(acc, ses) {
@@ -110,10 +128,16 @@ function createDownloads({ downloadsPath, getAccounts, findAcc, warn = console.w
       if (!target) return; // 不设路径：Electron 会弹系统的“另存为”对话框
       reserved.add(target);
       item.setSavePath(target);
-      item.once('done', () => reserved.delete(target));
+      item.once('done', (_ev, state) => {
+        reserved.delete(target);
+        const doneState = typeof item.getState === 'function' ? item.getState() : state;
+        if (doneState === 'completed' && typeof onDone === 'function') {
+          onDone({ accountId: id, fileName: path.basename(target), savePath: target });
+        }
+      });
     });
   }
-  return { setup, downloadDirOf, isDownloading: (id) => active.has(id) };
+  return { setup, downloadDirOf, isWithinDownloadDir, isDownloading: (id) => active.has(id) };
 }
 
 module.exports = { createDownloads, safeName, safeFileName, isDangerousFileName, DANGEROUS_EXTS };
