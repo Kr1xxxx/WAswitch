@@ -154,6 +154,8 @@ jobs:
         run: xvfb-run -a npx electron --no-sandbox scripts/check-tr-settings.js
       - name: 设置 › 使用提示（Mac 的两条只在 Mac 显示、900×600 不超出）
         run: xvfb-run -a npx electron --no-sandbox scripts/check-settings-tips.js
+      - name: 账号自己的号码：登录后读到的优先，手填没写国家码的不上报
+        run: npm run check:own-phone
       - name: 团队后台和团队模式自检
         run: npm run check:team
       - name: 并发、账号隔离和采集隐私回归

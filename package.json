@@ -25,6 +25,7 @@
     "check:write-fail": "node scripts/check-write-fail.js",
     "check:panel-tab": "node scripts/check-panel-tab.js",
     "check:open-number": "node scripts/check-open-number.js",
+    "check:own-phone": "node scripts/check-own-phone.js",
     "check:login-lock": "node scripts/check-login-lock.js",
     "check:onboarding": "electron scripts/check-onboarding.js",
     "check:qr-watch": "node scripts/check-qr-watch.js",

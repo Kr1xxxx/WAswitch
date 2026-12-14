@@ -298,7 +298,7 @@ async function checkUserOpen() {
   // main.js：开聊只记号码和名字，不碰 WhatsApp 的通讯录
   const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
   const block = main.slice(main.indexOf('function rememberNumber'), main.indexOf("handleShell('chat:openNumber'") + 1600);
-  check(/openForUser/.test(block) && /parsePhone\(phone, ccOf\(acc\.phone\)\)/.test(block) && !/executeJavaScript|sendInputEvent|insertText/.test(block), 'main.js 的开聊先整理号码再交给 openForUser，没有注入和按键');
+  check(/openForUser/.test(block) && /parsePhone\(phone, ccOf\(ownNumber\(acc\)\)\)/.test(block) && !/executeJavaScript|sendInputEvent|insertText/.test(block), 'main.js 的开聊先整理号码再交给 openForUser，没有注入和按键');
 }
 
 // ---------- MCP 这边：open_chat 工具 ----------
