@@ -1,5 +1,5 @@
 // 内存回收与辅助窗口生命周期自检（纯 Node，不需要 Electron）：node scripts/check-memory.js
-// 覆盖：设置迁移（memDefaults 3 -> 4）、新默认线与防误刷护栏、启动参数合并、
+// 覆盖：设置迁移（memDefaults 3 -> 4 -> 5，第 5 版 Windows 默认开机自启）、新默认线与防误刷护栏、启动参数合并、
 // 多网页号后台降级、通知弹窗与划词翻译视图的懒创建/闲置销毁/护栏/竞态安全。
 const Module = require('module');
 const assert = require('assert');
@@ -216,11 +216,11 @@ const { createSelTranslate, IDLE_CLOSE_MS: SEL_IDLE_MS } = require('../src/sel-t
 const settingsPath = path.join(userData, 'settings.json');
 const writeRawSettings = (obj) => fs.writeFileSync(settingsPath, JSON.stringify(obj));
 
-// 0. 工作台每次打开都在“翻译”，不记上次的页；新默认值为 800 / 2048 / 200 / memDefaults=4
+// 0. 工作台每次打开都在“翻译”，不记上次的页；新默认值为 800 / 2048 / 200 / memDefaults=5
 assert.strictEqual(DEFAULTS.recycleMB, 800, '默认单个账号刷新线应为 800 MB');
 assert.strictEqual(DEFAULTS.recycleLastMB, 800, '默认 recycleLastMB 应为 800 MB');
 assert.strictEqual(DEFAULTS.capMB, 2048, '默认总上限应为 2048 MB');
-assert.strictEqual(DEFAULTS.memDefaults, 4, 'memDefaults 版本应升级为 4');
+assert.strictEqual(DEFAULTS.memDefaults, 5, 'memDefaults 版本应升级为 5');
 assert.strictEqual(DEFAULTS.popupGroups, true, '默认开启群组消息提醒（popupGroups=true）');
 writeRawSettings({ popupGroups: false });
 assert.strictEqual(loadSettings().popupGroups, false, 'loadSettings 正确解析 popupGroups=false');
@@ -241,13 +241,13 @@ console.log('✓ 默认线升级为 800 / 2048 / 200，且设置里不再记工�
 
 // 0a. 平滑迁移 memDefaults < 4 -> 4：仅迁移仍停留在旧默认值的项，绝不覆盖用户自选值（含 0 不限）
 {
-  // v3 旧默认值 -> 自动迁到 800 / 800 / 2048，memDefaults 升到 4
+  // v3 旧默认值 -> 自动迁到 800 / 800 / 2048，memDefaults 升到 5
   writeRawSettings({ memDefaults: 3, recycleMB: 1024, recycleLastMB: 1024, capMB: 4096, lockMinutes: 15 });
   let st = loadSettings();
   assert.strictEqual(st.recycleMB, 800);
   assert.strictEqual(st.recycleLastMB, 800);
   assert.strictEqual(st.capMB, 2048);
-  assert.strictEqual(st.memDefaults, 4);
+  assert.strictEqual(st.memDefaults, 5);
 
   // 更老版本（ver=0/1，v1 默认 800/2048 + lockMinutes=5）链式迁移后落到 800 / 800 / 2048 + lockMinutes=15
   writeRawSettings({ recycleMB: 800, recycleLastMB: 800, capMB: 2048, lockMinutes: 5 });
@@ -256,7 +256,7 @@ console.log('✓ 默认线升级为 800 / 2048 / 200，且设置里不再记工�
   assert.strictEqual(st.recycleLastMB, 800);
   assert.strictEqual(st.capMB, 2048);
   assert.strictEqual(st.lockMinutes, 15);
-  assert.strictEqual(st.memDefaults, 4);
+  assert.strictEqual(st.memDefaults, 5);
 
   // v2 旧默认值（1024 / 4096，lockMinutes=5）链式迁移 -> 800 / 2048 + lockMinutes=15
   writeRawSettings({ memDefaults: 2, recycleMB: 1024, recycleLastMB: 1024, capMB: 4096, lockMinutes: 5 });
@@ -265,7 +265,7 @@ console.log('✓ 默认线升级为 800 / 2048 / 200，且设置里不再记工�
   assert.strictEqual(st.recycleLastMB, 800);
   assert.strictEqual(st.capMB, 2048);
   assert.strictEqual(st.lockMinutes, 15);
-  assert.strictEqual(st.memDefaults, 4);
+  assert.strictEqual(st.memDefaults, 5);
 
   // 用户在 v3 手选了 0（不限）和自定义档位：绝不覆盖
   writeRawSettings({ memDefaults: 3, autoRecycle: false, recycleMB: 0, recycleLastMB: 1500, capMB: 0 });
@@ -274,7 +274,7 @@ console.log('✓ 默认线升级为 800 / 2048 / 200，且设置里不再记工�
   assert.strictEqual(st.recycleMB, 0);
   assert.strictEqual(st.recycleLastMB, 1500);
   assert.strictEqual(st.capMB, 0);
-  assert.strictEqual(st.memDefaults, 4);
+  assert.strictEqual(st.memDefaults, 5);
 
   // 用户在 v3 手选了自定义高档位（1500 / 6144）或低档位（600 / 3072）：绝不覆盖
   writeRawSettings({ memDefaults: 3, recycleMB: 1500, recycleLastMB: 1500, capMB: 6144 });
@@ -303,6 +303,60 @@ console.log('✓ 默认线升级为 800 / 2048 / 200，且设置里不再记工�
   assert.strictEqual(st.recycleLastMB, 1024);
   assert.strictEqual(st.capMB, 4096);
   console.log('✓ memDefaults < 4 -> 4 平滑迁移不覆盖用户自定义值');
+}
+
+// 0a2. 开机自启：Windows 默认开，老设置文件（第 5 版以前）在 Windows 上打开一次，之后用户关掉就一直关着；Mac、Linux 默认关
+{
+  const login = (platform) => loadSettings(platform).openAtLogin;
+  fs.rmSync(settingsPath, { force: true });
+  assert.strictEqual(login('win32'), true, '没有设置文件：Windows 默认开机自启');
+  assert.strictEqual(login('darwin'), false, '没有设置文件：Mac 默认不开机自启');
+  assert.strictEqual(login('linux'), false, '没有设置文件：Linux 默认不开机自启');
+
+  fs.writeFileSync(settingsPath, '{ broken');
+  assert.strictEqual(login('win32'), true, '设置文件写坏了：Windows 仍默认开机自启');
+
+  writeRawSettings({});
+  assert.strictEqual(login('win32'), true, '空设置文件：Windows 开机自启');
+  assert.strictEqual(loadSettings('win32').memDefaults, 5);
+
+  writeRawSettings({ memDefaults: 4, openAtLogin: false });
+  assert.strictEqual(login('win32'), true, '第 4 版的 false 是旧默认值：Windows 打开一次');
+  assert.strictEqual(login('darwin'), false, 'Mac 上第 4 版的 false 不动');
+  assert.strictEqual(login('linux'), false, 'Linux 上第 4 版的 false 不动');
+
+  writeRawSettings({ memDefaults: 4, openAtLogin: true });
+  assert.strictEqual(login('darwin'), true, 'Mac 上自己打开过的保持打开');
+
+  writeRawSettings({ memDefaults: 5, openAtLogin: false });
+  assert.strictEqual(login('win32'), false, '第 5 版以后在 Windows 上关掉的保持关闭');
+
+  for (const raw of [{ memDefaults: 5 }, { memDefaults: 5, openAtLogin: 'x' }]) {
+    writeRawSettings(raw);
+    assert.strictEqual(login('win32'), true, `${JSON.stringify(raw)}：Windows 回退默认开`);
+    assert.strictEqual(login('darwin'), false, `${JSON.stringify(raw)}：Mac 回退默认关`);
+  }
+
+  // 来回一趟：第 4 版文件在 Windows 上读出来是开，用户关掉保存，再读仍是关，文件里记成第 5 版
+  writeRawSettings({ memDefaults: 4, openAtLogin: false, lockMinutes: 15 });
+  const st = loadSettings('win32');
+  assert.strictEqual(st.openAtLogin, true);
+  st.openAtLogin = false;
+  saveSettings(st);
+  assert.strictEqual(login('win32'), false, '升级后用户关掉，重启后仍是关');
+  const disk = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  assert.strictEqual(disk.memDefaults, 5, '保存后文件里是第 5 版');
+  assert.strictEqual(disk.openAtLogin, false);
+
+  // 第 3 版文件在 Windows 上：原有的 800 / 2048 迁移照旧，开机自启也打开
+  writeRawSettings({ memDefaults: 3, recycleMB: 1024, recycleLastMB: 1024, capMB: 4096, openAtLogin: false });
+  const v3 = loadSettings('win32');
+  assert.strictEqual(v3.recycleMB, 800);
+  assert.strictEqual(v3.recycleLastMB, 800);
+  assert.strictEqual(v3.capMB, 2048);
+  assert.strictEqual(v3.openAtLogin, true);
+  assert.strictEqual(v3.memDefaults, 5);
+  console.log('✓ 开机自启：Windows 默认开、老设置打开一次、之后关掉保持关；Mac、Linux 默认关');
 }
 
 // 0b. 启动参数合并：全平台禁用 SpareRendererForSitePerProcess，Windows 同时保留 CalculateNativeWinOcclusion

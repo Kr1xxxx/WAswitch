@@ -174,7 +174,8 @@ const RADIX = require('./colors/radix');
 const COLORS = RADIX.ACCOUNT_COLORS;
 // 账号头像的 emoji（打包在 src/emoji 里）
 const EMOJI = require('./emoji/list');
-const canLoginItem = process.platform === 'win32' || process.platform === 'darwin';
+// 从源码运行时登记的会是 electron.exe，所以只在打包好的软件里登记开机启动（设置里也不显示这一行）
+const canLoginItem = app.isPackaged && (process.platform === 'win32' || process.platform === 'darwin');
 // 开机自启时是否直接缩在托盘（在 app ready 之后判断）。
 // macOS 13 以后系统不告诉软件是不是开机启动的，所以 Mac 上开机自启会正常弹出窗口。
 function shouldStartHidden() {
