@@ -21,6 +21,7 @@ const normPendingTitle = (s) => String(s || '').normalize('NFKC').replace(/[\u20
 //   防止同名联系人互切、同名群/个人互切与切对话过渡帧串客；弱缓存（why:'name'/notfound）按证据档位节流 60 秒
 const VERIFIED_WHY = /^(?:lid:|msg:|drawer:|group$)/;
 const TRANSITIONAL_WHY = /^(?:title_mismatch|mixed_msg_chat|mismatch)$/;
+const TRANSIENT_WHY = /^(?:timeout|loading|error)$/;
 const byChat = new Map(); // accId|chat|title -> { digits, why, chat, tier, until }
 const byMsg = new Map(); // accId|msgId -> { digits, why, chat, title, until }
 const byPair = new Map(); // accId|pair:pn:lid|title -> { digits, why, chat, until }
@@ -98,6 +99,7 @@ function resolveAnchoredCandidate(accId, title, msgIds, candidate) {
 
 function putCached(accId, r, digits, why = '', resolvedChat = '', isLiteAcc = false) {
   if (String(why || '') === 'name') return;
+  if (!digits && TRANSIENT_WHY.test(String(why || ''))) return;
   const now = Date.now();
   const chat = String((r && r.chat) || '');
   const title = String((r && r.title) || '');

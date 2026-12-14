@@ -41,7 +41,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const LOOPBACK_RE = /^http:\/\/127\.0\.0\.1:\d{2,5}$/; // 只给自检用的本机假后台
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const STATES = ['ready', 'loading', 'needs_qr', 'proxy_down', 'needs_proxy', 'error', 'banned', 'stopped'];
-const EVENT_KINDS = ['dropped', 'recovered', 'exit_changed', 'proxy_down', 'proxy_up', 'banned'];
+const EVENT_KINDS = ['dropped', 'recovered', 'exit_changed', 'proxy_down', 'proxy_up', 'banned', 'crashed', 'hung', 'blind'];
 const MAX_JOIN = 50; // 来财一次最多收 50 个号
 const MAX_DEVICES = 20; // devices 表（邮箱 → 设备）最多记这么多人
 const DEFAULT_POLICY = 'required'; // 没问到策略时按必须登录
@@ -541,7 +541,7 @@ class TeamSync {
 
   recordEvent(acc, kind, detail = '') {
     if (!this.enrolled() || !acc || !acc.teamId || acc.teamHidden || !EVENT_KINDS.includes(kind)) return;
-    const d = typeof detail === 'string' && /^[A-Z]{2}$/.test(detail) ? detail : '';
+    const d = kind === 'exit_changed' && typeof detail === 'string' && /^[A-Z]{2}$/.test(detail) ? detail : '';
     this.state.events.push({ team_id: acc.teamId, kind, at: this.now(), detail: d });
     if (this.state.events.length > MAX_EVENTS) this.state.events.splice(0, this.state.events.length - MAX_EVENTS);
     this.persist();
