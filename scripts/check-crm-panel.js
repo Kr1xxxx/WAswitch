@@ -75,6 +75,16 @@ app.whenReady().then(async () => {
     await page('document.fonts.ready.then(() => 1)');
     check(await page('typeof window.__cbs.crm === "function"'), 'shell.js 收主进程推来的客户卡状态（onCrm）');
 
+    // 编辑、新建表单底部的按钮条：在哪、看不看得到、盖没盖住最后一个字段
+    const barAt = (sel) => page(`(() => {
+      const sc = __q('#panel .cc-scroll'); const card = __q('${sel}'); const bar = card && card.querySelector(':scope > .lc-form-acts');
+      if (!bar) return null;
+      const s = sc.getBoundingClientRect(); const b = bar.getBoundingClientRect(); const btn = bar.querySelector('.lc-save').getBoundingClientRect();
+      const fields = [...card.querySelectorAll('fieldset .lc-in, fieldset .lc-ta, fieldset .lc-sel, fieldset .lc-foldbtn, fieldset .lc-pills')].filter((e) => e.getClientRects().length);
+      const last = fields[fields.length - 1].getBoundingClientRect();
+      const bg = getComputedStyle(bar).backgroundColor;
+      return { last: card.lastElementChild === bar, btnIn: btn.top >= s.top - 0.5 && btn.bottom <= s.bottom + 0.5, scrolls: sc.scrollHeight > sc.clientHeight + 1, lastAbove: last.bottom <= b.top + 0.5, atEnd: sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 1, opaque: bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent', line: getComputedStyle(bar).borderTopStyle === 'solid' };
+    })()`);
     // ---------- 翻译页那一条 ----------
     await page(`window.__crm = CrmFake.state({ seq: 5, customers: [CrmFake.customer({ next_follow: __tomorrow() })] }); 1`);
     await page('__app(); __pushDock(); 1');
@@ -126,6 +136,16 @@ app.whenReady().then(async () => {
     check(JSON.stringify(await page('window.__crmRefreshes')) === '[true]', '点卡上「新建客户」先强制重新查一次');
     check(await page('!!__q("#panel .cc-scroll .lc-creating")'), '重新查还是没有：开新建表单');
     check(await page('__q(".lc-creating .lc-in[aria-label=品牌名]").value') === 'Emma Schneider', '品牌名先填对话名字');
+    // 2026-12-14：新建表单展开「更多」后要滚动，「取消」「存到来财」固定在卡片底部
+    await page('__q(".lc-creating .lc-foldbtn").click(); 1');
+    await sleep(50);
+    let cbar = await barAt('#panel .lc-creating');
+    check(!!cbar && cbar.last && cbar.scrolls && cbar.btnIn && cbar.opaque && cbar.line, `新建表单：按钮在表单底部，表单在顶部时也看得到（${JSON.stringify(cbar)}）`);
+    await page('__q("#panel .cc-scroll").scrollTop = 1e6; 1');
+    await sleep(50);
+    cbar = await barAt('#panel .lc-creating');
+    check(!!cbar && cbar.atEnd && cbar.btnIn && cbar.lastAbove, `新建表单滚到底：按钮可见，不盖住最后一个字段（${JSON.stringify(cbar)}）`);
+    await page('__q("#panel .cc-scroll").scrollTop = 0; 1');
     await page('__q(".lc-creating .lc-cancel").click(); 1');
     await sleep(50);
     check(await page('!__q(".lc-creating") && !!__q("#panel .lc-create")'), '取消后回到未建档卡片');
@@ -169,6 +189,25 @@ app.whenReady().then(async () => {
     lay = await page('__layout()');
     check(!lay.oneChar.length && !lay.clipped.length, `客户资料页：没有一字一行、没有被裁的字（${JSON.stringify(lay)}）`);
     await shot('crm-customers.png');
+    // 2026-12-14：联系人邮箱在 350px 工作台里完整显示（没被截断）
+    await page('__q("#panel .lc-contacts")?.scrollIntoView({ block: "start" }); 1');
+    check(await page('(() => { const es = [...document.querySelectorAll("#panel .lc-cfield[data-key=email] .lc-copyrow > span")]; return es.length > 0 && es.every((e) => e.scrollWidth <= e.clientWidth && e.getClientRects().length === 1); })()'), '联系人邮箱在 350px 工作台里完整显示（scrollWidth <= clientWidth）');
+    await page('__q("#panel .cc-scroll").scrollTop = 0; __q("#panel .lc-edit").click(); 1');
+    await sleep(100);
+    let bar = await barAt('#panel .lc-editing');
+    check(!!bar && bar.last && bar.scrolls && bar.btnIn && bar.opaque && bar.line, `编辑表单：按钮在表单底部，表单在顶部时也看得到（${JSON.stringify(bar)}）`);
+    await page('__q("#panel .cc-scroll").scrollTop = 150; 1');
+    await sleep(50);
+    bar = await barAt('#panel .lc-editing');
+    check(!!bar && bar.btnIn, `编辑表单滚到中间按钮仍可见（${JSON.stringify(bar)}）`);
+    await page('__q("#panel .cc-scroll").scrollTop = 1e6; 1');
+    await sleep(50);
+    bar = await barAt('#panel .lc-editing');
+    check(!!bar && bar.atEnd && bar.btnIn && bar.lastAbove, `编辑表单滚到底：按钮可见，不盖住最后一个输入框（${JSON.stringify(bar)}）`);
+    lay = await page('__layout()');
+    check(!lay.oneChar.length && !lay.clipped.length, `编辑表单：没有一字一行、没有被裁的字（${JSON.stringify(lay)}）`);
+    await page('__q("#panel .lc-editing .lc-cancel").click(); __q("#panel .cc-scroll").scrollTop = 0; 1');
+    await sleep(50);
     // 话术页 2026-12-04 去掉了：还发来 'replies' 时当翻译页，页签里也没有话术
     await page(`__app({ panelTab: 'replies' }); 1`);
     await sleep(100);

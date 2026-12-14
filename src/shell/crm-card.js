@@ -1021,7 +1021,7 @@ function create(api) {
                 : el('span', { class: 'lc-social-val' }, item.account + (r.cut && idx === socials.length - 1 ? '…' : ''));
               dd.append(el('span', { class: 'lc-copyrow lc-copyrow-wrap' }, valNode, copyBtn(item.account)));
               rows.push(el('div', { class: 'lc-cfield lc-cfield-social', 'data-key': r.key },
-                el('span', null, ROW_ICON[r.key] ? icon(ROW_ICON[r.key], 14) : null),
+                el('span', { 'aria-hidden': 'true' }, ROW_ICON[r.key] ? icon(ROW_ICON[r.key], 14) : null),
                 el('dt', null, item.platform || r.label || '社交账号'),
                 dd));
             });
@@ -1030,7 +1030,8 @@ function create(api) {
         }
         const dd = el('dd', null);
         if (Array.isArray(r.items) && (r.key === 'email' || r.key === 'phone')) {
-          for (const item of r.items) dd.append(copyRow(item));
+          // 邮箱不截断：放得下就一行，更长的折行（不用省略号）
+          for (const item of r.items) dd.append(copyRow(item, r.key === 'email'));
           if (r.cut) dd.append(el('span', null, '…'));
         } else if (r.key === 'address') {
           const addr = (Array.isArray(r.items) ? r.items.join('\n') : String(r.text || '')).replace(/\r\n?/g, '\n');
@@ -1041,7 +1042,12 @@ function create(api) {
           const txt = (Array.isArray(r.items) ? r.items.join('、') : String(r.text || '')) + (r.cut ? '…' : '');
           dd.append(el('span', { class: txt.includes('\n') ? 'lc-addr-text' : null }, txt));
         }
-        rows.push(el('div', { class: 'lc-cfield', 'data-key': r.key }, el('span', null, ROW_ICON[r.key] ? icon(ROW_ICON[r.key], 14) : null), el('dt', null, r.label), dd));
+        // 有图标的行只画图标：名称留给读屏和悬停提示（dt 里视觉隐藏的字），没图标的行照常写名称
+        const ic = ROW_ICON[r.key];
+        const dt = ic
+          ? el('dt', { class: 'lc-cicon', title: r.label }, icon(ic, 14), el('span', { class: 'lc-vh' }, r.label))
+          : el('dt', null, r.label);
+        rows.push(el('div', { class: `lc-cfield${ic ? '' : ' lc-cfield-text'}`, 'data-key': r.key }, dt, dd));
       }
       box.append(el('div', { class: 'lc-contact' },
         el('div', { class: 'lc-contact-title' }, el('strong', null, (p.name || '') + (p.cut ? '…' : '')), p.main ? el('span', { class: 'lc-main' }, '主') : null),
@@ -1245,6 +1251,12 @@ function create(api) {
     form.saveBtn = b;
     return countdown(b, label, formUntil());
   }
+  // 编辑、新建表单底部的按钮条：固定在卡片底部（滚动时一直看得到），出错的话写在按钮上面
+  function formActs(f, label) {
+    return el('div', { class: 'lc-form-acts' },
+      f.note ? el('div', { class: 'lc-err lc-formerr', role: 'alert' }, f.note) : null,
+      el('div', { class: 'lc-acts' }, el('button', { class: 'lc-ghost lc-cancel', type: 'button', disabled: f.saving, onclick: cancelForm }, '取消'), saveButton(label)));
+  }
   function cancelForm() {
     abortClientExtract();
     form = null;
@@ -1279,8 +1291,7 @@ function create(api) {
   }
   function editForm() {
     const f = form;
-    const head = el('div', { class: 'lc-head' }, el('h3', null, '客户资料'),
-      el('button', { class: 'lc-ghost lc-cancel', type: 'button', disabled: f.saving, onclick: cancelForm }, '取消'), saveButton('保存'));
+    const head = el('div', { class: 'lc-head' }, el('h3', null, '客户资料'));
     const top = el('div', { class: 'lc-group' }, el('div', { class: 'lc-ce', 'data-key': 'name' }, el('div', { class: 'lc-label' }, '品牌名'), el('div', { class: 'lc-ro' }, f.name)));
     const has = (k) => f.keys.includes(k);
     if (has('country')) top.append(field('国家地区', countrySelect(f), 'country', f));
@@ -1316,8 +1327,7 @@ function create(api) {
       groups.push(g);
     }
     const fs = el('fieldset', { class: 'lc-fs lc-form', disabled: f.saving }, ...groups);
-    if (f.note) fs.append(el('div', { class: 'lc-err lc-formerr', role: 'alert' }, f.note));
-    const card = el('section', { class: 'lc-card lc-summary lc-editing', 'aria-label': '改客户资料' }, head, fs);
+    const card = el('section', { class: 'lc-card lc-summary lc-editing', 'aria-label': '改客户资料' }, head, fs, formActs(f, '保存'));
     card.addEventListener('keydown', onFormKey);
     return card;
   }
@@ -1529,8 +1539,7 @@ function create(api) {
     }
     const fs = el('fieldset', { class: 'lc-fs lc-form', disabled: f.saving }, g);
     if (f.exists) fs.append(existsBlock(f));
-    if (f.note) fs.append(el('div', { class: 'lc-err lc-formerr', role: 'alert' }, f.note));
-    const acts = el('div', { class: 'lc-acts' }, el('button', { class: 'lc-ghost lc-cancel', type: 'button', disabled: f.saving, onclick: cancelForm }, '取消'), saveButton('存到来财'));
+    const acts = formActs(f, '存到来财');
     const stat = f.extracting ? el('div', { class: 'lc-extract-stat', role: 'status' }, el('span', { class: 'lc-spin', 'aria-hidden': 'true' }), el('span', null, '正在识别聊天信息…')) : null;
     const card = el('section', { class: 'lc-card lc-summary lc-creating', 'aria-label': '新建客户' },
       el('div', { class: 'lc-head' }, el('h3', null, '新建来财客户')), stat, fs, acts);
@@ -1869,7 +1878,7 @@ function create(api) {
     }
     return el('section', { class: 'lc-card lc-unlinked', 'aria-label': '未建档联系人' },
       top,
-      el('div', { class: 'lc-unlinked-status' }, '该联系人尚未在来财建档'),
+      el('div', { class: 'lc-unlinked-status' }, '来财里还没有这位客户'),
       stack.childNodes.length ? stack : null);
   }
   function clueCard(clues) {
@@ -1967,7 +1976,7 @@ function create(api) {
       return out;
     }
     if (s.chat === 'unknown' || s.chat === 'group') {
-      out.push(emptyCard('当前对话未关联客户资料', '群聊或无手机号对话暂不匹配来财档案', true));
+      out.push(emptyCard('当前对话未关联客户资料', '群聊和没有手机号的对话对不上客户', true));
       return out;
     }
     if (s.phase === 'loading' || waitCreate === s.peer) {
