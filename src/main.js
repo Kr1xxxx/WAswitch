@@ -97,11 +97,36 @@ if (movingData) datadir.move({ home: dataStart.home, root: dataStart.root, log: 
 
 // 出错时：记日志、提示、自动重启。为免反复崩溃：刚启动 60 秒内出错不重启；
 // 10 分钟内已经自动重启过 3 次也不再重启。次数通过重启参数传给下一次运行。
+// 无人操作（窗口藏在托盘，或系统闲置满 5 分钟）且未超上限时跳过同步弹窗直接静默重启，重启后发一条桌面通知。
 const CRASH_WINDOW_MS = 10 * 60 * 1000;
-function crashHistory() {
-  const arg = process.argv.find((a) => a.startsWith('--crash-history='));
-  const now = Date.now();
-  return (arg ? arg.split('=')[1].split(',').map(Number) : []).filter((t) => Number.isFinite(t) && now - t < CRASH_WINDOW_MS);
+const CRASH_NOTIFY_WINDOW_MS = 5 * 60 * 1000;
+const CRASH_IDLE_SECONDS = 300;
+function crashHistory(argv = process.argv, now = Date.now()) {
+  const arg = argv.find((a) => typeof a === 'string' && a.startsWith('--crash-history='));
+  return (arg ? arg.slice('--crash-history='.length).split(',').map(Number) : []).filter((t) => Number.isFinite(t) && now - t < CRASH_WINDOW_MS);
+}
+function crashedAtFromArgv(argv = process.argv, now = Date.now()) {
+  let raw = '';
+  for (const a of argv) {
+    if (typeof a === 'string' && a.startsWith('--crashed-at=')) raw = a.slice('--crashed-at='.length);
+  }
+  if (!/^\d+$/.test(raw)) return 0;
+  const ts = Number(raw);
+  if (!Number.isSafeInteger(ts)) return 0;
+  const age = now - ts;
+  return age >= 0 && age <= CRASH_NOTIFY_WINDOW_MS ? ts : 0;
+}
+function buildCrashRelaunchArgs(argv, history, now, { silent = false, keepHidden = false } = {}) {
+  const args = argv.slice(1).filter((a) => (
+    typeof a === 'string'
+    && !a.startsWith('--crash-history=')
+    && !a.startsWith('--crashed-at=')
+    && (silent ? true : a !== '--hidden')
+  ));
+  if (silent && keepHidden && !args.includes('--hidden')) args.push('--hidden');
+  args.push(`--crash-history=${[...history, now].join(',')}`);
+  if (silent) args.push(`--crashed-at=${now}`);
+  return args;
 }
 log.init((e) => {
   try {
@@ -112,15 +137,31 @@ log.init((e) => {
     if (app.isReady()) {
       const history = crashHistory();
       const relaunch = process.uptime() > 60 && history.length < 3;
-      dialog.showMessageBoxSync({
-        type: 'error',
-        title: 'WAswitch 出错了',
-        message: relaunch ? 'WAswitch 遇到错误，马上自动重启。' : 'WAswitch 启动时出错，已经退出。',
-        detail: `${e && e.message ? e.message : e}\n\n详细情况已写入日志文件夹：${log.logDir()}`,
-      });
+      let idle = false;
+      let winHidden = false;
+      try {
+        if (win && !win.isDestroyed()) {
+          winHidden = !win.isVisible();
+          idle = winHidden || powerMonitor.getSystemIdleTime() >= CRASH_IDLE_SECONDS;
+        }
+      } catch {
+        idle = false;
+        winHidden = false;
+      }
+      const silent = relaunch && idle;
+      if (!silent) {
+        dialog.showMessageBoxSync({
+          type: 'error',
+          title: 'WAswitch 出错了',
+          message: relaunch ? 'WAswitch 遇到错误，马上自动重启。' : 'WAswitch 启动时出错，已经退出。',
+          detail: `${e && e.message ? e.message : e}\n\n详细情况已写入日志文件夹：${log.logDir()}`,
+        });
+      } else {
+        console.warn('无人操作，跳过错误弹窗直接自动重启');
+      }
       if (relaunch) {
-        const args = process.argv.slice(1).filter((a) => !a.startsWith('--crash-history=') && a !== '--hidden');
-        app.relaunch({ args: [...args, `--crash-history=${[...history, Date.now()].join(',')}`] });
+        const now = Date.now();
+        app.relaunch({ args: buildCrashRelaunchArgs(process.argv, history, now, { silent, keepHidden: winHidden }) });
       }
     }
   } finally {
@@ -132,7 +173,7 @@ if (dataStart.fallback) console.warn(`D 盘打不开（${dataStart.wanted}），
 else if (dataStart.shared) console.warn(`${dataStart.shared} 是这台电脑另一个 Windows 用户的账号数据，不再共用，改用 C 盘`);
 else if (dataStart.dir !== dataStart.home) console.log(`账号数据在 ${dataStart.dir}`);
 if (movingData) {
-  const args = process.argv.slice(1).filter((a) => !a.startsWith('--move-data') && a !== '--hidden');
+  const args = process.argv.slice(1).filter((a) => !a.startsWith('--move-data') && !a.startsWith('--crashed-at=') && a !== '--hidden');
   app.relaunch({ args: [...args, '--hidden'] });
   app.exit(0);
 }
@@ -3148,7 +3189,8 @@ function setSetting(key, value) {
 async function relaunchApp() {
   // 有下好的更新：退出时 electron-updater 会静默装但装完不重新打开，所以直接走更新安装（装完自动打开）
   if (updater && await updater.restartWithUpdate()) return;
-  app.relaunch();
+  const args = process.argv.slice(1).filter((a) => typeof a === 'string' && !a.startsWith('--crashed-at=') && a !== '--hidden');
+  app.relaunch({ args });
   quitting = true;
   app.quit();
 }
@@ -3351,7 +3393,7 @@ function maybeMoveData() {
   datadir.noteAttempt(dataStart.home);
   if (datadir.readState(dataStart.home).tries === before) return; // 记不下来就不搬，免得反复重启
   console.log('空闲，重启一次把账号数据搬到 D 盘');
-  const args = process.argv.slice(1).filter((a) => !a.startsWith('--crash-history=') && !a.startsWith('--move-data') && a !== '--hidden');
+  const args = process.argv.slice(1).filter((a) => !a.startsWith('--crash-history=') && !a.startsWith('--crashed-at=') && !a.startsWith('--move-data') && a !== '--hidden');
   app.relaunch({ args: [...args, `--move-data=${process.pid}`, '--hidden'] });
   quitting = true;
   app.quit();
@@ -3720,6 +3762,9 @@ app.whenReady().then(async () => {
   // 整个窗口只剩一块底色。卡过之后界面还没加载出来就重新加载，直到加载出来（每次多等一倍，加载得慢也总能等到）。
   // 没卡过的不管，慢电脑照常等。
   const loadShell = () => shellView.webContents.loadFile(path.join(__dirname, 'shell', 'index.html')).catch(() => {});
+  const SHELL_CRASH_WINDOW_MS = 5 * 60 * 1000; // 本地界面进程 5 分钟内最多自动重载 3 次，防死循环
+  const SHELL_CRASH_MAX = 3;
+  let shellCrashes = [];
   let shellTick = Date.now();
   let shellStalled = false;
   let shellLoadAt = 0;
@@ -3734,7 +3779,28 @@ app.whenReady().then(async () => {
     console.warn('主进程卡住过，界面还没加载出来，重新加载');
     loadShell();
   }, 1000);
-  shellView.webContents.on('did-finish-load', () => { clearInterval(shellWatch); pushState(); });
+  shellView.webContents.on('render-process-gone', (_e, details) => {
+    if (details?.reason === 'clean-exit') return;
+    if (quitting || !shellView || shellView.webContents.isDestroyed()) return;
+    const now = Date.now();
+    shellCrashes = shellCrashes.filter((t) => now - t < SHELL_CRASH_WINDOW_MS);
+    const reason = String(details?.reason || 'unknown').slice(0, 32);
+    if (shellCrashes.length >= SHELL_CRASH_MAX) {
+      console.warn(`本地界面进程 5 分钟内已退出 ${shellCrashes.length} 次（${reason}），停止自动重载`);
+      return;
+    }
+    shellCrashes.push(now);
+    console.warn(`本地界面进程退出（${reason}），正在重新加载（第 ${shellCrashes.length}/${SHELL_CRASH_MAX} 次）`);
+    loadShell();
+  });
+  shellView.webContents.on('did-finish-load', () => {
+    clearInterval(shellWatch);
+    undoSlot?.clear();
+    peerClock?.reset();
+    pushState();
+    try { if (trIpc && typeof trIpc.pushFloat === 'function') trIpc.pushFloat(); } catch (e) { console.warn(`界面重载后重推工作台状态失败：${e && e.message}`); }
+    try { peerClock?.poke(activeId); } catch {}
+  });
   loadShell();
   // 自检用（只在从源码运行时）：界面刚开始加载，主进程就卡住这么久
   const stallMs = app.isPackaged ? 0 : Number(process.env.WASWITCH_TEST_BOOT_STALL_MS) || 0;
@@ -3793,6 +3859,7 @@ app.whenReady().then(async () => {
   if (showAtBoot({ hiddenStart: shouldStartHidden(), page })) win.show();
   if (dataStart.fallback) setTimeout(() => notifier.notifyApp('D 盘打不开', datadir.fallbackText(dataStart)), 5000);
   else if (dataStart.shared) setTimeout(() => notifier.notifyApp('账号数据已分开', datadir.fallbackText(dataStart)), 5000);
+  if (crashedAtFromArgv()) setTimeout(() => { if (!quitting) notifier.notifyApp('WAswitch', '刚才出错，已自动重启'); }, 5000).unref?.();
 
   // 电脑睡眠醒来后，网络和 Clash 需要几秒恢复，之后重连所有连不上的账号
   setInterval(checkIdleLock, LOCK_POLL_MS);
@@ -4537,7 +4604,7 @@ onShell('update:install', () => { if (!updater) return; if (updater.state.manual
 // 还没写盘的数据马上同步写掉（见 exit-flush.js）。正常退出、出错退出、Windows 关机三处都调。
 // 用函数声明：出错处理在文件开头就装好，那时下面这些变量可能还没声明，取的时候抛错，exit-flush 会跳过那一项
 function flushAll() {
-  return exitFlush.flushAll({
+  const failed = exitFlush.flushAll({
     crmQueue: () => crmQueue,
     netLog: () => netLog,
     trStore: () => trIpc.trStore,
@@ -4553,6 +4620,8 @@ function flushAll() {
     unreplied: writeUnrepliedNow,
     unreadLast: writeUnreadLastNow,
   });
+  try { if (team?.persistDirty) team.persist(); } catch {}
+  return failed;
 }
 
 // 退出前让轻量模式后台进程把凭据和聊天缓存写盘（最多等 4 秒）

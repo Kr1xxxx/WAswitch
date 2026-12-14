@@ -672,7 +672,7 @@ const tried = () => { try { return JSON.parse(fs.readFileSync(triedFile, 'utf8')
   // 不能自己 relaunch + quit（退出时 autoInstallOnAppQuit 静默装，没有 --force-run，装完软件就不再打开）
   {
     const relaunchSrc = (mainSrc.match(/async function relaunchApp\(\) \{[\s\S]*?\n\}\n/) || [''])[0];
-    check(/await updater\.restartWithUpdate\(\)/.test(relaunchSrc) && relaunchSrc.indexOf('restartWithUpdate') < relaunchSrc.indexOf('app.relaunch()'),
+    check(/await updater\.restartWithUpdate\(\)/.test(relaunchSrc) && relaunchSrc.indexOf('restartWithUpdate') < relaunchSrc.indexOf('app.relaunch('),
       'main.js：relaunchApp 先看有没有下好的更新，没有才自己 relaunch');
     const run = async (setup) => {
       const w = make();
