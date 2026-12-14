@@ -102,6 +102,9 @@ contextBridge.exposeInMainWorld('wa', {
   unrepliedOpen: (accountId, key, force) => ipcRenderer.invoke('unreplied:open', { accountId, key, force: force === true }),
   unrepliedDismiss: (accountId, key) => ipcRenderer.invoke('unreplied:dismiss', { accountId, key }),
   unrepliedRestore: (accountId, key, kind) => ipcRenderer.invoke('unreplied:restore', { accountId, key, kind }),
+  unrepliedManualOptions: (accountId) => ipcRenderer.invoke('unreplied:manual-options', { accountId }),
+  unrepliedManualSet: (accountId, preset) => ipcRenderer.invoke('unreplied:manual-set', { accountId, preset }),
+  unrepliedManualCancel: (accountId, key) => ipcRenderer.invoke('unreplied:manual-cancel', { accountId, key }),
   // 删除、清空、解散分组以后的“撤销”
   onUndoOffer: (cb) => ipcRenderer.on('undo:offer', (_e, o) => cb(o)),
   undo: (token) => ipcRenderer.invoke('undo:run', token),

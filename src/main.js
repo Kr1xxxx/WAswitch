@@ -36,7 +36,7 @@ const waSound = require('./wa-sound');
 const { EventLog } = require('./eventlog');
 const records = require('./records');
 const { UndoSlot, shortName } = require('./undo');
-const { Unreplied, createUnrepliedOpener, withTimeout, todoKey } = require('./unreplied');
+const { Unreplied, createUnrepliedOpener, createManualFollowupController, withTimeout, todoKey } = require('./unreplied');
 const { Followup, chatOf } = require('./followup');
 const { customerHooks } = require('./customer-mcp');
 const { Translator, DEFAULT_MODES, retireModes, updateModes } = require('./translate');
@@ -74,7 +74,7 @@ const { createSelTranslate } = require('./sel-translate');
 const { createFocusGuard } = require('./focus-guard');
 const { setupPeerClock, webPeerNumber } = require('./peer-clock');
 const { setupCustomerIpc } = require('./crm/customer-ipc');
-const { zoneOfNumber } = require('./customer-time');
+const { zoneOfNumber, peerZone, customerPhone, fromChatId, fromText } = require('./customer-time');
 const { OfflineWatch, LITE_OFFLINE, WEB_OFFLINE, offlineMessage } = require('./offline-watch');
 const { createNetWatch, formatOfflineNotice, netDownDetail } = require('./net-watch');
 const { createBlindWatch } = require('./blind-watch');
@@ -1262,15 +1262,30 @@ async function scanUnreplied() {
   }
   unrepliedPushIfChanged();
 }
+const currentMember = () => (team && team.enrolled() ? String(team.state.email || team.state.deviceId || '').trim().toLowerCase() : '');
+const lastPeers = new Map();
+function rememberPeer(accId, info) {
+  if (!accId) return;
+  if (!info) { lastPeers.delete(accId); return; }
+  lastPeers.set(accId, {
+    chat: typeof info.chat === 'string' ? info.chat : '',
+    title: typeof info.title === 'string' ? info.title : '',
+    digits: typeof info.digits === 'string' ? info.digits : '',
+    why: typeof info.why === 'string' ? info.why : '',
+  });
+}
 function unrepliedPushIfChanged() {
-  const sig = JSON.stringify([unrepliedList().map((e) => [e.accountId, e.key, e.kind, e.what || '', e.last || '']), unrepliedDone().map((e) => [e.accountId, e.key, e.doneAt])]);
+  const sig = JSON.stringify([
+    unrepliedList().map((e) => [e.accountId, e.key, e.kind, e.what || '', e.last || '', e.manual ? 1 : 0, e.remindAt || 0]),
+    unrepliedDone().map((e) => [e.accountId, e.key, e.doneAt]),
+  ]);
   if (sig !== unrepliedSig) { unrepliedSig = sig; pushState(); }
 }
 function unrepliedList() {
-  return unrepliedStore().list(new Set(visibleAccounts().map((a) => a.id)));
+  return unrepliedStore().list(new Set(visibleAccounts().map((a) => a.id)), currentMember());
 }
 function unrepliedDone() {
-  return unrepliedStore().doneList(new Set(visibleAccounts().map((a) => a.id)));
+  return unrepliedStore().doneList(new Set(visibleAccounts().map((a) => a.id)), currentMember());
 }
 // ---- 来财能做什么（ai/status）：todo = 待跟进（见 followup.js），reply = 工作台的「AI 回复」（见 reply-ai.js）----
 // 问到了 30 分钟后再问，问不到（断网、超时）5 分钟后再问；换了团队登录马上重问。同一时间只问一次（怎么记见 cloud-caps.js）
@@ -1403,6 +1418,49 @@ const unrepliedOpener = createUnrepliedOpener({
   activate: async (id) => { notifier.showWindow(); await userActivate(id); },
   liteOpen: (id, jid) => { liteOpen.set(id, jid); syncLiteWatch(); pushState(); },
   openNumber: (id, digits) => chatOpener.openForUser({ accountId: id, phone: digits, force: true }),
+});
+async function resolveActiveChatForManual(acc) {
+  if (uiPrivacyLocked() || !acc || problems.has(acc.id)) return null;
+  const customers = customerStore ? customerStore.list().filter((c) => !parkedCustomer(c)) : [];
+  if (isLite(acc)) {
+    const jid = liteOpen.get(acc.id) || '';
+    if (!jid) return null;
+    const view = liteViews.get(acc.id);
+    const title = view && view.jid === jid && view.title ? String(view.title).trim() : '';
+    const name = title || jid;
+    const prev = lastPeers.get(acc.id);
+    const lookedUp = prev && prev.chat === jid ? (prev.digits || '') : '';
+    const zone = peerZone({ chat: jid, title: name, lookedUp, customerPhone: customerPhone(customers, acc.id, name) });
+    const idInfo = fromChatId(jid);
+    const digits = idInfo.group ? '' : (idInfo.digits || fromText(name) || lookedUp || '');
+    return { key: jid, name, digits, jid, zone };
+  }
+  const view = views.get(acc.id);
+  if (!view || pendingLoad.has(acc.id) || view.webContents.isDestroyed()) return null;
+  const wc = view.webContents;
+  if (!isWhatsAppUrl(wc.getURL())) return null;
+  const fresh = await withTimeout(waPage.readChatPeer(wc), 600, null);
+  if (uiPrivacyLocked() || !fresh || !fresh.title || !String(fresh.title).trim()) return null;
+  const title = String(fresh.title).trim();
+  const key = todoKey(title);
+  if (!key) return null;
+  const prev = lastPeers.get(acc.id);
+  const samePrev = !!(prev && todoKey(prev.title) === key && (!fresh.chat || !prev.chat || fresh.chat === prev.chat));
+  const chat = fresh.chat || (samePrev ? prev.chat : '') || '';
+  const lookedUp = samePrev ? (prev.digits || '') : '';
+  const zone = peerZone({ chat, title, lookedUp, customerPhone: customerPhone(customers, acc.id, title) });
+  const idInfo = fromChatId(chat);
+  const digits = idInfo.group ? '' : (idInfo.digits || fromText(title) || lookedUp || '');
+  return { key, name: key, digits, jid: '', zone };
+}
+const manualFollowup = createManualFollowupController({
+  store: () => unrepliedStore(),
+  locked: () => uiPrivacyLocked(),
+  findAcc: (id) => findAcc(id),
+  currentMember,
+  resolveChat: resolveActiveChatForManual,
+  flushNow: writeUnrepliedNow,
+  onChanged: unrepliedPushIfChanged,
 });
 
 const regionName = (() => {
@@ -1810,8 +1868,16 @@ function pushState() {
         teamNote: acc.teamNote || '',
       };
     }),
-    // 待回复：锁着时只给个数，不给名字
-    unreplied: (() => { const list = unrepliedList(); return { count: list.length, list: locked ? [] : list, done: locked ? [] : unrepliedDone() }; })(),
+    // 待回复：锁着时只给个数，不给名字；登录锁或强制更新锁期间不外泄
+    unreplied: (() => {
+      const priv = uiPrivacyLocked();
+      const list = unrepliedList();
+      return {
+        count: priv ? (locked && !loginLocked() && !upgradeLocked() ? list.length : 0) : list.length,
+        list: priv ? [] : list,
+        done: priv ? [] : unrepliedDone(),
+      };
+    })(),
     openHistory: page === 'opennum' && !locked ? recentOpens() : [], // 开聊页下面的开聊历史，只在这一页上算
     lite: liteStateForShell(),
     totalMB: memoryManager.totalMB(),
@@ -1934,6 +2000,8 @@ function parkAccount(acc) {
   liteViews.delete(acc.id);
   liteUnreadChats.delete(acc.id);
   liteOpen.delete(acc.id);
+  lastPeers.delete(acc.id);
+  manualFollowup.onParkAccount(acc.id);
   resetLiteBackfill(acc.id);
   mcp?.controller.gate.clearAccount(acc.id);
   notifier.forget(acc.id);
@@ -3120,8 +3188,9 @@ async function removeAccount(id, { timeoutMs } = {}) {
   liteViews.delete(id);
   liteUnreadChats.delete(id);
   liteOpen.delete(id);
+  lastPeers.delete(id);
   resetLiteBackfill(id);
-  unrepliedStore().drop(id);
+  manualFollowup.onRemoveAccount(id);
   followup.forget(id);
   mcp?.controller.gate.clearAccount(id);
   notifier.forget(id);
@@ -3693,6 +3762,8 @@ function setupTeam() {
         clearMcpAiLogDisk();
         notifier.clearPopups();
         blindWatch.resetAll();
+        lastPeers.clear();
+        manualFollowup.onPersonChanged();
         crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear();
       },
       onTokenGone: () => {
@@ -3700,6 +3771,8 @@ function setupTeam() {
         mcp?.controller.clearAuth();
         notifier.clearPopups();
         blindWatch.resetAll();
+        lastPeers.clear();
+        manualFollowup.onTokenGone();
         crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear();
       },
       onUpgradeRequired,
@@ -4060,6 +4133,7 @@ handleShell('unreplied:open', (data) => {
   return unrepliedOpener.open(data.accountId, data.key, data.force === true);
 });
 handleShell('unreplied:dismiss', (data) => {
+  if (uiPrivacyLocked()) return false;
   if (!data || typeof data.accountId !== 'string' || typeof data.key !== 'string') return false;
   const store = unrepliedStore();
   if (!store.done(data.accountId, data.key)) return false;
@@ -4067,11 +4141,25 @@ handleShell('unreplied:dismiss', (data) => {
   return true;
 });
 handleShell('unreplied:restore', (data) => {
+  if (uiPrivacyLocked()) return false;
   if (!data || typeof data.accountId !== 'string' || typeof data.key !== 'string') return false;
   const kind = data.kind === 'reply' || data.kind === 'todo' ? data.kind : null;
   if (!unrepliedStore().restore(data.accountId, data.key, kind)) return false;
   unrepliedPushIfChanged();
   return true;
+});
+// 手动「稍后跟进」（#41）：锁屏态拒绝全部读写并返回 { ok: false }；由 handleShell 保证 e.sender === shellView.webContents
+handleShell('unreplied:manual-options', (data) => {
+  if (uiPrivacyLocked() || !data || typeof data.accountId !== 'string') return { ok: false };
+  return manualFollowup.options(data.accountId);
+});
+handleShell('unreplied:manual-set', (data) => {
+  if (uiPrivacyLocked() || !data || typeof data.accountId !== 'string' || typeof data.preset !== 'string') return { ok: false };
+  return manualFollowup.set(data.accountId, data.preset);
+});
+handleShell('unreplied:manual-cancel', (data) => {
+  if (uiPrivacyLocked() || !data || typeof data.accountId !== 'string' || typeof data.key !== 'string') return { ok: false };
+  return manualFollowup.cancel(data.accountId, data.key);
 });
 // ---- 撤销：删除、清空、解散分组以后，界面给几秒“撤销”（见 undo.js） ----
 // kind：撤销后界面要刷新哪一块；where：在哪里操作的（panel 右侧面板、side 侧栏、body 内容区），界面按它摆提示
@@ -4322,7 +4410,7 @@ const ctx = {
   crmServer: () => (team && team.enrolled() ? team.server : ''),
   testOrderBase: !app.isPackaged && process.env.WASWITCH_TEST_TEAM_SERVER ? process.env.WASWITCH_TEST_TEAM_SERVER : '',
   openExternal: (url) => shell.openExternal(url),
-  onPeer: (accId, info) => crmIpc?.onPeer(accId, info),
+  onPeer: (accId, info) => { rememberPeer(accId, info); crmIpc?.onPeer(accId, info); },
   crmMatched: (accId, hint) => (crmIpc ? crmIpc.matchedOf(accId, hint) : null),
   readChat: (accId, max) => readChatForExtract(accId, max),
   get editorPrefill() { return editorPrefill; },
@@ -4383,6 +4471,7 @@ handleShell('team:login', async ({ email, code } = {}) => {
   const r = await team.login({ email: typeof email === 'string' ? email : '', code: typeof code === 'string' ? code : '' });
   if (r && r.ok) {
     loginPrompted = true; loginAsked = false;
+    manualFollowup.onLogin();
     await checkLoginLock(); refresh(); trIpc.retryCloudErrors(); paymentNotify?.sync();
     const key = capsKey(); if (key && !capsFresh(key)) askCaps(key);
   }
@@ -4397,6 +4486,8 @@ handleShell('team:logout', async () => {
   mcpModule?.closeSettings();
   paymentNotify?.reset();
   blindWatch.resetAll();
+  lastPeers.clear();
+  manualFollowup.onLogout();
   trIpc?.clearSessionDrafts();
   cloudCaps = { ...NO_CAPS };
   userPickedTab = false;
@@ -4529,51 +4620,74 @@ onShell('open-link', (url) => { if (isSafeLink(url)) shell.openExternal(url); })
 
 // 右键账号或点顶栏“⋯”：编辑 / 刷新 / 通知 / 删除
 // 顶栏“⋯”旁边已经有常驻的刷新按钮，从顶栏打开时菜单里不再放“刷新”（shen 2026-10-27）；右键侧栏的号照旧有
-onShell('context', (id, from) => {
-  const acc = findAcc(id);
-  if (!acc) return;
-  Menu.buildFromTemplate([
-    { label: '编辑名称、颜色和代理…', click: () => openEditor(id) },
-    ...(from === 'top' ? [] : [{ label: isLite(acc) ? '重新连接' : '刷新', click: () => (problems.has(id) || isLite(acc) ? retryNow(id) : views.get(id)?.webContents.reload()) }]),
-    {
-      label: '不弹通知', type: 'checkbox', checked: acc.muted,
-      click: () => { acc.muted = !acc.muted; saveAccounts(); notifier.refresh(); pushState(); },
-    },
-    // 勿扰管所有号（和菜单栏图标、Dock 图标里的是同一个），只在 Mac 上有
-    ...(macDnd ? [dndMenuItem({ settings, set: setDndFor })] : []),
-    {
-      label: isLite(acc) ? '拼写检查（轻量模式不支持）'
-        : process.platform === 'darwin' ? '拼写检查（英文）'
-          : `拼写检查（英文，第一次会${acc.proxy ? '通过本号代理' : '直连'}下载词典）`, type: 'checkbox', checked: acc.spellcheck, enabled: !isLite(acc),
-      click: () => setSpellcheck(id, !acc.spellcheck),
-    },
-    {
-      label: isLite(acc) ? '缩放（轻量模式不支持）' : `缩放（${Math.round((acc.zoom || DEFAULT_ZOOM) * 100)}%）`,
-      enabled: !isLite(acc),
-      submenu: [
-        { label: '放大', accelerator: 'CmdOrCtrl+=', registerAccelerator: false, click: () => stepZoom(id, 1) },
-        { label: '缩小', accelerator: 'CmdOrCtrl+-', registerAccelerator: false, click: () => stepZoom(id, -1) },
-        { label: '还原到默认 90%', accelerator: 'CmdOrCtrl+0', registerAccelerator: false, enabled: (acc.zoom || DEFAULT_ZOOM) !== DEFAULT_ZOOM, click: () => stepZoom(id, 0) },
-      ],
-    },
-    // 内存数字从顶栏挪到这里（设计复查第 2 条），只看不点；轻量号是平均到每个号的近似值
-    ...(memoryManager.usageMB.get(id) ? [{ label: `内存${isLite(acc) ? '约' : ''} ${memoryManager.usageMB.get(id)} MB`, enabled: false }] : []),
-    { type: 'separator' },
-    // 不用拖也能排：上移、下移、移到分组
-    { label: '上移', click: () => stepAccount(id, -1) },
-    { label: '下移', click: () => stepAccount(id, 1) },
-    {
-      label: '移到分组',
-      submenu: [
-        { label: '未分组', type: 'radio', checked: !groupOf(acc), click: () => moveAccount(id, '', null) },
-        ...groups.map((g) => ({ label: g.name, type: 'radio', checked: acc.groupId === g.id, click: () => moveAccount(id, g.id, null) })),
-        { type: 'separator' },
-        { label: '新建分组…', enabled: groups.length < GROUP_MAX, click: () => createGroup(id) },
-      ],
-    },
-    { type: 'separator' },
-    { label: isLite(acc) ? `删除「${acc.name}」并退出登录…` : `删除「${acc.name}」…`, click: () => removeAccount(id) },
-  ]).popup({ window: win });
+onShell('context', async (id, from) => {
+  try {
+    if (uiPrivacyLocked()) return;
+    const acc = findAcc(id);
+    if (!acc) return;
+    let followItems = [];
+    if (from === 'top') {
+      const items = await manualFollowup.menuItems(id, {
+        onSet: (applied, chat) => {
+          const expectedMember = applied.member;
+          const prev = applied.prev;
+          offerUndo({ kind: 'state', where: 'body', text: `已设稍后跟进：${applied.option.label}` }, () => {
+            if (uiPrivacyLocked() || currentMember() !== expectedMember) return;
+            if (prev) unrepliedStore().setManual(id, chat.key, { name: prev.name, digits: prev.digits, jid: prev.jid }, { remindAt: prev.remindAt, what: prev.what, member: prev.member || '' });
+            else unrepliedStore().cancelManual(id, chat.key);
+            unrepliedPushIfChanged();
+          });
+        },
+      });
+      if (uiPrivacyLocked() || !findAcc(id) || !win || win.isDestroyed()) return;
+      if (items.length) followItems = [...items, { type: 'separator' }];
+    }
+    Menu.buildFromTemplate([
+      ...followItems,
+      { label: '编辑名称、颜色和代理…', click: () => openEditor(id) },
+      ...(from === 'top' ? [] : [{ label: isLite(acc) ? '重新连接' : '刷新', click: () => (problems.has(id) || isLite(acc) ? retryNow(id) : views.get(id)?.webContents.reload()) }]),
+      {
+        label: '不弹通知', type: 'checkbox', checked: acc.muted,
+        click: () => { acc.muted = !acc.muted; saveAccounts(); notifier.refresh(); pushState(); },
+      },
+      // 勿扰管所有号（和菜单栏图标、Dock 图标里的是同一个），只在 Mac 上有
+      ...(macDnd ? [dndMenuItem({ settings, set: setDndFor })] : []),
+      {
+        label: isLite(acc) ? '拼写检查（轻量模式不支持）'
+          : process.platform === 'darwin' ? '拼写检查（英文）'
+            : `拼写检查（英文，第一次会${acc.proxy ? '通过本号代理' : '直连'}下载词典）`, type: 'checkbox', checked: acc.spellcheck, enabled: !isLite(acc),
+        click: () => setSpellcheck(id, !acc.spellcheck),
+      },
+      {
+        label: isLite(acc) ? '缩放（轻量模式不支持）' : `缩放（${Math.round((acc.zoom || DEFAULT_ZOOM) * 100)}%）`,
+        enabled: !isLite(acc),
+        submenu: [
+          { label: '放大', accelerator: 'CmdOrCtrl+=', registerAccelerator: false, click: () => stepZoom(id, 1) },
+          { label: '缩小', accelerator: 'CmdOrCtrl+-', registerAccelerator: false, click: () => stepZoom(id, -1) },
+          { label: '还原到默认 90%', accelerator: 'CmdOrCtrl+0', registerAccelerator: false, enabled: (acc.zoom || DEFAULT_ZOOM) !== DEFAULT_ZOOM, click: () => stepZoom(id, 0) },
+        ],
+      },
+      // 内存数字从顶栏挪到这里（设计复查第 2 条），只看不点；轻量号是平均到每个号的近似值
+      ...(memoryManager.usageMB.get(id) ? [{ label: `内存${isLite(acc) ? '约' : ''} ${memoryManager.usageMB.get(id)} MB`, enabled: false }] : []),
+      { type: 'separator' },
+      // 不用拖也能排：上移、下移、移到分组
+      { label: '上移', click: () => stepAccount(id, -1) },
+      { label: '下移', click: () => stepAccount(id, 1) },
+      {
+        label: '移到分组',
+        submenu: [
+          { label: '未分组', type: 'radio', checked: !groupOf(acc), click: () => moveAccount(id, '', null) },
+          ...groups.map((g) => ({ label: g.name, type: 'radio', checked: acc.groupId === g.id, click: () => moveAccount(id, g.id, null) })),
+          { type: 'separator' },
+          { label: '新建分组…', enabled: groups.length < GROUP_MAX, click: () => createGroup(id) },
+        ],
+      },
+      { type: 'separator' },
+      { label: isLite(acc) ? `删除「${acc.name}」并退出登录…` : `删除「${acc.name}」…`, click: () => removeAccount(id) },
+    ]).popup({ window: win });
+  } catch (err) {
+    console.error(`界面操作 context 出错：${err && err.stack ? err.stack : err}`);
+  }
 });
 
 // ---------- 分组 ----------
