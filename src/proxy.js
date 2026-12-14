@@ -23,10 +23,25 @@ function isSensitiveAuthTarget(rawUrl) {
   }
 }
 
+function hostPortOf(rawUrl) {
+  if (!rawUrl) return '';
+  const s = String(rawUrl).trim();
+  if (!s) return '';
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`);
+    const host = normHost(u.hostname);
+    if (!host) return '';
+    const port = u.port || (u.protocol === 'https:' || u.protocol === 'wss:' ? '443' : u.protocol === 'http:' || u.protocol === 'ws:' ? '80' : '');
+    return port ? `${host}:${port}` : host;
+  } catch {
+    return '';
+  }
+}
+
 // 追踪各账号会话里由 Service Worker / 后台发起（无 webContents）的在途请求，
 // 使 app.on('login') 能精确归属到对应账号，解决同网关住宅代理多号 407 冲突。
-function createSwAuthTracker({ now = Date.now, ttlMs = 60 * 1000 } = {}) {
-  const inflight = new Map(); // reqId -> { accId, url, at }
+function createSwAuthTracker({ now = Date.now, ttlMs = 60 * 1000, maxEntries = 2048 } = {}) {
+  const inflight = new Map(); // reqId -> { accId, url, hostPort, at }
   const prune = () => {
     const cut = now() - ttlMs;
     for (const [id, rec] of inflight) if (rec.at < cut) inflight.delete(id);
@@ -35,7 +50,10 @@ function createSwAuthTracker({ now = Date.now, ttlMs = 60 * 1000 } = {}) {
     onStart(accId, reqId, url) {
       if (!accId || reqId === undefined || !url) return;
       prune();
-      inflight.set(reqId, { accId: String(accId), url: String(url), at: now() });
+      const s = String(url);
+      inflight.delete(reqId);
+      inflight.set(reqId, { accId: String(accId), url: s, hostPort: hostPortOf(s), at: now() });
+      while (inflight.size > maxEntries) inflight.delete(inflight.keys().next().value);
     },
     onDone(reqId) {
       inflight.delete(reqId);
@@ -44,15 +62,26 @@ function createSwAuthTracker({ now = Date.now, ttlMs = 60 * 1000 } = {}) {
       const id = String(accId);
       for (const [reqId, rec] of inflight) if (rec.accId === id) inflight.delete(reqId);
     },
+    size() {
+      prune();
+      return inflight.size;
+    },
     ownersFor(url) {
       if (!url) return [];
       prune();
       const target = String(url);
-      const ids = new Set();
+      const exact = new Set();
       for (const rec of inflight.values()) {
-        if (rec.url === target) ids.add(rec.accId);
+        if (rec.url === target) exact.add(rec.accId);
       }
-      return [...ids];
+      if (exact.size) return [...exact];
+      const hp = hostPortOf(target);
+      if (!hp) return [];
+      const byHost = new Set();
+      for (const rec of inflight.values()) {
+        if (rec.hostPort && rec.hostPort === hp) byHost.add(rec.accId);
+      }
+      return [...byHost];
     },
   };
 }

@@ -1864,9 +1864,9 @@ function watchBlank(acc, view, ses) {
   const wc = view.webContents;
   // 这个号的会话里正在下载的请求（每个号一个会话）。webRequest 每种事件只能挂一个监听，别处不要再挂
   const inflight = new Map(); // 请求 id -> 开始时间
-  // 只追踪非主框架请求，避免给顶层导航引入同步 IPC 延迟，同时覆盖全部无 webContents 的 Service Worker 请求
+  // 只追踪非主框架且非长驻 webSocket 的后台请求，避免拖慢顶层导航并防长连接滞留 tracker
   ses.webRequest.onBeforeRequest(
-    { urls: ['<all_urls>'], types: ['subFrame', 'stylesheet', 'script', 'image', 'font', 'object', 'xhr', 'ping', 'cspReport', 'media', 'webSocket'] },
+    { urls: ['<all_urls>'], types: ['subFrame', 'stylesheet', 'script', 'image', 'font', 'object', 'xhr', 'ping', 'cspReport', 'media'] },
     (d, cb) => {
       if (!d.webContentsId || d.webContentsId < 0) swAuthTracker.onStart(acc.id, d.id, d.url);
       cb({});
@@ -2881,7 +2881,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
 }
 
 // 代理认证必须属于请求的 session；严禁向软件自身的后台/探测域名（laicrm.com/ipinfo.io）注入账号凭据。
-// 无 webContents 的 Service Worker 请求先按 swAuthTracker 精确归属，无法归属且凭据有歧义时直接取消。
+// 无 webContents 的 Service Worker 请求优先按 details.pid 匹配各账号渲染进程 OS PID，再回退 swAuthTracker（含 CONNECT host:port）。
 app.on('login', (event, webContents, details, authInfo, callback) => {
   if (!authInfo.isProxy) return;
   if (proxy.isSensitiveAuthTarget(details && details.url)) {
@@ -2889,11 +2889,28 @@ app.on('login', (event, webContents, details, authInfo, callback) => {
     callback();
     return;
   }
-  const swOwners = !webContents && typeof swAuthTracker !== 'undefined' ? swAuthTracker.ownersFor(details && details.url) : [];
+  let owners = [];
+  if (!webContents) {
+    const pid = details && Number.isInteger(details.pid) && details.pid > 0 ? details.pid : 0;
+    if (pid && typeof views !== 'undefined') {
+      for (const a of accounts) {
+        if (isLite(a) || isParked(a)) continue;
+        try {
+          const wc = views.get(a.id)?.webContents;
+          if (wc && !wc.isDestroyed() && typeof wc.getOSProcessId === 'function' && wc.getOSProcessId() === pid) {
+            owners.push(a.id);
+          }
+        } catch { /* webContents 已销毁 */ }
+      }
+    }
+    if (!owners.length && typeof swAuthTracker !== 'undefined') {
+      owners = swAuthTracker.ownersFor(details && details.url);
+    }
+  }
   const candidates = accounts.filter((a) => !isLite(a) && !isParked(a)
     && (webContents
       ? session.fromPartition(`persist:wa-${a.id}`) === webContents.session
-      : (!swOwners.length || swOwners.includes(a.id))));
+      : (!owners.length || owners.includes(a.id))));
   const credentials = proxy.credentialsFor(authInfo, candidates);
   event.preventDefault();
   if (credentials) callback(credentials.username, credentials.password);

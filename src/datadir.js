@@ -44,12 +44,13 @@ const isDir = (p) => { try { const st = fs.lstatSync(p); return !st.isSymbolicLi
 function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } }
 
 // Windows 创建或认领 D:\WAswitch\data 时收紧 NTFS DACL：去掉继承，仅保留 SYSTEM、Administrators 与当前用户完全控制
-function tightenAcl(dir, { platform = process.platform, runAcl = null } = {}) {
+function tightenAcl(dir, { platform = process.platform, runAcl = null, user: userOverride } = {}) {
   if (platform !== 'win32') return false;
   if (!runAcl && process.platform !== 'win32') return false;
-  const user = userName() || (os.userInfo && os.userInfo().username) || '';
-  const args = [dir, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '/grant:r', '*S-1-5-32-544:(OI)(CI)F'];
-  if (user) args.push('/grant:r', `${user}:(OI)(CI)F`);
+  const fallbackUser = () => { try { return os.userInfo().username || ''; } catch { return ''; } };
+  const user = userOverride !== undefined ? String(userOverride || '') : (userName() || fallbackUser());
+  if (!user) return false;
+  const args = [dir, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '/grant:r', `${user}:(OI)(CI)F`];
   try {
     if (runAcl) runAcl('icacls', args);
     else execFileSync('icacls', args, { windowsHide: true, stdio: 'ignore', timeout: 10000 });
@@ -163,7 +164,10 @@ function resolve({ platform = process.platform, home, root = ROOT, runAcl = null
     const pointer = readPointer(home);
     out.pointer = pointer;
     if (pointer) {
-      if (writable(pointer.dir)) {
+      const pResolved = path.resolve(pointer.dir);
+      const pParent = path.dirname(pResolved);
+      const parentOk = pParent === pResolved || isDir(pParent);
+      if (parentOk && writable(pointer.dir)) {
         let who = ownerOf(pointer.dir, home);
         if (who === 'denied') {
           out.fallback = true;

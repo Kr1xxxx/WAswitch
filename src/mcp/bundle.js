@@ -10,5 +10,11 @@ function runBridge() {
 if (require.main === module && process.argv.includes(BRIDGE_ARG)) {
   runBridge();
 } else {
-  module.exports = { setupMcp: require('./index').setupMcp, McpController: require('./server').McpController, runBridge, BRIDGE_ARG };
+  // setupMcp / McpController 采用惰性 getter：runVerifiedBridge 仅调 runBridge() 时不求值 ./index，绝不触发顶层 require('electron')
+  module.exports = {
+    get setupMcp() { return require('./index').setupMcp; },
+    get McpController() { return require('./server').McpController; },
+    runBridge,
+    BRIDGE_ARG,
+  };
 }

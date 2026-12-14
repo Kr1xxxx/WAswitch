@@ -113,8 +113,8 @@ function parsePhone(raw, defaultCc = '') {
   } else if (own && own !== '1' && META.MOB[META.CC[own][0]] && re(META.MOB[META.CC[own][0]], true).test(d)) {
     digits = own + d; // 本国手机号没写 0（德国「151 23456789」）：补本国区号，不当成漏了 + 的美国号
     added = true;
-  } else if (own && own !== '1' && !META.MOB[META.CC[own][0]] && own.length + d.length <= 15 && lengthInfo(META.CC[own][0], d).lenOk && !(d.startsWith(own) && fits(splitCc(d)))) {
-    digits = own + d; // 未收录 MOB 规则的国家（如中国 +86）：优先匹配本国有效号长，避免 11 位手机误拆成美国 +1
+  } else if (own && own !== '1' && (!META.MOB[META.CC[own][0]] || !NP0.has(META.CC[own][0])) && own.length + d.length <= 15 && lengthInfo(META.CC[own][0], d).lenOk && !(d.startsWith(own) && fits(splitCc(d)))) {
+    digits = own + d; // 未收录 MOB 规则或闭合编号制国家（如中国 +86、西班牙 +34、波兰 +48、希腊 +30）：优先匹配本国有效号长
     added = true;
   } else if (d.length >= 7 && fits(splitCc(d))) {
     digits = d;

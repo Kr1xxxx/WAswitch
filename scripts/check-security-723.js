@@ -11,6 +11,7 @@ const crypto = require('crypto');
 const net = require('net');
 const Module = require('module');
 const { EventEmitter } = require('events');
+const { spawn } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -1024,7 +1025,52 @@ test('P1-12: web-voice 时长饱和与拒自动下 0s、shell/voice OpusHead 防
   };
   assert.equal(inspect(makeOggOpus(2, 48000 * 10)).ok, true);
   assert.equal(inspect(makeOggOpus(8, 48000 * 10)).ok, false, '声道 > 2 必须拒绝防 OOM');
-  assert.equal(inspect(makeOggOpus(1, 48000 * 3600)).ok, false, '超长时长必须拒绝防 OOM');
+  // 360 秒正常单声道 OGG：不拒收，返回对齐到 OGG 页边界的 cutOffset 截断前 ~5 分钟
+  const makeMultiPageOgg = (channels, totalSeconds) => {
+    const head = Buffer.alloc(19);
+    head.write('OpusHead', 0, 'latin1');
+    head[8] = 1;
+    head[9] = channels;
+    head.writeUInt16LE(312, 10);
+    const p0 = Buffer.alloc(27 + 1 + head.length);
+    p0.write('OggS', 0, 'latin1');
+    p0[26] = 1;
+    p0[27] = head.length;
+    head.copy(p0, 28);
+    const pages = [p0];
+    for (let s = 1; s <= totalSeconds; s += 1) {
+      const p = Buffer.alloc(27 + 1 + 4);
+      p.write('OggS', 0, 'latin1');
+      p.writeBigInt64LE(BigInt(s * 48000 + 312), 6);
+      p[26] = 1;
+      p[27] = 4;
+      pages.push(p);
+    }
+    return Buffer.concat(pages);
+  };
+  const ogg360 = makeMultiPageOgg(1, 360);
+  const res360 = inspect(ogg360);
+  assert.equal(res360.ok, true, `360 秒单声道 OGG 应允许截断前 5 分钟而非报错，实际：${JSON.stringify(res360)}`);
+  assert.ok(Number.isInteger(res360.cutOffset) && res360.cutOffset > 0 && res360.cutOffset < ogg360.length, `cutOffset 应小于整包长度，实际：${res360.cutOffset}/${ogg360.length}`);
+  assert.equal(ogg360.subarray(res360.cutOffset, res360.cutOffset + 4).toString('latin1'), 'OggS', 'cutOffset 必须严格对齐到完整 OGG 页边界');
+  // 空包炸弹（大量 0-granule 空页）必须拒绝
+  const emptyBomb = (() => {
+    const head = Buffer.alloc(19);
+    head.write('OpusHead', 0, 'latin1');
+    head[8] = 1;
+    head[9] = 1;
+    const p0 = Buffer.alloc(27 + 1 + head.length);
+    p0.write('OggS', 0, 'latin1');
+    p0[26] = 1;
+    p0[27] = head.length;
+    head.copy(p0, 28);
+    const emptyPage = Buffer.alloc(28);
+    emptyPage.write('OggS', 0, 'latin1');
+    emptyPage[26] = 1;
+    emptyPage[27] = 0;
+    return Buffer.concat([p0, ...Array.from({ length: 5000 }, () => emptyPage)]);
+  })();
+  assert.equal(inspect(emptyBomb).ok, false, '0-granule 空包炸弹必须被拒绝');
 
   // 3) records.js CSV 导出使用本机时间，往返导入零时区漂移
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-p1-12-'));
@@ -1180,4 +1226,248 @@ test('P1-13: trpage 接 onDockClear/tp.seq/纠错报错保草稿，popup-queue �
   await runPromise;
   assert.equal(ctx.__tp.tp.ui.o1.box.value, '', '晚到的旧翻译结果必须被 tp.seq 守卫丢弃');
   assert.equal(ctx.__tp.tp.hist.length, 0, '晚到的旧翻译结果不得写入历史');
+});
+
+// =========================================================================
+// R1 Blocker-1: 真实 esbuild 产物在 ELECTRON_RUN_AS_NODE=1 下走 runVerifiedBridge 不触碰 electron
+// =========================================================================
+test('R1 Blocker-1: 真实 esbuild 打包 bundle.js 后 ELECTRON_RUN_AS_NODE=1 桥接不因 require("electron") 崩溃', async () => {
+  const esbuild = require('esbuild');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-r1-b1-'));
+  try {
+    const asarDir = path.join(tmp, 'asar');
+    const modDir = path.join(tmp, 'user-mcp');
+    fs.mkdirSync(asarDir, { recursive: true });
+    fs.mkdirSync(modDir, { recursive: true });
+    const bundlePath = path.join(modDir, 'waswitch-mcp.js');
+    await esbuild.build({
+      entryPoints: [path.join(ROOT, 'src', 'mcp', 'bundle.js')],
+      outfile: bundlePath,
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      target: 'node22',
+      external: ['electron'],
+      minify: true,
+      charset: 'utf8',
+      logLevel: 'silent',
+    });
+    const buf = fs.readFileSync(bundlePath);
+    const sha512 = crypto.createHash('sha512').update(buf).digest('base64');
+    // 复制只读侧入口到无 node_modules 的独立目录，真实模拟 packaged app.asar + ELECTRON_RUN_AS_NODE=1
+    for (const f of ['mcp-module.js', 'atomic.js', 'errtext.js']) {
+      fs.copyFileSync(path.join(ROOT, 'src', f), path.join(asarDir, f));
+    }
+    fs.writeFileSync(path.join(asarDir, 'mcp-module.json'), JSON.stringify({
+      version: '1.0.42',
+      file: 'waswitch-mcp-1.0.42.js',
+      sha512,
+      size: buf.length,
+    }));
+
+    const child = spawn(
+      process.execPath,
+      [path.join(asarDir, 'mcp-module.js'), '--waswitch-mcp-bridge', bundlePath],
+      {
+        cwd: tmp,
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', WASWITCH_TOKEN_FILE: path.join(tmp, 'no-token.json') },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+
+    const initMsg = `${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'r1-test', version: '1.0' } },
+    })}\n`;
+    child.stdin.write(initMsg);
+
+    const replied = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), 4000);
+      const onData = () => {
+        if (stdout.includes('"result"') && stdout.includes('"waswitch"')) {
+          clearTimeout(timer);
+          resolve(true);
+        }
+      };
+      child.stdout.on('data', onData);
+      child.once('exit', () => { clearTimeout(timer); resolve(stdout.includes('"result"') && stdout.includes('"waswitch"')); });
+    });
+    child.stdin.end();
+    const exitCode = await new Promise((resolve) => {
+      if (child.exitCode !== null) return resolve(child.exitCode);
+      const t = setTimeout(() => { try { child.kill(); } catch {} resolve(-1); }, 3000);
+      child.once('exit', (c) => { clearTimeout(t); resolve(c); });
+    });
+    assert.ok(!/Cannot find module ['"]electron['"]|Electron failed to install/i.test(stderr), `桥接不得触碰 electron，stderr=${stderr}`);
+    assert.equal(replied, true, `桥接必须正常响应 MCP initialize，stdout=${stdout} stderr=${stderr}`);
+    assert.equal(exitCode, 0, `stdin 关闭后桥接应干净退出 0，实际 ${exitCode}，stderr=${stderr}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// =========================================================================
+// R1 Important-1: 闭合编号制欧洲国家（ES/PL/GR）固话归属本国，且 DE/GB/FR 零回归
+// =========================================================================
+test('R1 Important-1: 闭合编号制国家（ES +34 / PL +48 / GR +30）固话归属本国且 DE/GB/FR 零回归', () => {
+  const { parsePhone } = require('../src/phone-parse');
+
+  // 西班牙 +34 固话不被跨国劫持（95 -> 缅甸 / 98 -> 伊朗）
+  const es1 = parsePhone('95 412 34 56', '34');
+  assert.equal(es1.digits, '34954123456', `ES 固话 95 412 34 56 应归 +34，实际 ${es1.digits} (${es1.region})`);
+  assert.equal(es1.cc, '34');
+  assert.equal(es1.added, true);
+
+  const es2 = parsePhone('98 123 45 67', '34');
+  assert.equal(es2.digits, '34981234567', `ES 固话 98 123 45 67 应归 +34，实际 ${es2.digits} (${es2.region})`);
+  assert.equal(es2.cc, '34');
+
+  // 波兰 +48 固话
+  const pl = parsePhone('42 123 45 67', '48');
+  assert.equal(pl.digits, '48421234567', `PL 固话 42 123 45 67 应归 +48，实际 ${pl.digits} (${pl.region})`);
+  assert.equal(pl.cc, '48');
+
+  // 希腊 +30 固话
+  const gr = parsePhone('231 012 3456', '30');
+  assert.equal(gr.digits, '302310123456', `GR 固话 231 012 3456 应归 +30，实际 ${gr.digits} (${gr.region})`);
+  assert.equal(gr.cc, '30');
+
+  // DE / GB / FR 零回归（开放编号制仍按原规则：本国手机补本国码，带 0 补本国码，跨国裸完整号码保留对方国家码）
+  assert.equal(parsePhone('151 23456789', '49').digits, '4915123456789');
+  assert.equal(parsePhone('0151 23456789', '49').digits, '4915123456789');
+  assert.equal(parsePhone('33612345678', '49').digits, '33612345678');
+  assert.equal(parsePhone('7700 900123', '44').digits, '447700900123');
+  assert.equal(parsePhone('07700 900123', '44').digits, '447700900123');
+  assert.equal(parsePhone('4915123456789', '44').digits, '4915123456789');
+  assert.equal(parsePhone('6 12 34 56 78', '33').digits, '33612345678');
+  assert.equal(parsePhone('06 12 34 56 78', '33').digits, '33612345678');
+  assert.equal(parsePhone('447700900123', '33').digits, '447700900123');
+});
+
+// =========================================================================
+// R1 Important-2: CONNECT host:port 回退、app.on('login') details.pid 归属与 2048 FIFO 上限
+// =========================================================================
+test('R1 Important-2: swAuthTracker 支持 CONNECT host:port 回退与 2048 FIFO 上限，app.on(login) 优先按 pid 精确归属', () => {
+  const proxyMod = loadFresh('src/proxy.js', { net: {}, safeStorage: fakeSafe, session: {} });
+  const enc = (p) => proxyMod.encryptPassword(p);
+
+  // 1) CONNECT 隧道 https://web.whatsapp.com:443/ 回退按归一化 host:port 匹配
+  const tracker = proxyMod.createSwAuthTracker();
+  tracker.onStart('a1', 10, 'https://web.whatsapp.com/sw-endpoint/v1');
+  assert.deepEqual(tracker.ownersFor('https://web.whatsapp.com:443/'), ['a1'], 'CONNECT https://host:443/ 应回退按 host:port 命中');
+  assert.deepEqual(tracker.ownersFor('web.whatsapp.com:443'), ['a1'], '裸 host:443 CONNECT 目标应命中');
+
+  // 2) 容量硬上限 2048 FIFO 淘汰防内存泄漏
+  const capped = proxyMod.createSwAuthTracker();
+  for (let i = 1; i <= 2100; i += 1) {
+    capped.onStart('a1', i, `https://host-${i}.example/p`);
+  }
+  assert.equal(capped.ownersFor('https://host-1.example/p').length, 0, '超出 2048 容量上限时最早记录必须按 FIFO 淘汰');
+  assert.deepEqual(capped.ownersFor('https://host-2100.example/p'), ['a1'], '最新记录应保留');
+  assert.equal(capped.size(), 2048, 'inflight Map 容量不得超过 2048');
+
+  // 3) main.js app.on('login')：同网关多号并发同 URL，优先按 details.pid 匹配 webContents.getOSProcessId()
+  const mainSrc = fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8');
+  const loginSource = mainSrc.slice(mainSrc.indexOf("app.on('login',"), mainSrc.indexOf('// ---------- 设置 ----------'));
+  let loginFn;
+  const swAuthTracker = proxyMod.createSwAuthTracker();
+  swAuthTracker.onStart('1', 1, 'https://web.whatsapp.com/same');
+  swAuthTracker.onStart('2', 2, 'https://web.whatsapp.com/same');
+  const accounts = [
+    { id: '1', mode: 'web', proxy: 'http://res-a@gw.proxy.example:9000', proxyPassword: enc('pa') },
+    { id: '2', mode: 'web', proxy: 'http://res-b@gw.proxy.example:9000', proxyPassword: enc('pb') },
+  ];
+  const views = new Map([
+    ['1', { webContents: { isDestroyed: () => false, getOSProcessId: () => 41001 } }],
+    ['2', { webContents: { isDestroyed: () => false, getOSProcessId: () => 42002 } }],
+  ]);
+  vm.runInNewContext(loginSource, {
+    app: { on: (_ev, fn) => { loginFn = fn; } },
+    proxy: proxyMod,
+    swAuthTracker,
+    accounts,
+    views,
+    isLite: (a) => a.mode === 'lite',
+    isParked: () => false,
+    session: { fromPartition: () => ({}) },
+  });
+  let got = null;
+  loginFn(
+    { preventDefault() {} },
+    null,
+    { url: 'https://web.whatsapp.com/same', pid: 42002 },
+    { isProxy: true, host: 'gw.proxy.example', port: 9000 },
+    (...args) => { got = args; },
+  );
+  assert.deepEqual(got, ['res-b', 'pb'], '无 webContents 且同 URL 多号并发冲突时，必须优先按 details.pid 精确归属账号 2');
+
+  // 已销毁的 webContents 不得抛异常
+  views.set('1', { webContents: { isDestroyed: () => true, getOSProcessId: () => { throw new Error('destroyed'); } } });
+  let got2 = null;
+  loginFn(
+    { preventDefault() {} },
+    null,
+    { url: 'https://web.whatsapp.com/same', pid: 42002 },
+    { isProxy: true, host: 'gw.proxy.example', port: 9000 },
+    (...args) => { got2 = args; },
+  );
+  assert.deepEqual(got2, ['res-b', 'pb']);
+});
+
+// =========================================================================
+// R1 Nit-1: datadir tightenAcl 空用户名跳过 + pointer.dir 父目录软链校验
+// =========================================================================
+test('R1 Nit-1: datadir tightenAcl 空用户名不执行 icacls，resolve 拒绝软链父目录', () => {
+  const dd = require('../src/datadir');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-r1-nit1-'));
+  try {
+    const aclCalls = [];
+    const ok = dd.tightenAcl(tmp, { platform: 'win32', user: '', runAcl: (c, a) => aclCalls.push({ c, a }) });
+    assert.equal(ok, false, '用户名为空时 tightenAcl 必须返回 false 防止锁死目录');
+    assert.equal(aclCalls.length, 0, '用户名为空时绝不得调用 icacls /inheritance:r');
+
+    // pointer.dir 的父目录为软链：必须拒绝并回退 C 盘
+    const realParent = path.join(tmp, 'real-parent');
+    const realData = path.join(realParent, 'data');
+    fs.mkdirSync(realData, { recursive: true });
+    const home = path.join(tmp, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(path.join(realData, dd.OWNER), JSON.stringify({ home }));
+    const symParent = path.join(tmp, 'sym-parent');
+    fs.symlinkSync(realParent, symParent);
+    const pointedDir = path.join(symParent, 'data');
+    fs.writeFileSync(path.join(home, dd.POINTER), JSON.stringify({ dir: pointedDir, cleanC: false }));
+
+    const r = dd.resolve({ platform: 'win32', home, root: path.join(tmp, 'no-root') });
+    assert.equal(r.dir, home, 'pointer.dir 父目录为软链时必须拒绝并回退 C 盘');
+    assert.equal(r.fallback, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// =========================================================================
+// R1 Nit-2: src/mcp/open-chat.js REASONS 补 locked 映射文案
+// =========================================================================
+test('R1 Nit-2: open-chat.js 遇到 locked 原因返回聊天已锁定文案而非 no_chat', async () => {
+  const { registerOpenChatTool } = require('../src/mcp/open-chat');
+  let handler = null;
+  const fakeServer = { registerTool: (_name, _meta, fn) => { handler = fn; return {}; } };
+  registerOpenChatTool(fakeServer, {
+    listAccounts: () => [{ id: 'w1', name: 'DE', mode: 'web' }],
+    checkLogin: async () => 'logged_in',
+    openChat: async () => ({ result: 'failed', reason: 'locked' }),
+  }, {
+    log: { record: () => {} },
+    sessionInfo: () => ({ session: 's1', client: 'c' }),
+  });
+  const res = await handler({ id: 'w1', phone: '+49 151 23456789' }, {});
+  assert.equal(res.isError, true);
+  assert.equal(res.content[0].text, 'WAswitch 聊天已锁定。', `locked 应返回专用提示而非 no_chat，实际：${res.content[0].text}`);
 });
