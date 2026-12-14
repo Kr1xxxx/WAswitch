@@ -11,6 +11,7 @@ const mainSrc = fs.readFileSync(path.join(root, 'src/main.js'), 'utf8');
 const waPage = require('../src/wa-page');
 const { setupPeerClock } = require('../src/peer-clock');
 const { TeamSync } = require('../src/team');
+const datadir = require('../src/datadir');
 
 let failures = 0;
 async function test(name, fn) {
@@ -96,8 +97,8 @@ function runFatalHarness({
   return calls;
 }
 
-// 从 src/main.js 提取启动后的桌面通知判断区段（验证 --crashed-at 校验与通知文案）
-function runBootCrashNotifyHarness({ argv = ['electron', 'app'], now = 1_700_000_000_000 } = {}) {
+// 从 src/main.js 提取启动后的桌面通知判断区段（验证 --crashed-at 校验、通知文案与 quitting 守卫）
+function runBootCrashNotifyHarness({ argv = ['electron', 'app'], now = 1_700_000_000_000, quittingBeforeFire = false } = {}) {
   const helperStart = mainSrc.indexOf('const CRASH_WINDOW_MS = 10 * 60 * 1000;');
   const helperEnd = mainSrc.indexOf('\nlog.init(', helperStart);
   assert.ok(helperStart > 0 && helperEnd > helperStart, '未找到 crash 辅助函数区段');
@@ -108,6 +109,7 @@ function runBootCrashNotifyHarness({ argv = ['electron', 'app'], now = 1_700_000
 
   const notices = [];
   const timers = [];
+  const state = { quitting: false };
   const FakeDate = class extends Date {
     constructor(...a) { super(...(a.length ? a : [now])); }
     static now() { return now; }
@@ -118,6 +120,7 @@ function runBootCrashNotifyHarness({ argv = ['electron', 'app'], now = 1_700_000
     String,
     Array,
     process: { argv },
+    get quitting() { return state.quitting; },
     showAtBoot: () => false,
     shouldStartHidden: () => false,
     page: 'account',
@@ -135,6 +138,7 @@ function runBootCrashNotifyHarness({ argv = ['electron', 'app'], now = 1_700_000
   };
   const code = `${mainSrc.slice(helperStart, helperEnd)}\n${mainSrc.slice(notifyStart, notifyEnd)}`;
   vm.runInContext(code, vm.createContext(sandbox));
+  if (quittingBeforeFire) state.quitting = true;
   for (const t of timers) t.fn();
   return notices;
 }
@@ -653,6 +657,372 @@ function makeFakeSafeStorage() {
       console.warn = origWarn;
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // ===== 5. [B-1] 退登/停号/停设备 ENOSPC 原地兜底、脏态补写重试与退出冲刷 =====
+  await test('5a. [B-1] logout / tokenGone / 403 revoked 遇原子写 ENOSPC 时原地覆写兜底清空旧 Token 且保留 deviceId 与 removed', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-self-heal-enospc-'));
+    const origOpenSync = fs.openSync;
+    const origWarn = console.warn;
+    const tmpFile = path.join(dir, 'team.json.tmp');
+    const teamFile = path.join(dir, 'team.json');
+    const safe = makeFakeSafeStorage();
+    let enospc = false;
+    const devId = '33333333-3333-3333-3333-333333333333';
+    const acc = { id: '1', teamId: '44444444-4444-4444-4444-444444444444', name: 'Hannah', teamHidden: false };
+
+    const makeTeam = () => new TeamSync({
+      dir,
+      safeStorage: safe,
+      appVersion: '1.0.44',
+      platform: 'win32',
+      server: 'http://127.0.0.1:18080',
+      now: () => 1_700_004_000_000,
+      timers: { setTimeout: () => ({ unref() {} }), clearTimeout: () => {} },
+      fetchImpl: async () => { throw new Error('offline'); },
+      hooks: {
+        accounts: () => [acc],
+        save: () => {},
+        statusOf: () => ({ state: 'ready', unread: 0 }),
+        deviceInfo: () => ({ mem_mb: 100, low_mem: false }),
+        park: () => {},
+        unpark: () => {},
+        createSeat: () => {},
+        refresh: () => {},
+      },
+    });
+
+    fs.openSync = function patchedOpen(p, ...rest) {
+      if (enospc && p === tmpFile) {
+        const err = new Error('mock ENOSPC');
+        err.code = 'ENOSPC';
+        throw err;
+      }
+      return origOpenSync.call(fs, p, ...rest);
+    };
+    console.warn = () => {};
+
+    try {
+      const seed = (t) => {
+        enospc = false;
+        t.state.token = safe.encryptString('tok-secret-enospc').toString('base64');
+        t.state.deviceId = devId;
+        t.state.revoked = false;
+        t.state.removed = ['55555555-5555-5555-5555-555555555555'];
+        assert.strictEqual(t.persist(), true, '正常写盘应成功落盘种子状态');
+      };
+
+      // 场景 1：logout() 遇原子写 ENOSPC -> 原地覆写清空磁盘旧 Token
+      const t1 = makeTeam();
+      seed(t1);
+      enospc = true;
+      await t1.logout();
+      assert.strictEqual(t1.persistDirty, false, 'ENOSPC 原地覆写成功后 persistDirty 必须为 false');
+      assert.strictEqual(t1.persistRetryTimer, null, '原地覆写成功后不应残留重试定时器');
+      const d1 = JSON.parse(fs.readFileSync(teamFile, 'utf8'));
+      assert.strictEqual(d1.token, '', 'logout ENOSPC 后磁盘旧 Token 必须已清空');
+      assert.strictEqual(d1.deviceId, devId, '原地覆写必须保留 deviceId');
+      assert.deepStrictEqual(d1.removed, ['55555555-5555-5555-5555-555555555555'], '原地覆写必须保留 removed');
+      enospc = false;
+      assert.strictEqual(makeTeam().joined(), false, '重启重读 team.json 后旧 Token 不得复活');
+
+      // 场景 2：tokenGone()（401 / 403 disabled）遇 ENOSPC -> 原地覆写清空磁盘旧 Token
+      const t2 = makeTeam();
+      seed(t2);
+      enospc = true;
+      t2.tokenGone('登录已失效，请重新登录');
+      assert.strictEqual(t2.persistDirty, false, 'tokenGone 原地覆写成功后 persistDirty 必须为 false');
+      const d2 = JSON.parse(fs.readFileSync(teamFile, 'utf8'));
+      assert.strictEqual(d2.token, '', 'tokenGone ENOSPC 后磁盘旧 Token 必须已清空');
+      assert.strictEqual(d2.deviceId, devId, 'tokenGone 原地覆写必须保留 deviceId');
+      assert.deepStrictEqual(d2.removed, ['55555555-5555-5555-5555-555555555555'], 'tokenGone 原地覆写必须保留 removed');
+
+      // 场景 3：403 revoked 遇 ENOSPC -> 原地覆写落盘 revoked=true
+      const t3 = makeTeam();
+      seed(t3);
+      enospc = true;
+      t3.handleAuthFailure(403, { revoked: true, device_id: devId }, 'tok-secret-enospc');
+      assert.strictEqual(t3.persistDirty, false, 'revoked 原地覆写成功后 persistDirty 必须为 false');
+      const d3 = JSON.parse(fs.readFileSync(teamFile, 'utf8'));
+      assert.strictEqual(d3.revoked, true, '403 revoked ENOSPC 后磁盘必须立即写入 revoked=true');
+      assert.strictEqual(d3.deviceId, devId, 'revoked 原地覆写必须保留 deviceId');
+      enospc = false;
+      assert.strictEqual(makeTeam().state.revoked, true, '重启重读后 revoked 状态必须持久生效');
+    } finally {
+      fs.openSync = origOpenSync;
+      console.warn = origWarn;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await test('5b. [B-1] 原子写与原地写双遇 EBUSY 锁：挂脏态重试定时器、stop() 清理、解锁后定时器/syncNow/fetchPolicy/flushAll 均自动补写防复活', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-self-heal-ebusy-'));
+    const origRenameSync = fs.renameSync;
+    const origWriteFileSync = fs.writeFileSync;
+    const origWarn = console.warn;
+    const teamFile = path.join(dir, 'team.json');
+    const safe = makeFakeSafeStorage();
+    let locked = false;
+    const devId = '66666666-6666-6666-6666-666666666666';
+    const scheduled = [];
+    const fakeTimers = {
+      setTimeout: (fn, ms) => {
+        const h = { fn, ms, cleared: false, unref() { return this; } };
+        scheduled.push(h);
+        return h;
+      },
+      clearTimeout: (h) => { if (h) h.cleared = true; },
+    };
+
+    const makeTeam = () => new TeamSync({
+      dir,
+      safeStorage: safe,
+      appVersion: '1.0.44',
+      platform: 'win32',
+      server: 'http://127.0.0.1:18080',
+      now: () => 1_700_005_000_000,
+      timers: fakeTimers,
+      fetchImpl: async () => { throw new Error('offline'); },
+      hooks: {
+        accounts: () => [],
+        save: () => {},
+        statusOf: () => ({ state: 'ready', unread: 0 }),
+        deviceInfo: () => ({ mem_mb: 100, low_mem: false }),
+        park: () => {},
+        unpark: () => {},
+        createSeat: () => {},
+        refresh: () => {},
+      },
+    });
+
+    fs.renameSync = function patchedRename(from, to) {
+      if (locked && to === teamFile) {
+        const err = new Error('mock EBUSY rename');
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return origRenameSync.call(fs, from, to);
+    };
+    fs.writeFileSync = function patchedWrite(target, ...rest) {
+      if (locked && target === teamFile) {
+        const err = new Error('mock EBUSY inplace');
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return origWriteFileSync.call(fs, target, ...rest);
+    };
+    console.warn = () => {};
+
+    try {
+      const seedToken = (t) => {
+        locked = false;
+        t.state.token = safe.encryptString('tok-secret-lock').toString('base64');
+        t.state.deviceId = devId;
+        t.state.revoked = false;
+        assert.strictEqual(t.persist(), true);
+      };
+
+      // 1) 双遇 EBUSY 后置 persistDirty 并挂短重试定时器，stop() 能清空定时器
+      const t1 = makeTeam();
+      seedToken(t1);
+      locked = true;
+      await t1.logout();
+      assert.strictEqual(t1.persistDirty, true, '双写失败后 persistDirty 必须为 true');
+      assert.ok(t1.persistRetryTimer, '双写失败后必须挂起 persistRetryTimer');
+      const retryHandle = t1.persistRetryTimer;
+      assert.ok(retryHandle.ms > 0 && retryHandle.ms <= 10_000, `短退避重试间隔应合理，实际 ${retryHandle.ms}ms`);
+      t1.stop();
+      assert.strictEqual(retryHandle.cleared, true, 'stop() 必须清理 persistRetryTimer');
+      assert.strictEqual(t1.persistRetryTimer, null, 'stop() 后 persistRetryTimer 必须置空');
+
+      // 2) 再次失败重挂重试定时器 -> 解锁后定时器回调自动落盘并清脏态，重启不复活旧 Token
+      t1.persist();
+      const retryHandle2 = t1.persistRetryTimer;
+      assert.ok(retryHandle2 && !retryHandle2.cleared, '再次失败后应重新挂起短退避定时器');
+      locked = false;
+      retryHandle2.fn();
+      assert.strictEqual(t1.persistDirty, false, '解锁后重试回调成功应清除 persistDirty');
+      assert.strictEqual(t1.persistRetryTimer, null, '重试成功后 persistRetryTimer 应为空');
+      assert.strictEqual(makeTeam().joined(), false, '重试落盘后重启重读旧 Token 不得复活');
+
+      // 3) !joined() 下 syncNow() 必补调 persist()
+      const t2 = makeTeam();
+      seedToken(t2);
+      locked = true;
+      await t2.logout();
+      assert.strictEqual(t2.persistDirty, true);
+      t2.stop();
+      locked = false;
+      const syncOut = await t2.syncNow();
+      assert.strictEqual(syncOut.skipped, true, '!joined() 下 syncNow 仍返回 skipped');
+      assert.strictEqual(t2.persistDirty, false, '!joined() 下 syncNow 必须补写脏态');
+      assert.strictEqual(makeTeam().joined(), false, 'syncNow 补写后重启不复活旧 Token');
+
+      // 4) fetchPolicy() 即使离线也会先补写 persistDirty
+      const t3 = makeTeam();
+      seedToken(t3);
+      locked = true;
+      t3.tokenGone('登录已失效，请重新登录');
+      assert.strictEqual(t3.persistDirty, true);
+      t3.stop();
+      locked = false;
+      await t3.fetchPolicy();
+      assert.strictEqual(t3.persistDirty, false, 'fetchPolicy 必须补写脏态');
+      assert.strictEqual(makeTeam().joined(), false, 'fetchPolicy 补写后重启不复活旧 Token');
+
+      // 5) main.js flushAll() 同步冲刷 team 脏态（且 team 未初始化时不抛错）
+      const faStart = mainSrc.indexOf('function flushAll() {');
+      const faEnd = mainSrc.indexOf('\n// 退出前让轻量模式后台进程', faStart);
+      assert.ok(faStart > 0 && faEnd > faStart, '未找到 main.js flushAll()');
+      const faCode = mainSrc.slice(faStart, faEnd);
+
+      const t4 = makeTeam();
+      seedToken(t4);
+      locked = true;
+      await t4.logout();
+      assert.strictEqual(t4.persistDirty, true);
+      t4.stop();
+      locked = false;
+
+      const { flushAll: runFlush } = vm.runInContext(`${faCode}\n({ flushAll })`, vm.createContext({
+        exitFlush: { flushAll: () => 0 },
+        crmQueue: null,
+        netLog: null,
+        trIpc: {},
+        notifLogTimer: null,
+        notifLogFile: () => '',
+        notifLog: [],
+        writeJsonAtomic: () => {},
+        writePoppedNow: () => {},
+        writeUnrepliedNow: () => {},
+        writeUnreadLastNow: () => {},
+        team: t4,
+      }));
+      runFlush();
+      assert.strictEqual(t4.persistDirty, false, 'main.js flushAll() 必须同步冲刷 team 脏态');
+      assert.strictEqual(makeTeam().joined(), false, 'flushAll() 冲刷后重启不复活旧 Token');
+
+      // team 为 null 或未声明时 flushAll 绝不抛错
+      const { flushAll: runFlushNull } = vm.runInContext(`${faCode}\n({ flushAll })`, vm.createContext({
+        exitFlush: { flushAll: () => 0 },
+        crmQueue: null,
+        netLog: null,
+        trIpc: {},
+        notifLogTimer: null,
+        notifLogFile: () => '',
+        notifLog: [],
+        writeJsonAtomic: () => {},
+        writePoppedNow: () => {},
+        writeUnrepliedNow: () => {},
+        writeUnreadLastNow: () => {},
+        team: null,
+      }));
+      assert.doesNotThrow(() => runFlushNull(), 'team 为 null 时 flushAll 绝不能抛错');
+    } finally {
+      fs.renameSync = origRenameSync;
+      fs.writeFileSync = origWriteFileSync;
+      console.warn = origWarn;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // ===== 6. [I-1] 所有重启路径清理 --crashed-at=，且 relaunchApp 同时过滤 --hidden =====
+  await test('6. [I-1] relaunchApp / movingData / maybeMoveData / datadir.takeLock 均清理 --crashed-at=，且 relaunchApp 过滤 --hidden', async () => {
+    // 6a. relaunchApp()
+    const raStart = mainSrc.indexOf('async function relaunchApp() {');
+    const raEnd = mainSrc.indexOf('\n// ---------- 编辑页没保存就离开', raStart);
+    assert.ok(raStart > 0 && raEnd > raStart, '未找到 main.js relaunchApp()');
+    const relaunchCalls = [];
+    let quitCalled = 0;
+    const raCtx = {
+      updater: null,
+      quitting: false,
+      process: { argv: ['electron', 'app', '--hidden', '--crashed-at=1700000000000', '--keep-flag'] },
+      app: {
+        relaunch: (opts) => relaunchCalls.push(opts),
+        quit: () => { quitCalled += 1; },
+      },
+    };
+    const { relaunchApp } = vm.runInContext(`${mainSrc.slice(raStart, raEnd)}\n({ relaunchApp })`, vm.createContext(raCtx));
+    await relaunchApp();
+    assert.strictEqual(quitCalled, 1, 'relaunchApp 应调用 app.quit()');
+    assert.strictEqual(relaunchCalls.length, 1, 'relaunchApp 应调用 app.relaunch()');
+    assert.ok(relaunchCalls[0] && Array.isArray(relaunchCalls[0].args), 'relaunchApp 必须显式传入过滤后的 args');
+    assert.strictEqual(relaunchCalls[0].args.includes('--hidden'), false, 'relaunchApp 必须过滤 --hidden 防止重启隐入托盘');
+    assert.strictEqual(relaunchCalls[0].args.some((a) => a.startsWith('--crashed-at=')), false, 'relaunchApp 必须过滤 --crashed-at=');
+    assert.ok(relaunchCalls[0].args.includes('--keep-flag'), 'relaunchApp 应保留其他普通参数');
+
+    // 6b. movingData 搬家重启块
+    const mdStart = mainSrc.indexOf('if (movingData) {');
+    const mdEnd = mainSrc.indexOf('\n// 省内存模式要在 app ready 之前生效', mdStart);
+    assert.ok(mdStart > 0 && mdEnd > mdStart, '未找到 main.js movingData 重启块');
+    const mdCalls = [];
+    vm.runInContext(mainSrc.slice(mdStart, mdEnd), vm.createContext({
+      movingData: true,
+      process: { argv: ['electron', 'app', '--move-data=999', '--crashed-at=1700000000000', '--hidden', '--keep-flag'] },
+      app: { relaunch: (opts) => mdCalls.push(opts), exit: () => {} },
+    }));
+    assert.strictEqual(mdCalls.length, 1);
+    assert.strictEqual(mdCalls[0].args.some((a) => a.startsWith('--crashed-at=')), false, 'movingData 重启必须过滤 --crashed-at=');
+    assert.strictEqual(mdCalls[0].args.some((a) => a.startsWith('--move-data')), false, 'movingData 重启必须过滤 --move-data');
+    assert.ok(mdCalls[0].args.includes('--hidden'), 'movingData 搬完应保持 --hidden 回托盘');
+
+    // 6c. maybeMoveData()
+    const mmStart = mainSrc.indexOf('function maybeMoveData() {');
+    const mmEnd = mainSrc.indexOf('\n// ---------- 启动', mmStart);
+    assert.ok(mmStart > 0 && mmEnd > mmStart, '未找到 main.js maybeMoveData()');
+    const mmCalls = [];
+    let tries = 0;
+    const { maybeMoveData } = vm.runInContext(`${mainSrc.slice(mmStart, mmEnd)}\n({ maybeMoveData })`, vm.createContext({
+      quitting: false,
+      process: { pid: 4321, uptime: () => 2000, argv: ['electron', 'app', '--crash-history=1,2', '--crashed-at=1700000000000', '--hidden', '--keep-flag'] },
+      updateIdleReason: () => null,
+      updater: { installing: false, state: { status: 'idle' } },
+      datadir: {
+        shouldMove: () => true,
+        readState: () => ({ tries }),
+        noteAttempt: () => { tries += 1; },
+      },
+      dataStart: { home: '/tmp' },
+      console: { log: () => {} },
+      app: { relaunch: (opts) => mmCalls.push(opts), quit: () => {} },
+    }));
+    maybeMoveData();
+    assert.strictEqual(mmCalls.length, 1);
+    assert.strictEqual(mmCalls[0].args.some((a) => a.startsWith('--crashed-at=')), false, 'maybeMoveData 重启必须过滤 --crashed-at=');
+    assert.strictEqual(mmCalls[0].args.some((a) => a.startsWith('--crash-history=')), false, 'maybeMoveData 重启必须过滤 --crash-history=');
+    assert.ok(mmCalls[0].args.includes('--move-data=4321'), 'maybeMoveData 应追加 --move-data=<pid>');
+    assert.ok(mmCalls[0].args.includes('--hidden'), 'maybeMoveData 应带 --hidden');
+
+    // 6d. datadir.takeLock()
+    const tlCalls = [];
+    const fakeApp = {
+      requestSingleInstanceLock: () => false,
+      relaunch: (opts) => tlCalls.push(opts),
+      exit: () => {},
+    };
+    datadir.takeLock(fakeApp, ['/x/WAswitch.exe', '--move-data=0', '--crash-history=1,2', '--crashed-at=1700000000000', '--hidden'], true, { ms: 100 });
+    assert.strictEqual(tlCalls.length, 1);
+    assert.deepStrictEqual(tlCalls[0].args, ['--crash-history=1,2', '--hidden'], 'datadir.takeLock 必须过滤 --crashed-at= 且保留 --crash-history 与 --hidden');
+  });
+
+  // ===== 7. [N-1] 启动 5 秒延迟自愈通知退出守卫 =====
+  await test('7. [N-1] 启动 5 秒延迟自愈通知在 quitting === true 时静默跳过，不拉起已关弹窗', () => {
+    const now = 1_700_006_000_000;
+    const skipped = runBootCrashNotifyHarness({
+      argv: ['electron', 'app', `--crashed-at=${now - 2000}`],
+      now,
+      quittingBeforeFire: true,
+    });
+    assert.strictEqual(skipped.length, 0, 'quitting === true 时 5 秒延迟通知不得调用 notifier.notifyApp');
+
+    const sent = runBootCrashNotifyHarness({
+      argv: ['electron', 'app', `--crashed-at=${now - 2000}`],
+      now,
+      quittingBeforeFire: false,
+    });
+    assert.strictEqual(sent.length, 1, 'quitting === false 时应正常发出自愈通知');
+    assert.strictEqual(sent[0].body, '刚才出错，已自动重启');
   });
 
   if (failures) {

@@ -172,7 +172,7 @@ if (dataStart.fallback) console.warn(`D 盘打不开（${dataStart.wanted}），
 else if (dataStart.shared) console.warn(`${dataStart.shared} 是这台电脑另一个 Windows 用户的账号数据，不再共用，改用 C 盘`);
 else if (dataStart.dir !== dataStart.home) console.log(`账号数据在 ${dataStart.dir}`);
 if (movingData) {
-  const args = process.argv.slice(1).filter((a) => !a.startsWith('--move-data') && a !== '--hidden');
+  const args = process.argv.slice(1).filter((a) => !a.startsWith('--move-data') && !a.startsWith('--crashed-at=') && a !== '--hidden');
   app.relaunch({ args: [...args, '--hidden'] });
   app.exit(0);
 }
@@ -3095,7 +3095,8 @@ function setSetting(key, value) {
 async function relaunchApp() {
   // 有下好的更新：退出时 electron-updater 会静默装但装完不重新打开，所以直接走更新安装（装完自动打开）
   if (updater && await updater.restartWithUpdate()) return;
-  app.relaunch();
+  const args = process.argv.slice(1).filter((a) => typeof a === 'string' && !a.startsWith('--crashed-at=') && a !== '--hidden');
+  app.relaunch({ args });
   quitting = true;
   app.quit();
 }
@@ -3298,7 +3299,7 @@ function maybeMoveData() {
   datadir.noteAttempt(dataStart.home);
   if (datadir.readState(dataStart.home).tries === before) return; // 记不下来就不搬，免得反复重启
   console.log('空闲，重启一次把账号数据搬到 D 盘');
-  const args = process.argv.slice(1).filter((a) => !a.startsWith('--crash-history=') && !a.startsWith('--move-data') && a !== '--hidden');
+  const args = process.argv.slice(1).filter((a) => !a.startsWith('--crash-history=') && !a.startsWith('--crashed-at=') && !a.startsWith('--move-data') && a !== '--hidden');
   app.relaunch({ args: [...args, `--move-data=${process.pid}`, '--hidden'] });
   quitting = true;
   app.quit();
@@ -3769,7 +3770,7 @@ app.whenReady().then(async () => {
   if (showAtBoot({ hiddenStart: shouldStartHidden(), page })) win.show();
   if (dataStart.fallback) setTimeout(() => notifier.notifyApp('D 盘打不开', datadir.fallbackText(dataStart)), 5000);
   else if (dataStart.shared) setTimeout(() => notifier.notifyApp('账号数据已分开', datadir.fallbackText(dataStart)), 5000);
-  if (crashedAtFromArgv()) setTimeout(() => notifier.notifyApp('WAswitch', '刚才出错，已自动重启'), 5000).unref?.();
+  if (crashedAtFromArgv()) setTimeout(() => { if (!quitting) notifier.notifyApp('WAswitch', '刚才出错，已自动重启'); }, 5000).unref?.();
 
   // 电脑睡眠醒来后，网络和 Clash 需要几秒恢复，之后重连所有连不上的账号
   setInterval(checkIdleLock, LOCK_POLL_MS);
@@ -4516,7 +4517,7 @@ onShell('update:install', () => { if (!updater) return; if (updater.state.manual
 // 还没写盘的数据马上同步写掉（见 exit-flush.js）。正常退出、出错退出、Windows 关机三处都调。
 // 用函数声明：出错处理在文件开头就装好，那时下面这些变量可能还没声明，取的时候抛错，exit-flush 会跳过那一项
 function flushAll() {
-  return exitFlush.flushAll({
+  const failed = exitFlush.flushAll({
     crmQueue: () => crmQueue,
     netLog: () => netLog,
     trStore: () => trIpc.trStore,
@@ -4532,6 +4533,8 @@ function flushAll() {
     unreplied: writeUnrepliedNow,
     unreadLast: writeUnreadLastNow,
   });
+  try { if (team?.persistDirty) team.persist(); } catch {}
+  return failed;
 }
 
 // 退出前让轻量模式后台进程把凭据和聊天缓存写盘（最多等 4 秒）
