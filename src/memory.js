@@ -70,11 +70,8 @@ const TITLE_VISIBLE_H = 40;
 
 function sanitizeWindowBounds(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const x = Number(raw.x);
-  const y = Number(raw.y);
-  const width = Number(raw.width);
-  const height = Number(raw.height);
-  if (![x, y, width, height].every(Number.isFinite)) return null;
+  const { x, y, width, height } = raw;
+  if (![x, y, width, height].every((v) => typeof v === 'number' && Number.isFinite(v))) return null;
   const rx = Math.round(x);
   const ry = Math.round(y);
   const rw = Math.round(width);
@@ -100,16 +97,16 @@ function resolveWindowBounds(saved, screenApi) {
     return fallback;
   }
   const wa = disp && disp.workArea;
-  if (!wa || !Number.isFinite(wa.width) || !Number.isFinite(wa.height)) return fallback;
+  if (!wa || ![wa.x, wa.y, wa.width, wa.height].every((v) => typeof v === 'number' && Number.isFinite(v))) return fallback;
   const width = Math.min(b.width, Math.max(WIN_MIN_W, Math.round(wa.width)));
   const height = Math.min(b.height, Math.max(WIN_MIN_H, Math.round(wa.height)));
   const overlapW = Math.min(b.x + width, wa.x + wa.width) - Math.max(b.x, wa.x);
   const overlapH = Math.min(b.y + TITLE_VISIBLE_H, wa.y + wa.height) - Math.max(b.y, wa.y);
-  if (overlapW < TITLE_VISIBLE_W || overlapH < TITLE_VISIBLE_H) return fallback;
+  if (!(overlapW >= TITLE_VISIBLE_W && overlapH >= TITLE_VISIBLE_H)) return fallback;
   return { x: b.x, y: b.y, width, height, center: false, maximized: b.maximized };
 }
 
-// 记住窗口大小与位置：resize/move 1s 防抖保存，close/before-quit 同步保存；最小化时不覆盖有效 normal bounds
+// 记住窗口大小与位置：resize/move 1s 防抖保存，close/before-quit 同步保存；隐藏、最小化或全屏态不采样，保护 --hidden 时的 maximized 状态
 function createBoundsTracker({ win, onSave, debounceMs = 1000 }) {
   let timer = null;
   let lastSaved = null;
@@ -117,7 +114,9 @@ function createBoundsTracker({ win, onSave, debounceMs = 1000 }) {
   const same = (a, b) => !!(a && b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height && a.maximized === b.maximized);
   function capture() {
     if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return null;
+    if (typeof win.isVisible === 'function' && !win.isVisible()) return null;
     if (typeof win.isMinimized === 'function' && win.isMinimized()) return null;
+    if (typeof win.isFullScreen === 'function' && win.isFullScreen()) return null;
     try {
       const nb = typeof win.getNormalBounds === 'function' ? win.getNormalBounds() : win.getBounds();
       const maximized = !!(typeof win.isMaximized === 'function' && win.isMaximized());

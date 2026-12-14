@@ -825,6 +825,7 @@ function hideUndo() {
   undoWatch = null;
   if (undoBox) undoBox.remove();
   undoBox = null;
+  placeDownloadToast();
   const g = undoGone;
   undoGone = null;
   if (g) g();
@@ -886,6 +887,7 @@ function showUndo(text, where, onUndo, onGone) {
   undoWatch = () => { if (mo) mo.disconnect(); document.removeEventListener('scroll', again, true); cancelAnimationFrame(frame); };
   arm();
   undoCap = setTimeout(hideUndo, UNDO_MAX_MS);
+  placeDownloadToast();
 }
 window.wa.onUndoOffer((o) => {
   if (!o || !Number.isInteger(o.token)) return;
@@ -898,26 +900,44 @@ const DL_TOAST_MAX_MS = 14000;
 let dlToastBox = null;
 let dlToastTimer = null;
 let dlToastCap = null;
+let dlToastAccountId = '';
 function hideDownloadToast() {
   clearTimeout(dlToastTimer);
   clearTimeout(dlToastCap);
   dlToastTimer = null;
   dlToastCap = null;
+  dlToastAccountId = '';
   if (dlToastBox) dlToastBox.remove();
   dlToastBox = null;
 }
 function placeDownloadToast() {
   if (!dlToastBox) return;
-  const { r, at, gap = 12 } = undoRect('body');
+  const panel = document.getElementById('panel');
+  const panelVisible = !!(panel && !panel.hidden && panel.getBoundingClientRect().width > 0);
+  // 账号页绝不从顶栏向下推入原生 WebContentsView 底下：右侧工作台可见时优先放工作台底部；
+  // 否则放顶栏，若顶栏正被 undoBox 占用则暂隐，等 hideUndo() 后自动显现
+  const where = s.page === 'account' && panelVisible ? 'panel' : 'body';
+  const { r, at, gap = 12 } = undoRect(where);
+  if (at === 'middle' && undoBox && undoBox.dataset.where !== 'panel' && undoBox.dataset.where !== 'tp-hist') {
+    dlToastBox.hidden = true;
+    return;
+  }
+  dlToastBox.hidden = false;
   const w = Math.max(0, r.width - 16);
-  const stackOffset = undoBox ? 44 : 0;
+  const sameAnchor = !!undoBox && (
+    where === 'panel'
+      ? undoBox.dataset.where === 'panel'
+      : (at === 'bottom' && undoBox.dataset.where !== 'panel' && undoBox.dataset.where !== 'tp-hist')
+  );
+  const stackOffset = sameAnchor ? 44 : 0;
   Object.assign(dlToastBox.style, { left: `${r.left + r.width / 2}px`, maxWidth: `${w}px` });
-  if (at === 'middle') Object.assign(dlToastBox.style, { top: `${r.top + r.height / 2 + stackOffset}px`, bottom: '', transform: 'translate(-50%, -50%)' });
+  if (at === 'middle') Object.assign(dlToastBox.style, { top: `${r.top + r.height / 2}px`, bottom: '', transform: 'translate(-50%, -50%)' });
   else Object.assign(dlToastBox.style, { top: '', bottom: `${window.innerHeight - r.bottom + gap + stackOffset}px`, transform: 'translateX(-50%)' });
 }
 function showDownloadToast(d) {
   hideDownloadToast();
   if (!d || typeof d.fileName !== 'string' || !d.fileName) return;
+  dlToastAccountId = typeof d.accountId === 'string' ? d.accountId : '';
   const btn = h('button', {
     class: 'undo-btn',
     type: 'button',
@@ -940,7 +960,7 @@ function showDownloadToast(d) {
 if (typeof window.wa.onDownloadDone === 'function') {
   window.wa.onDownloadDone((d) => {
     if (!d) { hideDownloadToast(); return; }
-    if (s.locked || s.page === 'login' || s.page === 'upgrade') return;
+    if (s.locked || s.page === 'login' || isUpgradePage()) return;
     showDownloadToast(d);
   });
 }
@@ -3053,7 +3073,7 @@ function render(forceContent = false) {
   renderLock();
   renderPanel();
   placeUndo(); // 换页、开关面板以后“撤销”跟着挪
-  if (s.locked || s.page === 'login' || s.page === 'upgrade') hideDownloadToast();
+  if (s.locked || s.page === 'login' || isUpgradePage() || (dlToastAccountId && !(s.accounts || []).some((a) => a.id === dlToastAccountId))) hideDownloadToast();
   else placeDownloadToast();
   // 刚进 设置 › 翻译：重新读一次配置（面板或悬浮窗里可能拨过某个号的自动翻译）
   const onTr = s.page === 'settings' && (settingsTab === 'translate' || settingsTab === 'quick');

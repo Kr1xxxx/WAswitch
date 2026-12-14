@@ -450,6 +450,150 @@ check('#38 createBoundsTracker 防抖保存、同步 flush 与 --hidden 延迟 m
   assert.ok(mainSrc.includes('attachDeferredMaximize'), 'main.js 需接入 attachDeferredMaximize 防止 --hidden 开机弹窗');
 });
 
+// ==================== 4. R1 返修 7 项回归（2 Blocker + 3 Important + 2 Nit） ====================
+check('R1 [B-1] 锁屏态下侧栏右键「打开下载文件夹」必须校验 !uiPrivacyLocked()', () => {
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  assert.ok(
+    /function openAccountDownloadFolder\(acc\)\s*\{\s*if \(!acc \|\| uiPrivacyLocked\(\)\) return \{ ok: false \};/.test(mainSrc),
+    'openAccountDownloadFolder 首行必须拦截 uiPrivacyLocked()',
+  );
+  assert.ok(
+    /label:\s*'打开下载文件夹',\s*enabled:\s*!uiPrivacyLocked\(\)/.test(mainSrc),
+    '侧栏右键菜单「打开下载文件夹」必须带 enabled: !uiPrivacyLocked()',
+  );
+});
+
+check('R1 [B-2] 426 升级锁屏、换人、退登、停号、删号必须立即清空下载提示条', () => {
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  const shellSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'shell', 'shell.js'), 'utf8');
+  assert.ok(!shellSrc.includes("s.page === 'upgrade'"), 'shell.js 不应使用不存在的 s.page === upgrade，需改用 isUpgradePage()');
+  assert.ok(/isUpgradePage\(\)/.test(shellSrc.slice(shellSrc.indexOf('onDownloadDone'))), 'onDownloadDone 与 render 必须使用 isUpgradePage()');
+  assert.ok(shellSrc.includes('dlToastAccountId'), 'shell.js 需记录提示条所属账号并在停号/删号时自动隐藏');
+  assert.ok(mainSrc.includes('function clearDownloadToast('), 'main.js 需抽统一 helper clearDownloadToast()');
+  const clearCalls = (mainSrc.match(/clearDownloadToast\(\)/g) || []).length;
+  assert.ok(clearCalls >= 8, `clearDownloadToast() 应覆盖全部锁屏/换人/退登/停号/删号出口（当前仅 ${clearCalls} 处）`);
+});
+
+check('R1 [I-1] 账号页下载提示条绝不推入原生 WebContentsView 底下且与 undoBox 联动重排', () => {
+  const shellSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'shell', 'shell.js'), 'utf8');
+  const showUndoBody = shellSrc.slice(shellSrc.indexOf('function showUndo('), shellSrc.indexOf('window.wa.onUndoOffer('));
+  const hideUndoBody = shellSrc.slice(shellSrc.indexOf('function hideUndo('), shellSrc.indexOf('function undoRect('));
+  assert.ok(showUndoBody.includes('placeDownloadToast()'), 'showUndo 末尾必须调用 placeDownloadToast()');
+  assert.ok(hideUndoBody.includes('placeDownloadToast()'), 'hideUndo 末尾必须调用 placeDownloadToast()');
+  const placeDlBody = shellSrc.slice(shellSrc.indexOf('function placeDownloadToast('), shellSrc.indexOf('function showDownloadToast('));
+  assert.ok(!placeDlBody.includes('top: `${r.top + r.height / 2 + stackOffset}px`'), '绝不能对顶栏 middle 锚点做 +44px 下推落入原生视图区');
+  assert.ok(placeDlBody.includes("undoRect('panel')") || placeDlBody.includes('#panel') || placeDlBody.includes("getElementById('panel')"), '账号页右侧面板可见时应优先锚定面板底部');
+});
+
+check('R1 [I-2] 退登/故障号清零未读，且点击托盘跳过不可用账号', () => {
+  const accs = [
+    { id: 'a1', name: 'Berlin' },
+    { id: 'a2', name: 'Paris' },
+    { id: 'a3', name: 'London' },
+  ];
+  let visible = false;
+  const activated = [];
+  const fakeWin = {
+    isDestroyed: () => false,
+    isVisible: () => visible,
+    isMinimized: () => false,
+    isFocused: () => true,
+    restore() {},
+    show() { visible = true; },
+    focus() {},
+    setOverlayIcon() {},
+    setTitle() {},
+  };
+  const n = new Notifier({
+    getAccounts: () => accs,
+    getWindow: () => fakeWin,
+    activate: (id) => activated.push(id),
+    quit() {},
+    isLocked: () => false,
+    getPage: () => 'account',
+    getActiveId: () => 'a1',
+    canActivate: (acc) => acc.id !== 'a3', // a3 已退登/故障
+  });
+  n.init();
+  n.unread.set('a1', 0);
+  n.unread.set('a2', 2);
+  n.unread.set('a3', 9);
+  n.tray.emit('click');
+  assert.deepStrictEqual(activated, ['a2'], '点击托盘应跳过不可用账号 a3，切到可用的未读最多号 a2');
+  if (n.refocusing) n.refocusing();
+
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  assert.ok(mainSrc.includes('canActivate:'), 'main.js 需向 Notifier 注入 canActivate 跳过退登/故障号');
+  assert.ok(/loggedOut.*authError/.test(mainSrc) || /authError.*loggedOut/.test(mainSrc), 'liteHost state 退登/封号/鉴权错误需清零未读');
+});
+
+check('R1 [I-3] --hidden 隐藏态或全屏态下 boundsTracker.flush() 不覆写已保存 maximized', () => {
+  let visible = false;
+  let fullScreen = false;
+  const fakeWin = {
+    isDestroyed: () => false,
+    isVisible: () => visible,
+    isMinimized: () => false,
+    isFullScreen: () => fullScreen,
+    isMaximized: () => false,
+    getNormalBounds: () => ({ x: 100, y: 100, width: 1200, height: 800 }),
+  };
+  const saved = [];
+  const tracker = memory.createBoundsTracker({ win: fakeWin, onSave: (b) => saved.push(b), debounceMs: 30 });
+  assert.strictEqual(tracker.flush(), false, '窗口隐藏（--hidden 未显窗）时绝不能采样覆写 windowBounds');
+  assert.strictEqual(saved.length, 0);
+
+  visible = true;
+  fullScreen = true;
+  assert.strictEqual(tracker.flush(), false, '全屏态下绝不能采样覆写 windowBounds');
+  assert.strictEqual(saved.length, 0);
+
+  fullScreen = false;
+  assert.strictEqual(tracker.flush(), true, '可见且非全屏时正常保存');
+  assert.strictEqual(saved.length, 1);
+  tracker.dispose();
+});
+
+check('R1 [N-1] download:open 防 null 解构与 realpath 规范化、isWithinDownloadDir 防空字节/放行 ..quote.pdf/拦截悬空软链', () => {
+  const dlRoot = path.join(tmpDir, 'DownloadsN1');
+  const acc = { id: 'n1', name: 'Munich' };
+  const dl = createDownloads({
+    downloadsPath: () => dlRoot,
+    getAccounts: () => [acc],
+    findAcc: () => acc,
+  });
+  const accDir = dl.downloadDirOf(acc);
+  fs.mkdirSync(accDir, { recursive: true });
+  const dotdotFile = path.join(accDir, '..quote.pdf');
+  fs.writeFileSync(dotdotFile, 'ok');
+  assert.strictEqual(dl.isWithinDownloadDir(acc, dotdotFile), true, '合法文件名 ..quote.pdf 不应被误判为路径穿越');
+  assert.strictEqual(dl.isWithinDownloadDir(acc, `${dotdotFile}\0.png`), false, '含空字节路径必须拦截');
+
+  // 悬空软链指向授权目录外必须拦截
+  const danglingLink = path.join(accDir, 'dangling.pdf');
+  try { fs.unlinkSync(danglingLink); } catch {}
+  fs.symlinkSync(path.join(tmpDir, 'never-exists-outside.pdf'), danglingLink);
+  assert.strictEqual(dl.isWithinDownloadDir(acc, danglingLink), false, '指向目录外的悬空软链必须拦截');
+
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  assert.ok(/handleShell\('download:open',\s*\(data\)\s*=>/.test(mainSrc), 'download:open 需防 null 参数解构抛 TypeError');
+  assert.ok(mainSrc.includes('fs.realpathSync(savePath)'), 'shell.showItemInFolder 前需规范化为 realpathSync');
+});
+
+check('R1 [N-2] sanitizeWindowBounds 严格 typeof number 且 resolveWindowBounds 防 workArea NaN 绕过', () => {
+  assert.strictEqual(memory.sanitizeWindowBounds({ x: null, y: 0, width: 1000, height: 700 }), null, 'x=null 必须拒绝');
+  assert.strictEqual(memory.sanitizeWindowBounds({ x: '', y: 0, width: 1000, height: 700 }), null, 'x="" 必须拒绝');
+  assert.strictEqual(memory.sanitizeWindowBounds({ x: false, y: 0, width: 1000, height: 700 }), null, 'x=false 必须拒绝');
+
+  const badScreen = {
+    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
+    getDisplayMatching: () => ({ workArea: { x: NaN, y: 0, width: 1920, height: 1040 } }),
+  };
+  const r = memory.resolveWindowBounds({ x: 100, y: 100, width: 1200, height: 800, maximized: true }, badScreen);
+  assert.strictEqual(r.center, true, 'workArea.x=NaN 必须安全回落默认居中，绝不被 NaN 比较绕过');
+  assert.strictEqual(r.maximized, false);
+});
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
 if (failures) {
   console.log(`\n${failures} 项失败`);

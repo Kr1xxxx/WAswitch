@@ -764,6 +764,7 @@ const notifier = new Notifier({
   isLocked: () => uiPrivacyLocked(),
   getPage: () => page,
   getActiveId: () => activeId,
+  canActivate: (acc) => !!acc && !isParked(acc) && !problems.has(acc.id) && loginStates.get(acc.id) !== 'needs_qr',
   onNew: (e) => addNotifLog(e),
   // 弹过哪一条（只存指纹，不存消息内容）：软件重启后同一条不再弹
   loadPopped: () => { try { return JSON.parse(fs.readFileSync(poppedFile(), 'utf8')); } catch { return null; } },
@@ -1440,7 +1441,7 @@ function setLocked(on) {
     abortConfirm();
     mcp?.controller.clearAuth();
     undoSlot.clear();
-    if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('download:done', null);
+    clearDownloadToast();
     mcpModule?.closeSettings();
   }
   paymentNotify?.onLockChanged(on);
@@ -1813,6 +1814,7 @@ function refresh() {
     selTr?.hide();
     mcpModule?.closeSettings();
     undoSlot.clear();
+    clearDownloadToast();
     focusActive();
     // 版本太旧、必须更新：缩在托盘里（开机自启）谁也看不到，弹出窗口
     if (win && (!win.isVisible() || win.isMinimized())) notifier.showWindow();
@@ -1898,6 +1900,7 @@ function parkAccount(acc) {
   resetLiteBackfill(acc.id);
   mcp?.controller.gate.clearAccount(acc.id);
   notifier.forget(acc.id);
+  clearDownloadToast();
   memoryManager.forget(acc.id);
   if (page === 'editor' && editorId === acc.id) page = 'account';
   if (aiRequest && aiRequest.id === acc.id) setAiRequest(null);
@@ -2176,7 +2179,11 @@ async function checkLogin(acc) {
     if (state !== 'logged_in' && typeof netWatch !== 'undefined') netWatch.forget(acc.id);
     const before = loginStates.get(acc.id);
     if (state === before) return hadNetDown;
-    if (state === 'needs_qr') mcp?.controller.gate.clearAccount(acc.id);
+    if (state === 'needs_qr') {
+      mcp?.controller.gate.clearAccount(acc.id);
+      notifier.update(acc, 0, { isActive: false });
+      rememberUnread(acc.id, 0);
+    }
     if (state === 'needs_qr' && before === 'logged_in') team?.recordEvent(acc, 'dropped');
     if (state === 'logged_in' && before === 'needs_qr') team?.recordEvent(acc, 'recovered');
     if (state === 'needs_qr' && before === 'logged_in') {
@@ -2411,8 +2418,12 @@ const downloads = createDownloads({
   },
 });
 
+function clearDownloadToast() {
+  if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('download:done', null);
+}
+
 function openAccountDownloadFolder(acc) {
-  if (!acc) return { ok: false };
+  if (!acc || uiPrivacyLocked()) return { ok: false };
   const dir = downloads.downloadDirOf(acc);
   try {
     fs.mkdirSync(dir, { recursive: true });
@@ -2819,6 +2830,11 @@ function bindLiteEvents() {
     if (status === 'open') { loginStates.set(id, 'logged_in'); noteLoggedIn(id, 'logged_in'); if (me) liteMe.set(id, me); setDetectedPhone(acc, waPage.parseWid(me)); }
     if (['qr', 'qrExpired', 'loggedOut'].includes(status)) loginStates.set(id, 'needs_qr');
     if (['qr', 'qrExpired', 'loggedOut'].includes(status)) mcp?.controller.gate.clearAccount(id);
+    if (['qr', 'qrExpired', 'loggedOut', 'banned', 'authError'].includes(status)) {
+      liteUnreadChats.delete(id);
+      notifier.update(acc, 0, { isActive: false });
+      rememberUnread(id, 0);
+    }
     const make = LITE_PROBLEMS[status];
     if (make) problems.set(id, { kind: status, ...make(acc, { detail: typeof detail === 'string' ? detail.slice(0, 300) : '' }) });
     else if (status === 'open' || status === 'qr') problems.delete(id);
@@ -3081,6 +3097,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
   followup.forget(id);
   mcp?.controller.gate.clearAccount(id);
   notifier.forget(id);
+  clearDownloadToast();
   if (translator) translator.forgetAccount(id);
   if (trIpc.floatCore) trIpc.floatCore.forget(id);
   memoryManager.forget(id);
@@ -3585,7 +3602,7 @@ async function checkLoginLock() {
     abortConfirm();
     mcp?.controller.clearAuth();
     undoSlot.clear();
-    if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('download:done', null);
+    clearDownloadToast();
     mcpModule?.closeSettings();
     paymentNotify?.reset();
     crmIpc?.reset();
@@ -3649,13 +3666,13 @@ function setupTeam() {
         mcp?.controller.clearForPersonChange();
         clearMcpAiLogDisk();
         notifier.clearPopups();
-        crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear();
+        crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
       },
       onTokenGone: () => {
         abortConfirm();
         mcp?.controller.clearAuth();
         notifier.clearPopups();
-        crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear();
+        crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
       },
       onUpgradeRequired,
       onUpgradeCleared: () => updater?.clearForcedUpgrade(),
@@ -4358,6 +4375,7 @@ handleShell('team:logout', async () => {
   mcp?.controller.clearAuth();
   notifier.clearPopups();
   undoSlot.clear();
+  clearDownloadToast();
   mcpModule?.closeSettings();
   paymentNotify?.reset();
   trIpc?.clearSessionDrafts();
@@ -4403,13 +4421,19 @@ onShell('popup:test', () => {
   popup.show({ key: 'sample', kind: 'sample', accId: acc ? acc.id : '', chat: 'Emma Schneider', text: 'Hallo! Ist der Liefertermin für Bestellung #4471 noch der 12.11.? Wir planen die Montage am 14.', count: 1 });
 });
 onShell('open-logs', () => { const dir = log.logDir(); if (dir) shell.openPath(dir); });
-handleShell('download:open', ({ accountId, savePath } = {}) => {
+handleShell('download:open', (data) => {
   if (uiPrivacyLocked()) return { ok: false };
+  const { accountId, savePath } = data && typeof data === 'object' ? data : {};
   const acc = findAcc(accountId);
   if (!acc) return { ok: false };
   if (typeof savePath === 'string' && downloads.isWithinDownloadDir(acc, savePath) && fs.existsSync(savePath)) {
-    shell.showItemInFolder(savePath);
-    return { ok: true };
+    try {
+      const realPath = fs.realpathSync(savePath);
+      if (downloads.isWithinDownloadDir(acc, realPath)) {
+        shell.showItemInFolder(realPath);
+        return { ok: true };
+      }
+    } catch { /* 路径失效时回退打开该账号下载目录 */ }
   }
   return openAccountDownloadFolder(acc);
 });
@@ -4529,7 +4553,7 @@ onShell('context', (id, from) => {
         { label: '还原到默认 90%', accelerator: 'CmdOrCtrl+0', registerAccelerator: false, enabled: (acc.zoom || DEFAULT_ZOOM) !== DEFAULT_ZOOM, click: () => stepZoom(id, 0) },
       ],
     },
-    { label: '打开下载文件夹', click: () => openAccountDownloadFolder(acc) },
+    { label: '打开下载文件夹', enabled: !uiPrivacyLocked(), click: () => openAccountDownloadFolder(acc) },
     // 内存数字从顶栏挪到这里（设计复查第 2 条），只看不点；轻量号是平均到每个号的近似值
     ...(memoryManager.usageMB.get(id) ? [{ label: `内存${isLite(acc) ? '约' : ''} ${memoryManager.usageMB.get(id)} MB`, enabled: false }] : []),
     { type: 'separator' },

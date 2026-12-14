@@ -168,6 +168,7 @@ class Notifier {
     let best = null;
     let bestCount = 0;
     for (const acc of this.hooks.getAccounts() || []) {
+      if (this.hooks.canActivate && !this.hooks.canActivate(acc)) continue;
       const n = this.unread.get(acc.id) || 0;
       if (n > bestCount) { bestCount = n; best = acc; }
     }
