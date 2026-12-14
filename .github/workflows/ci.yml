@@ -262,6 +262,8 @@ jobs:
         run: node scripts/check-timeout-hang.js
       - name: 翻译数字核对自检（零误报/必报矩阵、outcache 缓存重算与上下文隔离、翻译页签/AI 回复/气泡三条链路）
         run: node scripts/check-number-check.js
+      - name: 线路中途断线检测（零覆盖 webRequest、独立 netDown、电脑没网）与开机 loading 状态自检（#28、#33）
+        run: node scripts/check-net-watch.js
 
   # 汇总：名字仍叫 checks，PR 上看到的检查名不变。三组都成功才算过，有一组失败、取消或没跑都算失败。
   checks:
