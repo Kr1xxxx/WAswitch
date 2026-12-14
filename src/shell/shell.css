@@ -103,9 +103,11 @@ body.collapsed .row { justify-content: center; padding: 0; }
 .memname .emo, .tr-auto-name .emo, .tr-prow .emo, .net-name .emo { display: inline-block; vertical-align: -3px; margin-right: 8px; }
 .dot { position: absolute; top: -6px; right: -7px; min-width: 18px; height: 18px; padding: 0 3px; border-radius: var(--r-full); border: 2px solid var(--dot-ring, var(--paper)); background: var(--text); color: var(--white); font-size: var(--fs-s); font-weight: var(--fw-strong); font-variant-numeric: tabular-nums; display: flex; align-items: center; justify-content: center; }
 .dot.bad { background: var(--red-9); color: var(--white); }
+.dot.warn { background: var(--amber-9); color: var(--amber-12); }
 .dot.quiet { background: var(--sand-9); color: var(--white); }
 :is(#side, .side-surface) .dot { background: var(--side-text); color: var(--tint); }
 :is(#side, .side-surface) .dot.bad { background: var(--charcoal-red-9); color: var(--white); }
+:is(#side, .side-surface) .dot.warn { background: var(--charcoal-amber-9); color: var(--charcoal-1); }
 :is(#side, .side-surface) .dot.quiet { background: var(--charcoal-5); color: var(--side-text); }
 .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .name, .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
