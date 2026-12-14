@@ -342,7 +342,7 @@ async function checkTool() {
   ctl.setDrafts(true);
   await new Promise((r) => setTimeout(r, 200));
   const on = await names();
-  check(on.includes('open_chat') && on.includes('draft_reply'), '打开“起草回复和打开对话”：open_chat 和 draft_reply 一起出现');
+  check(on.includes('open_chat') && on.includes('draft_reply'), '打开“允许 AI 按号码打开对话，把写好的回复放进输入框”：open_chat 和 draft_reply 一起出现');
   const tool = (await client.listTools()).tools.find((t) => t.name === 'open_chat');
   const props = Object.keys(tool.inputSchema.properties).sort();
   check(JSON.stringify(props) === '["id","phone"]', `open_chat 只有 id 和 phone 两个参数，没有文字或批量参数（${props.join(', ')}）`);

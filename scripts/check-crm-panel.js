@@ -2,7 +2,7 @@
 // 真的 shell 页面 + 假的主进程（fixtures/dock-fake-preload.js），客户卡的假数据用 fixtures/crm-states.js，不连来财。
 // 查：翻译页和 AI 回复页老客那一条（字、点了去客户资料；客户资料页不放；没有底色和下横线）；未建档新客单聊不放 .cc-strip.act 黑钮，改为「客户资料」页签右上 6px 暖橙轻点，建档后立即消失；
 // 换对话无论是否在编辑表单均稳停当前页签不回跳翻译；客户资料页只有一个滚动区，卡和本地列表一起滚，导入导出固定在下面；
-// 字不被裁、不一字一行；撤销条在滚动区里面。窗口 900×600，工作台 350px。
+// 字不被裁、不一字一行；撤销条在滚动区里面，表单打开时挪到底部按钮条上面、不盖住「保存」。窗口 900×600，工作台 350px。
 // 用法：xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-crm-panel.js（SHOT_DIR=目录 时存截图）
 const path = require('path');
 const fs = require('fs');
@@ -208,6 +208,34 @@ app.whenReady().then(async () => {
     check(!lay.oneChar.length && !lay.clipped.length, `编辑表单：没有一字一行、没有被裁的字（${JSON.stringify(lay)}）`);
     await page('__q("#panel .lc-editing .lc-cancel").click(); __q("#panel .cc-scroll").scrollTop = 0; 1');
     await sleep(50);
+    // 撤销条显示期间打开编辑表单：撤销条挪到底部按钮条上面，「保存」「撤销」都点得到；关掉表单后回到原位
+    await page(`showUndo('已删除客户 Lukas Becker', 'panel', () => {}); 1`);
+    await sleep(50);
+    const undoAt = () => page(`(() => {
+      const u = document.querySelector('.undo'); if (!u) return null;
+      const ur = u.getBoundingClientRect(); const bar = __q('#panel .lc-form-acts'); const br = bar && bar.getBoundingClientRect();
+      const hit = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); const x = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!x && (x === el || el.contains(x)); };
+      return { bottom: Math.round(ur.bottom), top: Math.round(ur.top),
+        overlap: !!br && ur.left < br.right && ur.right > br.left && ur.top < br.bottom && ur.bottom > br.top,
+        gap: br ? Math.round(br.top - ur.bottom) : null,
+        saveHit: hit(__q('#panel .lc-form-acts .lc-save')), cancelHit: hit(__q('#panel .lc-form-acts .lc-cancel')), undoHit: hit(u.querySelector('.undo-btn')),
+        inScroll: ur.top >= __q('#panel .cc-scroll').getBoundingClientRect().top };
+    })()`);
+    const u0 = await undoAt();
+    await page('__q("#panel .lc-edit").click(); 1');
+    await sleep(100);
+    let u1 = await undoAt();
+    check(!!u1 && !u1.overlap && u1.gap >= 8 && u1.gap <= 12 && u1.saveHit && u1.cancelHit && u1.undoHit && u1.inScroll, `撤销条显示时打开编辑表单：撤销条在按钮条上面 8–12px，「保存」「取消」「撤销」都点得到（${JSON.stringify(u1)}）`);
+    await shot('crm-undo-edit.png');
+    await page('__q("#panel .cc-scroll").scrollTop = 1e6; 1');
+    await sleep(80);
+    u1 = await undoAt();
+    check(!!u1 && !u1.overlap && u1.gap >= 8 && u1.gap <= 12 && u1.saveHit && u1.undoHit, `编辑表单滚到底：撤销条仍在按钮条上面（${JSON.stringify(u1)}）`);
+    await page('__q("#panel .lc-editing .lc-cancel").click(); __q("#panel .cc-scroll").scrollTop = 0; 1');
+    await sleep(100);
+    const u2 = await undoAt();
+    check(!!u2 && u2.bottom === u0.bottom && u2.top === u0.top, `关掉表单后撤销条回到原位（${JSON.stringify([u0, u2])}）`);
+    await page('hideUndo(); 1');
     // 话术页 2026-12-04 去掉了：还发来 'replies' 时当翻译页，页签里也没有话术
     await page(`__app({ panelTab: 'replies' }); 1`);
     await sleep(100);
