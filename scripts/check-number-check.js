@@ -678,19 +678,33 @@ function makeH(doc) {
       ['es-1500-1333-diff', '1,500 '.repeat(1333), '2,500 '.repeat(1333), { sourceLang: 'es', targetLang: 'zh' }],
       ['at-spam-4000', 'a'.repeat(3990) + '@b.com', 'a'.repeat(3990) + '@b.com', { sourceLang: 'en', targetLang: 'zh' }],
     ];
-    for (const [name, src, dst, opts] of perfCases) {
+    const maxMs = process.env.CI ? 20 : 5;
+    const medianMs = (src, dst, opts) => {
+      NC.checkNumbers(src, dst, opts);
       const times = [];
       let res;
-      for (let k = 0; k < 3; k += 1) {
+      for (let k = 0; k < 5; k += 1) {
         const t0 = performance.now();
         res = NC.checkNumbers(src, dst, opts);
         times.push(performance.now() - t0);
       }
       times.sort((a, b) => a - b);
-      const dt = times[1];
-      assert(dt < 5, `[B-1] ${name} 中位耗时 ${dt.toFixed(2)}ms 超过 5ms 红线 (${times.map((x) => x.toFixed(2)).join('/')})`);
+      return { dt: times[2], times, res };
+    };
+    for (const [name, src, dst, opts] of perfCases) {
+      const { dt, times, res } = medianMs(src, dst, opts);
+      assert(dt < maxMs, `[B-1] ${name} 中位耗时 ${dt.toFixed(2)}ms 超过 ${maxMs}ms 红线 (${times.map((x) => x.toFixed(2)).join('/')})`);
       if (name === 'es-1500-1333-same') assert.strictEqual(res.ok, true, '[B-1] es 1,500 x1333 <-> 1500 x1333 必须保持一致');
       if (name === 'es-1500-1333-diff') assert.strictEqual(res.ok, false, '[B-1] es 1,500 x1333 <-> 2,500 x1333 必须检出差异');
+    }
+    for (const [name, s1, d1, s4, d4, opts] of [
+      ['es-1500', '1,500 '.repeat(333), '1500 '.repeat(333), '1,500 '.repeat(1333), '1500 '.repeat(1333), { sourceLang: 'es', targetLang: 'zh' }],
+      ['1-repeat', '1'.repeat(2500), '1'.repeat(2500), '1'.repeat(10000), '1'.repeat(10000), { sourceLang: 'en', targetLang: 'zh' }],
+    ]) {
+      const t1 = medianMs(s1, d1, opts).dt;
+      const t4 = medianMs(s4, d4, opts).dt;
+      const ratio = t4 / Math.max(t1, 0.2);
+      assert(ratio < 10, `[B-1] ${name} 4x 规模放大倍率 ${ratio.toFixed(2)}x 过高 (t1=${t1.toFixed(2)}ms, t4=${t4.toFixed(2)}ms)`);
     }
   }
 
