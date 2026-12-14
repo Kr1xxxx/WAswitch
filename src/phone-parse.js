@@ -75,7 +75,7 @@ function clean(raw) {
   return s.replace(/(?!^)\(\s*0\s*\)/g, ''); // 「+49 (0)151」「0049 (0)151」「(+49) (0)151」里的 (0) 不拨；单独 (0) 开头是本国写法
 }
 
-// 账号自己的号码（acc.phone，例如「+49 151 2345678」）的国家码；没有或认不出返回 ''
+// 账号自己的号码（ownNumber(acc)，见 own-phone.js，例如「+492345678」）的国家码；没有或认不出返回 ''
 function ccOf(phone) {
   const s = clean(phone);
   if (!s) return '';
@@ -86,7 +86,7 @@ function ccOf(phone) {
   return p ? p.cc : '';
 }
 
-// raw：用户填的号码；defaultCc：所选账号自己的国家码（ccOf(acc.phone)），没有传 ''。
+// raw：用户填的号码；defaultCc：所选账号自己的国家码（ccOf(ownNumber(acc))），没有传 ''。
 // 返回 { digits: '' 表示认不出, err: 'bad' | 'need_cc' | '', cc, region, country, national, formatted,
 //        added: 国家码是不是按账号补的, lenOk, expect: 这个国家一般几位（手机） }
 function parsePhone(raw, defaultCc = '') {
@@ -125,4 +125,4 @@ function parsePhone(raw, defaultCc = '') {
   };
 }
 
-module.exports = { parsePhone, ccOf, splitCc, countryName };
+module.exports = { parsePhone, ccOf, splitCc, countryName, clean };

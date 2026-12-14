@@ -8,10 +8,10 @@
 //      切到英国号、只有英国号的页面跳到 /send?phone=4915123456789（网址里只有号码）、对话出现、客户资料里这条记在英国号下
 //   3. 输入框里有没发的字：不跳也不切号，提示会丢字，按钮变「仍然打开」，点了才跳
 //   4. 已经开着这个号码：不刷新页面，切到这个号
-//   5. 没写区号、所选的号自己也没有号码：提示带上区号，不跳
+//   5. 没写区号、所选的号自己也没有号码（手填的没写国家码也算没有）：提示带上区号，不跳
 //   6. 同一个号码再开一次不填名字：客户资料不多一条；填了新名字就改名
 //   7. 工作台的客户资料页不再有「开聊」
-//   8. 号码框下面那一行：没写区号按所选的号补（换号重算）、认出国家和当地时间、位数不对提醒但能点、老客户带出名字、别的号的客户写明是谁的；
+//   8. 号码框下面那一行：没写区号按所选的号补（按这个号登录后读到的号码，手填的没写国家码也一样；换号重算）、认出国家和当地时间、位数不对提醒但能点、老客户带出名字、别的号的客户写明是谁的；
 //      按补好的号码打开，客户资料里存完整号码
 //   9. 开聊历史：最近的在最上、重复的挪到最上、名字跟着客户资料、点一行填回框里不直接开
 //      （删了账号不显示：删除要点系统确认框，这里测不了，在 check-open-chat.js 里查 shownOpens）
@@ -84,9 +84,11 @@ const page = (title, msgs) => `<!doctype html><html><head><meta charset="utf-8">
   const fp = (seed) => ({ version: 2, os: process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux', seed });
   const deadPort = await freePort();
   fs.writeFileSync(path.join(profile, 'accounts.json'), JSON.stringify([
-    { id: '1', name: '德国号', color: '#16A34A', proxy: '', mode: 'web', primary: true, fingerprint: fp(1), phone: '+49 151 1111111', phoneManual: true },
+    // 德国号：手填的号码没写国家码（本国写法），登录后读到的是完整号码：补区号按读到的算（下面第 8 步「区号按 德国号 补的」）
+    { id: '1', name: '德国号', color: '#16A34A', proxy: '', mode: 'web', primary: true, fingerprint: fp(1), phone: '0151 1111111', phoneManual: true, phoneDetected: '+491511111111' },
     { id: '2', name: '轻量号', color: '#2563EB', proxy: `socks5://127.0.0.1:${deadPort}`, mode: 'lite', primary: false, fingerprint: fp(2) },
-    { id: '3', name: '英国号', color: '#D97706', proxy: '', mode: 'web', primary: false, fingerprint: fp(3), zoom: 1, zoomSet: true },
+    // 英国号：手填了号码但没写国家码，也没读到过：当作没有自己的号码，不猜成 +1（第 5 步「请带上区号」）
+    { id: '3', name: '英国号', color: '#D97706', proxy: '', mode: 'web', primary: false, fingerprint: fp(3), zoom: 1, zoomSet: true, phone: '130 0000 0000', phoneManual: true },
   ]));
   const port = await freePort();
   const env = { ...process.env, XDG_CONFIG_HOME: home, HOME: home, ...teamOff(profile) };
