@@ -1,6 +1,6 @@
 // 容器查询：卡片、翻译页按自己的大小排版，样式里不再看窗口宽高；顶栏自己宽度一变就重排。
 // 1) shell.css 里不能再有按窗口宽高写的 @media（分辨率、减少动态效果这类可以）
-// 2) 侧栏展开时，编辑页两栏间距在窗口 1060 / 1061 宽时切换，和以前的 @media (max-width: 1060px) 一样；侧栏收起时卡片更宽，不挤
+// 2) 编辑页一栏，表单宽 468，在卡片里居中（侧栏展开、收起，窗口宽窄都一样）
 // 3) 翻译页记录区在窗口 760 / 761 高时切换三行 / 五行，和以前的 @media (max-height: 760px) 一样
 // 3b) 翻译页居中一栏，最宽 1080，标题左缘和其他页面同一套算法；开聊页标题下没有说明
 // 4) 只改侧栏宽度、不重画也不动窗口：顶栏变宽，藏起的备注自己回来
@@ -30,17 +30,23 @@ app.whenReady().then(async () => {
   const sizeTo = async (width, height = 800) => { w.setContentSize(width, height); await wait(300); };
   const state = async (s) => { await js((x) => window.__cbs.state(x), s); await wait(300); };
 
-  // 2) 编辑页（.page 两栏）
-  const pageGap = () => js(() => { const p = document.querySelector('#content .page:not(.narrow)'); return p ? getComputedStyle(p).columnGap : null; });
-  await state({ ...base, page: 'editor', editorId: null, editorNonce: 1 });
-  await sizeTo(1061);
-  assert.strictEqual(await pageGap(), '40px', '侧栏展开、窗口 1061 宽：两栏间距该是 40');
-  await sizeTo(1060);
-  assert.strictEqual(await pageGap(), '24px', '侧栏展开、窗口 1060 宽：两栏间距该是 24');
-  await state({ ...base, page: 'editor', editorId: null, editorNonce: 1, collapsed: true });
-  assert.strictEqual(await pageGap(), '40px', '侧栏收起后卡片宽 988，两栏不用挤');
-  await sizeTo(924);
-  assert.strictEqual(await pageGap(), '24px', '侧栏收起、窗口 924 宽（卡片 852）：两栏间距该是 24');
+  // 2) 编辑页一栏（第二轮第 17 条去掉了右边说明卡）：表单宽 468，和其他 .page.narrow 一样居中；侧栏展开、收起，窗口宽窄都一样
+  const edBox = () => js(() => {
+    const c = document.querySelector('#content');
+    const r = c.getBoundingClientRect();
+    const col = document.querySelector('#content .page .col');
+    if (!col) return null;
+    const b = col.getBoundingClientRect();
+    return { w: Math.round(b.width), left: b.left - r.left, right: r.left + c.clientWidth - b.right, side: !!document.querySelector('.side-panel'), narrow: col.parentElement.classList.contains('narrow') };
+  });
+  for (const [width, collapsed] of [[1440, false], [1061, false], [1060, false], [924, true], [900, false]]) {
+    await state({ ...base, page: 'editor', editorId: null, editorNonce: 1, collapsed });
+    await sizeTo(width);
+    const b = await edBox();
+    assert(b && b.narrow && !b.side, `窗口 ${width} 宽：编辑页是一栏、没有右边说明卡（${JSON.stringify(b)}）`);
+    assert.strictEqual(b.w, 468, `窗口 ${width} 宽：表单一栏宽 468`);
+    assert(Math.abs(b.left - b.right) < 1, `窗口 ${width} 宽：表单在卡片里左右居中（${b.left} / ${b.right}）`);
+  }
 
   // 3) 翻译页记录区
   const histH = () => js(() => { const l = document.querySelector('.tp-hist-list'); return l ? l.getBoundingClientRect().height : null; });

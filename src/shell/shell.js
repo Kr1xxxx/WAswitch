@@ -15,7 +15,7 @@ function localProxyPort(raw) {
 }
 // 名字太长时截短（完整的放在悬停提示里）
 const shortName = (n) => (n.length > 8 ? `${n.slice(0, 7)}…` : n);
-const usedText = (names) => `已被「${shortName(names[0])}」${names.length > 1 ? `等 ${names.length} 个号` : ''}使用`;
+const usedText = (names) => `「${shortName(names[0])}」${names.length > 1 ? `等 ${names.length} 个号` : ''}在用`;
 // 一个端口在预设按钮上的状态：[class, 文字, 悬停说明]
 function portStatus(st) {
   if (!st) return ['wait', '检测中…', '正在检测这个端口有没有开'];
@@ -427,7 +427,7 @@ function renderOnboardingSide() {
       teamInfo.email ? h('div', { class: 'ob-team-sub', title: teamInfo.email }, teamInfo.email) : null) : null,
     h('div', { class: 'ob-telemetry' },
       sideUpd,
-      h('div', { class: 'ob-status-card' },
+      isWelcome ? null : h('div', { class: 'ob-status-card' },
         h('div', { class: 'ob-status-row' },
           h('span', null, '团队服务'),
           h('span', { class: 'ob-status-val' }, h('span', { class: `ob-led ${step1LedCls}`, 'aria-hidden': 'true' }), h('span', null, tele.label))),
@@ -705,10 +705,10 @@ function renderTop() {
   if (s.page === 'login' || s.page === 'welcome') {
     $top.hidden = false;
     $top.classList.add('ob-topbar');
-    const title = s.page === 'welcome' ? '步骤 2 首次接入账号' : isOnboardingSide() ? '步骤 1 绑定来财团队' : '绑定来财团队';
-    $top.replaceChildren(...kids(
-      h('span', { class: 'ob-topbar-title' }, title),
-      s.page === 'welcome' ? h('span', { class: 'ob-chip' }, `当前账号 ${s.accounts.length}`) : null));
+    // 首次使用页顶栏留空（只当窗口拖动区），也不画线
+    if (s.page === 'welcome') { $top.replaceChildren(); return; }
+    const title = isOnboardingSide() ? '步骤 1 绑定来财团队' : '绑定来财团队';
+    $top.replaceChildren(h('span', { class: 'ob-topbar-title' }, title));
     return;
   }
   $top.classList.remove('ob-topbar');
@@ -1177,7 +1177,7 @@ function opPaint() {
   if (cc) line.prepend(cc);
   const name = wrap.querySelector('.op-name');
   if (name && name.value !== op.name) name.value = op.name;
-  const go = wrap.querySelector('.op-bar .btn');
+  const go = wrap.querySelector('.op-go');
   if (go) go.disabled = op.busy || !op.phone.trim();
 }
 // 开聊历史一行：今天、昨天带钟点，更早的写日期
@@ -1231,11 +1231,11 @@ function openNumPage(entering) {
   });
   const name = h('input', { class: 'op-name', value: op.name, maxlength: '60', placeholder: '名字，可不填', 'aria-label': '名字', disabled: op.busy, onkeydown: enter, oninput: (e) => { op.name = e.target.value; } });
   if (entering && !op.busy) requestAnimationFrame(() => { if (phone.isConnected) phone.focus(); });
-  // 一个框：号码、名字、用哪个号和「开聊」都在里面，认出来的结果贴在框的下沿
+  // 一个框：号码、名字、用哪个号和「开聊」都在里面，认出来的结果贴在框的下沿。
+  // 「开聊」固定在号码和名字两行的右边，账号单独占下面一整行（shell.css 的 .op-box 网格）；按 Tab 仍是先选号再到「开聊」
   page.append(h('div', { class: 'op' },
-    h('div', { class: 'op-box' }, h('div', { class: 'op-line' }, opCc(), phone), name,
-      h('div', { class: 'op-bar' }, acc,
-        h('button', { class: 'btn primary', disabled: op.busy || !op.phone.trim(), onclick: openNumber }, op.busy ? '正在打开' : op.force ? '仍然打开' : '开聊'))),
+    h('div', { class: 'op-box' }, h('div', { class: 'op-line' }, opCc(), phone), name, acc,
+      h('button', { class: 'btn primary op-go', disabled: op.busy || !op.phone.trim(), onclick: openNumber }, op.busy ? '正在打开' : op.force ? '仍然打开' : '开聊')),
     opSee()));
   if (op.msg) page.append(h('div', { class: 'note bad', role: 'status' }, op.msg));
   const hist = opHistory();
@@ -2006,44 +2006,24 @@ function welcomePage() {
       clashToggle.setAttribute('aria-expanded', String(!clashGuide.hidden));
     },
   }, h('span', null, '需要多号分 IP？查看 Clash 说明'), h('span', { class: 'ob-chev', 'aria-hidden': 'true' }, icon('chevron-down', 13)));
+  // 只留标题、主按钮、Clash 说明链接，三样在页面里居中成一列
   return h('div', { class: 'center welcome-page' }, h('div', { class: 'ob-welcome' },
     // D 盘打不开、这次先用 C 盘：账号为什么不见了
     s.dataNote ? h('div', { class: 'note bad' }, s.dataNote) : null,
     h('div', { class: 'ob-welcome-head' },
-      h('div', null,
-        h('h1', null, '添加你的第一个 WhatsApp 账号'),
-        h('p', null, '一个窗口同时在线多个网页号，独立运行互不干扰')),
+      h('h1', null, '添加你的第一个 WhatsApp 账号'),
       showRebind ? h('button', {
         type: 'button', class: 'btn sm ob-rebind-btn',
         onclick: () => window.wa.showLogin(),
       }, h('span', { class: 'ob-led warn', 'aria-hidden': 'true' }), h('span', null, '去绑定团队')) : null),
-    h('div', { class: 'set-card ob-step-card' },
-      h('div', { class: 'ob-step-row' },
-        h('span', { class: 'ob-step-badge' }, '01'),
-        h('div', { class: 'ob-step-content' },
-          h('div', { class: 'ob-step-head' },
-            h('span', { class: 'ob-step-label' }, '起个名字，选个颜色'),
-            h('span', { class: 'ob-swatch-row', 'aria-hidden': 'true' }, ...COLORS.map((c) => h('span', { class: 'ob-swatch', style: { background: c } })))),
-          h('div', { class: 'ob-step-desc' }, '给第一个 WhatsApp 账号起个好认的备注名和标识色，方便后续快速分辨切换。'))),
-      h('div', { class: 'ob-step-row' },
-        h('span', { class: 'ob-step-badge' }, '02'),
-        h('div', { class: 'ob-step-content' },
-          h('span', { class: 'ob-step-label' }, '手机扫码登录'),
-          h('div', { class: 'ob-step-desc' }, '打开手机 WhatsApp › 设置 › 已关联的设备 › 关联新设备，扫码即可上线。')))),
-    h('div', { class: 'ob-net-wrap' },
-      h('div', { class: 'ob-net-bar' },
-        h('span', { class: 'ob-net-direct' }, h('span', { class: 'ob-led ok', 'aria-hidden': 'true' }), h('span', null, '网络默认直连，无需额外配置')),
-        clashToggle),
-      clashGuide),
-    h('div', { class: 'ob-cta-row' },
-      h('button', { type: 'button', class: 'btn primary ob-add-btn', onclick: () => window.wa.add() }, icon('plus', 15), h('span', null, '添加第一个账号')),
-      h('span', { class: 'ob-cta-note' }, icon('shield', 13), h('span', null, '官方网页版独立运行，各号线路互不串线')))));
+    h('button', { type: 'button', class: 'btn primary ob-add-btn', onclick: () => window.wa.add() }, icon('plus', 15), h('span', null, '添加第一个账号')),
+    h('div', { class: 'ob-net-wrap' }, clashToggle, clashGuide)));
 }
 
 // 编辑账号（新建和修改共用）
 function editorPage(id) {
   liveColor = null;
-  const root = h('div', { class: 'page' }, h('div', { class: 'col' }, h('p', { class: 'lead' }, '正在加载…')));
+  const root = h('div', { class: 'page narrow ed-page' }, h('div', { class: 'col' }, h('p', { class: 'lead' }, '正在加载…')));
   window.wa.editorLoad(id).then((d) => {
     let color = d.color;
     let emoji = d.emoji;
@@ -2076,7 +2056,7 @@ function editorPage(id) {
         !d.liteAvailable ? h('span', { class: 'hint' }, '这台电脑不支持加密保存，不能使用轻量模式。') : null)
       : h('div', { class: 'field' }, '账号类型', h('div', { class: 'tags' }, h('span', { class: 'tag' }, mode === 'lite' ? '轻量模式（添加后不能改）' : '网页版（添加后不能改）')));
     const name = h('input', { type: 'text', value: d.name, 'aria-label': '名称', maxlength: '40' });
-    const note = h('input', { type: 'text', value: d.note || '', 'aria-label': '备注', maxlength: '200', placeholder: '例如：德国客户' });
+    const note = h('input', { type: 'text', value: d.note || '', 'aria-label': '备注', maxlength: '200' });
     const phone = h('input', { type: 'text', class: 'mono', value: d.phone || '', 'aria-label': '手机号', maxlength: '24' });
     const proxyInput = h('input', { type: 'text', class: 'mono', value: d.proxy, placeholder: '留空表示直连，例如 socks5://127.0.0.1:7891', 'aria-label': '代理地址' });
     const password = h('input', { type: 'password', autocomplete: 'off', 'aria-label': '代理密码', placeholder: d.hasPassword ? '已保存，留空表示不修改' : '' });
@@ -2103,7 +2083,7 @@ function editorPage(id) {
     emojiGrid.addEventListener('keydown', (e) => { if (e.key === 'Escape') { emojiOpen = false; drawEmoji(); emojiBtn.focus(); } });
     const drawEmoji = () => {
       const cur = window.EMOJI.get(emoji);
-      emojiBtn.replaceChildren(emojiImg({ emoji }, 24) || '?');
+      emojiBtn.replaceChildren(emojiImg({ emoji }, 24) || icon('smile', 20));
       emojiBtn.setAttribute('aria-label', `图标：${cur ? cur.name : '未选'}`);
       emojiBtn.setAttribute('aria-expanded', String(emojiOpen));
       emojiBtn.classList.toggle('on', emojiOpen);
@@ -2140,7 +2120,9 @@ function editorPage(id) {
         // 带密码的模板：选中“用户名@代理IP:端口”，直接输入替换
         if (v.includes('用户名')) { proxyInput.focus(); proxyInput.setSelectionRange(7, v.length); }
       },
-    }, label, status ? h('span', { class: 'pst' }, status[1]) : null);
+    }, h('span', { class: 'pname' }, label), status ? h('span', { class: 'pst' }, status[1]) : null);
+    // 端口一行一个；「重新检测」在列表下面
+    const presetRefresh = h('button', { class: 'preset-refresh', type: 'button', title: '重新检测本机 7890–7899 端口', onclick: () => { portState = null; drawPresets(); drawPortNote(); probePorts(); } });
     const drawPresets = () => {
       const cur = localProxyPort(proxyInput.value);
       const shown = PORT_RANGE.filter((p) => PORT_DEFAULT.includes(p) || (cur && cur.port === p)
@@ -2148,8 +2130,9 @@ function editorPage(id) {
       presets.replaceChildren(
         presetBtn('直连', ''),
         ...shown.map((p) => presetBtn(`Clash ${p}`, portUrl(p), portStatus(portState ? portState[p] : null))),
-        presetBtn('带密码的 http', 'http://用户名@代理IP:端口'),
-        h('button', { class: 'preset-refresh', type: 'button', title: '重新检测本机 7890–7899 端口', disabled: !portState, onclick: () => { portState = null; drawPresets(); drawPortNote(); probePorts(); } }, portState ? '重新检测' : '检测中…'));
+        presetBtn('带密码的 http', 'http://用户名@代理IP:端口'));
+      presetRefresh.disabled = !portState;
+      presetRefresh.textContent = portState ? '重新检测' : '检测中…';
     };
     // 选了（或手动填了）本机端口时，按检测结果说一句：没开怎么办、被谁用了、7890 是 Clash 主端口
     const clashGuide = clashGuideBox();
@@ -2239,6 +2222,8 @@ function editorPage(id) {
     groupSel.value = d.groupId || '';
     const groupRow = d.groups && d.groups.length ? h('label', { class: 'field' }, '分组', groupSel) : null;
     const proxyHint = h('span', { class: 'hint' });
+    // 编辑已有的号：代理说明下面加一句改了代理会怎样
+    const reloadHint = d.isNew ? null : h('span', { class: 'hint' });
     const onModeChange = () => {
       invalidateTest();
       const lite = mode === 'lite';
@@ -2261,13 +2246,9 @@ function editorPage(id) {
         ? ['填了代理要先「测试」通过，出口 IP 不能和主号相同。带密码的代理请用 http://。']
         : ['代理连不上时这个号会暂停联网，不会改用直连。带密码的代理请用 http://。']));
       drawLiteDirect();
-      sidePanel.replaceChildren(...sideText());
+      if (reloadHint) reloadHint.textContent = lite ? '改了代理会重新连接，不用重新扫码。' : '改了代理会重新加载，不用重新扫码。';
     };
     primary.addEventListener('change', () => { if (primary.checked && mode === 'lite') mode = 'web'; onModeChange(); });
-    const sideText = () => (d.isNew
-      ? [h('ol', null, h('li', null, '手机打开 WhatsApp'), h('li', null, '设置 › 已关联的设备'), h('li', null, '关联新设备，扫码'))]
-      : [h('span', null, mode === 'lite' ? '改了代理会重新连接，不用重新扫码。' : '改了代理会重新加载，不用重新扫码。')]);
-    const sidePanel = h('div', { class: 'side-panel' });
     proxyInput.addEventListener('input', onProxyChange);
     password.addEventListener('input', invalidateTest);
 
@@ -2325,7 +2306,7 @@ function editorPage(id) {
       h('span', { class: 'ed-proxy-direct' }, h('span', { class: 'ob-led ok', 'aria-hidden': 'true' }), h('span', null, '默认直连（无需配置）')),
       proxyToggle);
     const proxyBody = h('div', { class: 'ed-proxy-body', hidden: !proxyExpanded },
-      clashGuide, presets, portNote, h('div', { class: 'hstack' }, proxyInput, testBtn), result, proxyHint);
+      clashGuide, presets, presetRefresh, portNote, h('div', { class: 'hstack' }, proxyInput, testBtn), result, proxyHint, reloadHint);
     const syncProxyFold = () => {
       proxyTitle.textContent = proxyExpanded ? '网络线路（代理）' : '网络线路';
       clashHelpBtn.hidden = !proxyExpanded;
@@ -2370,8 +2351,7 @@ function editorPage(id) {
         envRow,
         liteBox,
         error,
-        h('div', { class: 'btns sticky-btns' }, h('button', { class: 'btn', type: 'button', onclick: () => window.wa.showPage('account', true) }, '取消'), saveBtn)),
-      sidePanel);
+        h('div', { class: 'btns sticky-btns' }, h('button', { class: 'btn', type: 'button', onclick: () => window.wa.showPage('account', true) }, '取消'), saveBtn)));
     onModeChange();
     name.focus();
   });
@@ -2893,37 +2873,33 @@ function upgradePage() {
   const pct = Math.max(0, Math.min(100, Number(u.percent) || 0));
   const canAuto = !['dev', 'off'].includes(status);
 
-  const cells = [];
-  if (curRaw) cells.push(h('div', { class: 'upg-ver-cell' }, h('span', { class: 'upg-ver-k' }, '当前版本'), h('span', { class: 'upg-ver-v' }, `v${curRaw}`)));
-  if (minRaw) cells.push(h('div', { class: 'upg-ver-cell req' }, h('span', { class: 'upg-ver-k' }, '最低要求'), h('span', { class: 'upg-ver-v' }, `v${minRaw}`)));
-  else if (targetRaw) cells.push(h('div', { class: 'upg-ver-cell req' }, h('span', { class: 'upg-ver-k' }, '最新可用'), h('span', { class: 'upg-ver-v' }, `v${targetRaw}`)));
+  // 版本只写一句话，不带 v
+  const lead = curRaw && minRaw ? `现在是 ${curRaw}，要 ${minRaw} 以上才能继续用。`
+    : curRaw && targetRaw ? `现在是 ${curRaw}，要更新到 ${targetRaw} 才能继续用。`
+      : '这个版本太旧，要更新才能继续用。';
 
+  // 下载中、检查中不放按不了的按钮
   let statusNote = '';
   let progressEl = null;
   let primaryBtn = null;
   if (status === 'downloading') {
-    const doneHint = manual ? '完成后将打开安装包。' : '完成后将自动安装。';
-    statusNote = targetRaw ? `正在下载 v${targetRaw}，${doneHint}` : `正在下载新版本，${doneHint}`;
+    statusNote = manual ? '下载完会打开安装包' : '下载完自动安装';
     progressEl = h('div', { class: 'upg-prog' },
       h('div', { class: 'upg-bar-row' },
         h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' },
           h('span', { style: { width: `${pct}%` } })),
         h('span', { class: 'pct' }, `${pct}%`)));
-    primaryBtn = h('button', { type: 'button', class: 'btn primary upg-primary', disabled: true }, `正在下载 ${pct}%`);
   } else if (status === 'downloaded') {
-    statusNote = manual
-      ? `新版本${targetRaw ? ` v${targetRaw}` : ''}已就绪，请打开安装包替换旧版。`
-      : `新版本${targetRaw ? ` v${targetRaw}` : ''}已就绪，点击立即安装并重启。`;
+    statusNote = '新版本已下载好';
     primaryBtn = h('button', { type: 'button', class: 'btn primary upg-primary', onclick: () => window.wa.updateInstall() }, manual ? '打开安装包' : '立即更新');
   } else if (status === 'checking') {
-    statusNote = '正在检查可用更新，请稍候。';
-    primaryBtn = h('button', { type: 'button', class: 'btn primary upg-primary', disabled: true }, '正在检查更新…');
+    statusNote = '正在检查更新…';
   } else if (!canAuto) {
-    statusNote = '当前安装方式不支持自动更新，请联系管理员获取最新安装包。';
+    statusNote = '这种安装方式不能自动更新，请找管理员要最新的安装包。';
   } else {
     statusNote = status === 'error'
-      ? (u.errorText || '检查更新失败，请点击重试。')
-      : '请立即更新到最新版本，更新完成后即可继续使用。';
+      ? (u.errorText || '检查更新失败，请再试一次。')
+      : '点「立即更新」开始下载。';
     primaryBtn = h('button', { type: 'button', class: 'btn primary upg-primary', onclick: () => window.wa.updateCheck() }, '立即更新');
   }
 
@@ -2942,10 +2918,8 @@ function upgradePage() {
 
   return h('div', { class: 'lockpage upgrade-page' },
     h('section', { class: 'lock-card upgrade-card', role: 'dialog', 'aria-modal': 'true', 'aria-label': '必须更新 WAswitch' },
-      h('div', { class: 'upg-badge' }, h('span', { class: 'ob-led warn', 'aria-hidden': 'true' }), h('span', null, '需更新')),
       h('h1', null, '必须更新 WAswitch'),
-      h('p', { class: 'lead upg-lead' }, '当前版本过旧，已低于团队后台要求。'),
-      cells.length ? h('div', { class: 'upg-versions' }, ...cells) : null,
+      h('p', { class: 'lead upg-lead' }, lead),
       progressEl,
       statusNote ? h('div', { class: `upg-status${status === 'error' ? ' bad' : ''}`, role: status === 'error' ? 'alert' : 'status' }, statusNote) : null,
       (primaryBtn || logoutBtn) ? h('div', { class: 'upg-acts' }, ...kids(primaryBtn, logoutBtn)) : null));

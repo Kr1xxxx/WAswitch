@@ -131,7 +131,7 @@ const page = (title, msgs) => `<!doctype html><html><head><meta charset="utf-8">
     const msg = () => shell.evaluate("document.querySelector('#content .note.bad')?.textContent || ''");
     const see = () => shell.evaluate("(() => { const el = document.querySelector('#content .op .op-see'); return el ? (el.classList.contains('warn') ? 'warn:' : '') + [...el.children].filter((c) => getComputedStyle(c).display !== 'none').map((c) => c.textContent).join('|') : ''; })()");
     const cc = () => shell.evaluate("document.querySelector('#content .op-line .op-cc')?.textContent || ''");
-    const goOff = () => shell.evaluate("document.querySelector('#content .op-bar .btn').disabled");
+    const goOff = () => shell.evaluate("document.querySelector('#content .op-go').disabled");
     const input = (i) => `document.querySelectorAll('#content .op-box input')[${i}]`;
     const clear = (i) => shell.evaluate(`(() => { const el = ${input(i)}; el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
     const toPage = async () => {
@@ -158,6 +158,32 @@ const page = (title, msgs) => `<!doctype html><html><head><meta charset="utf-8">
     check(!(await shell.evaluate("!!document.querySelector('#content select')")), '不用系统下拉框');
     check(await shell.evaluate(`document.activeElement === ${input(0)}`), '进来光标就在号码框里');
     check(!(await shell.evaluate("[...document.querySelectorAll('#content *')].some((el) => el.children.length === 0 && /·/.test(el.textContent))")), '页面里没有「·」');
+    // 1a. 排版：「开聊」在号码、名字两行的右边（跨两行居中），账号单独占下面一整行；
+    //     按钮换成「正在打开」「仍然打开」变宽时也不压到输入框
+    const layout = (label) => shell.evaluate(`(() => {
+      const r = (sel) => document.querySelector('#content ' + sel).getBoundingClientRect();
+      const go = document.querySelector('#content .op-go');
+      const was = go.textContent;
+      go.textContent = ${JSON.stringify(label)};
+      const num = r('.op-num'), name = r('.op-name'), b = r('.op-go'), accs = r('.op-accs'), box = document.querySelector('#content .op-box');
+      const cs = getComputedStyle(box);
+      const inner = box.getBoundingClientRect().right - parseFloat(cs.paddingRight) - parseFloat(cs.borderRightWidth);
+      const out = {
+        right: b.left >= Math.max(num.right, name.right),
+        middle: Math.abs((b.top + b.bottom) / 2 - (num.top + name.bottom) / 2) <= 2,
+        below: accs.top >= Math.max(name.bottom, b.bottom),
+        full: Math.abs(accs.right - inner) <= 1,
+        nowrap: b.height <= 40 && go.scrollWidth <= go.clientWidth,
+      };
+      go.textContent = was;
+      return out;
+    })()`);
+    for (const label of ['开聊', '正在打开', '仍然打开']) {
+      const l = await layout(label);
+      check(l.right && l.middle, `「${label}」在号码和名字右边、两行中间（${JSON.stringify(l)}）`);
+      check(l.below && l.full, `账号在「${label}」下面单独占一整行（${JSON.stringify(l)}）`);
+      check(l.nowrap, `「${label}」不折行、不被裁（${JSON.stringify(l)}）`);
+    }
     shot('page.png');
 
     // 1b. 键盘：Tab 到选中的号，方向键换号，焦点跟着走，重画后还在
