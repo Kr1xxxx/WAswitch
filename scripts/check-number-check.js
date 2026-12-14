@@ -1,0 +1,594 @@
+// #35 纯本地确定性数字核对行为验收自检（零外部依赖、零 AI 费用、无 Electron 窗口）：
+// 1) 零误报矩阵：行业规格、时间/日期/URL/邮箱/手机号/订单号/序号、欧陆与英美小数千分位、西语歧义、中英文量级、去量词、单 1 跳过；
+// 2) 必报矩阵：价格篡改、数量错位、规格篡改、de->zh 千分位误读小数；
+// 3) translate.js + outcache.js 缓存命中同步重算且保留 PR #489 上下文隔离；
+// 4) 三条 UI 链路：翻译页签 dk.warn 二次确认、AI 回复仅提示不阻断一次放入、收到消息气泡仅画入 [data-wasw-tr] 且严格 textContent。
+// 用法：node scripts/check-number-check.js
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.join(__dirname, '..');
+
+function makeMiniDom() {
+  class MiniNode {
+    constructor(nodeType, tag = '') {
+      this.nodeType = nodeType;
+      this.tagName = tag.toUpperCase();
+      this.parentElement = null;
+      this.parentNode = null;
+      this.childNodes = [];
+      this.children = [];
+      this.attrs = new Map();
+      this.dataset = {};
+      this.style = {};
+      this.listeners = new Map();
+      this.value = '';
+      this.disabled = false;
+      this.hidden = false;
+      this.isConnected = true;
+      this.classList = {
+        _set: new Set(),
+        add: (...cs) => { for (const c of cs) if (c) this.classList._set.add(c); this._syncClass(); },
+        remove: (...cs) => { for (const c of cs) this.classList._set.delete(c); this._syncClass(); },
+        toggle: (c, force) => {
+          const on = force === undefined ? !this.classList._set.has(c) : !!force;
+          if (on) this.classList._set.add(c); else this.classList._set.delete(c);
+          this._syncClass();
+          return on;
+        },
+        contains: (c) => this.classList._set.has(c),
+      };
+    }
+    _syncClass() { this.attrs.set('class', [...this.classList._set].join(' ')); }
+    get className() { return this.attrs.get('class') || ''; }
+    set className(v) {
+      this.classList._set = new Set(String(v || '').split(/\s+/).filter(Boolean));
+      this._syncClass();
+    }
+    setAttribute(k, v) {
+      const val = String(v);
+      this.attrs.set(k, val);
+      if (k === 'class') this.className = val;
+      if (k.startsWith('data-')) {
+        const dk = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        this.dataset[dk] = val;
+      }
+    }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    addEventListener(ev, fn) {
+      if (!this.listeners.has(ev)) this.listeners.set(ev, []);
+      this.listeners.get(ev).push(fn);
+    }
+    dispatchEvent(ev) {
+      for (const fn of this.listeners.get(ev.type) || []) fn(ev);
+    }
+    click() {
+      if (this.disabled) return;
+      if (typeof this.onclick === 'function') this.onclick({ currentTarget: this, preventDefault() {}, stopPropagation() {} });
+      this.dispatchEvent({ type: 'click', currentTarget: this, preventDefault() {}, stopPropagation() {} });
+    }
+    focus() {}
+    setSelectionRange() {}
+    getBoundingClientRect() { return { left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20 }; }
+    _toNode(x) {
+      if (x instanceof MiniNode) return x;
+      const t = new MiniNode(3, '#text');
+      t.data = String(x);
+      return t;
+    }
+    appendChild(child) {
+      const n = this._toNode(child);
+      if (n.parentNode) n.remove();
+      n.parentNode = this;
+      n.parentElement = this.nodeType === 1 ? this : null;
+      this.childNodes.push(n);
+      if (n.nodeType === 1) this.children.push(n);
+      return n;
+    }
+    append(...xs) { for (const x of xs) if (x != null && x !== false) this.appendChild(x); }
+    replaceChildren(...xs) {
+      for (const c of this.childNodes) { c.parentNode = null; c.parentElement = null; }
+      this.childNodes = [];
+      this.children = [];
+      this.append(...xs);
+    }
+    remove() {
+      if (!this.parentNode) return;
+      this.parentNode.childNodes = this.parentNode.childNodes.filter((c) => c !== this);
+      this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+      this.parentNode = null;
+      this.parentElement = null;
+    }
+    after(other) {
+      if (!this.parentNode) return;
+      const n = this._toNode(other);
+      if (n.parentNode) n.remove();
+      n.parentNode = this.parentNode;
+      n.parentElement = this.parentElement;
+      const ci = this.parentNode.childNodes.indexOf(this);
+      this.parentNode.childNodes.splice(ci + 1, 0, n);
+      if (n.nodeType === 1) {
+        const ei = this.parentNode.children.indexOf(this);
+        this.parentNode.children.splice(ei + 1, 0, n);
+      }
+    }
+    get firstChild() { return this.childNodes[0] || null; }
+    get textContent() {
+      if (this.nodeType === 3) return this.data || '';
+      return this.childNodes.map((c) => c.textContent).join('');
+    }
+    set textContent(v) {
+      if (this.nodeType === 3) { this.data = String(v); return; }
+      this.replaceChildren(String(v));
+    }
+    set innerHTML(_v) {
+      throw new Error('严禁使用 innerHTML 注入 DOM');
+    }
+    matches(sel) {
+      return sel.split(',').map((s) => s.trim()).filter(Boolean).some((part) => {
+        if (part.startsWith('[') && part.endsWith(']')) {
+          const inner = part.slice(1, -1);
+          const eq = inner.indexOf('=');
+          if (eq < 0) return this.hasAttribute(inner);
+          const k = inner.slice(0, eq);
+          const val = inner.slice(eq + 1).replace(/^["']|["']$/g, '');
+          return this.getAttribute(k) === val;
+        }
+        if (part.startsWith('.')) return this.classList.contains(part.slice(1));
+        if (part.startsWith('#')) return this.getAttribute('id') === part.slice(1);
+        const m = /^([a-z0-9-]+)?((?:\.[a-z0-9_-]+)*)((?:\[[^\]]+\])*)$/i.exec(part);
+        if (!m) return false;
+        if (m[1] && this.tagName !== m[1].toUpperCase()) return false;
+        if (m[2]) {
+          for (const cls of m[2].split('.').filter(Boolean)) if (!this.classList.contains(cls)) return false;
+        }
+        if (m[3]) {
+          for (const am of m[3].matchAll(/\[([^\]=]+)(?:=["']?([^"'\]]+)["']?)?\]/g)) {
+            if (am[2] === undefined) { if (!this.hasAttribute(am[1])) return false; }
+            else if (this.getAttribute(am[1]) !== am[2]) return false;
+          }
+        }
+        return true;
+      });
+    }
+    closest(sel) {
+      for (let p = this; p; p = p.parentElement) if (p.matches(sel)) return p;
+      return null;
+    }
+    contains(n) {
+      for (let p = n; p; p = p.parentNode) if (p === this) return true;
+      return false;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const c of node.children) {
+          if (c.matches(sel)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+
+  const doc = {
+    head: new MiniNode(1, 'head'),
+    body: new MiniNode(1, 'body'),
+    documentElement: new MiniNode(1, 'html'),
+    activeElement: null,
+    hasFocus: () => false,
+    getSelection: () => ({ isCollapsed: true, rangeCount: 0 }),
+    createElement: (tag) => new MiniNode(1, tag),
+    createElementNS: (_ns, tag) => new MiniNode(1, tag),
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector(sel) {
+      if (this.head.matches(sel)) return this.head;
+      return this.head.querySelector(sel) || this.body.querySelector(sel);
+    },
+    querySelectorAll(sel) {
+      return [...this.head.querySelectorAll(sel), ...this.body.querySelectorAll(sel)];
+    },
+  };
+  doc.documentElement.append(doc.head, doc.body);
+  return { MiniNode, doc };
+}
+
+function makeH(doc) {
+  return function h(tag, attrs, ...children) {
+    const el = doc.createElement(tag);
+    if (attrs && typeof attrs === 'object') {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v == null || v === false) continue;
+        if (k === 'onclick') el.onclick = v;
+        else if (k === 'onchange') el.onchange = v;
+        else if (k === 'disabled') el.disabled = !!v;
+        else if (k === 'hidden') el.hidden = !!v;
+        else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+        else el.setAttribute(k, v === true ? '' : String(v));
+      }
+    }
+    const flat = (arr) => {
+      for (const x of arr) {
+        if (Array.isArray(x)) flat(x);
+        else if (x != null && x !== false) el.appendChild(x);
+      }
+    };
+    flat(children);
+    if (tag === 'textarea') el.value = el.textContent;
+    return el;
+  };
+}
+
+(async () => {
+  // ===== 1. 加载纯本地数字核对模块 =====
+  const NC = require('../src/number-check');
+  assert.strictEqual(typeof NC.checkNumbers, 'function', '应导出 checkNumbers');
+  assert.strictEqual(typeof NC.numberWarn, 'function', '应导出 numberWarn');
+
+  // ===== 2. 零误报矩阵（不报） =====
+  const okCases = [
+    // 美睫/假发行业规格
+    ['Need 0.07mm lashes', '需要 0.07mm 睫毛', { sourceLang: 'en', targetLang: 'zh' }],
+    ['We want 12mm trays', '我们要 12mm 的密排', { sourceLang: 'en', targetLang: 'zh' }],
+    ['We want 12mm trays', '我们要 12 毫米的密排', { sourceLang: 'en', targetLang: 'zh' }],
+    ['3D and 10D premade fans', '3D 和 10D 预制开花睫毛', { sourceLang: 'en', targetLang: 'zh' }],
+    ['0.07mm D curl lashes', '0.07mm D 卷睫毛', { sourceLang: 'en', targetLang: 'zh' }],
+    ['C/CC/D curl mix trays', 'C/CC/D 卷度混装密排', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Length 8-15mm mix', '长度 8-15mm 混装', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Length 8-15mm mix', '长度 8 到 15 毫米混装', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Yes, 60 pcs in 18" and 40 pcs in 20".', '可以的，18 寸 60 顶加 20 寸 40 顶。', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Gibt es die Perücke in 24 Zoll?', '这款头套有 24 英寸的吗？', { sourceLang: 'de', targetLang: 'zh' }],
+    ['13×4 Lace Front Wig', '13x4 前蕾丝头套', { sourceLang: 'en', targetLang: 'zh' }],
+    // 严格跳过噪声
+    ['Call me at 10:30 tomorrow', '明天上午十点半联系我', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Ship date 2026-12-14', '发货日期 2026年12月14日', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Ship date 14/12/2026', '发货日期下周一', { sourceLang: 'en', targetLang: 'zh' }],
+    ['My phone is +1 415 555 0100', '我的电话已发您', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Phone 13812345678', '手机号已发', { sourceLang: 'zh', targetLang: 'en' }],
+    ['Item #12 is ready', '第12款准备好了', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Please check #1 and No.3', '请核对第一和第三条', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Order ORD20261214 shipped', '订单已发出', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Tracking 20261214008899 sent', '单号已发给您', { sourceLang: 'en', targetLang: 'zh' }],
+    ['See https://example.com/item/8899?p=2', '请查看官网链接', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Email sales2026@salon.de please', '请发邮件给销售', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Super, und Nummer 2 in Naturschwarz?', '太好了，2 号有自然黑吗？', { sourceLang: 'de', targetLang: 'zh' }],
+    // 语言区小数点与千分位
+    ['Wir brauchen 1.500 Boxen', '我们需要 1,500 盒', { sourceLang: 'de', targetLang: 'zh' }],
+    ['Wir brauchen 1.500 Boxen', '我们需要 1500 盒', { sourceLang: 'de', targetLang: 'zh' }],
+    ['Der Preis ist 2,35 EUR', '价格是 2.35 欧元', { sourceLang: 'de', targetLang: 'zh' }],
+    // 西语歧义 1,500 两种解释均一致
+    ['Necesitamos 1,500 unidades', '我们需要 1500 个', { sourceLang: 'es', targetLang: 'zh' }],
+    ['Necesitamos 1,500 kg', '我们需要 1.5 公斤', { sourceLang: 'es', targetLang: 'zh' }],
+    // 中英文量级换算、去量词与跳过单个 1
+    ['我们需要 5千 盒', 'We need 5000 boxes', { sourceLang: 'zh', targetLang: 'en' }],
+    ['总计 1.2万 件', 'Total 12000 pcs', { sourceLang: 'zh', targetLang: 'en' }],
+    ['MOQ is 1.5k trays', '起订量 1500 盒', { sourceLang: 'en', targetLang: 'zh' }],
+    ['500盒现货', '500 boxes in stock', { sourceLang: 'zh', targetLang: 'en' }],
+    ['Send me 1 sample', '给我寄一个样品', { sourceLang: 'en', targetLang: 'zh' }],
+    ['1', 'one', { sourceLang: 'en', targetLang: 'en' }],
+    ['给我发1盒样品', 'Please send me one sample box', { sourceLang: 'zh', targetLang: 'en' }],
+  ];
+  for (const [src, dst, opts] of okCases) {
+    const res = NC.checkNumbers(src, dst, opts);
+    assert.strictEqual(res.ok, true, `零误报失败: "${src}" <-> "${dst}" (${JSON.stringify(opts)}) 误报了 ${JSON.stringify(res)}`);
+    assert.strictEqual(res.message, '');
+  }
+
+  // ===== 3. 必报矩阵 =====
+  const badCases = [
+    ['Price is $2.35', 'Price is $2.53', { sourceLang: 'en', targetLang: 'en' }, ['2.35', '2.53']],
+    ['每盒 2.35 美金', '2,53 EUR pro Box', { sourceLang: 'zh', targetLang: 'de' }, ['2.35', '2,53']],
+    ['500 boxes', '50 盒', { sourceLang: 'en', targetLang: 'zh' }, ['500', '50']],
+    ['12mm lashes', '15mm 睫毛', { sourceLang: 'en', targetLang: 'zh' }, ['12mm', '15mm']],
+    ['Wir brauchen 1.500 Boxen', '我们需要 1.5 盒', { sourceLang: 'de', targetLang: 'zh' }, ['1.500', '1.5']],
+    ['Wir brauchen 1.500 Boxen für den Salon', '我们需要 1.5 盒给沙龙', { targetLang: '中文' }, ['1.500', '1.5']],
+    ['3D fans 0.07mm D curl', '5D 开花 0.07mm C 卷', { sourceLang: 'en', targetLang: 'zh' }, ['3D']],
+    ['Length 8-15mm', '长度 8-16mm', { sourceLang: 'en', targetLang: 'zh' }, ['15mm', '16mm']],
+  ];
+  for (const [src, dst, opts, wantParts] of badCases) {
+    const res = NC.checkNumbers(src, dst, opts);
+    assert.strictEqual(res.ok, false, `必报漏报: "${src}" -> "${dst}" (${JSON.stringify(opts)})`);
+    assert(res.message.startsWith('数字和原文不一样：'), `提示文案格式不对: ${res.message}`);
+    assert(!res.message.includes('·'), `禁止中点: ${res.message}`);
+    for (const part of wantParts) {
+      assert(res.message.includes(part), `提示文案应包含 ${part}，实际: ${res.message}`);
+    }
+  }
+  // 核对精确文案示例
+  assert.strictEqual(
+    NC.checkNumbers('价格 2.35', 'Preis 2,53', { sourceLang: 'zh', targetLang: 'de' }).message,
+    '数字和原文不一样：2.35，2,53'
+  );
+
+  // ===== 4. translate.js + outcache.js 缓存命中重算 & PR #489 上下文隔离 =====
+  const T = require('../src/translate');
+  const { fakeCloud } = require('./fixtures/fake-cloud');
+  const { TrStore } = require('../src/trstore');
+  const { makeOutTranslate, outKey, OUT_ACC, OUT_CHAT } = require('../src/outcache');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-numcheck-'));
+  try {
+    const cloud = fakeCloud();
+    const tr = new T.Translator({ dir: tmpDir, fetch: (u, o) => cloud.session.fetch(u, o), cloud: cloud.login, retryMs: 5 });
+    tr.setLashTerms(false);
+    tr.setWigTerms(false);
+
+    // 4a) translate() 检出数字错误并进入 warn
+    cloud.reset();
+    cloud.next({ status: 200, body: { ok: true, text: 'Price is $2.53 per tray', usage: {} } });
+    const badTr = await tr.translate({ text: '每盒 2.35 美金', mode: { prompt: 'to {目标语言}' }, target: '英语', source: '中文' });
+    assert(Array.isArray(badTr.warn) && badTr.warn.some((w) => w.startsWith('数字和原文不一样：') && w.includes('2.35') && w.includes('2.53')), `translate() 应返回数字 warn: ${JSON.stringify(badTr)}`);
+
+    // 4b) translate() 数字一致时 warn 为空
+    cloud.reset();
+    cloud.next({ status: 200, body: { ok: true, text: 'Price is $2.35 per tray for 500 boxes', usage: {} } });
+    const okTr = await tr.translate({ text: '每盒 2.35 美金，500盒', mode: { prompt: 'to {目标语言}' }, target: '英语', source: '中文' });
+    assert.deepStrictEqual(okTr.warn, [], `数字一致不应误报: ${JSON.stringify(okTr)}`);
+
+    // 4c) outcache 命中旧缓存仍同步重算 warn，且不破坏 PR #489 上下文隔离
+    const store = new TrStore(path.join(tmpDir, 'trstore'));
+    const mode = { id: 'm1', prompt: '商务', temperature: 0.3 };
+    const argsNoCtx = { text: '每盒 2.35 美金', target: '英语', source: '中文', mode };
+    const kNoCtx = outKey(argsNoCtx, '');
+    store.put(OUT_ACC, OUT_CHAT, kNoCtx, { tr: 'Price is $2.53 per tray' }); // 模拟历史坏缓存
+
+    let modelCalls = 0;
+    const outRun = makeOutTranslate({
+      store: () => store,
+      translate: async (a) => {
+        modelCalls += 1;
+        return { text: `Price is $2.35 (call ${modelCalls})`, warn: T.translationWarns(a.text, `Price is $2.35 (call ${modelCalls})`, { source: a.source, target: a.target }) };
+      },
+      warnOf: (text, trText, a) => T.translationWarns(text, trText, { source: a && a.source, target: a && a.target }),
+      extra: () => '',
+    });
+
+    const hitRes = await outRun(argsNoCtx);
+    assert.strictEqual(hitRes.cached, true, '应命中缓存');
+    assert.strictEqual(modelCalls, 0, '命中缓存不调模型');
+    assert(hitRes.warn.some((w) => w.startsWith('数字和原文不一样：') && w.includes('2.35') && w.includes('2.53')), `命中缓存必须同步重算数字校验: ${JSON.stringify(hitRes)}`);
+
+    // PR #489 上下文隔离验证：同原文带不同上下文/对话不串用缓存
+    const ctxA = { ...argsNoCtx, context: [{ out: false, text: 'Client A' }], accountId: 'a1', chatKey: '1111111111111111' };
+    const ctxB = { ...argsNoCtx, context: [{ out: false, text: 'Client B' }], accountId: 'a1', chatKey: '2222222222222222' };
+    const rA = await outRun(ctxA);
+    assert.strictEqual(rA.cached, undefined, '带上下文不应命中无上下文缓存');
+    const rB = await outRun(ctxB);
+    assert.strictEqual(rB.cached, undefined, '不同对话上下文不得串用缓存');
+    assert.notStrictEqual(rA.text, rB.text);
+    const rA2 = await outRun(ctxA);
+    assert.strictEqual(rA2.cached, true, '相同上下文可命中自身缓存');
+    assert.strictEqual(rA2.text, rA.text);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // ===== 5. 链路 1：右侧「翻译」页签 dk.warn 二次确认（第一次出黄条不放入，第二次才放入） =====
+  {
+    const { doc } = makeMiniDom();
+    const h = makeH(doc);
+    const panel = doc.createElement('aside');
+    const dkHost = doc.createElement('div');
+    dkHost.className = 'dk-host';
+    panel.append(dkHost);
+    doc.body.append(panel);
+
+    const inserted = [];
+    const sandbox = {
+      console, Date, Math, JSON, Set, Map, Array, Object, String, Number, Boolean, RegExp, Promise, Error,
+      setTimeout, clearTimeout, setInterval, clearInterval,
+      requestAnimationFrame: (fn) => fn(),
+      document: doc,
+      window: {
+        addEventListener() {},
+        wa: {
+          onTrWait() {},
+          onDock() {},
+          onDockClear() {},
+          trRun: async () => ({ text: 'Price is $2.53 per tray', warn: ['数字和原文不一样：2.35，2.53'] }),
+          panelCopy: async () => true,
+        },
+      },
+      NumberCheck: NC,
+      ReplyLang: require('../src/shell/reply-lang'),
+      TrInfo: require('../src/shell/tr-info'),
+      $panel: panel,
+      s: { panelOpen: true, panelTab: 'translate', locked: false, page: 'account', activeId: 'a1', accounts: [{ id: 'a1', name: 'Shop' }] },
+      pn: { msg: '', bad: false },
+      h,
+      icon: () => doc.createElement('svg'),
+      kids: (...xs) => xs.flat().filter((x) => x != null && x !== false),
+      fx: (_k, _v, el) => el,
+      fxChanged: () => false,
+      fxPlay: (el) => el,
+      fxLast: new Map(),
+      rawDetail: () => null,
+      refreshPanelHead() {},
+      arAdopt() {},
+      arVisible: () => false,
+      arRender() {},
+      panelInsert: async (text) => { inserted.push(text); sandbox.pn.msg = '已放进输入框'; sandbox.pn.bad = false; },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/shell/dock.js'), 'utf8'), sandbox);
+    const dkObj = vm.runInContext('dk', sandbox);
+
+    sandbox.dockOnState({
+      seq: 1, accountId: 'a1', readable: 'ok', title: 'Emma', chatKey: 'aaaaaaaaaaaaaaaa',
+      inline: true, items: [], paused: '', auto: true, dailyCap: 500, hasProvider: true,
+      modes: { out: [{ id: 'o1', name: '标准' }], in: [{ id: 'i1', name: '收到' }] }, inModeId: 'i1',
+      langs: ['英语', '德语'], target: '英语', targetSrc: 'default', autoTarget: '英语', canRemember: true,
+    });
+
+    // 场景 A：点击「翻译」拿到数字不一致译文 -> 出现黄条 -> 第一次点「放进输入框」不放入 -> 第二次点才放入
+    dkObj.text = '每盒 2.35 美金';
+    await sandbox.dockTranslate(false);
+    const warnEl = dkHost.querySelector('.tr-warn');
+    assert(warnEl, '翻译页签必须渲染 .tr-warn 黄条');
+    assert.strictEqual(warnEl.textContent, '数字和原文不一样：2.35，2.53', `数字提醒不应拼接「原文没有：」，实际: ${warnEl.textContent}`);
+
+    await sandbox.dockInsertKey();
+    assert.strictEqual(inserted.length, 0, '第一次点击「放进输入框」不得直接放入');
+    assert(dkObj.bad && dkObj.msg.includes('数字'), `第一次点击应提示先看一眼再点，实际: ${dkObj.msg}`);
+
+    await sandbox.dockInsertKey();
+    assert.deepStrictEqual(inserted, ['Price is $2.53 per tray'], '第二次点击「放进输入框」应放入译文');
+
+    // 场景 B：原文修改后直接点「放进输入框」(insert=true) -> 第一次出黄条不放入 -> 第二次放入
+    inserted.length = 0;
+    dkObj.text = '每盒 2.35 美金，请确认';
+    await sandbox.dockInsertKey();
+    assert.strictEqual(inserted.length, 0, '重翻后有数字警告时第一次点击不得放入');
+    await sandbox.dockInsertKey();
+    assert.deepStrictEqual(inserted, ['Price is $2.53 per tray'], '第二次点击应放入');
+  }
+
+  // ===== 6. 链路 2：右侧「AI 回复」页签仅柔和黄条提示、绝不阻断（一次点击照常放入） =====
+  {
+    const { doc } = makeMiniDom();
+    const h = makeH(doc);
+    const panel = doc.createElement('aside');
+    const arHost = doc.createElement('div');
+    arHost.className = 'ar-host';
+    panel.append(arHost);
+    doc.body.append(panel);
+
+    const inserted = [];
+    const sandbox = {
+      console, Date, Math, JSON, Set, Map, Array, Object, String, Number, Boolean, RegExp, Promise, Error,
+      setTimeout, clearTimeout, setInterval, clearInterval,
+      ResizeObserver: class { observe() {} disconnect() {} },
+      getComputedStyle: () => ({ fontSize: '12px' }),
+      document: doc,
+      window: {
+        addEventListener() {},
+        wa: {
+          onDockClear() {},
+          aiDraft() {},
+          trReplyCancel() {},
+          panelCopy: async () => true,
+        },
+      },
+      NumberCheck: NC,
+      $panel: panel,
+      s: { panelOpen: true, panelTab: 'ai', locked: false, page: 'account', activeId: 'a1', accounts: [{ id: 'a1', name: 'Shop' }] },
+      pn: { msg: '', bad: false },
+      dk: {
+        st: {
+          accountId: 'a1', readable: 'ok', title: 'Emma', chatKey: 'aaaaaaaaaaaaaaaa',
+          target: '英语', targetSrc: 'default', autoTarget: '英语', canRemember: true,
+          aiReply: true, aiOver: false, aiCtx: { last: ['Price?'], incomingSig: 'sig-1' }, aiModels: [], aiPrefs: { msgs: 20, model: 'auto' },
+        },
+      },
+      dockManual: () => false,
+      dockFetch: async () => {},
+      h,
+      icon: () => doc.createElement('svg'),
+      kids: (...xs) => xs.flat().filter((x) => x != null && x !== false),
+      rawDetail: () => null,
+      refreshPanelHead() {},
+      showUndo() {},
+      panelInsert: async (text) => { inserted.push(text); sandbox.pn.msg = '已放进输入框'; sandbox.pn.bad = false; },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/shell/ai-reply.js'), 'utf8'), sandbox);
+    const arObj = vm.runInContext('ar', sandbox);
+
+    sandbox.arAdopt({
+      ...sandbox.dk.st,
+      aiDraft: {
+        turns: [
+          { who: 'me', kind: 'ask', text: '报价 2.35 美金' },
+          { who: 'ai', kind: 'draft', reply: 'Hi Emma, $2.53 per tray for 50 trays.', zh: 'Emma 你好，每盒 2.35 美金，500 盒。', edited: false },
+        ],
+        ask: '',
+      },
+    });
+    sandbox.arRender(true);
+
+    const warnEl = arHost.querySelector('.ar-num-warn');
+    assert(warnEl, 'AI 回复数字不一致时应展示柔和黄色提示条 .ar-num-warn');
+    assert(warnEl.textContent.startsWith('数字和原文不一样：'), `提示文案应以数字提醒开头，实际: ${warnEl.textContent}`);
+    const putBtn = arHost.querySelector('.ar-put');
+    assert(putBtn && !putBtn.disabled, '「放进输入框」按钮绝不禁用');
+
+    await sandbox.arInsert(1);
+    assert.deepStrictEqual(inserted, ['Hi Emma, $2.53 per tray for 50 trays.'], 'AI 回复必须一次点击照常放入，绝不阻断');
+    assert.strictEqual(arObj.warn, true, '放入后温和黄字提醒');
+    assert.strictEqual(arObj.bad, false, '非红字报错');
+
+    // 数字一致时零黄条
+    arObj.turns[1] = { who: 'ai', kind: 'draft', reply: 'Hi Emma, $2.35 per tray for 500 trays.', zh: 'Emma 你好，每盒 2.35 美金，500 盒。', edited: false };
+    sandbox.arRender(true);
+    assert.strictEqual(arHost.querySelector('.ar-num-warn'), null, '数字一致时不得出现 .ar-num-warn');
+  }
+
+  // ===== 7. 链路 3：收到消息气泡下译文仅画入 [data-wasw-tr] 且严格 textContent（无新 DOM 注入路径） =====
+  {
+    const { inlineEntry } = require('../src/floatcore');
+    const waPage = require('../src/wa-page');
+    const waSrc = fs.readFileSync(path.join(ROOT, 'src/wa-page.js'), 'utf8');
+    const paintSection = waSrc.slice(waSrc.indexOf('const PAINT_CODE ='), waSrc.indexOf('const HASH ='));
+    assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(paintSection), 'PAINT_CODE 严禁出现 innerHTML/insertAdjacentHTML 等不安全 DOM 注入');
+
+    const eWarn = inlineEntry({ state: 'done', tr: '每盒 2.53 美金', warn: ['数字和原文不一样：2.35，2.53'] });
+    assert.strictEqual(eWarn.k, 'done');
+    assert.strictEqual(eWarn.w, '数字和原文不一样：2.35，2.53', 'inlineEntry 应透传数字提醒到 w');
+
+    const eClean = inlineEntry({ state: 'done', tr: '每盒 2.35 美金', warn: [] });
+    assert.deepStrictEqual(eClean, { k: 'done', t: '每盒 2.35 美金' }, '无警告时 inlineEntry 结构保持不变');
+
+    // 用真实 PAINT_CODE 在 MiniDom 中运行（MiniNode.innerHTML setter 会直接抛错，强验证零 innerHTML）
+    const { doc } = makeMiniDom();
+    const main = doc.createElement('div');
+    main.setAttribute('id', 'main');
+    const msg = doc.createElement('div');
+    msg.setAttribute('data-id', 'false_4915111111111@c.us_M1');
+    const msgIn = doc.createElement('div');
+    msgIn.className = 'message-in';
+    const body = doc.createElement('div');
+    body.className = 'copyable-text';
+    body.setAttribute('data-pre-plain-text', '[10:00, 14/12/2026] Emma: ');
+    const span = doc.createElement('span');
+    span.className = 'selectable-text';
+    span.textContent = 'Price is $2.35';
+    body.append(span);
+    msgIn.append(body);
+    msg.append(msgIn);
+    main.append(msg);
+    doc.body.append(main);
+
+    const xssWarn = '数字和原文不一样：2.35，<img src=x onerror=alert(1)>';
+    const code = waPage.PAINT_CODE(
+      [{ id: 'false_4915111111111@c.us_M1', h: '0123456789abcdef', k: 'done', t: '每盒 2.53 美金', b: '', c: 0, o: 0, w: xssWarn }],
+      { light: { fsS: '12px', fsM: '14px', rS: '6px', text: '#60646c', strong: '#1c2024', line: '#d9d9e0', bad: '#ce2c31', warn: '#ab6400', warnBg: '#fff7c2', warnLine: '#e9c162', btn: '#e8e8ec', btnHover: '#e0e1e6', focus: '#5eb1ef' }, dark: {} }
+    );
+    const paintCtx = {
+      window: { addEventListener() {} },
+      document: doc,
+      CSS: { escape: (s) => s },
+      getComputedStyle: () => ({ color: 'rgb(17, 27, 33)', overflowY: 'visible', flexDirection: 'column', position: 'static', display: 'block' }),
+      NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1 },
+      Map, Set, Array, Object, String, Number, Math, JSON, RegExp,
+    };
+    vm.createContext(paintCtx);
+    vm.runInContext(code, paintCtx);
+
+    const trNodes = doc.querySelectorAll('[data-wasw-tr]');
+    assert.strictEqual(trNodes.length, 1, '只能存在一个 [data-wasw-tr] 块');
+    const warnNodes = doc.querySelectorAll('[data-wasw-warn]');
+    assert.strictEqual(warnNodes.length, 1, '应画出一个 [data-wasw-warn]');
+    assert.strictEqual(warnNodes[0].parentElement, trNodes[0], '警告元素必须严格画在现有 [data-wasw-tr] 块内部，不得开辟新 DOM 注入路径');
+    assert.strictEqual(warnNodes[0].textContent, xssWarn, '必须严格走 textContent，原样保留文本');
+    assert.strictEqual(warnNodes[0].querySelector('img'), null, '严禁解析 HTML 标签');
+  }
+
+  console.log('数字核对行为验收自检（零误报矩阵、必报矩阵、outcache 重算与隔离、三条 UI 链路）：全部通过');
+})().catch((e) => { console.error(e); process.exit(1); });

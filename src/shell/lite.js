@@ -118,7 +118,7 @@ function makeLitePage(id) {
   }
 
   // 一条消息下面的译文：done 译文；busy 翻译中；error 原因 + 重试；manual「翻译」按钮（点了和工作台里点一样）
-  const trSig = (e) => (e ? [e.k, e.t, e.b].join('\u0001') : '');
+  const trSig = (e) => (e ? [e.k, e.t, e.b, e.w || ''].join('\u0001') : '');
   function trLine(mid, me) {
     const e = !me && trs.get(String(mid));
     if (!e) return null;
@@ -126,7 +126,7 @@ function makeLitePage(id) {
       class: 'lite-tr-btn', type: 'button',
       onclick: (ev) => { ev.currentTarget.disabled = true; clicked.add(String(mid)); window.wa.dockItem(e.h); },
     }, label);
-    if (e.k === 'done') return h('div', { class: 'lite-tr' }, e.t, liteTrPencil(id, String(mid), e.h));
+    if (e.k === 'done') return h('div', { class: 'lite-tr' }, e.t, liteTrPencil(id, String(mid), e.h), e.w ? h('div', { class: 'tr-warn lite-tr-warn' }, e.w) : null);
     if (e.k === 'busy') return h('div', { class: 'lite-tr' }, e.t);
     if (e.k === 'error') return h('div', { class: 'lite-tr' }, h('span', { class: 'bad' }, e.t), ' ', btn(e.b));
     return h('div', { class: 'lite-tr' }, btn(e.b));

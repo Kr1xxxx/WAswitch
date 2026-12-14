@@ -5,7 +5,7 @@ const path = require('path');
 const fs = require('fs');
 const waPage = require('./wa-page');
 const { matchChatCustomer } = require('./chatlang');
-const { extraContacts } = require('./translate');
+const { extraContacts, translationWarns } = require('./translate');
 const { TrStore, pickDir: pickTrDir, migrate: migrateTr } = require('./trstore');
 const { FloatCore, inlineEntry, inlineClicks, fromLite, msgHash, VOICE_MAX_S, aiMsgs } = require('./floatcore');
 const RADIX = require('./colors/radix');
@@ -74,7 +74,12 @@ function setupTranslateIpc(ctx) {
   }
   // 发出的翻译：同一句中文、同一种语言、同一个模式翻过就直接用记下的译文（见 outcache.js）；fresh = 用户点了“重新翻译”
   // 角色设定（固定译法，含打开的假发词汇）也算进记录的键：改了固定译法或开关假发词汇，老译文不再用
-  const outTranslate = makeOutTranslate({ store: () => trStore, translate: (a) => userTranslate(a), warnOf: extraContacts, extra: () => ctx.translator.roleText() });
+  const outTranslate = makeOutTranslate({
+    store: () => trStore,
+    translate: (a) => userTranslate(a),
+    warnOf: (text, tr, a) => translationWarns(text, tr, { source: a && a.source, target: a && a.target }),
+    extra: () => ctx.translator.roleText(),
+  });
   // 来财太忙要等着重试时，告诉界面还要等几毫秒（按钮上倒计时）；lane：dock = 工作台，page = 翻译页
   const waitTo = (lane) => (ms) => {
     const wc = ctx.shellView && ctx.shellView.webContents;
@@ -412,11 +417,13 @@ function setupTranslateIpc(ctx) {
       light: {
         ...base,
         text: RADIX.hex('slate', 11), strong: RADIX.hex('slate', 12), line: RADIX.hex('slate', 6), bad: RADIX.hex('red', 11),
+        warn: RADIX.hex('amber', 11), warnBg: RADIX.hex('amber', 3), warnLine: RADIX.hex('amber', 7),
         btn: RADIX.hex('slate', 4), btnHover: RADIX.hex('slate', 5), focus: RADIX.hex('blue', 8),
       },
       dark: {
         ...base,
         text: RADIX.hexDark('slate', 12), strong: RADIX.hexDark('slate', 12), line: RADIX.hexDark('slate-a', 6), bad: RADIX.hexDark('red', 11),
+        warn: RADIX.hexDark('amber', 11), warnBg: RADIX.hexDark('amber', 3), warnLine: RADIX.hexDark('amber', 7),
         btn: RADIX.hexDark('slate-a', 4), btnHover: RADIX.hexDark('slate-a', 5), focus: RADIX.hexDark('blue', 8),
       },
     });
@@ -436,7 +443,7 @@ function setupTranslateIpc(ctx) {
       if (it) done.add(h);
       const e = it ? inlineEntry(it) : null;
       // c：这条消息的按钮被点过几次。点了马上又失败（没登录、额度用完）时文字不变，靠它让页面把按钮重画成能点的
-      if (e) out.push({ id: dom, h, k: e.k, t: e.t || '', b: e.b || '', c: inlineClickCount.get(h) || 0, o: trOpenOf(r.accId, h, e) });
+      if (e) out.push({ id: dom, h, k: e.k, t: e.t || '', b: e.b || '', c: inlineClickCount.get(h) || 0, o: trOpenOf(r.accId, h, e), ...(e.w ? { w: e.w } : {}) });
     }
     // 往上翻聊天记录时屏幕上看得到的更早的客户消息（不在翻译栏里）：存过的显示译文，没翻过的给「翻译」按钮（见 FloatCore.history）
     if (Array.isArray(r.vis) && r.vis.length) {
@@ -450,7 +457,7 @@ function setupTranslateIpc(ctx) {
         const it = hist.get(h);
         // 排着后台补翻、等着自动重翻的（翻译栏里显示「翻译」）一样显示按钮
         const e = it ? inlineEntry((it.state === 'queued' && it.bg) || it.state === 'wait' ? { ...it, state: 'manual' } : it) : null;
-        if (e) out.push({ id: dom, h, k: e.k, t: e.t || '', b: e.b || '', c: inlineClickCount.get(h) || 0, o: trOpenOf(r.accId, h, e) });
+        if (e) out.push({ id: dom, h, k: e.k, t: e.t || '', b: e.b || '', c: inlineClickCount.get(h) || 0, o: trOpenOf(r.accId, h, e), ...(e.w ? { w: e.w } : {}) });
       }
     }
     return out;

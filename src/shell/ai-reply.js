@@ -116,6 +116,15 @@ function arGaps(text) {
   return [...String(text || '').matchAll(AR_GAP)].map((m) => ({ text: m[0], start: m.index, end: m.index + m[0].length }));
 }
 
+function arNumWarn(v) {
+  if (!v || typeof NumberCheck === 'undefined' || !v.zh || !v.reply) return '';
+  const zh = String(v.zh).trim();
+  const reply = String(v.reply).trim();
+  if (!zh || !reply || zh === reply) return '';
+  const targetLang = dk && dk.st ? arTarget(dk.st) : '';
+  return NumberCheck.checkNumbers(zh, reply, { sourceLang: '中文', targetLang }).message || '';
+}
+
 function arIncomingSig(st) {
   const ctx = st && st.aiCtx;
   if (!ctx) return '';
@@ -437,6 +446,7 @@ async function arInsert(turnIdx) {
   arGapEnd();
   const key = ar.key;
   const hasGaps = arGaps(v.reply).length > 0;
+  const numWarn = arNumWarn(v);
   await panelInsert(v.reply, { chatKey: key.split('|')[1] || '', title: dk.st ? dk.st.title || '' : '' });
   const ok = !pn.bad && !!pn.msg;
   const msg = pn.msg;
@@ -445,6 +455,11 @@ async function arInsert(turnIdx) {
   if (key !== ar.key) return;
   if (ok && hasGaps) {
     ar.msg = '已放进输入框，含待填项，发送前记得补一下';
+    ar.bad = false;
+    ar.warn = true;
+    ar.ok = false;
+  } else if (ok && numWarn) {
+    ar.msg = `已放进输入框，${numWarn}`;
     ar.bad = false;
     ar.warn = true;
     ar.ok = false;
@@ -621,6 +636,30 @@ function arDraftCard(v, idx) {
     },
   }, '复制');
 
+  const acts = h('div', { class: 'ar-acts' }, put, regen, copy, gapNote);
+  let numWarnEl = null;
+  const syncNumWarn = (cardEl) => {
+    const w = arNumWarn(v);
+    if (w) {
+      if (!numWarnEl) {
+        numWarnEl = h('div', { class: 'tr-warn ar-num-warn', role: 'status' }, w);
+        if (cardEl) cardEl.insertBefore(numWarnEl, acts);
+      } else {
+        numWarnEl.textContent = w;
+      }
+    } else if (numWarnEl) {
+      numWarnEl.remove();
+      numWarnEl = null;
+    }
+  };
+  syncNumWarn(null);
+
+  const card = h('div', { class: 'ar-card', 'data-turn-idx': String(idx) },
+    edit,
+    arShowZh(v) ? h('div', { class: 'ar-zh' }, arZhText(v.zh)) : null,
+    numWarnEl,
+    acts);
+
   box.addEventListener('input', () => {
     v.reply = box.value;
     arMirror(edit, v.reply);
@@ -628,6 +667,7 @@ function arDraftCard(v, idx) {
     const inGap = g && g.i === idx && v.reply.startsWith(g.before) && v.reply.endsWith(g.after) && v.reply.length >= g.before.length + g.after.length;
     if (!inGap) v.edited = true;
     syncGapNote();
+    syncNumWarn(card);
     arSave();
   });
   box.addEventListener('blur', arGapEnd);
@@ -638,10 +678,7 @@ function arDraftCard(v, idx) {
     if (e.ctrlKey || e.metaKey) { e.preventDefault(); arInsert(idx); }
   });
 
-  return h('div', { class: 'ar-card', 'data-turn-idx': String(idx) },
-    edit,
-    arShowZh(v) ? h('div', { class: 'ar-zh' }, arZhText(v.zh)) : null,
-    h('div', { class: 'ar-acts' }, put, regen, copy, gapNote));
+  return card;
 }
 
 // 把扁平 turns 组装成按轮次分组：[{ me, ai, meIdx, aiIdx, pend }]

@@ -11,6 +11,7 @@
 const crypto = require('crypto');
 const { textKey, cleanVia, VIEW_MAX } = require('./trstore');
 const { isChinese } = require('./langdetect');
+const { PREFIX: NUM_WARN_PREFIX } = require('./number-check');
 const TrInfo = require('./shell/tr-info');
 
 const KEEP_PER_ACCOUNT = 200;
@@ -188,12 +189,23 @@ function inlineClicks(clicks, list, accId, activeId, counts) {
   return { run, repaint };
 }
 
+function inlineWarnText(list) {
+  if (!Array.isArray(list) || !list.length) return '';
+  const nums = list.filter((w) => typeof w === 'string' && w.startsWith(NUM_WARN_PREFIX));
+  const contacts = list.filter((w) => typeof w === 'string' && w && !w.startsWith(NUM_WARN_PREFIX));
+  const parts = [];
+  if (contacts.length) parts.push(`译文里有原文没有的内容：${contacts.slice(0, 3).join('、')}`);
+  if (nums.length) parts.push(nums[0]);
+  return parts.join('；');
+}
+
 // 一条消息下面显示什么：k = done（译文）| busy（翻译中）| error（原因 + 重试）| manual（「翻译」按钮）；不用翻的（skip）不显示
 function inlineEntry(it) {
   const voice = typeof it.voice === 'number' && !it.text;
-  if (it.state === 'done') return it.tr ? { k: 'done', t: it.tr } : null;
+  const w = inlineWarnText(it.warn);
+  if (it.state === 'done') return it.tr ? { k: 'done', t: it.tr, ...(w ? { w } : {}) } : null;
   // 已经有译文、正在纠错或纠错失败：气泡里照旧显示原来的译文（纠错的进度和报错在编辑小窗里）
-  if (it.tr && ['queued', 'running', 'error', 'wait'].includes(it.state)) return { k: 'done', t: it.tr };
+  if (it.tr && ['queued', 'running', 'error', 'wait'].includes(it.state)) return { k: 'done', t: it.tr, ...(w ? { w } : {}) };
   // skip（不翻）：语音转出来的是中文时，直接显示转出来的字（花了转写的钱，不能看不到）；别的不显示
   if (it.state === 'skip') return typeof it.voice === 'number' && String(it.text || '').trim() ? { k: 'done', t: it.text } : null;
   if (it.state === 'queued' || it.state === 'running') return { k: 'busy', t: voice ? '转文字中…' : '翻译中…' };

@@ -19,6 +19,7 @@ const dk = {
   suggest: '', // 手动改过之后再纠错：结果只当建议
   forTitle: null, // 译文是给哪个对话翻的
   warn: [],
+  warnAck: false, // 有提醒时第一次点「放进输入框」先出提醒，第二次点才放入
   busy: false,
   ai: false, // 译文框里是以前的「AI 回复」按钮写的（还可能有【价格】这类空位）：老草稿里还有，自己翻译、纠错以外的重翻后清掉
   waitUntil: 0, // 来财太忙、等着重试：等到什么时候（按钮上倒计时）
@@ -100,7 +101,7 @@ const dockTypingNow = () => Date.now() - dk.lastInput < DRAFT_TYPING_MS && docum
 function dockLoadDraft(d, title) {
   d = d || {};
   Object.assign(dk, {
-    text: d.text || '', out: d.out || '', plain: false, src: d.src || '', edited: !!d.edited, fixed: !!d.fixed, warn: Array.isArray(d.warn) ? d.warn : [], ai: !!d.ai,
+    text: d.text || '', out: d.out || '', plain: false, src: d.src || '', edited: !!d.edited, fixed: !!d.fixed, warn: Array.isArray(d.warn) ? d.warn : [], warnAck: false, ai: !!d.ai,
     suggest: '', forTitle: d.out ? title : null, msg: '', bad: false,
   });
   dk.draftSent = JSON.stringify(dockDraftOf());
@@ -111,7 +112,7 @@ function dockLoadDraft(d, title) {
 function dockCarry(d) {
   if (d && (d.text || '').trim()) {
     dk.text = dk.text.trim() ? `${d.text}\n${dk.text}` : d.text;
-    if (!dk.out.trim()) Object.assign(dk, { out: d.out || '', plain: false, src: d.src || '', edited: !!d.edited, fixed: !!d.fixed, warn: Array.isArray(d.warn) ? d.warn : [], ai: !!d.ai });
+    if (!dk.out.trim()) Object.assign(dk, { out: d.out || '', plain: false, src: d.src || '', edited: !!d.edited, fixed: !!d.fixed, warn: Array.isArray(d.warn) ? d.warn : [], warnAck: false, ai: !!d.ai });
     dk.redraw = true;
   }
   dk.draftSent = '';
@@ -151,7 +152,7 @@ function dockAdopt(st) {
     dk.draftUsed = '';
     // 新对话只拿这一阵打的字：接在上一个对话的原文后面打的，前面那段留给上一个对话
     if (bt && dk.text.startsWith(bt)) dk.text = dk.text.slice(bt.length).replace(/^\s+/, '');
-    if (dk.out === (base.out || '')) Object.assign(dk, { out: '', plain: false, src: '', edited: false, fixed: false, warn: [], suggest: '', forTitle: null, ai: false });
+    if (dk.out === (base.out || '')) Object.assign(dk, { out: '', plain: false, src: '', edited: false, fixed: false, warn: [], warnAck: false, suggest: '', forTitle: null, ai: false });
     dk.draftKey = key;
     dk.draftSent = '';
     dk.redraw = true;
@@ -179,7 +180,7 @@ function dockResetSession() {
 if (window.wa && window.wa.onDockClear) window.wa.onDockClear(dockResetSession);
 
 function dockReset() {
-  Object.assign(dk, { text: '', out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', forTitle: null, warn: [], msg: '', bad: false, unread: 0, seenTitle: null, pill: false, info: null, ai: false });
+  Object.assign(dk, { text: '', out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', forTitle: null, warn: [], warnAck: false, msg: '', bad: false, unread: 0, seenTitle: null, pill: false, info: null, ai: false });
   dk.seen.clear();
 }
 
@@ -301,7 +302,7 @@ async function dockTranslate(insert = false, fresh = false) {
   const { source, target, same } = dockLangs();
   // 对方写中文：原文就是要发的话，不调模型，不记译文
   if (same) {
-    Object.assign(dk, { out: dk.text, src: dk.text, plain: true, edited: false, fixed: false, suggest: '', warn: [], forTitle: dk.st.title, ai: false });
+    Object.assign(dk, { out: dk.text, src: dk.text, plain: true, edited: false, fixed: false, suggest: '', warn: [], warnAck: false, forTitle: dk.st.title, ai: false });
     if (!insert) return dockSay('对方写中文，不用翻');
     return dockInsert();
   }
@@ -309,6 +310,22 @@ async function dockTranslate(insert = false, fresh = false) {
   if (!modeId) return dockSay('没有「发出」方向的模式，去设置 › 翻译里加一个', true);
   const req = { text: dk.text, modeId, target, source, ctxAccount: dk.st.accountId, fresh };
   return dockRun({ req, insert, acc: dk.st.accountId, title: dk.st.title });
+}
+const DOCK_NUM_PREFIX = (typeof NumberCheck !== 'undefined' && NumberCheck.PREFIX) || '数字和原文不一样：';
+function dockWarnText(list, incoming = false) {
+  if (!Array.isArray(list) || !list.length) return '';
+  const nums = list.filter((w) => typeof w === 'string' && w.startsWith(DOCK_NUM_PREFIX));
+  const contacts = list.filter((w) => typeof w === 'string' && w && !w.startsWith(DOCK_NUM_PREFIX));
+  const parts = [];
+  if (contacts.length) parts.push(`${incoming ? '注意：译文里有原文没有的内容：' : '原文没有：'}${contacts.slice(0, 3).join('、')}`);
+  if (nums.length) parts.push(nums[0]);
+  return parts.join('；');
+}
+function dockWarnSay(list) {
+  const hasContacts = Array.isArray(list) && list.some((w) => typeof w === 'string' && w && !w.startsWith(DOCK_NUM_PREFIX));
+  const hasNums = Array.isArray(list) && list.some((w) => typeof w === 'string' && w.startsWith(DOCK_NUM_PREFIX));
+  if (hasNums && !hasContacts) return '译文数字和原文不一样，先看一眼再点「放进输入框」';
+  return '译文里有原文没有的内容，先看一眼再点「放进输入框」';
 }
 async function dockRun(p) {
   p.key = dk.draftKey;
@@ -320,10 +337,10 @@ async function dockRun(p) {
   if (!dk.st || p.acc !== dk.st.accountId || p.key !== dk.draftKey) return dockRender(true); // 换号、换对话了：作废（再翻一次直接用记下的译文）
   if (r.error) return dockSay(r.error, true, r.detail);
   if (p.req.fix && dk.edited) { dk.suggest = r.text; return dockSay(''); } // 改过的不直接覆盖，给用户选
-  dk.out = r.text; dk.src = p.req.text; dk.plain = false; dk.edited = false; dk.fixed = !!p.req.fix; dk.suggest = ''; dk.warn = r.warn || []; dk.forTitle = p.title;
+  dk.out = r.text; dk.src = p.req.text; dk.plain = false; dk.edited = false; dk.fixed = !!p.req.fix; dk.suggest = ''; dk.warn = r.warn || []; dk.warnAck = false; dk.forTitle = p.title;
   if (!p.req.fix) dk.ai = false; // 自己翻的不是 AI 写的了；纠错是在 AI 写的上面改，空位可能还在
   if (!p.insert) return dockSay(r.cached ? '这句以前翻过，直接用了记下的译文（没再调模型）。要换一版点「重新翻译」' : '');
-  if (dk.warn.length) return dockSay('译文里有原文没有的内容，先看一眼再点「放进输入框」', true);
+  if (dk.warn.length) { dk.warnAck = true; return dockSay(dockWarnSay(dk.warn), true); }
   return dockInsert();
 }
 async function dockInsert() {
@@ -331,6 +348,7 @@ async function dockInsert() {
   const gap = dk.ai && dk.out.match(/【[^】\n]{1,20}】/); // AI 回复留的空位（价格、交期这类）还没填。自己写的【】不管
   if (gap) return dockSay(`还有空位没填：${gap[0]}`, true);
   if (dk.st && dk.forTitle !== null && dk.st.title !== dk.forTitle) return dockSay('译文是给另一个对话翻的，没有放。看一下再点', true);
+  if (dk.warn.length && !dk.warnAck) { dk.warnAck = true; return dockSay(dockWarnSay(dk.warn), true); }
   const key = dk.draftKey;
   await panelInsert(dk.out, dk.st ? { chatKey: dk.st.chatKey || '', title: dk.st.title || '' } : null);
   dk.msg = pn.msg; dk.bad = pn.bad; pn.msg = '';
@@ -382,7 +400,7 @@ function dockLangBar() {
       const next = ReplyLang.swap({ text: dk.text, src: lt.src, manual: lt.tgt || (manual ? st.target : ''), autoTarget: st.autoTarget || st.target });
       Object.assign(lt, { src: next.src, tgt: next.manual, swapped: true });
     }
-    if (dk.out.trim()) Object.assign(dk, { text: dk.out, out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', warn: [], forTitle: null });
+    if (dk.out.trim()) Object.assign(dk, { text: dk.out, out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', warn: [], warnAck: false, forTitle: null });
     dockRender(true);
   } }, icon('arrow-right-left', 18));
   swapBtn.setAttribute('aria-pressed', String(lt.swapped));
@@ -578,7 +596,8 @@ function dockItemRow(it, last) {
   if (dk.editing === it.h && it.state === 'done') {
     return h('div', { class: `${cls} wide foot`, 'data-h': it.h }, dockVoiceTag(it), it.text ? h('span', { class: 'dk-orig' }, it.text) : null, fx('dk-edit', it.h, dockItemEdit(it), 'fx-fade'), dockMeta(it));
   }
-  const warn = it.warn && it.warn.length ? h('span', { class: 'tr-warn' }, `注意：译文里有原文没有的内容：${it.warn.slice(0, 3).join('、')}`) : null;
+  const warnText = dockWarnText(it.warn, true);
+  const warn = warnText ? h('span', { class: 'tr-warn' }, warnText) : null;
   const foot = !!(warn || (it.state === 'done' && it.suggest));
   const sp = foot ? null : dockSpacer();
   // 译文出来（翻译中 → 完成）淡入；纠错建议出现时淡入
@@ -759,9 +778,25 @@ function dockCompose() {
   });
   const out = h('textarea', { class: 'dk-out', rows: '3', 'aria-label': '译文（可以直接改）' }, dk.out);
   out.addEventListener('focus', dockFocused);
+  const warnText = dockWarnText(dk.warn, false);
+  let warnBox = warnText ? h('div', { class: 'tr-warn' }, warnText) : null;
+  const acts = h('div', { class: 'dk-acts' },
+    h('button', { class: 'btn dk-insert', title: '放进当前聊天框（会占用剪贴板），不会发送，发送自己按', onclick: dockInsertKey }, '放进输入框'));
   out.addEventListener('input', () => {
     dockTyped();
     dk.out = out.value;
+    if (typeof NumberCheck !== 'undefined' && (dk.src || dk.text)) {
+      const keep = (dk.warn || []).filter((w) => typeof w === 'string' && !w.startsWith(DOCK_NUM_PREFIX));
+      const langs = dk.st ? dockLangs(dk.src || dk.text) : { source: '', target: '' };
+      const nums = NumberCheck.numberWarn(dk.src || dk.text, dk.out, { sourceLang: langs.source, targetLang: langs.target });
+      dk.warn = nums.length ? keep.concat(nums) : keep;
+      dk.warnAck = false;
+      const nextText = dockWarnText(dk.warn, false);
+      if (nextText) {
+        if (!warnBox) { warnBox = h('div', { class: 'tr-warn' }, nextText); compose.insertBefore(warnBox, acts); }
+        else warnBox.textContent = nextText;
+      } else if (warnBox) { warnBox.remove(); warnBox = null; }
+    }
     dockDraftQueue();
     if (!dk.edited) { dk.edited = true; editedTag.hidden = false; status.querySelectorAll('.dk-fixed, .dk-dim').forEach((x) => x.remove()); }
     dockActsSync(compose);
@@ -783,9 +818,8 @@ function dockCompose() {
           h('button', { class: 'dk-btn dk-go', disabled: dk.busy, title: dk.out ? '按现在的原文重新调模型翻一版，会替换下面的译文和记下的译文' : '翻译（这句以前翻过就直接用记下的）', onclick: () => dockTranslate(false, !!dk.out && dk.src === dk.text) }, dk.out ? '重新翻译' : '翻译'))),
     dockField(out, () => out.value, status),
     dk.suggest ? dockSuggestBox(dk.suggest, () => { dk.out = dk.suggest; dk.suggest = ''; dk.edited = false; dk.fixed = true; dockRender(true); }, () => { dk.suggest = ''; dockRender(true); }) : null,
-    dk.warn.length ? h('div', { class: 'tr-warn' }, `原文没有：${dk.warn.slice(0, 3).join('、')}`) : null,
-    h('div', { class: 'dk-acts' },
-      h('button', { class: 'btn dk-insert', title: '放进当前聊天框（会占用剪贴板），不会发送，发送自己按', onclick: dockInsertKey }, '放进输入框')));
+    warnBox,
+    acts);
   dockActsSync(compose);
   return compose;
 }
