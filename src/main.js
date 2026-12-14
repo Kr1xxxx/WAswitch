@@ -778,15 +778,230 @@ const pendingLoad = new Set();
 const bootQueued = new Set();
 const bootQueueGen = new Map(); // id -> 最近一次入队代数，防锁屏闪断重入时旧队列 finally 误清
 let bootQueueSeq = 0;
+const BOOT_ACCOUNT_TIMEOUT_MS = 15 * 1000; // 单号等待就绪上限：防托盘隐藏视图永不首绘或坏代理拖死后续账号
+const BOOT_GAP_MS = 1000; // 正常前台启动的号间错峰间隔
+const BOOT_HIDDEN_GAP_MS = 4000; // --hidden 缩托盘启动拉长号间错峰间隔，避开开机瞬时 CPU/网络尖峰
+const BOOT_LOGIN_POLL_MS = 500;
+const bootQueueCancels = new Map(); // gen -> Set<() => void>
+const bootAccountCancels = new Map(); // id -> Set<() => void>
+
+function registerBootCancel(gen, id, fn) {
+  let gSet = bootQueueCancels.get(gen);
+  if (!gSet) { gSet = new Set(); bootQueueCancels.set(gen, gSet); }
+  gSet.add(fn);
+  if (id != null) {
+    let aSet = bootAccountCancels.get(id);
+    if (!aSet) { aSet = new Set(); bootAccountCancels.set(id, aSet); }
+    aSet.add(fn);
+  }
+  return () => {
+    gSet.delete(fn);
+    if (!gSet.size) bootQueueCancels.delete(gen);
+    if (id != null) {
+      const aSet = bootAccountCancels.get(id);
+      if (aSet) {
+        aSet.delete(fn);
+        if (!aSet.size) bootAccountCancels.delete(id);
+      }
+    }
+  };
+}
+
+function cancelBootByGen(excludeGen = null) {
+  for (const [g, set] of [...bootQueueCancels.entries()]) {
+    if (excludeGen !== null && g === excludeGen) continue;
+    bootQueueCancels.delete(g);
+    for (const fn of [...set]) {
+      try { fn(); } catch { /* 取消回调异常静默 */ }
+    }
+  }
+}
+
+function cancelBootByAccount(id) {
+  const set = bootAccountCancels.get(id);
+  if (!set) return;
+  bootAccountCancels.delete(id);
+  for (const fn of [...set]) {
+    try { fn(); } catch { /* 取消回调异常静默 */ }
+  }
+}
 
 function dropBootQueued(id, gen = null) {
+  if (id == null) return;
   if (gen !== null && bootQueueGen.get(id) !== gen) return;
   bootQueued.delete(id);
   bootQueueGen.delete(id);
+  if (gen === null) cancelBootByAccount(id);
 }
 
-async function runBootQueue(order, { checkAbort = () => false } = {}) {
+function waitBootAccountReady(acc, gen, {
+  checkAbort,
+  timeoutMs,
+  pollMs,
+  setTimeoutFn,
+  clearTimeoutFn,
+  probeLogin,
+}) {
+  const isKnownLogin = () => {
+    const st = loginStates.get(acc.id);
+    return Boolean(st && st !== 'unknown');
+  };
+  const shouldBail = () => (typeof quitting !== 'undefined' && quitting)
+    || checkAbort()
+    || gen !== bootQueueSeq
+    || isParked(acc)
+    || !findAcc(acc.id)
+    || problems.has(acc.id);
+  if (isLite(acc) || shouldBail()) return Promise.resolve('skip');
+  const view = views.get(acc.id);
+  const wc = view && view.webContents;
+  if (!wc || typeof wc.on !== 'function' || typeof wc.removeListener !== 'function') return Promise.resolve('no-wc');
+  if (typeof wc.isDestroyed === 'function' && wc.isDestroyed()) return Promise.resolve('destroyed');
+
+  let finishedLoad = false;
+  if (typeof wc.isLoading === 'function' && !wc.isLoading()) {
+    const url = typeof wc.getURL === 'function' ? String(wc.getURL() || '') : '';
+    if (url && url !== 'about:blank') finishedLoad = true;
+  }
+  if (finishedLoad && isKnownLogin()) return Promise.resolve('ready');
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timeoutId = null;
+    let pollId = null;
+    let probing = false;
+    let unregisterCancel = null;
+
+    const onDidFinishLoad = () => {
+      finishedLoad = true;
+      tick();
+    };
+    const onDidFailLoad = (_e, code, _desc, _url, isMainFrame) => {
+      if (isMainFrame === false || code === -3) return;
+      done('fail-load');
+    };
+    const onDestroyed = () => done('destroyed');
+    const onGone = () => done('gone');
+    const listeners = [
+      ['did-finish-load', onDidFinishLoad],
+      ['did-fail-load', onDidFailLoad],
+      ['destroyed', onDestroyed],
+      ['render-process-gone', onGone],
+    ];
+
+    const cleanup = () => {
+      if (timeoutId !== null && clearTimeoutFn) { clearTimeoutFn(timeoutId); timeoutId = null; }
+      if (pollId !== null && clearTimeoutFn) { clearTimeoutFn(pollId); pollId = null; }
+      if (unregisterCancel) { unregisterCancel(); unregisterCancel = null; }
+      for (const [ev, fn] of listeners) {
+        try { wc.removeListener(ev, fn); } catch { /* 视图可能已销毁 */ }
+      }
+    };
+
+    const done = (reason) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(reason);
+    };
+
+    const schedulePoll = () => {
+      if (settled || pollId !== null || !setTimeoutFn) return;
+      pollId = setTimeoutFn(() => {
+        pollId = null;
+        tick();
+      }, pollMs);
+      pollId?.unref?.();
+    };
+
+    const tick = () => {
+      if (settled) return;
+      if (shouldBail() || (typeof wc.isDestroyed === 'function' && wc.isDestroyed()) || views.get(acc.id) !== view) {
+        done('bail');
+        return;
+      }
+      if (finishedLoad && isKnownLogin()) {
+        done('ready');
+        return;
+      }
+      if (finishedLoad && probeLogin && !probing) {
+        probing = true;
+        Promise.resolve()
+          .then(() => probeLogin(acc))
+          .catch(() => false)
+          .finally(() => {
+            probing = false;
+            if (settled) return;
+            if (shouldBail() || (typeof wc.isDestroyed === 'function' && wc.isDestroyed()) || views.get(acc.id) !== view) {
+              done('bail');
+              return;
+            }
+            if (isKnownLogin()) {
+              done('ready');
+              return;
+            }
+            schedulePoll();
+          });
+        return;
+      }
+      schedulePoll();
+    };
+
+    for (const [ev, fn] of listeners) wc.on(ev, fn);
+    unregisterCancel = registerBootCancel(gen, acc.id, () => done('cancelled'));
+
+    if (setTimeoutFn) {
+      timeoutId = setTimeoutFn(() => {
+        timeoutId = null;
+        done('timeout');
+      }, timeoutMs);
+      timeoutId?.unref?.();
+    }
+    tick();
+  });
+}
+
+function sleepBootGap(ms, gen, { checkAbort, setTimeoutFn, clearTimeoutFn }) {
+  if (!ms || ms <= 0 || !setTimeoutFn) return Promise.resolve();
+  if ((typeof quitting !== 'undefined' && quitting) || checkAbort() || gen !== bootQueueSeq) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    let unregister = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null && clearTimeoutFn) { clearTimeoutFn(timer); timer = null; }
+      if (unregister) { unregister(); unregister = null; }
+      resolve();
+    };
+    unregister = registerBootCancel(gen, null, finish);
+    timer = setTimeoutFn(() => {
+      timer = null;
+      finish();
+    }, ms);
+    timer?.unref?.();
+  });
+}
+
+async function runBootQueue(order, opts = {}) {
+  const {
+    checkAbort = () => false,
+    hiddenStart = false,
+    accountTimeoutMs = BOOT_ACCOUNT_TIMEOUT_MS,
+    gapMs = hiddenStart ? BOOT_HIDDEN_GAP_MS : BOOT_GAP_MS,
+    pollMs = BOOT_LOGIN_POLL_MS,
+    readyAt = 0,
+    activeAccountId = null,
+    logTiming = false,
+    now = () => Date.now(),
+    log = (msg) => console.log(msg),
+    setTimeoutFn = typeof setTimeout === 'function' ? setTimeout : null,
+    clearTimeoutFn = typeof clearTimeout === 'function' ? clearTimeout : null,
+    probeLogin = typeof checkLogin === 'function' ? checkLogin : null,
+  } = opts;
   const gen = ++bootQueueSeq;
+  cancelBootByGen(gen);
   const queued = [];
   for (const acc of order) {
     if (!acc || isParked(acc) || acc.teamNeedsProxy) continue;
@@ -795,27 +1010,60 @@ async function runBootQueue(order, { checkAbort = () => false } = {}) {
     bootQueueGen.set(acc.id, gen);
     queued.push(acc);
   }
+  const logPhase = (name) => {
+    if (!logTiming || !readyAt) return;
+    const ms = Math.max(0, Math.round(now() - readyAt));
+    log(`[boot] ${name}=${ms}ms`);
+  };
+  let activeLogged = false;
   try {
-    for (const [i, acc] of order.entries()) {
-      if (checkAbort() || gen !== bootQueueSeq) break;
-      if (isParked(acc) || !findAcc(acc.id)) {
-        dropBootQueued(acc.id, gen);
+    for (let i = 0; i < order.length; i += 1) {
+      const acc = order[i];
+      if ((typeof quitting !== 'undefined' && quitting) || checkAbort() || gen !== bootQueueSeq) break;
+      if (!acc || isParked(acc) || !findAcc(acc.id)) {
+        dropBootQueued(acc?.id, gen);
         continue;
       }
       if (isLite(acc) ? liteStates.has(acc.id) : views.has(acc.id)) {
         dropBootQueued(acc.id, gen);
+        if (acc.id === activeAccountId && !activeLogged) {
+          activeLogged = true;
+          logPhase('ready->activeAccountReady');
+        }
         continue;
       }
       try {
-        await startAccount(acc, i * 2500);
+        await startAccount(acc, 0);
       } finally {
         dropBootQueued(acc.id, gen);
       }
       if (gen !== bootQueueSeq) break;
       refresh();
+      await waitBootAccountReady(acc, gen, {
+        checkAbort,
+        timeoutMs: accountTimeoutMs,
+        pollMs,
+        setTimeoutFn,
+        clearTimeoutFn,
+        probeLogin,
+      });
+      if (gen !== bootQueueSeq) break;
+      refresh();
+      if (acc.id === activeAccountId && !activeLogged) {
+        activeLogged = true;
+        logPhase('ready->activeAccountReady');
+      }
+      if (i + 1 < order.length) {
+        if ((typeof quitting !== 'undefined' && quitting) || checkAbort() || gen !== bootQueueSeq) break;
+        const hasMore = order.slice(i + 1).some((next) => next && !isParked(next) && !next.teamNeedsProxy && findAcc(next.id) && !(isLite(next) ? liteStates.has(next.id) : views.has(next.id)));
+        if (hasMore) {
+          await sleepBootGap(gapMs, gen, { checkAbort, setTimeoutFn, clearTimeoutFn });
+        }
+      }
     }
   } finally {
     for (const acc of queued) dropBootQueued(acc.id, gen);
+    if (gen === bootQueueSeq) logPhase('ready->bootQueueSettled');
   }
 }
 
@@ -3509,7 +3757,6 @@ function promptLogin() {
 }
 
 // 锁没锁变了：锁上就把所有号停掉（轻量号先写盘，数据都不删），显示登录页；解开就照常启动全部账号
-let loginStarting = false;
 async function checkLoginLock() {
   if (!team) return;
   const now = loginLocked();
@@ -3517,6 +3764,7 @@ async function checkLoginLock() {
   loginWasLocked = now;
   if (now) {
     console.warn('团队后台要求登录：所有账号停下，显示登录页');
+    cancelBootByGen();
     abortConfirm();
     mcp?.controller.clearAuth();
     undoSlot.clear();
@@ -3540,14 +3788,9 @@ async function checkLoginLock() {
   popup.refresh();
   refresh();
   notifier.refresh();
-  if (loginStarting) return;
-  loginStarting = true;
-  try {
-    const order = visibleAccounts().sort((a, b) => (b.id === activeId) - (a.id === activeId));
-    await runBootQueue(order, { checkAbort: () => loginLocked() });
-  } finally {
-    loginStarting = false;
-  }
+  const order = visibleAccounts().sort((a, b) => (b.id === activeId) - (a.id === activeId));
+  runBootQueue(order, { checkAbort: () => loginLocked(), hiddenStart: false })
+    .catch((e) => console.warn(`解锁启动队列出错：${e && e.message}`));
 }
 
 function onUpgradeRequired() {
@@ -3647,6 +3890,7 @@ const SHELL_RETRY_MS = 2000; // 重新加载界面后等这么久，还没出来
 app.whenReady().then(async () => {
   appReadyAt = Date.now();
   if (!isPrimary || movingData) return;
+  console.log(`[boot] boot->ready=${Math.max(0, Math.round(process.uptime() * 1000))}ms`);
   setupMenu();
   // 本地界面用的默认会话不需要任何权限
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
@@ -3778,7 +4022,6 @@ app.whenReady().then(async () => {
     canCleanupOrphans: () => accountsFileOk && !hasBrokenBackup(storeFile()),
     log: (m) => console.log(m),
   });
-  cacheTrimmer.schedule();
   // 搬到 D 盘后第一次正常从 D 盘读到账号：过两分钟在后台删掉 C 盘那份旧数据
   if (accountsFileOk && dataStart.dir !== dataStart.home && dataStart.pointer?.cleanC) {
     setTimeout(() => datadir.cleanOld(dataStart.home, { log: (m) => console.log(m) }).catch((e) => console.warn(`删 C 盘旧数据出错：${e.message}`)), 2 * 60 * 1000).unref?.();
@@ -3790,7 +4033,8 @@ app.whenReady().then(async () => {
   page = loginLocked() || promptLogin() ? 'login' : visibleAccounts().length ? 'account' : 'welcome';
   refresh();
   // 带 --hidden 启动时一般缩在托盘；要登录或还没有账号时照样弹出窗口（见 boot-window.js）
-  if (showAtBoot({ hiddenStart: shouldStartHidden(), page })) win.show();
+  const hiddenStart = shouldStartHidden();
+  if (showAtBoot({ hiddenStart, page })) win.show();
   if (dataStart.fallback) setTimeout(() => notifier.notifyApp('D 盘打不开', datadir.fallbackText(dataStart)), 5000);
   else if (dataStart.shared) setTimeout(() => notifier.notifyApp('账号数据已分开', datadir.fallbackText(dataStart)), 5000);
 
@@ -3811,9 +4055,17 @@ app.whenReady().then(async () => {
   app.on('will-quit', () => { powerMonitor.removeListener('resume', onPowerResume); });
   watchNetwork();
 
-  // 分批启动：先打开当前账号，其他账号每隔 2.5 秒打开一个，避免同时加载卡顿
+  // 非阻塞错峰启动：先打开当前账号，后续账号按就绪信号（上限 15 秒）与错峰间隔后台推进，不阻塞后台守卫
   const order = visibleAccounts().sort((a, b) => (b.id === activeId) - (a.id === activeId)); // 正在看的号先开
-  await runBootQueue(order, { checkAbort: () => loginLocked() });
+  const bootPromise = runBootQueue(order, {
+    checkAbort: () => loginLocked(),
+    hiddenStart,
+    readyAt: appReadyAt,
+    activeAccountId: activeId,
+    logTiming: true,
+  }).catch((e) => console.warn(`启动队列出错：${e && e.message}`));
+  if (order.length) cacheTrimmer.runAfter(bootPromise);
+  else cacheTrimmer.schedule();
   memoryManager.start();
   setInterval(checkOffline, OFFLINE_TICK_MS);
   setInterval(recheckUnread, RECHECK_MS);
