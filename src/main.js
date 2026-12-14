@@ -2181,8 +2181,8 @@ async function checkLogin(acc) {
     if (state === before) return hadNetDown;
     if (state === 'needs_qr') {
       mcp?.controller.gate.clearAccount(acc.id);
-      notifier.update(acc, 0, { isActive: false });
-      rememberUnread(acc.id, 0);
+      if (typeof notifier.update === 'function') notifier.update(acc, 0, { isActive: false });
+      if (typeof rememberUnread === 'function') rememberUnread(acc.id, 0);
     }
     if (state === 'needs_qr' && before === 'logged_in') team?.recordEvent(acc, 'dropped');
     if (state === 'logged_in' && before === 'needs_qr') team?.recordEvent(acc, 'recovered');
