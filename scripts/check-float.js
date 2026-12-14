@@ -2288,6 +2288,7 @@ core().then(() => {
   app.whenReady().then(async () => {
     const w = new BrowserWindow({ show: false });
     await w.loadFile(require('path').join(__dirname, 'fixtures', 'wa-chat.html'));
+    while (w.webContents.isLoading()) await sleep(20);
     // 混合多 JID 过渡 DOM 必须 fail-closed 返回 mixed；随后归一化为单一对话再验证消息只读解析（与 check-read-messages.js / check-wa-page.js 一致）
     const rMixed = await waPage.readOpenChat(w.webContents);
     assert.strictEqual(rMixed.ok, false, '混合 JID 过渡页必须 fail-closed');

@@ -1864,10 +1864,14 @@ function watchBlank(acc, view, ses) {
   const wc = view.webContents;
   // 这个号的会话里正在下载的请求（每个号一个会话）。webRequest 每种事件只能挂一个监听，别处不要再挂
   const inflight = new Map(); // 请求 id -> 开始时间
-  ses.webRequest.onBeforeRequest((d, cb) => {
-    if (!d.webContentsId || d.webContentsId < 0) swAuthTracker.onStart(acc.id, d.id, d.url);
-    cb({});
-  });
+  // 只追踪非主框架请求，避免给顶层导航引入同步 IPC 延迟，同时覆盖全部无 webContents 的 Service Worker 请求
+  ses.webRequest.onBeforeRequest(
+    { urls: ['<all_urls>'], types: ['subFrame', 'stylesheet', 'script', 'image', 'font', 'object', 'xhr', 'ping', 'cspReport', 'media', 'webSocket'] },
+    (d, cb) => {
+      if (!d.webContentsId || d.webContentsId < 0) swAuthTracker.onStart(acc.id, d.id, d.url);
+      cb({});
+    },
+  );
   ses.webRequest.onSendHeaders((d) => { if (d.resourceType !== 'webSocket') inflight.set(d.id, Date.now()); });
   ses.webRequest.onCompleted((d) => { inflight.delete(d.id); swAuthTracker.onDone(d.id); });
   ses.webRequest.onErrorOccurred((d) => { inflight.delete(d.id); swAuthTracker.onDone(d.id); });
