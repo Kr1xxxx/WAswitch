@@ -909,6 +909,7 @@ function problemButtons(acc) {
     case 'loggedOut': case 'qrExpired': return [retry('重新扫码')];
     case 'teamProxy': return [btn('设置代理', () => window.wa.edit(acc.id), true)];
     case 'crashLoop': case 'crashed': return [btn('打开日志文件夹', () => window.wa.openLogs()), retry()];
+    case 'crash': return [btn('打开日志文件夹', () => window.wa.openLogs()), retry('重新刷新')];
     default: return [acc.direct ? null : btn('修改代理', () => window.wa.edit(acc.id)), retry(acc.mode === 'lite' && acc.needsQr ? '重新扫码' : '重新连接')];
   }
 }
@@ -2411,10 +2412,13 @@ const NET_TEXT = {
   up: (e) => `恢复了${e.ms ? `，断了 ${fmtDur(e.ms)}` : ''}`,
   qr: () => '掉线，需要重新扫码',
   login: () => '重新登录成功',
-  crash: (e) => '页面崩溃，已自动重新打开',
+  crash: () => '页面崩溃，已自动重新打开',
+  crash_stop: () => '页面多次崩溃，已暂停自动刷新',
+  hung: () => '页面无响应，已自动重新打开',
   exit: (e) => `网络检测正常，用时 ${e.ms} ms`,
   exit_fail: () => '网络检测失败（代理没响应）',
 };
+const BAD_NET_KINDS = ['down', 'qr', 'crash', 'crash_stop', 'hung', 'exit_fail'];
 function fmtDur(ms) {
   const m = Math.round(ms / 60000);
   if (m < 1) return `${Math.max(1, Math.round(ms / 1000))} 秒`;
@@ -2453,7 +2457,7 @@ function netPage(page) {
           h('span', { class: 'hint ov-time' }, t.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })),
           mini(a),
           h('span', { class: 'ov-name', style: { flex: 'none', width: '110px' } }, a ? a.name : '已删除的号'),
-          h('span', { class: `ov-name${['down', 'qr', 'crash', 'exit_fail'].includes(e.kind) ? ' bad-text' : ''}` }, (NET_TEXT[e.kind] || (() => e.kind))(e)));
+          h('span', { class: `ov-name${BAD_NET_KINDS.includes(e.kind) ? ' bad-text' : ''}` }, (NET_TEXT[e.kind] || (() => e.kind))(e)));
       }))
       : h('p', { class: 'empty-line' }, '还没有记录。'));
   return page;

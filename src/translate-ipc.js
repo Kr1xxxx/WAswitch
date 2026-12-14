@@ -558,7 +558,17 @@ function setupTranslateIpc(ctx) {
     inlineBusy = true;
     let clicks = [];
     let edit = null;
-    try { ({ clicks, edit } = await waPage.paintTranslations(r.wc, list, inlineLook())); } finally { inlineBusy = false; }
+    try {
+      const res = await waPage.paintTranslations(r.wc, list, inlineLook());
+      if (res && typeof res === 'object') {
+        clicks = Array.isArray(res.clicks) ? res.clicks : [];
+        edit = res.edit || null;
+      }
+    } catch {
+      // 超时或脚本异常：本次跳过，不卡死后续重绘
+    } finally {
+      inlineBusy = false;
+    }
     if (edit) trOpenWeb(r, edit, list);
     // 点了气泡里的「翻译」「重试」：只翻当前号、这次放出去的消息（换了号的不翻，但按钮要恢复能点）
     const { run, repaint } = inlineClicks(clicks, list, r.accId, ctx.activeId, inlineClickCount);
@@ -593,72 +603,88 @@ function setupTranslateIpc(ctx) {
     const target = floatCanRead();
     let delay = 2000;
     let readAt = 0;
-    if (target) {
-      floatBusy = true;
-      readAt = Date.now();
-      let r;
-      try {
-        if (target.lite) { const lc = liteChat(target.acc.id); r = fromLite(lc.view, lc.jid); } else r = await waPage.readOpenChat(target.wc, { vis: inlineOn() });
-      } finally { floatBusy = false; }
-      if (!readerOn() || target.acc.id !== ctx.activeId) { scheduleFloat(500); return; }
-      if (r.why === 'wait') { scheduleFloat(300); return; } // 轻量号刚点开对话，消息还没推过来
-      if (r.ok) {
-        // 打开的对话里还没有消息也算读到了（悬浮窗会提示没有文字消息）
-        floatFails = 0;
-        inlineRead = { accId: target.acc.id, wc: target.lite ? null : target.wc, lite: !!target.lite, msgs: r.msgs || [], vis: r.vis || [] };
-        const was = floatReadable;
-        floatReadable = 'ok';
-        // 「待回复」的待跟进：我们说完话的对话交给 followup.js（不多读页面）
-        try { if (ctx.followupSeen) ctx.followupSeen(target.acc.id, target.lite ? liteChat(target.acc.id).jid : null, r); } catch (e) { console.warn('待跟进', e && e.message); }
-        const cfg = ctx.translator.load();
-        const liteJid = target.lite ? String(liteChat(target.acc.id).jid || '') : '';
-        const prevView = floatCore.viewOf(target.acc.id);
-        const prevChatKey = prevView.chatKey || '';
-        const prevTitle = prevView.title || '';
-        const ingestRead = target.lite
-          ? { ...r, chat: liteJid, group: /@(?:g\.us|broadcast|newsletter)$/.test(liteJid) }
-          : r;
-        let changed = floatCore.ingest(target.acc.id, ingestRead, { auto: floatAuto(target.acc.id), dailyCap: cfg.dailyCap });
-        const nextView = floatCore.viewOf(target.acc.id);
-        const nextChatKey = nextView.chatKey || '';
-        const nextTitle = nextView.title || '';
-        if ((prevChatKey !== nextChatKey || prevTitle !== nextTitle) && (prevChatKey || prevTitle || nextChatKey || nextTitle) && typeof ctx.onChatSwitch === 'function') {
-          try { ctx.onChatSwitch(target.acc.id, { chat: ingestRead.chat || '', title: nextTitle, chatKey: nextChatKey }); } catch {}
+    let scheduled = false;
+    const schedule = (ms) => { scheduled = true; scheduleFloat(ms); };
+    const wait = (wc, at) => { scheduled = true; waitFloat(wc, at); };
+    try {
+      if (target) {
+        floatBusy = true;
+        readAt = Date.now();
+        let r;
+        try {
+          if (target.lite) { const lc = liteChat(target.acc.id); r = fromLite(lc.view, lc.jid); }
+          else r = await waPage.readOpenChat(target.wc, { vis: inlineOn() });
+        } catch {
+          r = { ok: false, why: 'error' };
+        } finally {
+          floatBusy = false;
         }
-        if (changed) changed = rememberDetected(target.acc.id) || changed;
-        if (changed || was !== 'ok') pushFloat();
-        inlineSoon(); // 每次读到都放一遍：WhatsApp 重画了气泡、译文块被冲掉时补回来（没变就不动页面）
-      } else if (r.why === 'nochat' || r.why === 'qr') {
-        if (inlineRead && inlineRead.accId === target.acc.id) { inlineRead = null; inlineLiteClear(target.acc.id); }
-        const cleared = floatCore.clearChat(target.acc.id);
-        if ((cleared || floatReadable === 'ok') && typeof ctx.onChatSwitch === 'function') {
-          try { ctx.onChatSwitch(target.acc.id, { chat: '', title: '', chatKey: '' }); } catch {}
-        }
-        // 没打开对话：不算失败，0.3 秒后再看（没有 #main，页面变化等不到，用户一点开对话要马上显示）
-        // 还在二维码页没登录：不算失败，3 秒后再看
-        floatFails = 0;
-        delay = r.why === 'nochat' && !target.lite ? 300 : 3000; // 轻量号靠 liteChanged 唤醒，不用轮询
-        if (floatReadable !== r.why || cleared) { floatReadable = r.why; pushFloat(); }
-      } else {
-        // 读不出消息，但标题换了（换到了读不出来的对话）：翻译页跟着换到这个对话，上一个对话的消息不再挂着
-        if (floatCore.readFailed(target.acc.id, r)) {
-          if (inlineRead && inlineRead.accId === target.acc.id) inlineRead = null;
-          if (typeof ctx.onChatSwitch === 'function') {
-            try { ctx.onChatSwitch(target.acc.id, { chat: '', title: (r && typeof r.title === 'string' ? r.title : ''), chatKey: '' }); } catch {}
+        if (!r || typeof r !== 'object') r = { ok: false, why: 'error' };
+        if (!readerOn() || target.acc.id !== ctx.activeId) { schedule(500); return; }
+        if (r.why === 'wait') { schedule(300); return; } // 轻量号刚点开对话，消息还没推过来
+        if (r.ok) {
+          // 打开的对话里还没有消息也算读到了（悬浮窗会提示没有文字消息）
+          floatFails = 0;
+          inlineRead = { accId: target.acc.id, wc: target.lite ? null : target.wc, lite: !!target.lite, msgs: r.msgs || [], vis: r.vis || [] };
+          const was = floatReadable;
+          floatReadable = 'ok';
+          // 「待回复」的待跟进：我们说完话的对话交给 followup.js（不多读页面）
+          try { if (ctx.followupSeen) ctx.followupSeen(target.acc.id, target.lite ? liteChat(target.acc.id).jid : null, r); } catch (e) { console.warn('待跟进', e && e.message); }
+          const cfg = ctx.translator.load();
+          const liteJid = target.lite ? String(liteChat(target.acc.id).jid || '') : '';
+          const prevView = floatCore.viewOf(target.acc.id);
+          const prevChatKey = prevView.chatKey || '';
+          const prevTitle = prevView.title || '';
+          const ingestRead = target.lite
+            ? { ...r, chat: liteJid, group: /@(?:g\.us|broadcast|newsletter)$/.test(liteJid) }
+            : r;
+          let changed = floatCore.ingest(target.acc.id, ingestRead, { auto: floatAuto(target.acc.id), dailyCap: cfg.dailyCap });
+          const nextView = floatCore.viewOf(target.acc.id);
+          const nextChatKey = nextView.chatKey || '';
+          const nextTitle = nextView.title || '';
+          if ((prevChatKey !== nextChatKey || prevTitle !== nextTitle) && (prevChatKey || prevTitle || nextChatKey || nextTitle) && typeof ctx.onChatSwitch === 'function') {
+            try { ctx.onChatSwitch(target.acc.id, { chat: ingestRead.chat || '', title: nextTitle, chatKey: nextChatKey }); } catch {}
           }
-          pushFloat();
-        }
-        // 读不到，或对话里有消息行但一条都认不出来：连续 3 次就放慢到 30 秒一次，并提示
-        floatFails += 1;
-        if (floatFails >= 3) {
-          delay = 30000;
-          if (floatReadable !== 'unreadable') { floatReadable = 'unreadable'; pushFloat(); }
+          if (changed) changed = rememberDetected(target.acc.id) || changed;
+          if (changed || was !== 'ok') pushFloat();
+          inlineSoon(); // 每次读到都放一遍：WhatsApp 重画了气泡、译文块被冲掉时补回来（没变就不动页面）
+        } else if (r.why === 'nochat' || r.why === 'qr') {
+          if (inlineRead && inlineRead.accId === target.acc.id) { inlineRead = null; inlineLiteClear(target.acc.id); }
+          const cleared = floatCore.clearChat(target.acc.id);
+          if ((cleared || floatReadable === 'ok') && typeof ctx.onChatSwitch === 'function') {
+            try { ctx.onChatSwitch(target.acc.id, { chat: '', title: '', chatKey: '' }); } catch {}
+          }
+          // 没打开对话：不算失败，0.3 秒后再看（没有 #main，页面变化等不到，用户一点开对话要马上显示）
+          // 还在二维码页没登录：不算失败，3 秒后再看
+          floatFails = 0;
+          delay = r.why === 'nochat' && !target.lite ? 300 : 3000; // 轻量号靠 liteChanged 唤醒，不用轮询
+          if (floatReadable !== r.why || cleared) { floatReadable = r.why; pushFloat(); }
+        } else {
+          // 读不出消息，但标题换了（换到了读不出来的对话）：翻译页跟着换到这个对话，上一个对话的消息不再挂着
+          if (floatCore.readFailed(target.acc.id, r)) {
+            if (inlineRead && inlineRead.accId === target.acc.id) inlineRead = null;
+            if (typeof ctx.onChatSwitch === 'function') {
+              try { ctx.onChatSwitch(target.acc.id, { chat: '', title: (r && typeof r.title === 'string' ? r.title : ''), chatKey: '' }); } catch {}
+            }
+            pushFloat();
+          }
+          // 读不到，或对话里有消息行但一条都认不出来：连续 3 次就放慢到 30 秒一次，并提示
+          floatFails += 1;
+          if (floatFails >= 3) {
+            delay = 30000;
+            if (floatReadable !== 'unreadable') { floatReadable = 'unreadable'; pushFloat(); }
+          }
         }
       }
+      // 网页号读到了对话：不干等 2 秒，页面上对话一有变化（客户发来新消息）就再读；没变化最多等 2 秒再读一次
+      if (target && !target.lite && delay === 2000 && floatReadable === 'ok') wait(target.wc, readAt);
+      else schedule(delay);
+    } catch (e) {
+      console.warn('悬浮翻译读取异常', e && e.message);
+    } finally {
+      floatBusy = false;
+      if (!scheduled && readerOn()) scheduleFloat(delay);
     }
-    // 网页号读到了对话：不干等 2 秒，页面上对话一有变化（客户发来新消息）就再读；没变化最多等 2 秒再读一次
-    if (target && !target.lite && delay === 2000 && floatReadable === 'ok') waitFloat(target.wc, readAt);
-    else scheduleFloat(delay);
   }
   const READ_GAP = 150; // 两次读之间至少隔 150 毫秒（页面一直在变时也不会一直读）
   let floatWaitGen = 0;
@@ -670,7 +696,7 @@ function setupTranslateIpc(ctx) {
     const gen = ++floatWaitGen;
     floatWaiting = true;
     floatWatchWc = wc;
-    waPage.waitChatChange(wc, 2000).then(() => {
+    waPage.waitChatChange(wc, 2000).catch(() => false).then(() => {
       if (gen !== floatWaitGen) return; // 等的时候已经另外安排了（换号、开关面板……）
       floatWaiting = false;
       scheduleFloat(Math.max(0, READ_GAP - (Date.now() - readAt)));
@@ -864,6 +890,9 @@ function setupTranslateIpc(ctx) {
     userTranslate,
     // 轻量号的对话有变化（新消息、换对话）：马上读一次，不等 2 秒
     liteChanged(id) { if (id === ctx.activeId && readerOn() && !floatBusy) scheduleFloat(50); },
+    get floatBusy() { return floatBusy; },
+    get floatTimer() { return floatTimer; },
+    get inlineBusy() { return inlineBusy; },
     get floatCore() { return floatCore; },
     // 选中文字翻译的小视图（sel-translate.js）：编辑小窗也放在它里面
     useSelTr(s) { selTr = s; },

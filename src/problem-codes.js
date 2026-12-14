@@ -15,6 +15,7 @@ const PROBLEM_CODES = {
   authError: 'D1', // 本机数据读不出
   crashed: 'C1', // 轻量模式后台进程意外退出
   crashLoop: 'C2', // 后台进程反复出错，已停止自动恢复
+  crash: 'C3', // 网页号页面进程反复出错，已停止自动重建
 };
 
 const problemCode = (kind) => PROBLEM_CODES[kind] || '';

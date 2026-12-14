@@ -66,6 +66,7 @@ const { canEncrypt } = require('./secure-storage');
 const { problemCode } = require('./problem-codes');
 const { setupEditorIpc } = require('./editor-ipc');
 const { createDownloads } = require('./downloads');
+const { createHangGuard } = require('./hang-guard');
 const { newAccountId } = require('./account-id');
 const { setupCheckIpc } = require('./check-ipc');
 const { setupTranslateIpc } = require('./translate-ipc');
@@ -1507,7 +1508,9 @@ function trackNet() {
   for (const acc of visibleAccounts()) {
     const prev = netLastSeen.get(acc.id) || { problem: '', login: '', downAt: 0 };
     const p = problems.get(acc.id);
-    const problem = p ? String(p.kind || 'unknown').slice(0, 20) : '';
+    const rawProblem = p ? String(p.kind || 'unknown').slice(0, 20) : '';
+    // 页面反复崩溃暂停刷新属于渲染进程故障，已由 crash_stop 单独记录，不混入网络掉线（down）统计
+    const problem = rawProblem === 'crash' ? '' : rawProblem;
     const login = loginStates.get(acc.id) || '';
     const next = { ...prev, problem, login };
     if (problem && problem !== prev.problem) {
@@ -1753,6 +1756,7 @@ const TEAM_PROXY_PROBLEM = {
 function parkAccount(acc) {
   abortConfirm(acc.id);
   swAuthTracker.forgetAccount(acc.id);
+  hangGuard.forget(acc.id);
   if (isLite(acc)) liteHost.stop(acc.id); else destroyView(acc.id);
   clearRetry(acc.id);
   problems.delete(acc.id);
@@ -1831,11 +1835,26 @@ function scheduleRetry(id) {
 async function retryNow(id) {
   const acc = findAcc(id);
   if (!acc) return;
+  if (viewStarting.has(id)) return;
   clearRetry(id);
   const problem = problems.get(id);
   if (problem && problem.config) { openEditor(id); return; }
   if (isLite(acc)) { problems.delete(id); startLite(acc); refresh(); return; }
-  if (!views.has(id)) { await createView(acc); refresh(); return; }
+  if (problem && problem.kind === 'crash') {
+    hangGuard.resetCrashes(id);
+    problems.delete(id);
+    destroyView(id);
+    refresh();
+    await startAccount(acc);
+    refresh();
+    return;
+  }
+  if (!views.has(id)) {
+    refresh();
+    await startAccount(acc);
+    refresh();
+    return;
+  }
   // 页面重新加载期间提示还在：标上「正在连接」，点了能看出有反应；加载失败会换成新的提示，成功就收起
   if (problem) setProblem(id, { ...problem, connecting: true });
   reconnect(id);
@@ -1919,7 +1938,7 @@ function onBlank(acc) {
 
 // 把连不上的账号马上重连一次（不清登录、不清聊天）
 function reconnectStuck() {
-  for (const [id, p] of problems) if (!p.config) { clearRetry(id); reconnect(id); }
+  for (const [id, p] of problems) if (!p.config && p.kind !== 'crash') { clearRetry(id); reconnect(id); }
   // 轻量账号：代理断开、正在连、正在重连或停止重连的，马上重试一次
   for (const acc of visibleAccounts().filter(isLite)) {
     if (['proxyDown', 'unreachable', 'connecting', 'reconnecting', 'crashed', 'stuck', 'qrExpired'].includes(liteStates.get(acc.id)?.status)) startLite(acc);
@@ -2031,6 +2050,9 @@ async function checkLogin(acc) {
     noteLoggedIn(acc.id, state);
     if (state === 'needs_qr') armQrWatch();
     return true;
+  } catch (e) {
+    console.warn(`账号 ${acc.id} 登录检查失败：${e && e.message}`);
+    return false;
   } finally {
     loginChecking.delete(acc.id);
   }
@@ -2247,6 +2269,29 @@ const downloads = createDownloads({
   findAcc: (id) => findAcc(id),
 });
 
+// 网页号卡死判定与页面进程崩溃重建限频（后台号也能触发，见 hang-guard.js）
+const wcAccount = new WeakMap(); // webContents -> account id
+const hangGuard = createHangGuard({
+  isDownloading: (id) => downloads.isDownloading(id),
+  isCurrentWc: (id, wc) => views.get(id)?.webContents === wc,
+  onHung: (id) => {
+    const acc = findAcc(id);
+    console.warn(`账号 ${id} 页面持续无响应，正在强行重建`);
+    if (acc) team?.recordEvent(acc, 'hung');
+  },
+  onCrashed: (id) => {
+    const acc = findAcc(id);
+    if (acc) team?.recordEvent(acc, 'crashed');
+  },
+  onUnresponsive: (id) => {
+    console.warn(`账号 ${id} 页面暂时无响应`);
+  },
+});
+waPage.setIsolatedObserver({
+  onTimeout: (wc, caller) => { const id = wcAccount.get(wc); if (id) hangGuard.onTimeout(id, caller, wc); },
+  onSuccess: (wc, caller) => { const id = wcAccount.get(wc); if (id) hangGuard.onSuccess(id, caller, wc); },
+});
+
 async function createView(acc, loadDelay = 0) {
   const ses = session.fromPartition(`persist:wa-${acc.id}`);
   const r = fingerprint.resolve();
@@ -2269,6 +2314,8 @@ async function createView(acc, loadDelay = 0) {
   });
   if (typeof view.setBorderRadius === 'function') view.setBorderRadius(VIEW_RADIUS);
   const wc = view.webContents;
+  wcAccount.set(wc, acc.id);
+  wc.on('unresponsive', () => hangGuard.onUnresponsive(acc.id, wc));
   wc.setWebRTCIPHandlingPolicy(webrtcPolicy(acc));
   setupNavigationGuards(wc);
   setupPageMenu(wc, ses, acc.id);
@@ -2345,6 +2392,7 @@ async function createView(acc, loadDelay = 0) {
   // Ctrl + 鼠标滚轮（或触控板缩放手势）：和快捷键走同一条路，记下的比例和顶栏一直对得上
   wc.on('zoom-changed', (_e, dir) => { if (!locked) stepZoom(acc.id, dir === 'in' ? 1 : -1); });
   wc.on('did-finish-load', () => {
+    hangGuard.resetHang(acc.id);
     // 每次加载完都按这个号记下的比例设一次（刷新、崩溃重建后也一样）
     applyZoom(acc);
     if (failed || applied.error) return;
@@ -2356,15 +2404,32 @@ async function createView(acc, loadDelay = 0) {
   // 页面进程崩溃后调试连接会断开，直接重建这个账号的视图，保证环境设置重新生效
   wc.on('render-process-gone', (_e, details) => {
     if (details.reason === 'clean-exit') return;
-    netEvent(acc.id, 'crash', { detail: String(details.reason).slice(0, 20) });
+    if (!accounts.includes(acc) || isParked(acc) || views.get(acc.id) !== view) return;
+    const verdict = hangGuard.onRenderProcessGone(acc.id, wc);
+    if (verdict.action === 'ignore') return;
+    const reason = String(details.reason).slice(0, 20);
+    if (verdict.action === 'stop') {
+      netEvent(acc.id, 'crash_stop', { detail: reason });
+      console.warn(`账号 ${acc.id} 的页面进程 10 分钟内退出已达 ${verdict.count} 次（${details.reason}），停止自动重建`);
+      if (views.get(acc.id) === view) destroyView(acc.id);
+      setProblem(acc.id, {
+        kind: 'crash',
+        title: 'WhatsApp 页面反复出错，已停止自动刷新',
+        short: '页面出错',
+        text: '10 分钟内出错超过 3 次。点「重新刷新」再试一次；如果还是不行，点「打开日志文件夹」，最新的日志里记着出错原因。',
+      });
+      return;
+    }
+    if (verdict.wasHungKill) netEvent(acc.id, 'hung');
+    else netEvent(acc.id, 'crash', { detail: reason });
     console.warn(`账号 ${acc.id} 的页面进程退出（${details.reason}），正在重建`);
     rebuilding.add(acc.id);
     setTimeout(async () => {
       try {
-        // 这 1 秒里账号被删了，或视图已经被别处重建（比如保存了设置），就不再动它
-        if (!accounts.includes(acc) || views.get(acc.id) !== view) return;
+        // 这 1 秒里账号被删了、停用了，或视图已经被别处重建（比如保存了设置），就不再动它
+        if (!accounts.includes(acc) || isParked(acc) || views.get(acc.id) !== view) return;
         destroyView(acc.id);
-        await createView(acc);
+        await startAccount(acc);
         refresh();
       } finally {
         rebuilding.delete(acc.id);
@@ -2398,6 +2463,7 @@ async function createView(acc, loadDelay = 0) {
 
 function destroyView(id) {
   clearRetry(id);
+  hangGuard.resetHang(id);
   blankCount.delete(id);
   loadStartedAt.delete(id);
   pendingLoad.delete(id);
@@ -2841,6 +2907,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
   if (response !== 1 || abort.signal.aborted || uiPrivacyLocked()) return 'cancelled';
   if (!findAcc(id)) return 'not_found';
   swAuthTracker.forgetAccount(id);
+  hangGuard.forget(id);
   const lite = isLite(acc);
   if (lite) await liteHost.logout(id); else destroyView(id);
   problems.delete(id);
@@ -3644,11 +3711,14 @@ app.whenReady().then(async () => {
   powerMonitor.on('lock-screen', () => { if (settings.lockMinutes) setLocked(true); });
   powerMonitor.on('suspend', () => { if (settings.lockMinutes) setLocked(true); });
   powerMonitor.on('resume', () => checkDndEnd());
-  powerMonitor.on('resume', () => {
+  const onPowerResume = () => {
+    hangGuard.noteResume();
     offlineWatch.restart();
     crmQueue?.sweep();
     setTimeout(reconnectStuck, 5000);
-  });
+  };
+  powerMonitor.on('resume', onPowerResume);
+  app.on('will-quit', () => { powerMonitor.removeListener('resume', onPowerResume); });
   watchNetwork();
 
   // 分批启动：先打开当前账号，其他账号每隔 2.5 秒打开一个，避免同时加载卡顿
