@@ -43,9 +43,74 @@ const dk = {
   redraw: false, // 换了对话：下次重画连回复框一起换
   info: null, // 点了时间、弹出翻译详情的那条收到消息（hash），没开是 null
   infoFade: false, // 刚点开：第一次放出来时淡入，之后重画、跟着滚动都不再放
+  hist: [], // 最近 50 条已提交翻译或放进输入框的原句（纯内存，重启/换人/退登清空），最新在末尾
+  histIdx: -1, // 历史浏览下标：-1 = 未在浏览，0 = 最新一条，1 = 倒数第二条…
+  histDraft: '', // 进入历史浏览前暂存的输入框临时草稿，按 ↓ 退回最新条后恢复
 };
 
+const DOCK_HIST_MAX = 50;
+const dockPrivacyLocked = () => !!(s && (s.locked || s.loginLocked || (typeof isUpgradePage === 'function' && isUpgradePage()) || (s.team && s.team.upgradeRequired && s.team.login === 'ok')));
 const dockVisible = () => !!(s && s.panelOpen && s.panelTab === 'translate' && !s.locked && s.page === 'account');
+
+function dockHistExit() {
+  dk.histIdx = -1;
+  dk.histDraft = '';
+}
+function dockHistClear() {
+  dk.hist = [];
+  dk.histIdx = -1;
+  dk.histDraft = '';
+}
+function dockHistPush(raw) {
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!text) return;
+  const prev = dk.hist.indexOf(text);
+  if (prev >= 0) dk.hist.splice(prev, 1);
+  dk.hist.push(text);
+  if (dk.hist.length > DOCK_HIST_MAX) dk.hist.splice(0, dk.hist.length - DOCK_HIST_MAX);
+}
+function dockHistApply(text) {
+  Object.assign(dk, {
+    text,
+    out: '', plain: false, src: '', edited: false, fixed: false,
+    suggest: '', suggestWarn: [], warn: [], warnAck: false,
+    forTitle: null, ai: false, msg: '', bad: false, detail: '',
+  });
+  dockDraftQueue();
+  if (dockVisible()) dockRender(true);
+}
+function dockHistKey(e, input) {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (dockPrivacyLocked() || !dockVisible() || !dk.hist.length) return;
+  const browsing = dk.histIdx >= 0 && dk.histIdx < dk.hist.length && input.value === dk.hist[dk.hist.length - 1 - dk.histIdx];
+  if (dk.histIdx >= 0 && !browsing) dockHistExit();
+  const atStart = input.selectionStart === 0 && input.selectionEnd === 0;
+  if (e.key === 'ArrowUp') {
+    if (input.value && !(browsing && atStart)) return;
+    e.preventDefault();
+    if (!browsing) {
+      dk.histDraft = input.value;
+      dk.histIdx = 0;
+    } else {
+      dk.histIdx = Math.min(dk.histIdx + 1, dk.hist.length - 1);
+    }
+    dockHistApply(dk.hist[dk.hist.length - 1 - dk.histIdx]);
+    return;
+  }
+  if (e.key === 'ArrowDown') {
+    if (!browsing || !atStart) return;
+    e.preventDefault();
+    if (dk.histIdx > 0) {
+      dk.histIdx -= 1;
+      dockHistApply(dk.hist[dk.hist.length - 1 - dk.histIdx]);
+    } else {
+      const draft = dk.histDraft;
+      dockHistExit();
+      dockHistApply(draft);
+    }
+  }
+}
 
 // 未读：打开这个对话以后新收到、还没在翻译页看过的
 function dockCountUnread() {
@@ -100,6 +165,7 @@ function dockTyped() {
 const dockTypingNow = () => Date.now() - dk.lastInput < DRAFT_TYPING_MS && document.hasFocus() && !!document.activeElement && !!document.activeElement.closest('.dk-compose');
 // 回复框换成某个对话存的草稿（没有就清空）
 function dockLoadDraft(d, title) {
+  dockHistExit();
   d = d || {};
   Object.assign(dk, {
     text: d.text || '', out: d.out || '', plain: false, src: d.src || '', edited: !!d.edited, fixed: !!d.fixed, warn: Array.isArray(d.warn) ? d.warn : [], warnAck: false, ai: !!d.ai,
@@ -111,6 +177,7 @@ function dockLoadDraft(d, title) {
 }
 // 没认出对话时写的字归到认出来的对话；那个对话原来就有草稿的话，原来的写在前面
 function dockCarry(d) {
+  dockHistExit();
   if (d && (d.text || '').trim()) {
     dk.text = dk.text.trim() ? `${d.text}\n${dk.text}` : d.text;
     if (!dk.out.trim()) Object.assign(dk, { out: d.out || '', plain: false, src: d.src || '', edited: !!d.edited, fixed: !!d.fixed, warn: Array.isArray(d.warn) ? d.warn : [], warnAck: false, ai: !!d.ai });
@@ -128,6 +195,7 @@ function dockAdopt(st) {
   }
   dk.st = st;
   if (key === dk.draftKey) return;
+  dockHistExit();
   const old = dk.draftKey;
   if (!key) {
     // 打开了还没有消息的对话（认不出是哪个）：上一个对话的写下来，回复框清空；这里写的等认出对话再存
@@ -168,6 +236,7 @@ window.addEventListener('beforeunload', dockDraftFlush);
 function dockResetSession() {
   clearTimeout(dk.draftTimer);
   dk.draftTimer = null;
+  dockHistClear();
   dockReset();
   dk.acc = null;
   dk.draftKey = '';
@@ -181,6 +250,7 @@ function dockResetSession() {
 if (window.wa && window.wa.onDockClear) window.wa.onDockClear(dockResetSession);
 
 function dockReset() {
+  dockHistExit();
   Object.assign(dk, { text: '', out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', suggestWarn: [], forTitle: null, warn: [], warnAck: false, msg: '', bad: false, unread: 0, seenTitle: null, pill: false, info: null, ai: false });
   dk.seen.clear();
 }
@@ -303,12 +373,16 @@ async function dockTranslate(insert = false, fresh = false) {
   const { source, target, same } = dockLangs();
   // 对方写中文：原文就是要发的话，不调模型，不记译文
   if (same) {
+    dockHistPush(text);
+    dockHistExit();
     Object.assign(dk, { out: dk.text, src: dk.text, plain: true, edited: false, fixed: false, suggest: '', suggestWarn: [], warn: [], warnAck: false, forTitle: dk.st.title, ai: false });
     if (!insert) return dockSay('对方写中文，不用翻');
     return dockInsert();
   }
   const modeId = outModeId();
   if (!modeId) return dockSay('没有「发出」方向的模式，去设置 › 翻译里加一个', true);
+  dockHistPush(text);
+  dockHistExit();
   const req = { text: dk.text, modeId, target, source, ctxAccount: dk.st.accountId, fresh };
   return dockRun({ req, insert, acc: dk.st.accountId, title: dk.st.title });
 }
@@ -350,6 +424,8 @@ async function dockInsert() {
   if (gap) return dockSay(`还有空位没填：${gap[0]}`, true);
   if (dk.st && dk.forTitle !== null && dk.st.title !== dk.forTitle) return dockSay('译文是给另一个对话翻的，没有放。看一下再点', true);
   if (dk.warn.length && !dk.warnAck) { dk.warnAck = true; return dockSay(dockWarnSay(dk.warn), true); }
+  dockHistPush(dk.text);
+  dockHistExit();
   const key = dk.draftKey;
   await panelInsert(dk.out, dk.st ? { chatKey: dk.st.chatKey || '', title: dk.st.title || '' } : null);
   dk.msg = pn.msg; dk.bad = pn.bad; pn.msg = '';
@@ -768,10 +844,13 @@ function dockActsSync(root) {
 function dockCompose() {
   const st = dk.st;
   const input = h('textarea', { class: 'dk-in', maxlength: '4000', rows: '3', 'aria-label': '要回的话（中文翻成客户的语言，英文翻成中文）', 'aria-description': '回车翻译，Shift + 回车换行' }, dk.text);
-  input.addEventListener('input', () => { dockTyped(); dk.text = input.value; dockDraftQueue(); });
+  input.addEventListener('input', () => { dockHistExit(); dockTyped(); dk.text = input.value; dockDraftQueue(); });
+  input.addEventListener('paste', dockHistExit);
   input.addEventListener('focus', dockFocused);
   input.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return; // 输入法选字时的回车不算
+    if (e.isComposing || e.keyCode === 229) return; // 输入法选字时的按键不算
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { dockHistKey(e, input); return; }
+    if (e.key !== 'Enter') return;
     if (e.shiftKey) return; // 换行
     e.preventDefault();
     if (dk.out && dk.edited) return dockSay('译文手动改过，不会自动覆盖。要按新内容翻，点「重新翻译」', true);
@@ -908,7 +987,7 @@ function dockRenderBody(force) {
   const tool = root && document.activeElement && document.activeElement.closest('.dk-head .wb-tools') ? ['dk-switch', 'dk-mini'].find((c) => document.activeElement.classList.contains(c)) : '';
   host.replaceChildren(el);
   dockScrollRestore(mark);
-  if (focusIn) { const box = el.querySelector('.dk-in'); box.focus(); box.selectionStart = box.selectionEnd = box.value.length; }
+  if (focusIn) { const box = el.querySelector('.dk-in'); box.focus(); const pos = dk.histIdx >= 0 ? 0 : box.value.length; box.selectionStart = box.selectionEnd = pos; }
   const toolEl = tool && el.querySelector(`.dk-head .${tool}`);
   if (toolEl) toolEl.focus({ preventScroll: true });
 }

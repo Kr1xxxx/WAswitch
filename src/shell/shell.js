@@ -1583,7 +1583,7 @@ function renderPanel(force = false) {
   const wasHidden = $panel.hidden;
   const show = !!s.panelOpen && !s.locked && !isUpgradePage() && s.page === 'account';
   $panel.hidden = !show;
-  if (!show) { dk.info = null; if (typeof arCloseModelMenu === 'function') arCloseModelMenu(false); return; }
+  if (!show) { dk.info = null; if (typeof dockHistExit === 'function') dockHistExit(); if (typeof arCloseModelMenu === 'function') arCloseModelMenu(false); return; }
   const tab = s.panelTab || 'translate';
   const sig = `${s.activeId}|${tab}|${s.accounts.map((a) => a.id + a.name).join(',')}`;
   if (wasHidden || sig !== pn.sig) crmFetch(); // 工作台刚显示、换了页或号：要一次来财客户卡
@@ -1592,7 +1592,7 @@ function renderPanel(force = false) {
   pn.sig = sig;
   const tabChanged = fxChanged('wb-tab', tab, false);
   // 来财客户卡的表单（crmBusy）不在这里清：卡只建一次，换页时整块挪走、回来原样放回
-  if (pn.tab !== tab) { pn.msg = ''; dk.info = null; if (typeof arCloseModelMenu === 'function') arCloseModelMenu(false); }
+  if (pn.tab !== tab) { pn.msg = ''; dk.info = null; if (typeof dockHistExit === 'function') dockHistExit(); if (typeof arCloseModelMenu === 'function') arCloseModelMenu(false); }
   pn.tab = tab;
   pn.accountId = s.activeId; // 面板画出来时记下目标账号，插入时要对得上
   $panel.classList.toggle('dock', tab === 'translate' || tab === 'ai');

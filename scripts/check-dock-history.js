@@ -1,0 +1,706 @@
+// #40 右侧翻译框最近 50 条中文原句 ↑/↓ 翻历史行为自检（纯 Node，无 Electron 弹窗）：
+// 1) 50 条上限 FIFO 淘汰、空白忽略、trim 规范化、放进输入框入队；
+// 2) 重复去重 / 移至最新；
+// 3) 仅空框或浏览态光标在开头才触发，正常多行编辑/光标不在开头/带修饰键不干扰；
+// 4) IME 组合态（isComposing / keyCode === 229）忽略；
+// 5) ArrowDown 逐步退回并恢复临时草稿 / 空框；
+// 6) 输入/粘贴/换号/换对话/切页签立即退出浏览态；
+// 7) 翻历史时不残留旧译文与旧数字黄条，按钮态同步复位；
+// 8) personChanged 与 onTokenGone 彻底清空历史与浏览态（运行时 + 源码链路验真）；
+// 9) 锁屏态（s.locked / s.loginLocked / upgradeRequired / 非翻译页）不响应快捷键；
+// 10) 纯内存不写磁盘 / localStorage / sessionStorage / IndexedDB，重启自动清空。
+// 用法：node scripts/check-dock-history.js
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.join(__dirname, '..');
+
+function makeMiniDom() {
+  class MiniNode {
+    constructor(nodeType, tag = '') {
+      this.nodeType = nodeType;
+      this.tagName = tag.toUpperCase();
+      this.parentElement = null;
+      this.parentNode = null;
+      this.childNodes = [];
+      this.children = [];
+      this.attrs = new Map();
+      this.dataset = {};
+      this.style = {};
+      this.listeners = new Map();
+      this.value = '';
+      this.disabled = false;
+      this.hidden = false;
+      this.isConnected = true;
+      this.selectionStart = 0;
+      this.selectionEnd = 0;
+      this.scrollTop = 0;
+      this.scrollHeight = 100;
+      this.clientHeight = 100;
+      this.classList = {
+        _set: new Set(),
+        add: (...cs) => { for (const c of cs) if (c) this.classList._set.add(c); this._syncClass(); },
+        remove: (...cs) => { for (const c of cs) this.classList._set.delete(c); this._syncClass(); },
+        toggle: (c, force) => {
+          const on = force === undefined ? !this.classList._set.has(c) : !!force;
+          if (on) this.classList._set.add(c); else this.classList._set.delete(c);
+          this._syncClass();
+          return on;
+        },
+        contains: (c) => this.classList._set.has(c),
+      };
+    }
+    _syncClass() { this.attrs.set('class', [...this.classList._set].join(' ')); }
+    get className() { return this.attrs.get('class') || ''; }
+    set className(v) {
+      this.classList._set = new Set(String(v || '').split(/\s+/).filter(Boolean));
+      this._syncClass();
+    }
+    setAttribute(k, v) {
+      const val = String(v);
+      this.attrs.set(k, val);
+      if (k === 'class') this.className = val;
+      if (k.startsWith('data-')) {
+        const dk = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        this.dataset[dk] = val;
+      }
+    }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    addEventListener(ev, fn) {
+      if (!this.listeners.has(ev)) this.listeners.set(ev, []);
+      this.listeners.get(ev).push(fn);
+    }
+    dispatchEvent(ev) {
+      for (const fn of this.listeners.get(ev.type) || []) fn(ev);
+    }
+    focus() { doc.activeElement = this; }
+    blur() { if (doc.activeElement === this) doc.activeElement = null; }
+    setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
+    getBoundingClientRect() { return { left: 0, top: 0, right: 320, bottom: 400, width: 320, height: 400 }; }
+    _toNode(x) {
+      if (x instanceof MiniNode) return x;
+      const t = new MiniNode(3, '#text');
+      t.data = String(x);
+      return t;
+    }
+    appendChild(child) {
+      const n = this._toNode(child);
+      if (n.parentNode) n.remove();
+      n.parentNode = this;
+      n.parentElement = this.nodeType === 1 ? this : null;
+      this.childNodes.push(n);
+      if (n.nodeType === 1) this.children.push(n);
+      return n;
+    }
+    append(...xs) { for (const x of xs) if (x != null && x !== false) this.appendChild(x); }
+    replaceChildren(...xs) {
+      for (const c of this.childNodes) { c.parentNode = null; c.parentElement = null; }
+      this.childNodes = [];
+      this.children = [];
+      this.append(...xs);
+    }
+    replaceWith(node) {
+      if (!this.parentNode) return;
+      const p = this.parentNode;
+      p.insertBefore(node, this);
+      this.remove();
+    }
+    remove() {
+      if (!this.parentNode) return;
+      this.parentNode.childNodes = this.parentNode.childNodes.filter((c) => c !== this);
+      this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+      this.parentNode = null;
+      this.parentElement = null;
+    }
+    insertBefore(child, ref) {
+      if (!ref) return this.appendChild(child);
+      const n = this._toNode(child);
+      if (n.parentNode) n.remove();
+      n.parentNode = this;
+      n.parentElement = this.nodeType === 1 ? this : null;
+      const ci = this.childNodes.indexOf(ref);
+      if (ci < 0) return this.appendChild(n);
+      this.childNodes.splice(ci, 0, n);
+      if (n.nodeType === 1) {
+        const ei = this.children.indexOf(ref);
+        if (ei < 0) this.children.push(n);
+        else this.children.splice(ei, 0, n);
+      }
+      return n;
+    }
+    get textContent() {
+      if (this.nodeType === 3) return this.data || '';
+      return this.childNodes.map((c) => c.textContent).join('');
+    }
+    set textContent(v) {
+      this.replaceChildren(String(v));
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    matches(sel) {
+      if (this.nodeType !== 1) return false;
+      const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
+      return parts.some((part) => {
+        const tokens = part.split(/\s+/).filter(Boolean);
+        if (tokens.length > 1) {
+          if (!this._matchSimple(tokens[tokens.length - 1])) return false;
+          let cur = this.parentElement;
+          let idx = tokens.length - 2;
+          while (cur && idx >= 0) {
+            if (cur._matchSimple(tokens[idx])) idx--;
+            cur = cur.parentElement;
+          }
+          return idx < 0;
+        }
+        return this._matchSimple(tokens[0]);
+      });
+    }
+    _matchSimple(s) {
+      if (!s) return false;
+      const tagMatch = s.match(/^([a-zA-Z0-9_-]+)/);
+      if (tagMatch && this.tagName !== tagMatch[1].toUpperCase()) return false;
+      for (const m of s.matchAll(/\.([a-zA-Z0-9_-]+)/g)) {
+        if (!this.classList.contains(m[1])) return false;
+      }
+      for (const m of s.matchAll(/\[([^\]=]+)(?:=([^\]]+))?\]/g)) {
+        const k = m[1].trim();
+        const v = m[2] !== undefined ? m[2].replace(/^['"]|['"]$/g, '') : null;
+        if (v === null) { if (!this.hasAttribute(k)) return false; }
+        else if (this.getAttribute(k) !== v) return false;
+      }
+      return true;
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (cur.nodeType === 1 && cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (c.matches(sel)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+
+  const root = new MiniNode(1, 'div');
+  const doc = {
+    body: root,
+    activeElement: null,
+    listeners: new Map(),
+    createElement: (tag) => new MiniNode(1, tag),
+    addEventListener(ev, fn) {
+      if (!this.listeners.has(ev)) this.listeners.set(ev, []);
+      this.listeners.get(ev).push(fn);
+    },
+    hasFocus: () => true,
+    getSelection: () => ({ isCollapsed: true, rangeCount: 0 }),
+    querySelector: (sel) => root.querySelector(sel),
+    querySelectorAll: (sel) => root.querySelectorAll(sel),
+  };
+  return { doc, MiniNode };
+}
+
+function createDockEnv() {
+  const { doc } = makeMiniDom();
+  const panel = doc.createElement('div');
+  panel.className = 'panel';
+  const host = doc.createElement('div');
+  host.className = 'dk-host';
+  panel.append(host);
+  doc.body.append(panel);
+
+  const kids = (...xs) => xs.flat(Infinity).filter((x) => x != null && x !== false);
+  const h = (tag, attrs, ...children) => {
+    const el = doc.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v == null || v === false) continue;
+        if (k === 'class') el.className = v;
+        else if (k === 'disabled' || k === 'hidden' || k === 'checked') el[k] = !!v;
+        else if (k.startsWith('on') && typeof v === 'function') el[k] = v;
+        else el.setAttribute(k, v);
+      }
+    }
+    const flat = kids(...children);
+    if (tag === 'textarea') el.value = flat.join('');
+    else el.append(...flat);
+    return el;
+  };
+
+  let clearCb = null;
+  let dockCb = null;
+  const draftCalls = [];
+  const inserted = [];
+  let trImpl = async (req) => ({ text: `EN:${req.text}`, warn: [] });
+
+  const storageTrap = {
+    getItem() { throw new Error('localStorage/sessionStorage must not be touched by dock history'); },
+    setItem() { throw new Error('localStorage/sessionStorage must not be touched by dock history'); },
+    removeItem() { throw new Error('localStorage/sessionStorage must not be touched by dock history'); },
+    clear() { throw new Error('localStorage/sessionStorage must not be touched by dock history'); },
+  };
+
+  const state = {
+    activeId: 'a1',
+    accounts: [{ id: 'a1', name: 'Shop' }, { id: 'a2', name: 'Shop2' }],
+    page: 'account',
+    panelOpen: true,
+    panelTab: 'translate',
+    locked: false,
+    loginLocked: false,
+    team: { login: 'ok', upgradeRequired: false },
+  };
+
+  const pn = { msg: '', bad: false };
+  const ReplyLang = require(path.join(ROOT, 'src/shell/reply-lang.js'));
+  const NumberCheck = require(path.join(ROOT, 'src/number-check.js'));
+
+  const ctx = {
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    Date,
+    Math,
+    JSON,
+    Set,
+    Map,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Promise,
+    performance: { now: () => Date.now() },
+    requestAnimationFrame: (fn) => fn(),
+    document: doc,
+    localStorage: storageTrap,
+    sessionStorage: storageTrap,
+    indexedDB: { open() { throw new Error('indexedDB must not be touched by dock history'); } },
+    window: {
+      addEventListener() {},
+      wa: {
+        onDockClear(cb) { clearCb = cb; },
+        onDock(cb) { dockCb = cb; },
+        onTrWait() {},
+        dockDraft(acc, chat, d) { draftCalls.push({ acc, chat, d }); },
+        dockGet: async () => null,
+        trRun: async (req) => trImpl(req),
+        trCancel: async () => {},
+        panelCopy: async () => true,
+      },
+    },
+    $panel: panel,
+    s: state,
+    pn,
+    h,
+    kids,
+    icon: (name) => h('span', { class: `ic-${name}` }),
+    fx: (_k, _v, el) => el,
+    fxPlay: (el) => el,
+    fxChanged: () => false,
+    fxLast: new Map(),
+    rawDetail: () => null,
+    copyFlash: () => {},
+    refreshPanelHead: () => {},
+    arAdopt: () => {},
+    arVisible: () => false,
+    arRender: () => {},
+    isUpgradePage: () => !!(state.team && state.team.upgradeRequired && state.team.login === 'ok' && !(state.loginLocked && state.page === 'login')),
+    panelInsert: async (text, target) => {
+      inserted.push({ text, target });
+      pn.msg = '已放进输入框';
+      pn.bad = false;
+    },
+    TrInfo: { openable: () => false, rows: () => [] },
+    ReplyLang,
+    NumberCheck,
+  };
+  ctx.globalThis = ctx;
+
+  const dockCode = fs.readFileSync(path.join(ROOT, 'src/shell/dock.js'), 'utf8');
+  vm.createContext(ctx);
+  vm.runInContext(dockCode, ctx, { filename: 'src/shell/dock.js' });
+
+  const baseDock = (over = {}) => ({
+    seq: 1,
+    accountId: 'a1',
+    readable: 'ok',
+    title: 'Emma Wilson',
+    chatKey: 'chat-a',
+    draft: null,
+    items: [],
+    paused: '',
+    auto: true,
+    dailyCap: 500,
+    hasProvider: true,
+    modes: { out: [{ id: 'o1', name: '标准' }], in: [{ id: 'i1', name: '收到' }] },
+    inModeId: 'i1',
+    langs: ['英语', '德语'],
+    target: '英语',
+    targetSrc: 'default',
+    autoTarget: '英语',
+    canRemember: true,
+    ...over,
+  });
+
+  let seq = 1;
+  const pushDock = (over = {}) => {
+    seq += 1;
+    dockCb(baseDock({ seq, ...over }));
+  };
+
+  const getInput = () => panel.querySelector('.dk-in');
+  const getOut = () => panel.querySelector('.dk-out');
+  const pressKey = (key, opts = {}) => {
+    const input = getInput();
+    assert(input, 'missing .dk-in textarea');
+    let prevented = false;
+    const ev = {
+      type: 'keydown',
+      key,
+      isComposing: false,
+      keyCode: 0,
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      preventDefault() { prevented = true; },
+      ...opts,
+    };
+    input.dispatchEvent(ev);
+    return prevented;
+  };
+
+  const dk = vm.runInContext('dk', ctx);
+  const dockTranslate = vm.runInContext('dockTranslate', ctx);
+  const dockInsert = vm.runInContext('dockInsert', ctx);
+  const dockHistExit = () => vm.runInContext('dockHistExit()', ctx);
+
+  return {
+    ctx,
+    dk,
+    dockTranslate,
+    dockInsert,
+    dockHistExit,
+    doc,
+    panel,
+    state,
+    draftCalls,
+    inserted,
+    pushDock,
+    getInput,
+    getOut,
+    pressKey,
+    setTrImpl(fn) { trImpl = fn; },
+    triggerClearSession() { assert(clearCb, 'onDockClear callback not registered'); clearCb(); },
+  };
+}
+
+async function main() {
+  const env = createDockEnv();
+  env.pushDock();
+
+  // 1) 50 条上限 FIFO 淘汰 + 空白忽略 + trim 规范化
+  for (let i = 1; i <= 55; i++) {
+    const input = env.getInput();
+    input.focus();
+    input.value = `  第${i}条原句  `;
+    input.dispatchEvent({ type: 'input' });
+    await env.dockTranslate(false, false);
+  }
+  // 空白不入历史
+  env.getInput().value = '   \n\t  ';
+  env.getInput().dispatchEvent({ type: 'input' });
+  await env.dockTranslate(false, false);
+
+  assert.strictEqual(env.dk.hist.length, 50, 'history must cap at 50 items');
+  assert.strictEqual(env.dk.hist[0], '第6条原句', 'oldest 5 items must be FIFO evicted');
+  assert.strictEqual(env.dk.hist[49], '第55条原句', 'newest item must be at tail and trimmed');
+
+  // 2) 重复去重 / 移至最新（连续重复 + 非连续重复）
+  for (const text of ['你好，有货', '你好，有货', '三天内发货', '你好，有货']) {
+    const input = env.getInput();
+    input.focus();
+    input.value = text;
+    input.dispatchEvent({ type: 'input' });
+    await env.dockTranslate(false, false);
+  }
+  assert.strictEqual(env.dk.hist.length, 50, 'history length stays 50 after dedup');
+  assert.strictEqual(env.dk.hist[49], '你好，有货', 'duplicate must move to latest');
+  assert.strictEqual(env.dk.hist[48], '三天内发货', 'previous distinct item stays right before latest');
+  assert.strictEqual(env.dk.hist.filter((x) => x === '你好，有货').length, 1, 'no duplicate entries allowed');
+
+  // 放进输入框（dockInsert）也会记录非空原句
+  env.dk.text = '直接放进输入框的一句';
+  env.dk.out = 'Direct insert sentence';
+  env.dk.forTitle = 'Emma Wilson';
+  env.dk.warn = [];
+  env.dk.ai = false;
+  await env.dockInsert();
+  assert.strictEqual(env.dk.hist[49], '直接放进输入框的一句', 'dockInsert must record non-empty source text');
+
+  // 3) 正常多行编辑不干扰 + 空框/浏览态光标在开头才触发
+  {
+    const input = env.getInput();
+    input.focus();
+    input.value = '第一行\n第二行';
+    input.dispatchEvent({ type: 'input' });
+    input.setSelectionRange(0, 0);
+    assert.strictEqual(env.pressKey('ArrowUp'), false, 'non-empty non-browsing input must not hijack ArrowUp');
+    assert.strictEqual(env.pressKey('ArrowDown'), false, 'non-empty non-browsing input must not hijack ArrowDown');
+    assert.strictEqual(env.getInput().value, '第一行\n第二行');
+  }
+
+  // 4) IME 组合态忽略（空框 & 浏览态）
+  {
+    const input = env.getInput();
+    input.focus();
+    input.value = '';
+    input.dispatchEvent({ type: 'input' });
+    input.setSelectionRange(0, 0);
+    assert.strictEqual(env.pressKey('ArrowUp', { isComposing: true }), false, 'IME isComposing must be ignored');
+    assert.strictEqual(env.pressKey('ArrowUp', { keyCode: 229 }), false, 'IME keyCode 229 must be ignored');
+    assert.strictEqual(env.getInput().value, '');
+    assert.strictEqual(env.dk.histIdx, -1);
+  }
+
+  // 5) 空框按 ↑ 进入浏览态，光标置 0；连按 ↑ 翻更早；光标移走不干扰；修饰键不干扰；按 ↓ 退回并恢复空框
+  {
+    const input = env.getInput();
+    input.focus();
+    input.value = '';
+    input.dispatchEvent({ type: 'input' });
+    input.setSelectionRange(0, 0);
+
+    // 修饰键不触发
+    assert.strictEqual(env.pressKey('ArrowUp', { shiftKey: true }), false, 'Shift+ArrowUp must not hijack');
+    assert.strictEqual(env.pressKey('ArrowUp', { metaKey: true }), false, 'Meta+ArrowUp must not hijack');
+
+    // 第 1 次 ↑：最新条
+    assert.strictEqual(env.pressKey('ArrowUp'), true, 'ArrowUp on empty input must browse latest history');
+    assert.strictEqual(env.getInput().value, '直接放进输入框的一句');
+    assert.strictEqual(env.dk.histIdx, 0);
+    assert.strictEqual(env.getInput().selectionStart, 0, 'cursor must be at start in browse mode');
+    assert.strictEqual(env.getInput().selectionEnd, 0);
+
+    // 浏览态下 IME 忽略
+    assert.strictEqual(env.pressKey('ArrowUp', { isComposing: true }), false, 'IME isComposing in browse mode must be ignored');
+    assert.strictEqual(env.pressKey('ArrowDown', { keyCode: 229 }), false, 'IME keyCode 229 in browse mode must be ignored');
+    assert.strictEqual(env.dk.histIdx, 0);
+
+    // 浏览态下光标不在开头（例如用户在多行里移动了光标或选了字）：不截获
+    env.getInput().setSelectionRange(2, 2);
+    assert.strictEqual(env.pressKey('ArrowUp'), false, 'cursor not at start must not hijack ArrowUp');
+    assert.strictEqual(env.pressKey('ArrowDown'), false, 'cursor not at start must not hijack ArrowDown');
+    env.getInput().setSelectionRange(0, 3);
+    assert.strictEqual(env.pressKey('ArrowUp'), false, 'non-collapsed selection at 0 must not hijack ArrowUp');
+
+    // 光标回到 0，第 2 次 ↑：倒数第二条
+    env.getInput().setSelectionRange(0, 0);
+    assert.strictEqual(env.pressKey('ArrowUp'), true);
+    assert.strictEqual(env.getInput().value, '你好，有货');
+    assert.strictEqual(env.dk.histIdx, 1);
+
+    // 第 3 次 ↑：倒数第三条
+    assert.strictEqual(env.pressKey('ArrowUp'), true);
+    assert.strictEqual(env.getInput().value, '三天内发货');
+    assert.strictEqual(env.dk.histIdx, 2);
+
+    // 按 ↓ 逐步退回
+    assert.strictEqual(env.pressKey('ArrowDown'), true);
+    assert.strictEqual(env.getInput().value, '你好，有货');
+    assert.strictEqual(env.dk.histIdx, 1);
+
+    assert.strictEqual(env.pressKey('ArrowDown'), true);
+    assert.strictEqual(env.getInput().value, '直接放进输入框的一句');
+    assert.strictEqual(env.dk.histIdx, 0);
+
+    // 模拟有暂存临时草稿时再按 ↓ 恢复原草稿并退出浏览态
+    env.dk.histDraft = '未发出的临时草稿';
+    assert.strictEqual(env.pressKey('ArrowDown'), true);
+    assert.strictEqual(env.getInput().value, '未发出的临时草稿');
+    assert.strictEqual(env.dk.histIdx, -1);
+    assert.strictEqual(env.dk.histDraft, '');
+  }
+
+  // 6) 翻历史时不残留上一条译文与旧数字黄条，按钮态同步复位
+  {
+    env.setTrImpl(async () => ({
+      text: 'Price is 400 USD',
+      warn: ['数字和原文不一样：原文 500，译文 400'],
+    }));
+    const input = env.getInput();
+    input.focus();
+    input.value = '价格是 500 美元';
+    input.dispatchEvent({ type: 'input' });
+    await env.dockTranslate(false, false);
+
+    assert.strictEqual(env.getOut().value, 'Price is 400 USD');
+    assert(env.panel.querySelector('.tr-warn'), 'old number warning bar should exist before browsing history');
+    assert.strictEqual(env.panel.querySelector('.dk-insert').disabled, false);
+
+    // 清空原文后按 ↑ 翻历史（此时旧译文与旧数字黄条仍在画面上）
+    const curIn = env.getInput();
+    curIn.focus();
+    curIn.value = '';
+    curIn.dispatchEvent({ type: 'input' });
+    curIn.setSelectionRange(0, 0);
+
+    assert.strictEqual(env.pressKey('ArrowUp'), true);
+    assert.strictEqual(env.getInput().value, '价格是 500 美元');
+    assert.strictEqual(env.dk.out, '', 'stale translation must be cleared when browsing history');
+    assert.strictEqual(env.getOut().value, '', 'DOM .dk-out must be cleared');
+    assert.strictEqual(env.dk.warn.length, 0, 'stale number warning must be cleared');
+    assert.strictEqual(env.panel.querySelector('.tr-warn'), null, 'DOM .tr-warn yellow bar must be removed');
+    assert.strictEqual(env.panel.querySelector('.dk-insert').disabled, true, 'insert button must be disabled without translation');
+    assert.strictEqual(env.panel.querySelector('.dk-go').classList.contains('primary'), true, 'translate button must become primary');
+  }
+
+  // 7) 用户输入、粘贴、换号、换对话、切页签立即退出浏览态
+  {
+    // 7a) 输入退出
+    assert.strictEqual(env.dk.histIdx, 0);
+    const input = env.getInput();
+    input.value = `${input.value}！`;
+    input.dispatchEvent({ type: 'input' });
+    assert.strictEqual(env.dk.histIdx, -1, 'typing must exit browse mode');
+
+    // 7b) 粘贴退出
+    input.value = '';
+    input.dispatchEvent({ type: 'input' });
+    input.setSelectionRange(0, 0);
+    assert.strictEqual(env.pressKey('ArrowUp'), true);
+    assert.strictEqual(env.dk.histIdx, 0);
+    env.getInput().dispatchEvent({ type: 'paste' });
+    assert.strictEqual(env.dk.histIdx, -1, 'paste must exit browse mode');
+
+    // 7c) 换对话退出浏览态
+    env.getInput().value = '';
+    env.getInput().dispatchEvent({ type: 'input' });
+    env.getInput().setSelectionRange(0, 0);
+    assert.strictEqual(env.pressKey('ArrowUp'), true);
+    assert.strictEqual(env.dk.histIdx, 0);
+    env.pushDock({ title: 'Lukas Becker', chatKey: 'chat-b', draft: null });
+    assert.strictEqual(env.dk.histIdx, -1, 'chat switch must exit browse mode');
+    assert(env.dk.hist.length > 0, 'chat switch must keep same colleague history');
+
+    // 7d) 换号退出浏览态（不清空同人历史）
+    env.getInput().focus();
+    env.getInput().value = '';
+    env.getInput().dispatchEvent({ type: 'input' });
+    env.getInput().setSelectionRange(0, 0);
+    assert.strictEqual(env.pressKey('ArrowUp'), true);
+    assert.strictEqual(env.dk.histIdx, 0);
+    env.state.activeId = 'a2';
+    env.pushDock({ accountId: 'a2', title: 'Sophie Martin', chatKey: 'chat-c', draft: null });
+    assert.strictEqual(env.dk.histIdx, -1, 'account switch must exit browse mode');
+    assert(env.dk.hist.length > 0, 'account switch must keep same colleague history');
+
+    // 7e) 切页签调用 dockHistExit 退出浏览态
+    env.getInput().focus();
+    env.getInput().value = '';
+    env.getInput().dispatchEvent({ type: 'input' });
+    env.getInput().setSelectionRange(0, 0);
+    assert.strictEqual(env.pressKey('ArrowUp'), true);
+    assert.strictEqual(env.dk.histIdx, 0);
+    env.dockHistExit();
+    assert.strictEqual(env.dk.histIdx, -1, 'tab switch dockHistExit must exit browse mode');
+  }
+
+  // 8) 锁屏态（uiPrivacyLocked 各类状态）不响应快捷键
+  {
+    const resetEmpty = () => {
+      env.state.locked = false;
+      env.state.loginLocked = false;
+      env.state.team = { login: 'ok', upgradeRequired: false };
+      env.state.page = 'account';
+      env.state.panelOpen = true;
+      env.state.panelTab = 'translate';
+      const inp = env.getInput();
+      inp.focus();
+      inp.value = '';
+      inp.dispatchEvent({ type: 'input' });
+      inp.setSelectionRange(0, 0);
+    };
+
+    const lockedCases = [
+      ['s.locked', () => { env.state.locked = true; }],
+      ['s.loginLocked', () => { env.state.loginLocked = true; }],
+      ['upgradeRequired', () => { env.state.team = { login: 'ok', upgradeRequired: true }; }],
+      ['page=login', () => { env.state.page = 'login'; }],
+      ['panelTab=ai', () => { env.state.panelTab = 'ai'; }],
+      ['panelOpen=false', () => { env.state.panelOpen = false; }],
+    ];
+    for (const [label, applyLock] of lockedCases) {
+      resetEmpty();
+      applyLock();
+      assert.strictEqual(env.pressKey('ArrowUp'), false, `ArrowUp must be blocked under ${label}`);
+      assert.strictEqual(env.dk.histIdx, -1, `histIdx must remain -1 under ${label}`);
+      assert.strictEqual(env.getInput().value, '', `input must stay empty under ${label}`);
+    }
+    resetEmpty();
+  }
+
+  // 9) personChanged / onTokenGone 彻底清空历史与浏览态（运行时 + 源码链路验真）
+  {
+    env.getInput().focus();
+    env.getInput().setSelectionRange(0, 0);
+    assert.strictEqual(env.pressKey('ArrowUp'), true);
+    assert.strictEqual(env.dk.histIdx, 0);
+
+    env.triggerClearSession();
+    assert.strictEqual(env.dk.hist.length, 0, 'dockResetSession must wipe history');
+    assert.strictEqual(env.dk.histIdx, -1, 'dockResetSession must reset histIdx');
+    assert.strictEqual(env.dk.histDraft, '', 'dockResetSession must reset histDraft');
+    assert.strictEqual(env.getInput().value, '', 'dockResetSession must clear input');
+    assert.strictEqual(env.pressKey('ArrowUp'), false, 'ArrowUp after session clear must see zero previous colleague history');
+
+    // 校验真实源码接线：main.js personChanged / onTokenGone -> trIpc.clearSessionDrafts() -> dock:clear-session -> preload onDockClear -> dockResetSession
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'src/main.js'), 'utf8');
+    const trIpcSrc = fs.readFileSync(path.join(ROOT, 'src/translate-ipc.js'), 'utf8');
+    const preloadSrc = fs.readFileSync(path.join(ROOT, 'src/shell/preload.js'), 'utf8');
+    const shellSrc = fs.readFileSync(path.join(ROOT, 'src/shell/shell.js'), 'utf8');
+    assert(/personChanged:\s*\(\)\s*=>\s*\{[\s\S]*?trIpc\?\.clearSessionDrafts\(\)/.test(mainSrc), 'main.js personChanged must call trIpc?.clearSessionDrafts()');
+    assert(/onTokenGone:\s*\(\)\s*=>\s*\{[\s\S]*?trIpc\?\.clearSessionDrafts\(\)/.test(mainSrc), 'main.js onTokenGone must call trIpc?.clearSessionDrafts()');
+    assert(/clearSessionDrafts\(\)\s*\{[\s\S]*?wc\.send\('dock:clear-session'\)/.test(trIpcSrc), 'translate-ipc.js clearSessionDrafts must send dock:clear-session');
+    assert(/onDockClear:\s*\(cb\)\s*=>\s*ipcRenderer\.on\('dock:clear-session'/.test(preloadSrc), 'preload.js must expose onDockClear for dock:clear-session');
+    assert(/dockHistExit/.test(shellSrc), 'shell.js must call dockHistExit on panel hide / tab switch');
+  }
+
+  // 10) 纯内存不落盘：draft 不带 hist、未调用 localStorage/sessionStorage/indexedDB、重启清空
+  for (const c of env.draftCalls) {
+    assert(!c.d || !('hist' in c.d), 'dockDraft payload must never persist hist');
+  }
+  const freshEnv = createDockEnv();
+  freshEnv.pushDock();
+  assert.strictEqual(freshEnv.dk.hist.length, 0, 'fresh app start must have empty history');
+
+  console.log('翻译框历史记录自检（50条上限/去重/光标与IME守卫/草稿恢复/清旧译文黄条/换人退登锁屏隔离/纯内存）：全部通过');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
