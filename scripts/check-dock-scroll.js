@@ -159,6 +159,19 @@ app.whenReady().then(async () => {
   const ph = await w.webContents.executeJavaScript("(() => { const el = document.querySelector('.dk-in'); return el ? el.placeholder : null; })()");
   assert(ph !== null, '找不到回复框 .dk-in');
   assert.strictEqual(ph, '', `回复框不该有灰字提示：${ph}`);
-  console.log(`翻译页滚动自检通过（中间：${mid.frames.length} 帧位置不变，新消息出「新消息」，点了回到最新；底部：跟到最新；回复框无灰字提示）`);
+  // 列表区空着时（界面第二轮第 24 条）：和别的页面一样是一句 .empty-line，14px、sand 11 灰字
+  const empty = await w.webContents.executeJavaScript(`(async () => {
+    window.__cbs.dock({ ...JSON.parse(JSON.stringify(window.__dock)), readable: 'nochat', items: [], title: '', seq: 9e9 });
+    await new Promise((r) => setTimeout(r, 300));
+    const el = document.querySelector('.dk-list .empty-line');
+    if (!el) return null;
+    const cs = getComputedStyle(el);
+    const probe = document.createElement('span'); probe.style.color = 'var(--sand-11)'; document.body.append(probe);
+    const want = getComputedStyle(probe).color; probe.remove();
+    return { text: el.textContent, size: cs.fontSize, color: cs.color, want, hint: el.classList.contains('hint') };
+  })()`);
+  assert(empty, '没找到列表区的空状态 .empty-line');
+  assert.deepStrictEqual([empty.text, empty.size, empty.color, empty.hint], ['先在左边点开一个聊天。', '14px', empty.want, false], `列表区空状态：${JSON.stringify(empty)}`);
+  console.log(`翻译页滚动自检通过（中间：${mid.frames.length} 帧位置不变，新消息出「新消息」，点了回到最新；底部：跟到最新；回复框无灰字提示；空状态一句话）`);
   app.exit(0);
 }).catch((e) => { console.error(e); app.exit(1); });
