@@ -1508,7 +1508,9 @@ function trackNet() {
   for (const acc of visibleAccounts()) {
     const prev = netLastSeen.get(acc.id) || { problem: '', login: '', downAt: 0 };
     const p = problems.get(acc.id);
-    const problem = p ? String(p.kind || 'unknown').slice(0, 20) : '';
+    const rawProblem = p ? String(p.kind || 'unknown').slice(0, 20) : '';
+    // 页面反复崩溃暂停刷新属于渲染进程故障，已由 crash_stop 单独记录，不混入网络掉线（down）统计
+    const problem = rawProblem === 'crash' ? '' : rawProblem;
     const login = loginStates.get(acc.id) || '';
     const next = { ...prev, problem, login };
     if (problem && problem !== prev.problem) {
@@ -1754,6 +1756,7 @@ const TEAM_PROXY_PROBLEM = {
 function parkAccount(acc) {
   abortConfirm(acc.id);
   swAuthTracker.forgetAccount(acc.id);
+  hangGuard.forget(acc.id);
   if (isLite(acc)) liteHost.stop(acc.id); else destroyView(acc.id);
   clearRetry(acc.id);
   problems.delete(acc.id);
@@ -1832,6 +1835,7 @@ function scheduleRetry(id) {
 async function retryNow(id) {
   const acc = findAcc(id);
   if (!acc) return;
+  if (viewStarting.has(id)) return;
   clearRetry(id);
   const problem = problems.get(id);
   if (problem && problem.config) { openEditor(id); return; }
@@ -1840,11 +1844,17 @@ async function retryNow(id) {
     hangGuard.resetCrashes(id);
     problems.delete(id);
     destroyView(id);
-    await createView(acc);
+    refresh();
+    await startAccount(acc);
     refresh();
     return;
   }
-  if (!views.has(id)) { await createView(acc); refresh(); return; }
+  if (!views.has(id)) {
+    refresh();
+    await startAccount(acc);
+    refresh();
+    return;
+  }
   // 页面重新加载期间提示还在：标上「正在连接」，点了能看出有反应；加载失败会换成新的提示，成功就收起
   if (problem) setProblem(id, { ...problem, connecting: true });
   reconnect(id);
@@ -2266,7 +2276,6 @@ const hangGuard = createHangGuard({
   isCurrentWc: (id, wc) => views.get(id)?.webContents === wc,
   onHung: (id) => {
     const acc = findAcc(id);
-    netEvent(id, 'hung');
     console.warn(`账号 ${id} 页面持续无响应，正在强行重建`);
     if (acc) team?.recordEvent(acc, 'hung');
   },
@@ -2395,9 +2404,12 @@ async function createView(acc, loadDelay = 0) {
   // 页面进程崩溃后调试连接会断开，直接重建这个账号的视图，保证环境设置重新生效
   wc.on('render-process-gone', (_e, details) => {
     if (details.reason === 'clean-exit') return;
-    netEvent(acc.id, 'crash', { detail: String(details.reason).slice(0, 20) });
+    if (!accounts.includes(acc) || isParked(acc) || views.get(acc.id) !== view) return;
     const verdict = hangGuard.onRenderProcessGone(acc.id, wc);
+    if (verdict.action === 'ignore') return;
+    const reason = String(details.reason).slice(0, 20);
     if (verdict.action === 'stop') {
+      netEvent(acc.id, 'crash_stop', { detail: reason });
       console.warn(`账号 ${acc.id} 的页面进程 10 分钟内退出已达 ${verdict.count} 次（${details.reason}），停止自动重建`);
       if (views.get(acc.id) === view) destroyView(acc.id);
       setProblem(acc.id, {
@@ -2408,14 +2420,16 @@ async function createView(acc, loadDelay = 0) {
       });
       return;
     }
+    if (verdict.wasHungKill) netEvent(acc.id, 'hung');
+    else netEvent(acc.id, 'crash', { detail: reason });
     console.warn(`账号 ${acc.id} 的页面进程退出（${details.reason}），正在重建`);
     rebuilding.add(acc.id);
     setTimeout(async () => {
       try {
-        // 这 1 秒里账号被删了，或视图已经被别处重建（比如保存了设置），就不再动它
-        if (!accounts.includes(acc) || views.get(acc.id) !== view) return;
+        // 这 1 秒里账号被删了、停用了，或视图已经被别处重建（比如保存了设置），就不再动它
+        if (!accounts.includes(acc) || isParked(acc) || views.get(acc.id) !== view) return;
         destroyView(acc.id);
-        await createView(acc);
+        await startAccount(acc);
         refresh();
       } finally {
         rebuilding.delete(acc.id);

@@ -35,7 +35,7 @@ function createHangGuard({
   const ensure = (id) => {
     let st = hangState.get(id);
     if (!st) {
-      st = { count: 0, firstAt: 0, callers: new Set(), killing: false, unresponsiveAt: 0 };
+      st = { count: 0, firstAt: 0, callers: new Set(), killing: false, killAt: 0, unresponsiveAt: 0 };
       hangState.set(id, st);
     }
     return st;
@@ -43,6 +43,7 @@ function createHangGuard({
 
   function noteResume() {
     lastResumeAt = now();
+    hangState.clear();
   }
 
   function onSuccess(id, _caller, wc) {
@@ -66,10 +67,18 @@ function createHangGuard({
 
   function onTimeout(id, caller, wc) {
     if (!id || !wc || wc.isDestroyed() || !isCurrentWc(id, wc)) return false;
-    const st = ensure(id);
-    if (st.killing) return false;
-    if (wc.isLoading()) return false;
     const t = now();
+    const st = ensure(id);
+    if (st.killing) {
+      if (t - st.killAt < HUNG_KILL_TTL_MS) return false;
+      st.killing = false;
+      st.killAt = 0;
+      hungKills.delete(id);
+    }
+    // 加载中、休眠唤醒宽限期（60s 内）、正在下载期间：一律前置拦截，不累加计数
+    const inResumeGrace = lastResumeAt > 0 && t - lastResumeAt < RESUME_GRACE_MS;
+    if (wc.isLoading() || inResumeGrace || isDownloading(id)) return false;
+
     if (st.count === 0) st.firstAt = t;
     st.count += 1;
     if (typeof caller === 'string' && caller) st.callers.add(caller);
@@ -77,17 +86,16 @@ function createHangGuard({
     const spanOk = t - st.firstAt >= HANG_MIN_SPAN_MS;
     const countOk = st.count >= HANG_MIN_TIMEOUTS;
     const callersOk = st.callers.size >= HANG_MIN_CALLERS;
-    const notResuming = lastResumeAt <= 0 || t - lastResumeAt >= RESUME_GRACE_MS;
-    const notDownloading = !isDownloading(id);
-    if (!spanOk || !countOk || !callersOk || !notResuming || !notDownloading) return false;
+    if (!spanOk || !countOk || !callersOk) return false;
     if (wc.isDestroyed() || wc.isLoading()) return false;
 
-    // 触发强杀前先复位计数并立重入锁，防在 render-process-gone 到达前重复触发
+    // 触发强杀前先复位计数并立重入锁（带 killAt 超时自动解锁）
     st.count = 0;
     st.firstAt = 0;
     st.callers.clear();
     st.unresponsiveAt = 0;
     st.killing = true;
+    st.killAt = t;
     hungKills.set(id, { wc, at: t });
     try { onHung(id, wc); } catch {}
     try {
@@ -96,6 +104,7 @@ function createHangGuard({
       }
     } catch {
       st.killing = false;
+      st.killAt = 0;
       hungKills.delete(id);
       return false;
     }
@@ -103,6 +112,9 @@ function createHangGuard({
   }
 
   function onRenderProcessGone(id, wc) {
+    if (!id || (wc && !isCurrentWc(id, wc))) {
+      return { action: 'ignore', count: 0, wasHungKill: false };
+    }
     const t = now();
     hangState.delete(id);
     const hk = hungKills.get(id);

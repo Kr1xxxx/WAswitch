@@ -706,6 +706,7 @@ function loadCheckLoginsFromMain(bindings) {
       acc: accObj,
       view: viewObj,
       accounts: [accObj],
+      isParked: () => false,
       views: new Map([['m1', viewObj]]),
       rebuilding: new Set(),
       hangGuard: mainGuard,
@@ -713,6 +714,7 @@ function loadCheckLoginsFromMain(bindings) {
       console: { warn() {} },
       destroyView: (id) => destroyed.push(id),
       createView: async () => {},
+      startAccount: async () => {},
       refresh: () => {},
       setProblem: (id, p) => problemsSet.push([id, p]),
       setTimeout: (fn, ms) => { rebuildScheduled.push(ms); return 1; },
@@ -731,6 +733,307 @@ function loadCheckLoginsFromMain(bindings) {
     assert.strictEqual(problemsSet.length, 1);
     assert.strictEqual(problemsSet[0][0], 'm1');
     assert.strictEqual(problemsSet[0][1].kind, 'crash', '第 4 次应置 kind:crash 问题页');
+  });
+
+  // 8 (B-1). retryNow 处理 kind:'crash' 必须走 viewStarting 单飞锁并提前 refresh，防双击双视图与抢跑 loadURL
+  await test('8 (B-1). retryNow 单飞锁防并发双视图、提前 refresh 且不抢在 fingerprint.attach 前裸跑 loadURL', async () => {
+    const mainSrc = fs.readFileSync(path.join(root, 'src/main.js'), 'utf8');
+    const rStart = mainSrc.indexOf('async function retryNow(id)');
+    const rEnd = mainSrc.indexOf('\n// ---------- 页面加载完却一直空白', rStart);
+    const sStart = mainSrc.indexOf('const viewStarting = new Set();');
+    const sEnd = mainSrc.indexOf('\n// 主进程看到的轻量模式状态', sStart);
+    assert.ok(rStart > 0 && rEnd > rStart && sStart > 0 && sEnd > sStart, '未找到 retryNow 或 startAccount 定义');
+
+    const acc = { id: 'c1', name: 'CrashAcc', mode: 'web' };
+    const views = new Map();
+    const problems = new Map([['c1', { kind: 'crash', title: 't', short: 's', text: 'x' }]]);
+    const events = [];
+    let createCalls = 0;
+    let loadUrlCalls = 0;
+    let resolveProxy;
+    let resolveFingerprint;
+
+    const snippet = `${mainSrc.slice(sStart, sEnd)}\n${mainSrc.slice(rStart, rEnd)}\n({ retryNow, startAccount, viewStarting })`;
+    const { retryNow, viewStarting } = vm.runInContext(snippet, vm.createContext({
+      Set, Map, Promise,
+      findAcc: (id) => (id === 'c1' ? acc : null),
+      isParked: () => false,
+      isLite: () => false,
+      clearRetry: () => {},
+      openEditor: () => {},
+      startLite: () => {},
+      problems,
+      views,
+      TEAM_PROXY_PROBLEM: { kind: 'teamProxy' },
+      hangGuard: { resetCrashes: (id) => events.push(`resetCrashes:${id}`) },
+      destroyView: (id) => { views.delete(id); events.push(`destroyView:${id}`); },
+      refresh: () => events.push(`refresh:hasProblem=${problems.has('c1')}`),
+      setProblem: (id, p) => { problems.set(id, p); events.push(`setProblem:${id}`); },
+      reconnect: (id) => { loadUrlCalls += 1; events.push(`reconnect:${id}`); },
+      createView: async (a) => {
+        createCalls += 1;
+        events.push(`createView:start:${createCalls}`);
+        await new Promise((r) => { resolveProxy = r; });
+        const wc = { isDestroyed: () => false, loadURL: () => { loadUrlCalls += 1; return Promise.resolve(); } };
+        views.set(a.id, { webContents: wc });
+        events.push('views:set');
+        await new Promise((r) => { resolveFingerprint = r; });
+        events.push('fingerprint:attached');
+        return views.get(a.id);
+      },
+    }));
+
+    // 场景 1：第 1 次点击进入 proxy.apply 期间立刻双击，绝不能并发创建第 2 个 view，且必须已提前 refresh 清掉 problem
+    const p1 = retryNow('c1');
+    await flush();
+    assert.strictEqual(createCalls, 1, '第 1 次点击应启动 createView');
+    assert.strictEqual(viewStarting.has('c1'), true, '重建期间必须持有 viewStarting 单飞锁');
+    assert.ok(events.includes('refresh:hasProblem=false'), '清掉 problem 后、等待 createView 完成前必须立即 refresh()');
+
+    const p2 = retryNow('c1'); // 在 proxy.apply 期间双击
+    await flush();
+    assert.strictEqual(createCalls, 1, 'proxy.apply 期间双击不能并发创建第 2 个 view');
+
+    // 场景 2：proxy.apply 完成、views.set 已执行，但 fingerprint.attach 尚未完成时再次点击，绝不能穿透到 reconnect/loadURL
+    resolveProxy();
+    await flush();
+    assert.strictEqual(views.has('c1'), true);
+    const p3 = retryNow('c1');
+    await flush();
+    assert.strictEqual(loadUrlCalls, 0, 'fingerprint.attach 完成前再次点击绝不能穿透裸跑 loadURL');
+    assert.strictEqual(createCalls, 1, '仍只能有 1 个 view，零孤儿视图');
+
+    resolveFingerprint();
+    await Promise.all([p1, p2, p3]);
+    assert.strictEqual(viewStarting.has('c1'), false, '重建完成后必须释放 viewStarting 锁');
+  });
+
+  // 9 (I-1). 连接记录中文映射 hung / crash_stop、卡死自愈不双写 crash、第 4 次停刷不写失实文案且不混入 24h 网络掉线次数
+  await test('9 (I-1). 连接记录映射 hung/crash_stop、卡死自愈不双写 crash、停刷不计入 24h 网络掉线', async () => {
+    const shellSrc = fs.readFileSync(path.join(root, 'src/shell/shell.js'), 'utf8');
+    const netStart = shellSrc.indexOf('const NET_TEXT = {');
+    const netEnd = shellSrc.indexOf('function fmtDur(ms)', netStart);
+    assert.ok(netStart > 0 && netEnd > netStart, '未找到 shell.js NET_TEXT');
+    const { NET_TEXT } = vm.runInContext(`${shellSrc.slice(netStart, netEnd)}\n({ NET_TEXT })`, vm.createContext({
+      fmtDur: (ms) => `${ms}ms`,
+    }));
+    assert.strictEqual(typeof NET_TEXT.hung, 'function', 'NET_TEXT 必须映射 hung');
+    assert.strictEqual(typeof NET_TEXT.crash_stop, 'function', 'NET_TEXT 必须映射 crash_stop');
+    assert.ok(!/hung|crash/i.test(NET_TEXT.hung({})), `hung 文案不能暴露裸英文：${NET_TEXT.hung({})}`);
+    assert.ok(!/hung|crash/i.test(NET_TEXT.crash_stop({})), `crash_stop 文案不能暴露裸英文：${NET_TEXT.crash_stop({})}`);
+    assert.ok(!/已自动重新打开/.test(NET_TEXT.crash_stop({})), `crash_stop 不能写失实「已自动重新打开」：${NET_TEXT.crash_stop({})}`);
+    assert.ok(/hung/.test(shellSrc.slice(netStart, shellSrc.indexOf('function quickTiles', netStart)))
+      && /crash_stop/.test(shellSrc.slice(netStart, shellSrc.indexOf('function quickTiles', netStart))),
+      '连接记录列表标红判断必须纳入 hung 与 crash_stop');
+
+    // 验证 main.js trackNet 不将 kind:'crash' 写成网络 down（不产生「连不上（crash）」也不计入 24h 网络掉线）
+    const mainSrc = fs.readFileSync(path.join(root, 'src/main.js'), 'utf8');
+    const tnStart = mainSrc.indexOf('function trackNet()');
+    const tnEnd = mainSrc.indexOf('\n// ---------- 断线提醒', tnStart);
+    const netEvents = [];
+    const problems = new Map([['n1', { kind: 'crash' }]]);
+    const { trackNet } = vm.runInContext(`${mainSrc.slice(tnStart, tnEnd)}\n({ trackNet })`, vm.createContext({
+      Map, Date, console: { warn() {} },
+      netLog: {},
+      netLastSeen: new Map(),
+      visibleAccounts: () => [{ id: 'n1' }],
+      problems,
+      loginStates: new Map(),
+      problemCode,
+      netEvent: (id, kind, extra) => netEvents.push({ id, kind, ...(extra || {}) }),
+    }));
+    trackNet();
+    assert.strictEqual(netEvents.some((e) => e.kind === 'down'), false, `kind:'crash' 绝不能写入网络 down 事件（实际 ${JSON.stringify(netEvents)}）`);
+
+    // 验证 main.js render-process-gone：卡死自愈只记 1 条 hung 不双写 crash；第 4 次停刷记 crash_stop 不写 crash
+    const { createHangGuard } = require('../src/hang-guard');
+    const rpgStart = mainSrc.indexOf("wc.on('render-process-gone'");
+    const rpgEnd = mainSrc.indexOf('\n  });\n', rpgStart) + 6;
+    const rpgCode = mainSrc.slice(rpgStart, rpgEnd);
+    let now = 5_000_000;
+    const logged = [];
+    const accObj = { id: 'r1', name: 'LogAcc' };
+    const wcObj = makeFakeWc(() => {});
+    let rpgHandler = null;
+    wcObj.on = (ev, fn) => { if (ev === 'render-process-gone') rpgHandler = fn; };
+    const viewObj = { webContents: wcObj };
+    const guard = createHangGuard({
+      now: () => now,
+      isDownloading: () => false,
+      isCurrentWc: (id, w) => id === 'r1' && w === wcObj,
+      onHung: () => {},
+      onCrashed: () => {},
+    });
+    vm.runInContext(rpgCode, vm.createContext({
+      wc: wcObj, acc: accObj, view: viewObj,
+      accounts: [accObj],
+      isParked: () => false,
+      views: new Map([['r1', viewObj]]),
+      rebuilding: new Set(),
+      hangGuard: guard,
+      netEvent: (id, kind, extra) => logged.push({ id, kind, ...(extra || {}) }),
+      console: { warn() {} },
+      destroyView: () => {},
+      createView: async () => {},
+      startAccount: async () => {},
+      refresh: () => {},
+      setProblem: () => {},
+      setTimeout: () => 1,
+    }));
+    // 1) 卡死触发强杀 -> render-process-gone（第 1 次重建）：只能记 hung，不能双写 crash
+    guard.onTimeout('r1', 'loginState', wcObj);
+    now += 30_000;
+    guard.onTimeout('r1', 'readOpenChat', wcObj);
+    now += 35_000;
+    guard.onTimeout('r1', 'loginState', wcObj);
+    rpgHandler({}, { reason: 'killed' });
+    assert.deepStrictEqual(logged.map((e) => e.kind), ['hung'], `卡死自愈只能记 1 条 hung，不能双写 crash（实际 ${JSON.stringify(logged)}）`);
+
+    // 2) 再正常崩溃 2 次（第 2、3 次重建）-> 记 crash；第 4 次停刷 -> 记 crash_stop，不写失实 crash
+    logged.length = 0;
+    rpgHandler({}, { reason: 'crashed' });
+    rpgHandler({}, { reason: 'crashed' });
+    rpgHandler({}, { reason: 'crashed' });
+    assert.deepStrictEqual(logged.map((e) => e.kind), ['crash', 'crash', 'crash_stop'],
+      `第 2/3 次应记 crash，第 4 次停刷应记 crash_stop（实际 ${JSON.stringify(logged)}）`);
+  });
+
+  // 10 (I-2). 旧 wc 晚到退出与停号/删号后退出均被忽略；parkAccount/removeAccount 彻底清理 hangGuard
+  await test('10 (I-2). 旧 wc 晚到退出与停号/删号退出被忽略，parkAccount 彻底清理 hangGuard', async () => {
+    const { createHangGuard } = require('../src/hang-guard');
+    let now = 6_000_000;
+    const crashed = [];
+    const wcOld = makeFakeWc(() => {});
+    const wcNew = makeFakeWc(() => {});
+    const activeWc = new Map([['s1', wcNew]]);
+    const guard = createHangGuard({
+      now: () => now,
+      isDownloading: () => false,
+      isCurrentWc: (id, w) => activeWc.get(id) === w,
+      onCrashed: (id) => crashed.push(id),
+    });
+
+    // 直接测试 hangGuard.onRenderProcessGone：旧 wc 晚到必须返回 ignore，不记 crashed 也不污染新 wc 限频
+    const staleVerdict = guard.onRenderProcessGone('s1', wcOld);
+    assert.strictEqual(staleVerdict.action, 'ignore', `旧 wc 晚到应返回 ignore，实际 ${JSON.stringify(staleVerdict)}`);
+    assert.strictEqual(crashed.length, 0, '旧 wc 晚到不能误报 crashed');
+
+    // 验证 main.js render-process-gone 入口守卫：旧 view / 已停号 / 已删号一律直接忽略，不盖新视图 C3 错误页
+    const mainSrc = fs.readFileSync(path.join(root, 'src/main.js'), 'utf8');
+    const rpgStart = mainSrc.indexOf("wc.on('render-process-gone'");
+    const rpgEnd = mainSrc.indexOf('\n  });\n', rpgStart) + 6;
+    const rpgCode = mainSrc.slice(rpgStart, rpgEnd);
+    const accObj = { id: 's1', name: 'StaleAcc' };
+    const oldView = { webContents: wcOld };
+    const newView = { webContents: wcNew };
+    let rpgHandler = null;
+    wcOld.on = (ev, fn) => { if (ev === 'render-process-gone') rpgHandler = fn; };
+    let parked = false;
+    let accList = [accObj];
+    const views = new Map([['s1', newView]]); // 当前已切到 newView
+    const problemsSet = [];
+    const netEvents = [];
+    let guardCalls = 0;
+    vm.runInContext(rpgCode, vm.createContext({
+      wc: wcOld, acc: accObj, view: oldView,
+      get accounts() { return accList; },
+      isParked: () => parked,
+      views,
+      rebuilding: new Set(),
+      hangGuard: { onRenderProcessGone: () => { guardCalls += 1; return { action: 'stop', count: 4, wasHungKill: false }; } },
+      netEvent: (id, kind) => netEvents.push([id, kind]),
+      console: { warn() {} },
+      destroyView: () => {},
+      createView: async () => {},
+      startAccount: async () => {},
+      refresh: () => {},
+      setProblem: (id, p) => problemsSet.push([id, p]),
+      setTimeout: () => 1,
+    }));
+    // 1) views 已换成 newView，旧 view 晚到退出
+    rpgHandler({}, { reason: 'crashed' });
+    assert.strictEqual(guardCalls, 0, '旧 view 晚到退出不能进入 onRenderProcessGone');
+    assert.strictEqual(problemsSet.length, 0, '旧 view 晚到退出不能覆盖新视图 C3 错误页');
+    assert.strictEqual(netEvents.length, 0, '旧 view 晚到退出不能写连接记录');
+    // 2) 停号后退出
+    views.set('s1', oldView);
+    parked = true;
+    rpgHandler({}, { reason: 'crashed' });
+    assert.strictEqual(guardCalls, 0, '停号后 render-process-gone 必须忽略');
+    // 3) 删号后退出
+    parked = false;
+    accList = [];
+    rpgHandler({}, { reason: 'crashed' });
+    assert.strictEqual(guardCalls, 0, '删号后 render-process-gone 必须忽略');
+
+    // 验证 parkAccount(acc) 调用 hangGuard.forget(acc.id)
+    const parkStart = mainSrc.indexOf('function parkAccount(acc)');
+    const parkEnd = mainSrc.indexOf('\n// 重新显示并启动', parkStart);
+    assert.ok(parkStart > 0 && parkEnd > parkStart);
+    const parkSrc = mainSrc.slice(parkStart, parkEnd);
+    assert.ok(/hangGuard\.forget\(acc\.id\)/.test(parkSrc), 'parkAccount 必须调用 hangGuard.forget(acc.id) 清理状态');
+  });
+
+  // 11 (I-3). noteResume 清空睡前计数、宽限期/下载期不累加超时计数、st.killing 超 30s 自动解锁
+  await test('11 (I-3). noteResume 清空睡前 hangState、宽限期/下载期不累加、killing 超 30s 自动解锁', async () => {
+    const { createHangGuard } = require('../src/hang-guard');
+    let now = 7_000_000;
+    const downloading = new Set();
+    const hungEvents = [];
+    const wc1 = makeFakeWc(() => {});
+    const guard = createHangGuard({
+      now: () => now,
+      isDownloading: (id) => downloading.has(id),
+      isCurrentWc: () => true,
+      onHung: (id) => hungEvents.push(id),
+    });
+
+    // 11a. 睡前已有 2 次跨调用方超时（跨度 >60s），休眠唤醒 noteResume 后，宽限期刚过单点超时绝不能误杀
+    guard.onTimeout('r1', 'loginState', wc1);
+    now += 40_000;
+    guard.onTimeout('r1', 'readOpenChat', wc1);
+    now += 25_000;
+    guard.noteResume(); // 休眠唤醒
+    now += 30_000; // 宽限期内超时：不应累加
+    guard.onTimeout('r1', 'readChatPeer', wc1);
+    now += 31_000; // 刚过 60s 宽限期，发生单点超时
+    guard.onTimeout('r1', 'loginState', wc1);
+    assert.strictEqual(wc1.crashCalls, 0, '睡前计数应在 noteResume 时清空且宽限期内不累加，宽限期刚过单点超时不能误杀');
+    assert.strictEqual(hungEvents.length, 0);
+
+    // 11b. 下载期间连续超时不累加计数，下载一结束单点超时不误杀
+    const wc2 = makeFakeWc(() => {});
+    downloading.add('r2');
+    guard.onTimeout('r2', 'loginState', wc2);
+    now += 35_000;
+    guard.onTimeout('r2', 'readOpenChat', wc2);
+    now += 35_000;
+    guard.onTimeout('r2', 'readChatPeer', wc2);
+    downloading.delete('r2');
+    now += 1_000;
+    guard.onTimeout('r2', 'loginState', wc2);
+    assert.strictEqual(wc2.crashCalls, 0, '下载期间超时不能累加，下载刚结束单点超时不能误杀');
+
+    // 11c. st.killing 在 render-process-gone 丢失且超过 30s 后自动解锁，恢复卡死检测能力
+    const wc3 = makeFakeWc(() => {});
+    guard.onTimeout('r3', 'loginState', wc3);
+    now += 30_000;
+    guard.onTimeout('r3', 'readOpenChat', wc3);
+    now += 35_000;
+    guard.onTimeout('r3', 'loginState', wc3);
+    assert.strictEqual(wc3.crashCalls, 1, '首次应触发强杀');
+    // 29s 内仍在 killing 锁内，不重入
+    now += 29_000;
+    guard.onTimeout('r3', 'loginState', wc3);
+    assert.strictEqual(wc3.crashCalls, 1, '30s 内不能重入');
+    // 超过 30s（共 31s）未收到 render-process-gone：自动解锁后重新满足 60s/3次/2调用方应能再次强杀
+    now += 2_000;
+    guard.onTimeout('r3', 'loginState', wc3); // 新第 1 次
+    now += 30_000;
+    guard.onTimeout('r3', 'readOpenChat', wc3); // 新第 2 次
+    now += 35_000;
+    guard.onTimeout('r3', 'loginState', wc3); // 新第 3 次（跨度 65s）
+    assert.strictEqual(wc3.crashCalls, 2, 'st.killing 超过 30s 后应自动解锁并允许重新自愈');
   });
 
   // 7. team/index.js EVENT_KINDS 放行 crashed / hung / blind 且 detail 留空
