@@ -450,6 +450,14 @@ function setDetectedPhone(acc, phone) {
   pushState();
 }
 
+// 退出登录：读到的号码作废（下次登录再读）。手填的 phone 不动
+function clearDetectedPhone(acc) {
+  if (!acc || !acc.phoneDetected) return;
+  acc.phoneDetected = '';
+  saveAccounts();
+  pushState();
+}
+
 function cleanNote(note) {
   return String(note || '').replace(/\s+/g, ' ').trim().slice(0, NOTE_MAX);
 }
@@ -1968,7 +1976,9 @@ async function checkLogin(acc) {
     const state = await waPage.loginState(view.webContents);
     if (state === 'unknown') return false;
     // 登录后读一次自己的手机号（只读 localStorage，见 wa-page.js）；掉线后重新登录再读
-    if (state === 'needs_qr') phoneRead.delete(acc.id);
+    // 停在扫码页：读到的号码作废（重新扫码的可能是另一个号）。已经清过就什么都不做，所以每次掉线只存一次；
+    // MCP 读对话前的检查可能先把状态改成要扫码，这里不看之前的状态，照样清
+    if (state === 'needs_qr') { phoneRead.delete(acc.id); clearDetectedPhone(acc); }
     if (state === 'logged_in' && !phoneRead.has(acc.id)) {
       const phone = await waPage.readOwnNumber(view.webContents);
       if (phone) { phoneRead.add(acc.id); setDetectedPhone(acc, phone); }
@@ -2548,6 +2558,7 @@ function bindLiteEvents() {
     }
     if (status !== 'open') resetLiteBackfill(id);
     if (status === 'loggedOut' && crmQueue && (crmOn(acc) || keepQueue(acc))) crmQueue.rebackfill(id);
+    if (status === 'loggedOut') { liteMe.delete(id); clearDetectedPhone(acc); } // 重新扫码的可能是另一个号
     if (status === 'open') { loginStates.set(id, 'logged_in'); noteLoggedIn(id, 'logged_in'); if (me) liteMe.set(id, me); setDetectedPhone(acc, waPage.parseWid(me)); }
     if (['qr', 'qrExpired', 'loggedOut'].includes(status)) loginStates.set(id, 'needs_qr');
     if (['qr', 'qrExpired', 'loggedOut'].includes(status)) mcp?.controller.gate.clearAccount(id);
