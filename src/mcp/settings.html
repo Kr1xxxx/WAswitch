@@ -78,7 +78,7 @@
 </head>
 <body>
   <h1>AI 接口</h1>
-  <p class="hint">开启后，本机的 AI 客户端（Claude Desktop、Claude Code 等）可以列出账号、看未读数、切换、添加、改名和删除账号。读对话列表、找对话和读聊天消息要另外打开第二层，起草回复、辅助工具（话术、翻译、客户时间）、客户资料（搜索、修改）也要另外打开。不能发送消息。只接受本机连接，需要 token。</p>
+  <p class="hint">开启后，本机的 AI 客户端（Claude Desktop、Claude Code 等）可以列出账号、看未读数、切换、添加、改名和删除账号。读聊天、起草回复、话术和翻译、客户名单要在下面「权限」里逐项打开。不能发送消息。只接受本机连接，需要 token。</p>
 
   <label class="switch"><input id="enabled" type="checkbox"><span class="txt"><span class="name">开启 AI 接口</span></span></label>
   <div id="state" role="status"></div>
@@ -99,7 +99,7 @@
     </div>
 
     <h2>权限</h2>
-    <label class="switch"><input id="layer2" type="checkbox"><span class="txt"><span class="name">允许 AI 找对话、读对话列表和聊天消息</span><span class="desc">每次都要你确认，一次最多读 50 条，内容会发给 AI 服务商；只读，不标已读。<br>网页版账号只能读打开着的对话，轻量版账号能读任意对话。</span></span></label>
+    <label class="switch"><input id="layer2" type="checkbox"><span class="txt"><span class="name">允许 AI 找对话、读对话列表和聊天消息</span><span class="desc">每次都要你确认，内容会发给 AI 服务商；只读、不标已读，读消息一次最多 50 条，网页版账号只能读打开着的那个对话。</span></span></label>
     <label class="switch"><input id="preview" type="checkbox"><span class="txt"><span class="name">同时读每个对话最后一条消息的预览</span><span class="desc">截到 100 字。</span></span></label>
     <div id="allowsBox">
       <p class="hint"><b>正在允许：</b></p>

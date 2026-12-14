@@ -719,8 +719,8 @@ body.wa-view #panel { border-left-color: transparent; }
 .tr-auto-name .sw { width: 10px; height: 10px; border-radius: var(--r-full); display: inline-block; margin-right: 8px; }
 .tr-auto-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 设置 › 连接记录：顶上的各号汇总表（账号、最近用时、24 小时掉线、现在），第三列右对齐 */
-.box.net-sum { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto auto; gap: 0 20px; }
-.net-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; min-height: 36px; font-size: var(--fs-m); }
+.box.net-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 0 20px; }
+.net-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; min-height: 36px; font-size: var(--fs-m); white-space: nowrap; }
 .net-row > :nth-child(3) { text-align: right; }
 .net-head { min-height: 28px; font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-11); }
 .net-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--sand-12); }

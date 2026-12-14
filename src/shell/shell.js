@@ -815,11 +815,14 @@ let undoBox = null;
 let undoTimer = null;
 let undoCap = null;
 let undoGone = null;
+let undoWatch = null; // 撤销条显示期间盯着工作台：客户卡开关表单、滚动时重新摆放
 function hideUndo() {
   clearTimeout(undoTimer);
   clearTimeout(undoCap);
   undoTimer = null;
   undoCap = null;
+  if (undoWatch) undoWatch();
+  undoWatch = null;
   if (undoBox) undoBox.remove();
   undoBox = null;
   const g = undoGone;
@@ -831,7 +834,13 @@ function undoRect(where) {
   const panel = document.getElementById('panel');
   // 客户资料页统一在 .cc-scroll 里滚动：撤销条按滚动区底部居中放置
   const list = panel && panel.querySelector('.cc-scroll');
-  if (where === 'panel' && visible(panel)) return { r: (visible(list) ? list : panel).getBoundingClientRect(), at: 'bottom' };
+  if (where === 'panel' && visible(panel)) {
+    const box = (visible(list) ? list : panel).getBoundingClientRect();
+    // 客户卡的新建、编辑表单底部固定着「取消」「保存」：撤销条放到按钮条上面，不盖住按钮
+    const acts = panel.querySelector('.lc-form-acts');
+    if (!visible(acts)) return { r: box, at: 'bottom' };
+    return { r: { left: box.left, width: box.width, bottom: Math.min(acts.getBoundingClientRect().top, box.bottom) }, at: 'bottom', gap: 10 };
+  }
   const hist = document.querySelector('.tp-hist');
   if (where === 'tp-hist' && s.page === 'translate' && visible(hist)) return { r: hist.getBoundingClientRect(), at: 'middle' };
   if (s.page === 'account' && visible($top)) return { r: $top.getBoundingClientRect(), at: 'middle' };
@@ -839,11 +848,11 @@ function undoRect(where) {
 }
 function placeUndo() {
   if (!undoBox) return;
-  const { r, at } = undoRect(undoBox.dataset.where);
+  const { r, at, gap = 12 } = undoRect(undoBox.dataset.where);
   const w = Math.max(0, r.width - 16);
   Object.assign(undoBox.style, { left: `${r.left + r.width / 2}px`, maxWidth: `${w}px` });
   if (at === 'middle') Object.assign(undoBox.style, { top: `${r.top + r.height / 2}px`, bottom: '', transform: 'translate(-50%, -50%)' });
-  else Object.assign(undoBox.style, { top: '', bottom: `${window.innerHeight - r.bottom + 12}px`, transform: 'translateX(-50%)' });
+  else Object.assign(undoBox.style, { top: '', bottom: `${window.innerHeight - r.bottom + gap}px`, transform: 'translateX(-50%)' });
 }
 async function runUndo(o) {
   hideUndo();
@@ -867,6 +876,14 @@ function showUndo(text, where, onUndo, onGone) {
   undoBox.addEventListener('mouseleave', arm);
   document.body.append(undoBox);
   placeUndo();
+  // 客户卡自己重画（打开、关掉表单）不经过 render()，滚动时按钮条也会挪：这两种都跟着重新摆放
+  const panel = document.getElementById('panel');
+  let frame = 0;
+  const again = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; placeUndo(); }); };
+  const mo = panel ? new MutationObserver(again) : null;
+  if (mo) mo.observe(panel, { childList: true, subtree: true });
+  document.addEventListener('scroll', again, true);
+  undoWatch = () => { if (mo) mo.disconnect(); document.removeEventListener('scroll', again, true); cancelAnimationFrame(frame); };
   arm();
   undoCap = setTimeout(hideUndo, UNDO_MAX_MS);
 }
@@ -1065,7 +1082,7 @@ function unrepliedPage() {
     ? h('section', { class: 'ur-sec' }, h('div', { class: 'ur-sh' }, title, h('span', { class: 'ur-n' }, rows.length)), rows.flatMap((e) => urRows(e, byId.get(e.accountId), false)))
     : null);
   page.append(h('h1', null, '待回复'));
-  if (!list.length) page.append(h('p', { class: 'empty-line ur-empty' }, '没有要回复或跟进的对话。'));
+  if (!list.length) page.append(h('p', { class: 'empty-line' }, '没有要回复或跟进的对话。'));
   page.append(...[
     sec('待回复', list.filter((e) => e.kind !== 'todo')),
     sec('待跟进', list.filter((e) => e.kind === 'todo')),

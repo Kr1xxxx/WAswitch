@@ -6,7 +6,7 @@
 //   4. 卡片上方的小标题（快捷设置、通知、翻译、使用提示）都是同一个 .sec-h：12px、600、灰字，左边缩进 4px
 //   5. 通用页快捷键拆成两行；团队页、关于页的时间写「今天 16:48」这种，不带秒和斜杠；关于页不再写「当前版本」
 //   6. 快捷设置四格的操作是 26 高的小按钮，四个按钮底边对齐
-//   7. 连接记录顶上是一张四列的表（读屏能认出表头），第三列右对齐；明细、通知记录、待回复空着时是一句 .empty-line，不套白框
+//   7. 连接记录顶上是一张四列的表（读屏能认出表头），第三列右对齐；账号名 40 字时别的列不换行、名字用省略号；明细、通知记录、待回复空着时是一句 .empty-line，不套白框
 // 用真的 shell 页面 + 假的主进程（fixtures/trsettings-fake-preload.js）。用法：xvfb-run -a npx electron --no-sandbox scripts/check-settings-tips.js
 const path = require('path');
 const fs = require('fs');
@@ -135,6 +135,32 @@ app.whenReady().then(async () => {
     assert(zero.weight === '400' && two.weight === '600' && zero.color !== two.color, `掉线次数：0 常规灰、有掉线红字加粗（${JSON.stringify([zero, two])}）`);
     assert(net.cells[2][3].color === two.color && net.cells[1][3].color !== two.color, '有问题时「现在」红字，正常灰字');
     await shot('settings-net-900');
+    // 账号名最长 40 字（编辑页 maxlength）：别的列不能被挤成一字一行，名字用省略号截断，完整名字放在 title 上
+    const longName = '德国汉堡汽配批发客户'.repeat(4);
+    assert.strictEqual(longName.length, 40);
+    const longAccs = [{ ...accs[0], name: longName }, accs[1]];
+    const lines = () => js(() => {
+      const t = document.querySelector('[role="table"]');
+      const nLines = (el) => { const r = document.createRange(); r.selectNodeContents(el); return new Set([...r.getClientRects()].filter((x) => x.width > 0).map((x) => Math.round(x.top))).size; };
+      const cells = [...t.querySelectorAll('[role="row"]')].map((row) => [...row.children].map((c) => ({ text: c.textContent, title: c.getAttribute('title'), sw: c.scrollWidth, cw: c.clientWidth, w: c.getBoundingClientRect().width, lines: nLines(c) })));
+      return { cells, tableSw: t.scrollWidth, tableCw: t.clientWidth, tableRight: t.getBoundingClientRect().right, pageRight: document.querySelector('.page').getBoundingClientRect().right };
+    });
+    for (const [wd, ht] of [[900, 600], [1280, 800]]) {
+      await w.setContentSize(wd, ht); await wait(300);
+      await go('net', { accounts: longAccs }); await wait(300); await js(() => render(true)); await wait(200);
+      const L = await lines();
+      const tag = `${wd}×${ht}`;
+      assert(L.tableSw <= L.tableCw && L.tableRight <= L.pageRight + 1, `${tag} 汇总表不横向溢出：${JSON.stringify([L.tableSw, L.tableCw, L.tableRight, L.pageRight])}`);
+      L.cells.forEach((row, ri) => row.forEach((c, ci) => {
+        assert.strictEqual(c.lines, 1, `${tag} 第 ${ri + 1} 行第 ${ci + 1} 格只有一行：${JSON.stringify(c)}`);
+        if (ri > 0 && ci === 0) return;
+        assert(c.sw <= c.cw, `${tag} 第 ${ri + 1} 行第 ${ci + 1} 格放得下：${JSON.stringify(c)}`);
+      }));
+      assert.strictEqual(L.cells[1][0].title, longName, `${tag} 长名字那一格的 title 是完整名字`);
+      assert(L.cells.every((r) => r[1].w > 0), `${tag} 「最近用时」列有宽度：${JSON.stringify(L.cells.map((r) => r[1]))}`);
+      await shot(`settings-net-long-${wd}`);
+    }
+    await w.setContentSize(900, 600); await wait(300);
     const emptyLine = () => js(() => [...document.querySelectorAll('.empty-line')].map((e) => ({ text: e.textContent, inBox: !!e.closest('.box'), size: getComputedStyle(e).fontSize, dx: Math.round(e.getBoundingClientRect().left - document.querySelector('.page h1').getBoundingClientRect().left) })));
     await js(() => { window.__netLog = []; netLogAt = 0; });
     await go('net', { accounts: accs }); await wait(300); await js(() => render(true)); await wait(200);
