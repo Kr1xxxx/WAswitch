@@ -275,14 +275,19 @@ function accountRow(acc) {
   // 从没登录过的号停在二维码页是正常的第一步：灰色“等待扫码”，不标红
   const { waiting, lost } = AccSub.qrState(acc);
   const liteNotOpen = acc.mode === 'lite' && acc.liteStatus !== 'open';
-  const ledTone = acc.problem || lost ? ' bad' : (waiting || acc.primaryClash || acc.exitChange || liteNotOpen) ? ' warn' : '';
+  const blind = !!(acc.blind && !acc.problem && !lost && !waiting);
+  const blindTip = blind ? '读不到对话，可能要更新软件' : '';
+  const ledTone = acc.problem || lost ? ' bad' : (waiting || acc.primaryClash || acc.exitChange || liteNotOpen || blind) ? ' warn' : '';
   avatar.append(h('span', { class: `acc-led${ledTone}`, 'aria-hidden': 'true' }));
   if (acc.problem || lost) avatar.append(h('span', { class: 'dot bad' }, '!'));
+  else if (blind) avatar.append(h('span', { class: 'dot warn', title: blindTip }, '!'));
   else if (s.collapsed && acc.unread) avatar.append(h('span', { class: `dot${quiet ? ' quiet' : ''}` }, acc.unread > 9 ? '9+' : acc.unread));
   const via = acc.mode === 'lite' ? `轻量模式，${acc.proxyLabel}` : acc.proxyLabel;
-  const tip = [acc.name, s.locked ? '' : acc.phone, via, acc.note, acc.unread ? `${acc.unread} 个未读对话` : '', acc.problem, waiting ? '等待扫码登录' : lost ? '需要扫码登录' : ''].filter(Boolean).join('\n');
+  const tip = [acc.name, s.locked ? '' : acc.phone, via, acc.note, acc.unread ? `${acc.unread} 个未读对话` : '', acc.problem, waiting ? '等待扫码登录' : lost ? '需要扫码登录' : '', blindTip].filter(Boolean).join('\n');
   // 名字下面一行：有问题时写问题，平时写号码尾号（完整号码和连接方式在悬停提示里）。锁着时不露号码（acc-sub.js）
-  const sub = AccSub.accountSub(acc, s.locked);
+  const baseSub = AccSub.accountSub(acc, s.locked);
+  const showBlindSub = blind && !acc.primaryClash && !acc.exitChange;
+  const sub = showBlindSub ? blindTip : baseSub;
   const row = h('button', {
     class: `row acc-row${on ? ' on' : ''}`, style: { '--acc-color': acc.color }, title: tip, 'aria-current': on ? 'true' : null,
     onclick: () => window.wa.switchTo(acc.id),
@@ -293,7 +298,7 @@ function accountRow(acc) {
     h('span', { class: 'name' },
       h('span', { class: 'name-text' }, acc.name),
       acc.mode === 'lite' ? h('span', { class: 'acc-kind' }, '轻量') : null),
-    sub ? h('span', { class: `sub${acc.problem || lost ? ' bad' : acc.primaryClash || acc.exitChange ? ' warn' : ''}` }, sub) : null),
+    sub ? h('span', { class: `sub${acc.problem || lost ? ' bad' : (acc.primaryClash || acc.exitChange || showBlindSub) ? ' warn' : ''}` }, sub) : null),
   quiet ? h('span', { class: 'mute', title: acc.muted ? '不弹通知' : '所在分组整组不弹通知' }, icon('bell-off', 13)) : null,
   acc.unread ? h('span', { class: `pill${quiet ? ' quiet' : ''}` }, acc.unread) : null);
   draggable(row, acc.id);
