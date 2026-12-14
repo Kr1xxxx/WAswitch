@@ -146,7 +146,7 @@ app.whenReady().then(async () => {
         const ox = getComputedStyle(e).overflowX;
         if ((ox === 'auto' || ox === 'scroll' || e === document.scrollingElement) && e.scrollWidth > e.clientWidth) over.push(`${e.tagName}.${e.className} ${e.scrollWidth}>${e.clientWidth}`);
       }
-      return { selW: Math.round(sel.getBoundingClientRect().width), btnRight: btn.getBoundingClientRect().right, rowRight: row.getBoundingClientRect().right, btnLines: new Set([...rg.getClientRects()].filter((x) => x.width > 0).map((x) => Math.round(x.top))).size, over };
+      return { selW: Math.round(sel.getBoundingClientRect().width), rowW: Math.round(row.getBoundingClientRect().width), btnRight: btn.getBoundingClientRect().right, rowRight: row.getBoundingClientRect().right, btnLines: new Set([...rg.getClientRects()].filter((x) => x.width > 0).map((x) => Math.round(x.top))).size, over };
     });
     // 账号名最长 40 字（编辑页 maxlength）：别的列不能被挤成一字一行，名字用省略号截断，完整名字放在 title 上
     const longName = '德国汉堡汽配批发客户'.repeat(4);
@@ -173,10 +173,10 @@ app.whenReady().then(async () => {
       assert(L.cells.every((r) => r[1].w > 0), `${tag} 「最近用时」列有宽度：${JSON.stringify(L.cells.map((r) => r[1]))}`);
       const F = await filterRow();
       assert(F.btnRight <= F.rowRight + 0.5 && F.btnLines === 1 && F.over.length === 0, `${tag} 「清空记录」完整露在右边、一行，页面不横向溢出：${JSON.stringify(F)}`);
-      // 名字短时下拉框和改之前一样宽（改之前量的是 136px），不占满一行
+      // 名字短时下拉框不占满一行：不超过那一行宽度的一半，并且比 40 字名字时窄（不按具体像素比，各机器字体不同）
       await go('net', { accounts: accs }); await wait(300); await js(() => render(true)); await wait(200);
       const S = await filterRow();
-      assert(S.selW === 136 && S.btnRight <= S.rowRight + 0.5 && S.over.length === 0, `${tag} 短名字时下拉框 136px 宽：${JSON.stringify(S)}`);
+      assert(S.selW <= S.rowW / 2 && S.selW < F.selW && S.btnRight <= S.rowRight + 0.5 && S.over.length === 0, `${tag} 短名字时下拉框不占满一行、比长名字时窄：${JSON.stringify({ S, longSelW: F.selW })}`);
       await go('net', { accounts: longAccs }); await wait(300); await js(() => render(true)); await wait(200);
       await shot(`settings-net-long-${wd}`);
     }
