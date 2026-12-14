@@ -6,7 +6,9 @@
 //      填错码自动提交，只显示一行“验证码不对或已过期”，码清空，还锁着；
 //   3) 填对 6 位自动登录成功：解锁，两个账号的页面建起来，两个号自动加入团队（/join，不用点按钮）；
 //      设置 › 团队显示名字和“退出登录”，没有后台地址、登记码和“加入团队”按钮；
-//   4) 后台说这台电脑被停用（403 revoked）：账号页面全部关掉，回到登录页，说明“这台电脑已被管理员停用”；
+//   3b) 已登录、带 --hidden 重新启动（开机自启）：窗口缩着不弹；后台回 426（版本太旧）时窗口弹出来；
+//   4) 已登录、带 --hidden 再启动一次，后台说这台电脑被停用（403 revoked）：窗口弹出来，账号页面全部关掉，
+//      回到登录页，说明“这台电脑已被管理员停用”；
 //   5) 策略改成 optional、重新启动：提示登录页有“稍后”，账号照常启动；点“稍后”回到账号页。
 // 900×600 下登录页文字不裁、不换行。
 // 运行：xvfb-run -a node scripts/check-login-lock.js
@@ -40,7 +42,7 @@ async function cdp(wsUrl) {
 const DEVICE = '11111111-2222-4333-8444-555555555555';
 const TOKEN = 'T'.repeat(43);
 const CODE = '246810'; // 假后台“发到邮箱”的验证码
-const srv = { policy: 'required', revoked: false, hits: [], joins: [] };
+const srv = { policy: 'required', revoked: false, upgrade: false, hits: [], joins: [] };
 const server = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => { body += c; });
@@ -57,6 +59,7 @@ const server = http.createServer((req, res) => {
       return json(200, { device_id: DEVICE, token: TOKEN, user: { name: 'Emma Schulz' }, allow_private: true, login: srv.policy });
     }
     if (!authed) return json(401, { error: '设备令牌无效' });
+    if (srv.upgrade) return json(426, { error: 'old_version', min_version: '99.0.0' });
     if (srv.revoked) return json(403, { error: '这台电脑已被管理员停用', revoked: true, device_id: DEVICE });
     if (req.url === '/api/device/logout') return json(200, { ok: true });
     if (req.url === '/api/device/join') {
@@ -74,9 +77,9 @@ const account = (id, name, proxyPort, seed) => ({
   fingerprint: { version: 2, os: process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux', region: 'SG', seed },
 });
 
-async function launch(profile, teamServer) {
+async function launch(profile, teamServer, extraArgs = []) {
   const port = await freePort();
-  const child = spawn(electron, ['--no-sandbox', `--remote-debugging-port=${port}`, path.join(__dirname, 'fixtures', 'login-lock-main.js')],
+  const child = spawn(electron, ['--no-sandbox', `--remote-debugging-port=${port}`, path.join(__dirname, 'fixtures', 'login-lock-main.js'), ...extraArgs],
     { env: { ...process.env, WASWITCH_TEST_PROFILE: profile, WASWITCH_TEST_TEAM_SERVER: teamServer }, stdio: ['ignore', 'ignore', 'pipe'] });
   let log = '';
   child.stderr.on('data', (chunk) => { log = (log + chunk).slice(-8000); });
@@ -213,11 +216,42 @@ async function launch(profile, teamServer) {
     const joined = srv.joins[0] ? srv.joins[0].accounts.map((a) => `${a.local_id}:${a.phone}`).join(',') : '';
     check(joined === '1:,2:', `加入时带着每个号自己的号码（这里还没读到，是空的）（${joined}）`);
     await shell.evaluate(`window.wa.showPage('account')`);
+    shell.close();
+    app.child.kill();
+    await new Promise((r) => (app.child.exitCode !== null || app.child.signalCode !== null ? r() : app.child.once('exit', r)));
 
-    // 4) 运行中被停用
+    // 窗口有没有显示出来：窗口藏着时，里面的界面页面是 hidden
+    const shown = (sh) => sh.evaluate('document.visibilityState').then((v) => v === 'visible', () => false);
+    // 已登录，带 --hidden 启动（开机自启）
+    const launchHidden = async () => {
+      const a = await launch(profile, teamServer, ['--hidden']);
+      children.push(a.child);
+      await waitFor(async () => (await state(a.shell)).page === 'account');
+      await sleep(1500);
+      return a;
+    };
+
+    // 3b) 开机自启缩在托盘；后台回 426（版本太旧）时弹出窗口
+    app = await launchHidden();
+    shell = app.shell;
+    st = await state(shell);
+    check(st.page === 'account' && !(await shown(shell)), `已登录、带 --hidden 启动：窗口缩着不弹（${JSON.stringify(st)}）`);
+    srv.upgrade = true;
+    await shell.evaluate('window.wa.teamSync()');
+    check(await waitFor(() => shown(shell), 5000), '后台回 426（版本太旧）后窗口弹出来');
+    srv.upgrade = false;
+    shell.close();
+    app.child.kill();
+    await new Promise((r) => (app.child.exitCode !== null || app.child.signalCode !== null ? r() : app.child.once('exit', r)));
+
+    // 4) 开机自启缩在托盘时被停用
+    app = await launchHidden();
+    shell = app.shell;
+    check(!(await shown(shell)), '再带 --hidden 启动一次：窗口缩着不弹');
     srv.revoked = true;
     await shell.evaluate('window.wa.teamSync()');
     check(await waitFor(async () => (await state(shell)).page === 'login'), '被停用后回到登录页');
+    check(await waitFor(() => shown(shell), 5000), '缩在托盘时被停用：窗口弹出来');
     check(await waitFor(async () => (await app.accountPages()) === 0), `账号页面全部关掉（${await app.accountPages()}）`);
     check(await waitFor(async () => (await errText(shell)).includes('这台电脑已被管理员停用'), 3000), `说明“这台电脑已被管理员停用”（${await errText(shell)}）`);
     // MCP 的接口在锁着时一律拒绝：直接调主进程的 hooks 看不到，这里只确认 MCP 看到的账号是空的（界面状态里也是 0 个）

@@ -174,7 +174,9 @@ const RADIX = require('./colors/radix');
 const COLORS = RADIX.ACCOUNT_COLORS;
 // 账号头像的 emoji（打包在 src/emoji 里）
 const EMOJI = require('./emoji/list');
-const canLoginItem = process.platform === 'win32' || process.platform === 'darwin';
+// 从源码运行时登记的会是 electron.exe，所以只在打包好的软件里登记开机启动（设置里也不显示这一行）
+const { showAtBoot } = require('./boot-window');
+const canLoginItem = app.isPackaged && (process.platform === 'win32' || process.platform === 'darwin');
 // 开机自启时是否直接缩在托盘（在 app ready 之后判断）。
 // macOS 13 以后系统不告诉软件是不是开机启动的，所以 Mac 上开机自启会正常弹出窗口。
 function shouldStartHidden() {
@@ -1649,6 +1651,8 @@ function refresh() {
     mcpModule?.closeSettings();
     undoSlot.clear();
     focusActive();
+    // 版本太旧、必须更新：缩在托盘里（开机自启）谁也看不到，弹出窗口
+    if (win && (!win.isVisible() || win.isMinimized())) notifier.showWindow();
   }
   if (upgNow !== upgradeWasLocked) {
     paymentNotify?.sync();
@@ -3279,6 +3283,8 @@ async function checkLoginLock() {
     page = 'login';
     refresh();
     notifier.refresh();
+    // 缩在托盘里（开机自启）时账号已经全停了，不弹出来谁也不知道要登录
+    if (win && (!win.isVisible() || win.isMinimized())) notifier.showWindow();
     return;
   }
   console.log('已登录：启动账号');
@@ -3526,7 +3532,8 @@ app.whenReady().then(async () => {
   // 锁着（必须登录而没登录）：visibleAccounts() 是空的，下面一个号都不启动，只显示登录页
   page = loginLocked() || promptLogin() ? 'login' : visibleAccounts().length ? 'account' : 'welcome';
   refresh();
-  if (!shouldStartHidden()) win.show();
+  // 带 --hidden 启动时一般缩在托盘；要登录或还没有账号时照样弹出窗口（见 boot-window.js）
+  if (showAtBoot({ hiddenStart: shouldStartHidden(), page })) win.show();
   if (dataStart.fallback) setTimeout(() => notifier.notifyApp('D 盘打不开', datadir.fallbackText(dataStart)), 5000);
   else if (dataStart.shared) setTimeout(() => notifier.notifyApp('账号数据已分开', datadir.fallbackText(dataStart)), 5000);
 

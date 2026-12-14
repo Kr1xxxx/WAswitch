@@ -24,13 +24,13 @@ const DEFAULTS = {
   autoRecycle: true, // 总开关：自动回收后台账号。关掉后下面两条线都不起作用
   recycleMB: 800, // 后台账号超过这个值就自动刷新，0 表示不限（聊天多的号常态 400–700 MB）
   closeToTray: true, // 关闭窗口时缩到托盘
-  openAtLogin: false, // 开机自动启动（启动后缩在托盘）
+  openAtLogin: process.platform === 'win32', // 开机自动启动（启动后缩在托盘）：Windows 默认开，Mac 默认关
   sidebarCollapsed: false, // 侧栏只显示图标
   showUpdateButton: false, // 侧栏底部显示“检查更新”按钮
   recycleLastMB: 800, // 关掉自动回收后再打开时，用上次选的值
   lastAccountId: '', // 上次在看的账号，启动时打开它
   capMB: 2048, // 所有账号加起来的总上限，超过就回收后台账号，0 表示不限
-  memDefaults: 4, // 第几版默认值；老设置里这个数比现在小时，把还停在旧默认值的项改成新默认值（每版只改一次）
+  memDefaults: 5, // 第几版默认值（第 5 版：Windows 默认开机自启）；老设置里这个数比现在小时，把还停在旧默认值的项改成新默认值（每版只改一次）
   lockMinutes: 15, // 聊天锁：电脑这么多分钟没有键盘鼠标操作就遮住聊天区，0 表示关闭
   popupSeconds: 6, // 通知弹窗多少秒后自动收走，0 表示不自动收
   popupSound: true, // 弹窗时放提示音
@@ -67,7 +67,8 @@ function nearestRecycle(v) {
   return RECYCLE_CHOICES.reduce((best, c) => (Math.abs(c - v) < Math.abs(best - v) ? c : best));
 }
 
-function loadSettings() {
+function loadSettings(platform = process.platform) {
+  const loginDefault = platform === 'win32'; // 开机自启的默认值跟平台走，测试里可以传别的平台
   try {
     const raw = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
     const bool = (k) => (typeof raw[k] === 'boolean' ? raw[k] : DEFAULTS[k]);
@@ -88,12 +89,15 @@ function loadSettings() {
       if (raw.recycleLastMB === 1024) raw.recycleLastMB = DEFAULTS.recycleLastMB;
       if (raw.capMB === 4096) raw.capMB = DEFAULTS.capMB;
     }
+    // 第 5 版：Windows 默认开机自启。老设置文件里的 false 是以前的默认值写进去的，分不清是不是自己关的，
+    // 统一打开一次；之后用户关掉就一直关着
+    if (ver < 5 && loginDefault) raw.openAtLogin = true;
     return {
       lowMemoryMode: bool('lowMemoryMode'),
       autoRecycle,
       recycleMB: nearestRecycle(raw.recycleMB),
       closeToTray: bool('closeToTray'),
-      openAtLogin: bool('openAtLogin'),
+      openAtLogin: typeof raw.openAtLogin === 'boolean' ? raw.openAtLogin : loginDefault,
       sidebarCollapsed: bool('sidebarCollapsed'),
       showUpdateButton: bool('showUpdateButton'),
       recycleLastMB: nearestRecycle(raw.recycleLastMB) || DEFAULTS.recycleLastMB,
@@ -109,7 +113,7 @@ function loadSettings() {
       memDefaults: DEFAULTS.memDefaults,
     };
   } catch {
-    return { ...DEFAULTS };
+    return { ...DEFAULTS, openAtLogin: loginDefault };
   }
 }
 
