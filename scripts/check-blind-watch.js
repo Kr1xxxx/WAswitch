@@ -1,0 +1,652 @@
+// 自检：WAswitch #30 WhatsApp 改版读不到对话报警与上报 blind（纯 Node，零 Electron 依赖）
+// 覆盖：
+// 1. 信号 A（登录态 unknown）、信号 B（列表 unrecognized）、信号 C（开聊 nomatch）的持续墙钟 + 最少连续失败双重把关；
+// 2. 防新号/空号误报交叉验证（未读 0 且从未读过对话永不触发 B；未读 > 0 或曾读到 >=1 对话正常触发）；
+// 3. 排除「在此使用」、WhatsApp 同步/加载页、isLoading、筛选空结果、空白欢迎页、加载占位、媒体/端到端加密过渡态；
+// 4. problems / netDown / !isOnline / 锁屏 / 未登录 needs_qr / 启动与 resume 60s 保护窗暂停且 30 分钟睡眠墙钟跳变不误触发；
+// 5. parkAccount / removeAccount / destroyView / 换号 / 退登正确重置清零；
+// 6. 单次失明持续期内 team.recordEvent(acc, 'blind') 仅上报一次，恢复后新一轮失明可再上报；
+// 7. 对应读取恢复正常立即自动消警并清除黄点；
+// 8. main.js 真实接线（teamStatusOf 优先级、checkLogin、isolatedObserver、生命周期钩子）与 shell 侧栏黄点/无中点文案。
+// 运行：node scripts/check-blind-watch.js
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const root = path.join(__dirname, '..');
+const mainSrc = fs.readFileSync(path.join(root, 'src', 'main.js'), 'utf8');
+const shellJs = fs.readFileSync(path.join(root, 'src', 'shell', 'shell.js'), 'utf8');
+const shellCss = fs.readFileSync(path.join(root, 'src', 'shell', 'shell.css'), 'utf8');
+const waPage = require('../src/wa-page');
+const {
+  createBlindWatch,
+  BLIND_THRESHOLD_MS,
+  MIN_CONSECUTIVE_FAILS,
+  RESUME_GRACE_MS,
+  MAX_STEP_MS,
+  BLIND_TIP,
+} = require('../src/blind-watch');
+
+let failures = 0;
+async function test(name, fn) {
+  try {
+    await fn();
+    console.log(`通过：${name}`);
+  } catch (e) {
+    failures += 1;
+    console.error(`失败：${name}\n  ${e && e.stack ? e.stack : e}`);
+  }
+}
+
+function extractFn(src, signature) {
+  const start = src.indexOf(signature);
+  assert.ok(start >= 0, `src/main.js 找不到函数：${signature}`);
+  const parenStart = src.indexOf('(', start);
+  let pDepth = 0;
+  let pos = parenStart;
+  for (; pos < src.length; pos += 1) {
+    if (src[pos] === '(') pDepth += 1;
+    else if (src[pos] === ')') {
+      pDepth -= 1;
+      if (pDepth === 0) break;
+    }
+  }
+  const braceStart = src.indexOf('{', pos + 1);
+  let depth = 0;
+  let inStr = null;
+  let escaped = false;
+  for (let i = braceStart; i < src.length; i += 1) {
+    const ch = src[i];
+    if (inStr) {
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '/') {
+      const nl = src.indexOf('\n', i);
+      i = nl < 0 ? src.length : nl;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2);
+      i = end < 0 ? src.length : end + 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { inStr = ch; continue; }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  throw new Error(`函数花括号未闭合：${signature}`);
+}
+
+function makeHarness(opts = {}) {
+  let now = opts.startAt || 10_000_000;
+  const accounts = new Map();
+  const baseAcc = {
+    exists: true,
+    lite: false,
+    parked: false,
+    hasProblem: false,
+    netDown: false,
+    online: true,
+    locked: false,
+    isLoading: false,
+    loggedIn: true,
+    needsQr: false,
+    unread: 0,
+  };
+  accounts.set('a1', { ...baseAcc, ...(opts.acc || {}) });
+  if (opts.extra) {
+    for (const [id, data] of Object.entries(opts.extra)) {
+      accounts.set(id, { ...baseAcc, ...data });
+    }
+  }
+  const events = [];
+  const changes = [];
+  const bw = createBlindWatch({
+    now: () => now,
+    startupGraceMs: opts.startupGraceMs !== undefined ? opts.startupGraceMs : RESUME_GRACE_MS,
+    getAccountSnapshot: (id) => accounts.get(id) || { exists: false },
+    onBlindEvent: (id, kind) => events.push({ id, kind, at: now }),
+    onChange: (id, blind, kind) => changes.push({ id, blind, kind, at: now }),
+  });
+  return {
+    bw,
+    accounts,
+    events,
+    changes,
+    now: () => now,
+    advance: (ms) => { now += ms; return now; },
+    setAcc: (id, patch) => accounts.set(id, { ...(accounts.get(id) || baseAcc), ...patch }),
+  };
+}
+
+async function main() {
+  await test('常量阈值符合 Opus 过审方案（15–20 分钟、>=3 次、60s 保护窗、文案无中点）', async () => {
+    assert.ok(BLIND_THRESHOLD_MS >= 15 * 60 * 1000 && BLIND_THRESHOLD_MS <= 20 * 60 * 1000, `阈值应为 15–20 分钟，实际 ${BLIND_THRESHOLD_MS}`);
+    assert.ok(MIN_CONSECUTIVE_FAILS >= 3, `最少连续失败次数应 >= 3，实际 ${MIN_CONSECUTIVE_FAILS}`);
+    assert.strictEqual(RESUME_GRACE_MS, 60 * 1000);
+    assert.ok(MAX_STEP_MS > 3 * 60 * 1000 && MAX_STEP_MS <= 10 * 60 * 1000);
+    assert.strictEqual(BLIND_TIP, '读不到对话，可能要更新软件');
+    assert.ok(!BLIND_TIP.includes('·'), '失明提示文案严禁中点');
+  });
+
+  await test('信号 A（登录态 unknown）：启动保护窗内不累计；满阈值 + 最少连续失败触发失明；logged_in 立即消警', async () => {
+    const h = makeHarness({ acc: { loggedIn: false, needsQr: false } });
+    // 启动 60s 保护窗内不累计
+    h.bw.onLoginResult('a1', { state: 'unknown', reason: 'unrecognized' });
+    h.advance(30 * 1000);
+    h.bw.onLoginResult('a1', { state: 'unknown', reason: 'unrecognized' });
+    assert.strictEqual(h.bw.isBlind('a1'), false);
+
+    // 过 60s 保护窗后开始正常按 3 分钟巡检累计
+    h.advance(35 * 1000);
+    const step = 3 * 60 * 1000;
+    const needed = Math.ceil(BLIND_THRESHOLD_MS / step);
+    for (let i = 0; i < needed; i += 1) {
+      h.bw.onLoginResult('a1', { state: 'unknown', reason: 'unrecognized' });
+      assert.strictEqual(h.bw.isBlind('a1'), false, `第 ${i + 1} 次（未满阈值）不应提前触发`);
+      h.advance(step);
+    }
+    h.bw.onLoginResult('a1', { state: 'unknown', reason: 'unrecognized' });
+    assert.strictEqual(h.bw.isBlind('a1'), true, '持续满阈值且 >=3 次连续失败应触发失明');
+    assert.strictEqual(h.events.length, 1);
+    assert.strictEqual(h.events[0].kind, 'login');
+    assert.strictEqual(h.changes.at(-1).blind, true);
+
+    // 同一失明持续期内重复失败不刷屏
+    h.advance(step);
+    h.bw.onLoginResult('a1', { state: 'unknown', reason: 'unrecognized' });
+    assert.strictEqual(h.events.length, 1, '同一次失明持续期内仅上报一次 blind');
+
+    // 登录态恢复后立即消警
+    h.bw.onLoginResult('a1', { state: 'logged_in', reason: 'logged_in' });
+    assert.strictEqual(h.bw.isBlind('a1'), false, '恢复 logged_in 应立即消警');
+    assert.strictEqual(h.changes.at(-1).blind, false);
+
+    // 恢复后再发生新一轮失明，应能再次上报
+    for (let i = 0; i <= needed; i += 1) {
+      h.bw.onLoginResult('a1', { state: 'unknown', reason: 'unrecognized' });
+      if (i < needed) h.advance(step);
+    }
+    assert.strictEqual(h.bw.isBlind('a1'), true);
+    assert.strictEqual(h.events.length, 2, '恢复后新一轮失明应重新上报一次');
+  });
+
+  await test('信号 A 双重把关与排除页：高频短时抖动、仅 2 次失败、在此使用/同步页/加载中均不触发', async () => {
+    const h = makeHarness({ startupGraceMs: 0, acc: { loggedIn: false, needsQr: false } });
+    // 1) 短时间 20 次抖动（未满墙钟阈值）不触发
+    for (let i = 0; i < 20; i += 1) {
+      h.bw.onLoginResult('a1', { state: 'unknown', reason: 'unrecognized' });
+      h.advance(1000);
+    }
+    assert.strictEqual(h.bw.isBlind('a1'), false, '高频短时抖动不应触发');
+
+    // 重置后测 2) 排除原因：use_here / syncing / loading / empty / timeout / error 永不触发
+    h.bw.resetAccount('a1');
+    for (const reason of ['use_here', 'syncing', 'loading', 'empty', 'timeout', 'error']) {
+      for (let i = 0; i < 10; i += 1) {
+        h.bw.onLoginResult('a1', { state: 'unknown', reason });
+        h.advance(3 * 60 * 1000);
+      }
+      assert.strictEqual(h.bw.isBlind('a1'), false, `排除原因 ${reason} 不应触发失明`);
+    }
+
+    // 3) 仅有 2 次失败即使间隔合法也不触发（MIN_CONSECUTIVE_FAILS >= 3）
+    h.bw.resetAccount('a1');
+    h.bw.onLoginResult('a1', { state: 'unknown', reason: 'unrecognized' });
+    h.advance(8 * 60 * 1000);
+    h.bw.onLoginResult('a1', { state: 'unknown', reason: 'unrecognized' });
+    assert.strictEqual(h.bw.isBlind('a1'), false, '仅 2 次失败不应触发');
+
+    // 4) isLoading === true 不累计
+    h.bw.resetAccount('a1');
+    h.setAcc('a1', { isLoading: true });
+    for (let i = 0; i < 10; i += 1) {
+      h.bw.onLoginResult('a1', { state: 'unknown', reason: 'unrecognized' });
+      h.advance(3 * 60 * 1000);
+    }
+    assert.strictEqual(h.bw.isBlind('a1'), false, 'wc.isLoading() 期间不应触发');
+  });
+
+  await test('信号 B（列表 unrecognized）：新号/空号免误报；有未读或曾读过对话则正常触发并自动恢复', async () => {
+    const h = makeHarness({ startupGraceMs: 0, acc: { loggedIn: true, unread: 0 } });
+    // 1) 新号/空号（unread === 0 且从未读出过对话）：持续 30 分钟也不触发
+    for (let i = 0; i < 31; i += 1) {
+      h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized' });
+      h.advance(60 * 1000);
+    }
+    assert.strictEqual(h.bw.isBlind('a1'), false, '新号/空号（未读 0 且从未读过对话）绝不能误报失明');
+    assert.strictEqual(h.events.length, 0);
+
+    // 2) 标题未读 > 0：允许累计并满阈值触发
+    h.setAcc('a1', { unread: 2 });
+    const mins = Math.ceil(BLIND_THRESHOLD_MS / 60000);
+    for (let i = 0; i < mins; i += 1) {
+      h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized' });
+      assert.strictEqual(h.bw.isBlind('a1'), false);
+      h.advance(60 * 1000);
+    }
+    h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized' });
+    assert.strictEqual(h.bw.isBlind('a1'), true, '未读 > 0 时持续 unrecognized 应触发失明');
+    assert.strictEqual(h.events.length, 1);
+
+    // 读出 >=1 个对话立即消警并记住 everHadChats
+    h.bw.onChatListResult('a1', { ok: true, chats: [{ name: 'Lena Weber', unread: 1 }] });
+    assert.strictEqual(h.bw.isBlind('a1'), false, '列表恢复可读应立即消警');
+
+    // 3) 即使现在未读回到 0，只要曾成功读到 >=1 个对话，仍能检测后续改版失明
+    h.setAcc('a1', { unread: 0 });
+    // 筛选/搜索中导致的 0 行（filtered: true）或 loading/empty/no_list 不累计
+    for (let i = 0; i < 25; i += 1) {
+      h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized', filtered: true });
+      h.advance(60 * 1000);
+    }
+    assert.strictEqual(h.bw.isBlind('a1'), false, '筛选/搜索中不应误报失明');
+    for (const reason of ['loading', 'empty', 'no_list', 'timeout', 'error']) {
+      h.bw.onChatListResult('a1', { ok: false, reason });
+      h.advance(60 * 1000);
+    }
+    assert.strictEqual(h.bw.isBlind('a1'), false);
+
+    // 真实 unrecognized（非 filtered）累计满阈值触发
+    for (let i = 0; i < mins; i += 1) {
+      h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized', filtered: false });
+      h.advance(60 * 1000);
+    }
+    h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized', filtered: false });
+    assert.strictEqual(h.bw.isBlind('a1'), true, '曾读到对话的老号即使未读为 0 也应能检测列表失明');
+    assert.strictEqual(h.events.length, 2);
+  });
+
+  await test('信号 C（开聊 nomatch）：排除空白欢迎页/加载占位/媒体加密过渡态/空对话；满阈值触发且读出消息立即恢复', async () => {
+    const h = makeHarness({ startupGraceMs: 0, acc: { loggedIn: true } });
+    // 各种非失明过渡态永不触发
+    for (const res of [
+      { ok: false, why: 'nochat' },
+      { ok: false, why: 'qr' },
+      { ok: false, why: 'loading', title: 'Carlos' },
+      { ok: false, why: 'transitional', title: 'Carlos' },
+      { ok: false, why: 'mixed' },
+      { ok: false, why: 'timeout' },
+      { ok: true, title: 'New Contact', chat: '', msgs: [] },
+    ]) {
+      for (let i = 0; i < 20; i += 1) {
+        h.bw.onOpenChatResult('a1', res);
+        h.advance(60 * 1000);
+      }
+      assert.strictEqual(h.bw.isBlind('a1'), false, `结果 ${JSON.stringify(res)} 不应触发失明`);
+    }
+
+    // 真实 nomatch 持续满阈值触发
+    const mins = Math.ceil(BLIND_THRESHOLD_MS / 60000);
+    for (let i = 0; i < mins; i += 1) {
+      h.bw.onOpenChatResult('a1', { ok: false, why: 'nomatch', title: 'Carlos' });
+      assert.strictEqual(h.bw.isBlind('a1'), false);
+      h.advance(60 * 1000);
+    }
+    h.bw.onOpenChatResult('a1', { ok: false, why: 'nomatch', title: 'Carlos' });
+    assert.strictEqual(h.bw.isBlind('a1'), true);
+    assert.strictEqual(h.events.length, 1);
+    assert.strictEqual(h.events[0].kind, 'chat');
+
+    // 空对话 msgs:[] 不误消警；真正读出消息立刻消警
+    h.bw.onOpenChatResult('a1', { ok: true, title: 'Empty', chat: '', msgs: [] });
+    assert.strictEqual(h.bw.isBlind('a1'), true, '空对话不应误消警');
+    h.bw.onOpenChatResult('a1', { ok: true, title: 'Carlos', chat: '34600000000@c.us', msgs: [{ id: 'false_1', out: false, text: 'Hola' }] });
+    assert.strictEqual(h.bw.isBlind('a1'), false, '读出真实消息应立即消警');
+  });
+
+  await test('暂停与休眠 30 分钟跨墙钟跳变：problems/netDown/离线/锁屏/resume 60s 均不误计睡眠时长', async () => {
+    const h = makeHarness({ startupGraceMs: 0, acc: { loggedIn: true, unread: 1 } });
+    // 先正常累计 6 分钟（7 次，每分钟 1 次）
+    for (let i = 0; i < 7; i += 1) {
+      h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized' });
+      if (i < 6) h.advance(60 * 1000);
+    }
+    assert.strictEqual(h.bw.isBlind('a1'), false);
+
+    // 电脑休眠 30 分钟后醒来并调用 noteResume()
+    h.advance(30 * 60 * 1000);
+    h.bw.noteResume();
+    // 唤醒 60s 保护窗内失败忽略
+    h.advance(30 * 1000);
+    h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized' });
+    assert.strictEqual(h.bw.isBlind('a1'), false, 'resume 60s 保护窗内不应触发');
+    // 过 60s 保护窗后第一次失败，绝不能把 30 分钟休眠算进去
+    h.advance(35 * 1000);
+    h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized' });
+    assert.strictEqual(h.bw.isBlind('a1'), false, '休眠 30 分钟醒来第一次失败绝不能误触发失明');
+
+    // 即使没收到 noteResume 的静默墙钟跳变（30 分钟），单步 dt > MAX_STEP_MS 也不计入
+    h.advance(30 * 60 * 1000);
+    h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized' });
+    assert.strictEqual(h.bw.isBlind('a1'), false, '无 resume 事件的 30 分钟静默墙钟跳变也不应误触发');
+
+    // problems / netDown / !online / locked 期间各自暂停 30 分钟再恢复，均不把暂停时长算进去
+    for (const patch of [
+      { hasProblem: true },
+      { netDown: true },
+      { online: false },
+      { locked: true },
+    ]) {
+      h.setAcc('a1', patch);
+      h.bw.pause('a1');
+      h.advance(30 * 60 * 1000);
+      h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized' });
+      assert.strictEqual(h.bw.isBlind('a1'), false, `暂停态 ${JSON.stringify(patch)} 下不应触发`);
+      h.setAcc('a1', { hasProblem: false, netDown: false, online: true, locked: false });
+      h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized' });
+      assert.strictEqual(h.bw.isBlind('a1'), false, `退出暂停态 ${JSON.stringify(patch)} 后首次失败不应计入暂停时长`);
+    }
+
+    // 还需要补足剩余 9 分钟的真实活跃失败才会触发（6 + 9 = 15 分钟）
+    const remaining = Math.ceil((BLIND_THRESHOLD_MS - 6 * 60 * 1000) / 60000);
+    for (let i = 1; i < remaining; i += 1) {
+      h.advance(60 * 1000);
+      h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized' });
+      assert.strictEqual(h.bw.isBlind('a1'), false, `补足第 ${i} 分钟尚未满阈值`);
+    }
+    h.advance(60 * 1000);
+    h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized' });
+    assert.strictEqual(h.bw.isBlind('a1'), true, '补足真实活跃失明时长后正常触发');
+  });
+
+  await test('退登 needs_qr、forget（parkAccount/removeAccount/destroyView）与 resetAll（换人/退登）彻底清零', async () => {
+    const h = makeHarness({ startupGraceMs: 0, acc: { loggedIn: true, unread: 0 }, extra: { a2: { loggedIn: true, unread: 1 } } });
+    // a1 先成功读过对话（everHadChats = true），再触发失明
+    h.bw.onChatListResult('a1', { ok: true, chats: [{ name: 'Emma' }] });
+    const mins = Math.ceil(BLIND_THRESHOLD_MS / 60000);
+    for (let i = 0; i <= mins; i += 1) {
+      h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized' });
+      if (i < mins) h.advance(60 * 1000);
+    }
+    assert.strictEqual(h.bw.isBlind('a1'), true);
+
+    // 退登（needs_qr）清零并重置 everHadChats
+    h.bw.onLoginResult('a1', { state: 'needs_qr', reason: 'needs_qr' });
+    assert.strictEqual(h.bw.isBlind('a1'), false);
+    assert.strictEqual(h.changes.at(-1).blind, false);
+    // 退登后重新登录一个空新号（unread: 0，未读过任何对话），不再继承旧号 everHadChats
+    for (let i = 0; i <= mins + 5; i += 1) {
+      h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized' });
+      h.advance(60 * 1000);
+    }
+    assert.strictEqual(h.bw.isBlind('a1'), false, '退登后重登空号不应继承旧号 everHadChats');
+
+    // a2 触发失明后 forget 立即清零并通知
+    for (let i = 0; i <= mins; i += 1) {
+      h.bw.onChatListResult('a2', { ok: false, reason: 'unrecognized' });
+      if (i < mins) h.advance(60 * 1000);
+    }
+    assert.strictEqual(h.bw.isBlind('a2'), true);
+    h.bw.forget('a2');
+    assert.strictEqual(h.bw.isBlind('a2'), false);
+    assert.strictEqual(h.changes.at(-1).id, 'a2');
+    assert.strictEqual(h.changes.at(-1).blind, false);
+
+    // resetAll 清除所有号
+    for (let i = 0; i <= mins; i += 1) {
+      h.bw.onChatListResult('a2', { ok: false, reason: 'unrecognized' });
+      if (i < mins) h.advance(60 * 1000);
+    }
+    assert.strictEqual(h.bw.isBlind('a2'), true);
+    h.bw.resetAll();
+    assert.strictEqual(h.bw.isBlind('a2'), false);
+  });
+
+  await test('wa-page.js 结构化失明原因：loginStateDetail / readChatList / readOpenChat 与观察者回调', async () => {
+    assert.strictEqual(typeof waPage.loginStateDetail, 'function', 'wa-page 应导出 loginStateDetail');
+    // 1) loginStateDetail 处理 isLoading / isDestroyed / timeout / 对象与字符串返回值
+    const loadingWc = { isDestroyed: () => false, isLoading: () => true };
+    assert.deepStrictEqual(await waPage.loginStateDetail(loadingWc), { state: 'unknown', reason: 'loading' });
+    const deadWc = { isDestroyed: () => true, isLoading: () => false };
+    assert.deepStrictEqual(await waPage.loginStateDetail(deadWc), { state: 'unknown', reason: 'destroyed' });
+
+    const makeWc = (val) => ({
+      isDestroyed: () => false,
+      isLoading: () => false,
+      executeJavaScriptInIsolatedWorld: async () => val,
+    });
+    assert.deepStrictEqual(await waPage.loginStateDetail(makeWc({ state: 'unknown', reason: 'use_here' })), { state: 'unknown', reason: 'use_here' });
+    assert.deepStrictEqual(await waPage.loginStateDetail(makeWc({ state: 'unknown', reason: 'syncing' })), { state: 'unknown', reason: 'syncing' });
+    assert.deepStrictEqual(await waPage.loginStateDetail(makeWc('logged_in')), { state: 'logged_in', reason: 'logged_in' });
+    assert.strictEqual(await waPage.loginState(makeWc({ state: 'unknown', reason: 'use_here' })), 'unknown');
+    assert.strictEqual(await waPage.loginState(makeWc({ state: 'logged_in', reason: 'logged_in' })), 'logged_in');
+
+    // 2) isolatedObserver 接收 onChatList / onOpenChat（且仅触发一次）
+    const seen = [];
+    waPage.setIsolatedObserver({
+      onChatList: (wc, res) => seen.push(['list', res]),
+      onOpenChat: (wc, res) => seen.push(['chat', res]),
+    });
+    try {
+      const listRes = await waPage.readChatList(makeWc({ ok: false, reason: 'unrecognized', filtered: false }));
+      assert.strictEqual(listRes.reason, 'unrecognized');
+      const chatRes = await waPage.readOpenChat(makeWc({ ok: false, why: 'transitional', title: 'Anna' }));
+      assert.strictEqual(chatRes.why, 'transitional');
+      assert.strictEqual(seen.length, 2);
+      assert.strictEqual(seen[0][0], 'list');
+      assert.strictEqual(seen[1][0], 'chat');
+      assert.strictEqual(seen[1][1].why, 'transitional');
+    } finally {
+      waPage.setIsolatedObserver(null);
+    }
+  });
+
+  await test('main.js 真实接线：teamStatusOf 优先级、checkLogin 喂入、生命周期重置与推状态', async () => {
+    const teamStatusSrc = extractFn(mainSrc, 'function teamStatusOf(acc)');
+    const checkLoginSrc = extractFn(mainSrc, 'async function checkLogin(acc)');
+    const setProblemSrc = extractFn(mainSrc, 'function setProblem(id, problem)');
+    const parkSrc = extractFn(mainSrc, 'function parkAccount(acc)');
+    const destroySrc = extractFn(mainSrc, 'function destroyView(id)');
+    const removeSrc = extractFn(mainSrc, 'async function removeAccount(id, { timeoutMs } = {})');
+    const setLockedSrc = extractFn(mainSrc, 'function setLocked(on)');
+
+    // 1) 在沙箱里真实运行 main.js 的 teamStatusOf 与 checkLogin
+    let now = 10_000_000;
+    const problems = new Map();
+    const proxyHealth = new Map([['a1', { ok: true, ms: 42, country: 'DE' }]]);
+    const loginStates = new Map([['a1', 'logged_in']]);
+    const netDown = new Set();
+    const bootQueued = new Set();
+    const exitIps = new Map();
+    const exitChanges = new Map();
+    const notifier = { unread: new Map([['a1', 0]]), notify: () => {} };
+    const loginChecking = new Set();
+    const phoneRead = new Set(['a1']);
+    const views = new Map([['a1', { webContents: { isDestroyed: () => false, isLoading: () => false } }]]);
+    const recordedEvents = [];
+    const pushes = [];
+    let detailReturn = { state: 'unknown', reason: 'unrecognized' };
+
+    const acc = { id: 'a1', name: 'Lukas', proxy: 'socks5://127.0.0.1:7890', teamNeedsProxy: false, mode: 'web' };
+    const bw = createBlindWatch({
+      now: () => now,
+      startupGraceMs: 0,
+      getAccountSnapshot: (id) => ({
+        exists: id === 'a1',
+        lite: false,
+        parked: false,
+        hasProblem: problems.has(id),
+        netDown: netDown.has(id),
+        online: true,
+        locked: false,
+        isLoading: false,
+        loggedIn: loginStates.get(id) === 'logged_in',
+        needsQr: loginStates.get(id) === 'needs_qr',
+        unread: notifier.unread.get(id) || 0,
+      }),
+      onBlindEvent: (id) => { if (id === 'a1') recordedEvents.push('blind'); },
+      onChange: () => pushes.push(bw.isBlind('a1')),
+    });
+
+    const ctx = vm.createContext({
+      Set, Map, Array, Date, Math, String, Number, Boolean, Promise, console,
+      problems, proxyHealth, loginStates, netDown, bootQueued, exitIps, exitChanges, notifier,
+      loginChecking, phoneRead, views,
+      electronNet: { isOnline: () => true },
+      isParked: (a) => !!a._parked,
+      accountStatus: () => 'ready',
+      blindWatch: bw,
+      netWatch: { forget: (id) => netDown.delete(id) },
+      waPage: {
+        loginStateDetail: async () => detailReturn,
+        loginState: async () => detailReturn.state,
+        readOwnNumber: async () => '',
+      },
+      team: { recordEvent: (_a, kind) => recordedEvents.push(kind) },
+      clearDetectedPhone: () => {},
+      setDetectedPhone: () => {},
+      noteLoggedIn: () => {},
+      armQrWatch: () => {},
+      mcp: null,
+      refresh: () => {},
+    });
+    vm.runInContext(`${teamStatusSrc}\n${checkLoginSrc}\n${setProblemSrc}\nthis.__exp = { teamStatusOf, checkLogin, setProblem };`, ctx);
+    const { teamStatusOf, checkLogin } = ctx.__exp;
+
+    // 正常时 ready
+    assert.strictEqual(teamStatusOf(acc).state, 'ready');
+
+    // 连续 checkLogin 返回 unknown(unrecognized) 满阈值 -> 触发 blind
+    const step = 3 * 60 * 1000;
+    const needed = Math.ceil(BLIND_THRESHOLD_MS / step);
+    for (let i = 0; i <= needed; i += 1) {
+      await checkLogin(acc);
+      if (i < needed) now += step;
+    }
+    assert.strictEqual(bw.isBlind('a1'), true, 'checkLogin 喂入盲态状态机应触发 blind');
+    assert.deepStrictEqual(recordedEvents, ['blind'], '应上报一次 blind 事件');
+
+    // 单独 blind 时 teamStatusOf 返回 error 且不破坏 proxy_ok
+    const stBlind = teamStatusOf(acc);
+    assert.strictEqual(stBlind.state, 'error', '单独 blind 应向团队后台上报既有 error 状态');
+    assert.strictEqual(stBlind.proxy_ok, true, 'blind 不应误改 proxy_ok');
+
+    // teamStatusOf 优先级：needs_qr / problems / netDown / parked / teamNeedsProxy 均高于 blind
+    netDown.add('a1');
+    assert.strictEqual(teamStatusOf(acc).state, 'proxy_down', 'netDown 必须优先于 blind');
+    netDown.delete('a1');
+
+    loginStates.set('a1', 'needs_qr');
+    assert.strictEqual(teamStatusOf(acc).state, 'needs_qr', 'needs_qr 必须优先于 blind');
+    loginStates.set('a1', 'logged_in');
+
+    problems.set('a1', { kind: 'proxyDown', title: 'x', short: 'x', text: 'x' });
+    assert.strictEqual(teamStatusOf(acc).state, 'proxy_down', 'problems 必须优先于 blind');
+    problems.delete('a1');
+
+    acc._parked = true;
+    assert.strictEqual(teamStatusOf(acc).state, 'stopped', 'isParked 必须优先于 blind');
+    acc._parked = false;
+
+    // checkLogin 恢复 logged_in -> 立即消警、teamStatusOf 恢复 ready
+    detailReturn = { state: 'logged_in', reason: 'logged_in' };
+    await checkLogin(acc);
+    assert.strictEqual(bw.isBlind('a1'), false, 'checkLogin 恢复 logged_in 应立即消警');
+    assert.strictEqual(teamStatusOf(acc).state, 'ready', '消警后 teamStatusOf 立即恢复 ready');
+
+    // 2) 校验生命周期接线都已接入
+    assert.ok(parkSrc.includes('blindWatch.forget('), 'parkAccount 必须清理 blindWatch');
+    assert.ok(destroySrc.includes('blindWatch.forget('), 'destroyView 必须清理 blindWatch');
+    assert.ok(removeSrc.includes('blindWatch.forget('), 'removeAccount 必须清理 blindWatch');
+    assert.ok(setLockedSrc.includes('blindWatch.pauseAll('), 'setLocked 锁屏必须暂停 blindWatch');
+    assert.ok(setProblemSrc.includes('blindWatch.pause('), 'setProblem 必须暂停 blindWatch');
+    assert.ok(mainSrc.includes('blindWatch.noteResume()'), 'powerMonitor resume 必须调用 blindWatch.noteResume()');
+    assert.ok(mainSrc.includes('blindWatch.resetAll()'), 'personChanged / onTokenGone 必须调用 blindWatch.resetAll()');
+    assert.ok(mainSrc.includes('blindWatch.onChatListResult('), 'isolatedObserver 必须接入 onChatListResult');
+    assert.ok(mainSrc.includes('blindWatch.onOpenChatResult('), 'isolatedObserver 必须接入 onOpenChatResult');
+    assert.ok(/blind:\s*typeof blindWatch/.test(mainSrc), 'pushState 必须推送 acc.blind 字段');
+  });
+
+  await test('侧栏 UI（shell.js / shell.css）：失明黄点不撞红点、文案准确无中点、只用 Radix 变量', async () => {
+    assert.ok(shellJs.includes('读不到对话，可能要更新软件'), 'shell.js 必须包含失明中文提示文案');
+    assert.ok(shellJs.includes('dot warn'), 'shell.js 必须渲染失明黄点 .dot.warn');
+    assert.ok(!/读不到对话[^'"`]*·/.test(shellJs), '侧栏失明文案严禁中点');
+    assert.ok(shellCss.includes('.dot.warn') && shellCss.includes('var(--charcoal-amber-9)'), 'shell.css 必须用 Radix 琥珀色变量定义 .dot.warn');
+
+    // 在极简 DOM 沙箱中执行 shell.js 的 accountRow(acc) 校验 DOM 优先级
+    const accountRowSrc = extractFn(shellJs, 'function accountRow(acc)');
+    const AccSub = require('../src/shell/acc-sub.js');
+    const makeEl = (tag, attrs = {}, ...kids) => {
+      const node = {
+        tag,
+        attrs: { ...attrs },
+        children: [],
+        append(...items) {
+          for (const it of items) {
+            if (it === null || it === undefined || it === false) continue;
+            this.children.push(it);
+          }
+        },
+      };
+      node.append(...kids);
+      return node;
+    };
+    const findAll = (node, pred, out = []) => {
+      if (!node || typeof node !== 'object') return out;
+      if (pred(node)) out.push(node);
+      for (const c of node.children || []) findAll(c, pred, out);
+      return out;
+    };
+    const ctx = vm.createContext({
+      AccSub,
+      s: { activeId: 'a1', page: 'account', locked: false, collapsed: false },
+      h: (tag, attrs, ...kids) => makeEl(tag, attrs || {}, ...kids),
+      avatarOf: () => makeEl('span', { class: 'avatar' }),
+      icon: (name) => makeEl('i', { 'data-ico': name }),
+      draggable: () => {},
+      dropOn: () => {},
+      window: { wa: { switchTo: () => {}, context: () => {} } },
+    });
+    vm.runInContext(`${accountRowSrc}\nthis.accountRow = accountRow;`, ctx);
+
+    // 1) 单独 blind：黄点 .dot.warn + .acc-led.warn + .sub.warn + 文案
+    const blindRow = ctx.accountRow({
+      id: 'a1', name: 'Lukas', phone: '+49 151 2345 6789', color: '#30a46c',
+      proxyLabel: '直连', mode: 'web', everLoggedIn: true, blind: true,
+    });
+    assert.strictEqual(findAll(blindRow, (n) => n.attrs.class === 'dot warn').length, 1, '失明应显示黄点 .dot.warn');
+    assert.strictEqual(findAll(blindRow, (n) => n.attrs.class === 'dot bad').length, 0, '失明不应显示断线红点 .dot.bad');
+    assert.strictEqual(findAll(blindRow, (n) => n.attrs.class === 'acc-led warn').length, 1, '失明应显示黄色状态灯');
+    const subs = findAll(blindRow, (n) => typeof n.attrs.class === 'string' && n.attrs.class.includes('sub'));
+    assert.strictEqual(subs.length, 1);
+    assert.strictEqual(subs[0].attrs.class, 'sub warn');
+    assert.strictEqual(subs[0].children[0], '读不到对话，可能要更新软件');
+    assert.ok(blindRow.attrs.title.includes('读不到对话，可能要更新软件'), '悬停提示应包含失明提示');
+
+    // 2) problem 与 blind 同时存在：红点优先，不撞色
+    const probRow = ctx.accountRow({
+      id: 'a1', name: 'Lukas', phone: '+49 151 2345 6789', color: '#30a46c',
+      proxyLabel: '直连', mode: 'web', everLoggedIn: true, blind: true,
+      problem: '代理连不上', problemShort: '代理断开',
+    });
+    assert.strictEqual(findAll(probRow, (n) => n.attrs.class === 'dot bad').length, 1, 'problem 应优先显示红点 .dot.bad');
+    assert.strictEqual(findAll(probRow, (n) => n.attrs.class === 'dot warn').length, 0, 'problem 存在时不应叠黄点');
+
+    // 3) 恢复正常（blind: false）：黄点与提示立即消失
+    const okRow = ctx.accountRow({
+      id: 'a1', name: 'Lukas', phone: '+49 151 2345 6789', color: '#30a46c',
+      proxyLabel: '直连', mode: 'web', everLoggedIn: true, blind: false,
+    });
+    assert.strictEqual(findAll(okRow, (n) => n.attrs.class === 'dot warn').length, 0, '恢复后黄点必须彻底清除');
+    assert.ok(!okRow.attrs.title.includes('读不到对话'), '恢复后悬停提示不残留');
+  });
+
+  if (failures > 0) {
+    console.error(`check-blind-watch 失败：${failures} 项`);
+    process.exit(1);
+  }
+  console.log('check-blind-watch OK');
+}
+
+main().catch((e) => {
+  console.error(e && e.stack ? e.stack : e);
+  process.exit(1);
+});

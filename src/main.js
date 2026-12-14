@@ -77,6 +77,7 @@ const { setupCustomerIpc } = require('./crm/customer-ipc');
 const { zoneOfNumber } = require('./customer-time');
 const { OfflineWatch, LITE_OFFLINE, WEB_OFFLINE, offlineMessage } = require('./offline-watch');
 const { createNetWatch, formatOfflineNotice, netDownDetail } = require('./net-watch');
+const { createBlindWatch } = require('./blind-watch');
 
 // 页面缩放的几档（和 Chrome 一样），网页版号默认 90%
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
@@ -485,7 +486,11 @@ function applyPhone(acc, phone) {
 function setDetectedPhone(acc, phone) {
   if (!acc || !phone) return;
   let changed = false;
+  const prevDetected = acc.phoneDetected || '';
   const detected = cleanDetected(phone);
+  if (detected && prevDetected && prevDetected !== detected && typeof blindWatch !== 'undefined') {
+    blindWatch.resetAccount(acc.id);
+  }
   if (detected && acc.phoneDetected !== detected) { acc.phoneDetected = detected; changed = true; }
   if (!acc.phoneManual && acc.phone !== phone) { acc.phone = phone; changed = true; }
   if (!changed) return;
@@ -921,13 +926,17 @@ const mcpHooks = guardMcp({
     if (isLite(findAcc(id))) return problems.has(id) ? 'unknown' : (loginStates.get(id) || 'unknown');
     const view = views.get(id);
     if (!view || problems.has(id)) return 'unknown';
-    const state = await waPage.loginState(view.webContents);
+    const detail = typeof waPage.loginStateDetail === 'function'
+      ? await waPage.loginStateDetail(view.webContents)
+      : { state: await waPage.loginState(view.webContents), reason: '' };
+    const state = detail && typeof detail === 'object' ? detail.state : detail;
     const hadNetDown = state !== 'unknown' && state !== 'logged_in' && netDown.has(id);
     if (state !== 'unknown' && state !== 'logged_in') netWatch.forget(id);
     if ((state !== 'unknown' && state !== loginStates.get(id)) || hadNetDown) {
       if (state !== 'unknown') { loginStates.set(id, state); noteLoggedIn(id, state); if (state === 'needs_qr') armQrWatch(); }
       pushState();
     }
+    if (state !== 'unknown' && typeof blindWatch !== 'undefined') blindWatch.onLoginResult(id, detail);
     return state;
   },
   readChatList: async (id, opts) => {
@@ -1438,6 +1447,7 @@ function setLocked(on) {
     mcp?.controller.clearAuth();
     undoSlot.clear();
     mcpModule?.closeSettings();
+    if (typeof blindWatch !== 'undefined') blindWatch.pauseAll();
   }
   paymentNotify?.onLockChanged(on);
   crmIpc?.onLock(on);
@@ -1646,6 +1656,32 @@ const netWatch = createNetWatch({
     if (!acc || !acc.proxy) return Promise.resolve({ ok: true });
     return proxy.test(acc.proxy, proxy.decryptPassword(acc.proxyPassword));
   },
+  onChange: (id, down) => { if (down && typeof blindWatch !== 'undefined') blindWatch.pause(id); if (!quitting) pushState(); },
+});
+const blindWatch = createBlindWatch({
+  getAccountSnapshot: (id) => {
+    const acc = findAcc(id);
+    if (!acc) return { exists: false };
+    const view = views.get(id);
+    const wc = view && !view.webContents.isDestroyed() ? view.webContents : null;
+    return {
+      exists: true,
+      lite: isLite(acc),
+      parked: isParked(acc),
+      hasProblem: problems.has(id),
+      netDown: netDown.has(id),
+      online: typeof electronNet === 'undefined' || electronNet.isOnline(),
+      locked: uiPrivacyLocked(),
+      isLoading: !!(pendingLoad.has(id) || (wc && wc.isLoading())),
+      loggedIn: loginStates.get(id) === 'logged_in',
+      needsQr: loginStates.get(id) === 'needs_qr',
+      unread: notifier.unread.get(id) || 0,
+    };
+  },
+  onBlindEvent: (id) => {
+    const acc = findAcc(id);
+    if (acc) team?.recordEvent(acc, 'blind');
+  },
   onChange: () => { if (!quitting) pushState(); },
 });
 const OFFLINE_TICK_MS = 15 * 1000;
@@ -1762,6 +1798,7 @@ function pushState() {
         retrying: !!(problem && problem.retrying),
         connecting: !!(problem && problem.connecting),
         needsQr: loginStates.get(acc.id) === 'needs_qr',
+        blind: typeof blindWatch !== 'undefined' && blindWatch.isBlind(acc.id),
         mode: acc.mode,
         primary: acc.primary,
         liteStatus: isLite(acc) ? (liteStates.get(acc.id)?.status || 'connecting') : '',
@@ -1851,6 +1888,7 @@ function teamStatusOf(acc) {
   else if (problem) state = ['proxy', 'proxyDown', 'unreachable'].includes(problem.kind) ? 'proxy_down' : problem.kind === 'banned' ? 'banned' : 'error';
   else if (loginStates.get(acc.id) === 'needs_qr') state = 'needs_qr';
   else if (netDown.has(acc.id)) state = acc.proxy && pcOnline ? 'proxy_down' : 'error';
+  else if (typeof blindWatch !== 'undefined' && blindWatch.isBlind(acc.id)) state = 'error';
   else {
     const st = accountStatus(acc.id);
     state = st === 'ready' ? 'ready' : st === 'not_loaded' ? (bootQueued.has(acc.id) ? 'loading' : 'stopped') : 'loading';
@@ -1881,6 +1919,7 @@ function parkAccount(acc) {
   swAuthTracker.forgetAccount(acc.id);
   hangGuard.forget(acc.id);
   netWatch.forget(acc.id);
+  blindWatch.forget(acc.id);
   dropBootQueued(acc.id);
   if (isLite(acc)) liteHost.stop(acc.id); else destroyView(acc.id);
   clearRetry(acc.id);
@@ -1931,6 +1970,7 @@ function webrtcPolicy(acc) {
 function setProblem(id, problem) {
   if (problem) {
     netWatch.forget(id);
+    if (typeof blindWatch !== 'undefined') blindWatch.pause(id);
     problems.set(id, problem);
   } else {
     problems.delete(id);
@@ -2157,8 +2197,14 @@ async function checkLogin(acc) {
   if (!view || problems.has(acc.id) || loginChecking.has(acc.id)) return false;
   loginChecking.add(acc.id);
   try {
-    const state = await waPage.loginState(view.webContents);
-    if (state === 'unknown') return false;
+    const detail = typeof waPage.loginStateDetail === 'function'
+      ? await waPage.loginStateDetail(view.webContents)
+      : { state: await waPage.loginState(view.webContents), reason: '' };
+    const state = detail && typeof detail === 'object' ? detail.state : detail;
+    if (state === 'unknown') {
+      if (typeof blindWatch !== 'undefined') blindWatch.onLoginResult(acc.id, detail);
+      return false;
+    }
     // 登录后读一次自己的手机号（只读 localStorage，见 wa-page.js）；掉线后重新登录再读
     // 停在扫码页：读到的号码作废（重新扫码的可能是另一个号）。已经清过就什么都不做，所以每次掉线只存一次；
     // MCP 读对话前的检查可能先把状态改成要扫码，这里不看之前的状态，照样清
@@ -2170,7 +2216,10 @@ async function checkLogin(acc) {
     const hadNetDown = state !== 'logged_in' && typeof netDown !== 'undefined' && netDown.has(acc.id);
     if (state !== 'logged_in' && typeof netWatch !== 'undefined') netWatch.forget(acc.id);
     const before = loginStates.get(acc.id);
-    if (state === before) return hadNetDown;
+    if (state === before) {
+      if (typeof blindWatch !== 'undefined') blindWatch.onLoginResult(acc.id, detail);
+      return hadNetDown;
+    }
     if (state === 'needs_qr') mcp?.controller.gate.clearAccount(acc.id);
     if (state === 'needs_qr' && before === 'logged_in') team?.recordEvent(acc, 'dropped');
     if (state === 'logged_in' && before === 'needs_qr') team?.recordEvent(acc, 'recovered');
@@ -2180,6 +2229,7 @@ async function checkLogin(acc) {
     }
     loginStates.set(acc.id, state);
     noteLoggedIn(acc.id, state);
+    if (typeof blindWatch !== 'undefined') blindWatch.onLoginResult(acc.id, detail);
     if (state === 'needs_qr') armQrWatch();
     return true;
   } catch (e) {
@@ -2422,6 +2472,8 @@ const hangGuard = createHangGuard({
 waPage.setIsolatedObserver({
   onTimeout: (wc, caller) => { const id = wcAccount.get(wc); if (id) hangGuard.onTimeout(id, caller, wc); },
   onSuccess: (wc, caller) => { const id = wcAccount.get(wc); if (id) hangGuard.onSuccess(id, caller, wc); },
+  onChatList: (wc, res) => { const id = wcAccount.get(wc); if (id && views.get(id)?.webContents === wc) blindWatch.onChatListResult(id, res); },
+  onOpenChat: (wc, res) => { const id = wcAccount.get(wc); if (id && views.get(id)?.webContents === wc) blindWatch.onOpenChatResult(id, res); },
 });
 
 async function createView(acc, loadDelay = 0) {
@@ -2597,6 +2649,7 @@ function destroyView(id) {
   clearRetry(id);
   hangGuard.resetHang(id);
   netWatch.forget(id);
+  blindWatch.forget(id);
   blankCount.delete(id);
   loadStartedAt.delete(id);
   pendingLoad.delete(id);
@@ -3042,6 +3095,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
   swAuthTracker.forgetAccount(id);
   hangGuard.forget(id);
   netWatch.forget(id);
+  blindWatch.forget(id);
   dropBootQueued(id);
   const lite = isLite(acc);
   if (lite) await liteHost.logout(id); else destroyView(id);
@@ -3625,12 +3679,14 @@ function setupTeam() {
         mcp?.controller.clearForPersonChange();
         clearMcpAiLogDisk();
         notifier.clearPopups();
+        blindWatch.resetAll();
         crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear();
       },
       onTokenGone: () => {
         abortConfirm();
         mcp?.controller.clearAuth();
         notifier.clearPopups();
+        blindWatch.resetAll();
         crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear();
       },
       onUpgradeRequired,
@@ -3864,12 +3920,13 @@ app.whenReady().then(async () => {
   // 电脑睡眠醒来后，网络和 Clash 需要几秒恢复，之后重连所有连不上的账号
   setInterval(checkIdleLock, LOCK_POLL_MS);
   // 系统锁屏时直接锁上，回来解开系统锁屏后还要右滑一次
-  powerMonitor.on('lock-screen', () => { if (settings.lockMinutes) setLocked(true); });
-  powerMonitor.on('suspend', () => { if (settings.lockMinutes) setLocked(true); });
+  powerMonitor.on('lock-screen', () => { blindWatch.pauseAll(); if (settings.lockMinutes) setLocked(true); });
+  powerMonitor.on('suspend', () => { blindWatch.pauseAll(); if (settings.lockMinutes) setLocked(true); });
   powerMonitor.on('resume', () => checkDndEnd());
   const onPowerResume = () => {
     hangGuard.noteResume();
     netWatch.noteResume();
+    blindWatch.noteResume();
     offlineWatch.restart();
     crmQueue?.sweep();
     setTimeout(reconnectStuck, 5000);

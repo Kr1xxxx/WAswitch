@@ -86,19 +86,45 @@ const SELECTORS = {
   voiceMark: '[data-icon="audio-play"], [data-icon="audio-pause"], [data-icon*="ptt" i], [data-icon*="audio-download" i], [aria-label*="voice message" i], [aria-label*="语音"]',
 };
 
-// 返回 'logged_in' | 'needs_qr' | 'unknown'（页面还在加载或认不出来）
-const CHECK_CODE = `(() => {
+// 返回 { state: 'logged_in' | 'needs_qr' | 'unknown', reason }：
+// 区分「在此使用（Use Here）」冲突页、WhatsApp 正在加载/同步进度页（syncing）、空白页（empty）与真实 DOM 无法识别（unrecognized）
+const CHECK_DETAIL_CODE = `(() => {
   const has = (list) => list.some((s) => document.querySelector(s));
-  if (has(${JSON.stringify(SELECTORS.loggedIn)})) return 'logged_in';
-  if (has(${JSON.stringify(SELECTORS.needsQr)})) return 'needs_qr';
-  return 'unknown';
+  if (has(${JSON.stringify(SELECTORS.loggedIn)})) return { state: 'logged_in', reason: 'logged_in' };
+  if (has(${JSON.stringify(SELECTORS.needsQr)})) return { state: 'needs_qr', reason: 'needs_qr' };
+  const b = document.body;
+  const text = b ? String(b.innerText || '').replace(/\\s+/g, ' ').trim() : '';
+  if (!text) return { state: 'unknown', reason: 'empty' };
+  const btns = [...document.querySelectorAll('button, [role="button"]')];
+  const useHereBtn = btns.some((el) => /^(use here|在此使用|在此處使用|usar aqu[ií]|utiliser ici|hier verwenden|usa qui)$/i.test(String(el.textContent || '').trim()));
+  if (useHereBtn || /whatsapp\\s+is\\s+open\\s+in\\s+another\\s+window|click\\s+["“]?use\\s+here["”]?|已在另[一一个個](?:个|個)?(?:窗口|視窗|浏览器|瀏覽器)|(?:点击|點按).*(?:在此使用|在此處使用)/i.test(text)) {
+    return { state: 'unknown', reason: 'use_here' };
+  }
+  if (document.querySelector('#initial_startup, #startup, progress, [role="progressbar"], [data-testid*="startup" i], [data-testid*="sync" i]')) {
+    return { state: 'unknown', reason: 'syncing' };
+  }
+  if (text.length < 400 && /loading your chats|organizing your messages|downloading recent messages|starting whatsapp|logging in|正在加载|正在載入|正在整理|正在同步|正在连接|正在連線|正在登录|正在登入|cargando tus chats|chargement de vos discussions|chats werden geladen/i.test(text)) {
+    return { state: 'unknown', reason: 'syncing' };
+  }
+  return { state: 'unknown', reason: 'unrecognized' };
 })()`;
 
+async function loginStateDetail(wc) {
+  if (!wc || wc.isDestroyed()) return { state: 'unknown', reason: 'destroyed' };
+  if (wc.isLoading()) return { state: 'unknown', reason: 'loading' };
+  const res = await runIsolated(wc, CHECK_DETAIL_CODE, { timeout: TIMEOUTS.short, caller: 'loginState' });
+  if (!res.ok) return { state: 'unknown', reason: res.timeout ? 'timeout' : res.destroyed ? 'destroyed' : 'error' };
+  const v = res.value;
+  if (v === 'logged_in' || v === 'needs_qr') return { state: v, reason: v };
+  if (v && typeof v === 'object' && ['logged_in', 'needs_qr', 'unknown'].includes(v.state)) {
+    return { state: v.state, reason: typeof v.reason === 'string' ? v.reason : v.state };
+  }
+  return { state: 'unknown', reason: 'unrecognized' };
+}
+
 async function loginState(wc) {
-  if (!wc || wc.isDestroyed() || wc.isLoading()) return 'unknown';
-  const res = await runIsolated(wc, CHECK_CODE, { timeout: TIMEOUTS.short, caller: 'loginState' });
-  if (!res.ok) return 'unknown';
-  return ['logged_in', 'needs_qr'].includes(res.value) ? res.value : 'unknown';
+  const d = await loginStateDetail(wc);
+  return d.state;
 }
 
 // 页面上有没有画出东西：'shown' | 'empty' | 'unknown'（还在加载、页面没回话）。
@@ -139,10 +165,18 @@ const LIST_CODE = (opts) => `((S, opts) => {
   const pick = (list) => { for (const s of list) { const el = document.querySelector(s); if (el) return el; } return null; };
   const pane = pick(S.chatPane);
   if (!pane) return { ok: false, reason: 'no_list' };
+  const search = pick(S.searchBox);
+  const searching = !!(search && ((search.value || search.textContent || '').trim()));
+  const tabs = [...document.querySelectorAll(S.filterTab)];
+  const selected = tabs.findIndex((t) => t.getAttribute('aria-selected') === 'true' || t.getAttribute('aria-pressed') === 'true');
+  const filtered = searching || selected > 0;
   let rows = [];
   for (const s of S.chatRow) { rows = [...pane.querySelectorAll(s)]; if (rows.length) break; }
   if (!rows.length) {
-    return { ok: false, reason: (pane.innerText || '').trim() ? 'unrecognized' : 'empty' };
+    if (pane.querySelector('progress, [role="progressbar"], [data-testid*="loading" i], [data-testid*="sync" i]')) {
+      return { ok: false, reason: 'loading', filtered };
+    }
+    return { ok: false, reason: (pane.innerText || '').trim() ? 'unrecognized' : 'empty', filtered };
   }
   const leafTexts = (row) => [...row.querySelectorAll('span, div')]
     .filter((el) => el.children.length === 0)
@@ -216,12 +250,8 @@ const LIST_CODE = (opts) => `((S, opts) => {
     }
     chats.push(chat);
   }
-  if (!chats.length) return { ok: false, reason: 'unrecognized' };
-  const search = pick(S.searchBox);
-  const searching = !!(search && ((search.value || search.textContent || '').trim()));
-  const tabs = [...document.querySelectorAll(S.filterTab)];
-  const selected = tabs.findIndex((t) => t.getAttribute('aria-selected') === 'true' || t.getAttribute('aria-pressed') === 'true');
-  const out = { ok: true, chats, filtered: searching || selected > 0, unrecognized, total: rows.length };
+  if (!chats.length) return { ok: false, reason: 'unrecognized', filtered };
+  const out = { ok: true, chats, filtered, unrecognized, total: rows.length };
   // 待回复用：列表是不是在最上面（往下翻过时画出来的只是更早的对话）
   // 再看画出来的行里有没有第一行（list-item-0）：万一滚动的不是 #pane-side 本身，也认得出往下翻过
   if (opts.reply) {
@@ -236,10 +266,16 @@ const LIST_CODE = (opts) => `((S, opts) => {
 // reply：每个对话多带 out（最后一条是自己发的）、age（最后一条至少过了几分钟，认不出是 null）、sender（预览前面有群里的发送人）和 last（预览文字），
 // 结果多带 atTop 和 icons，给「待回复」用
 async function readChatList(wc, { includePreview = false, reply = false } = {}) {
-  if (!wc || wc.isDestroyed() || wc.isLoading()) return { ok: false, reason: 'loading' };
+  if (!wc || wc.isDestroyed()) return { ok: false, reason: 'destroyed' };
+  if (wc.isLoading()) return { ok: false, reason: 'loading' };
   const res = await runIsolated(wc, LIST_CODE({ includePreview: !!includePreview, reply: !!reply }), { timeout: TIMEOUTS.short, caller: 'readChatList' });
-  if (!res.ok) return { ok: false, reason: 'unrecognized' };
-  return res.value && typeof res.value === 'object' ? res.value : { ok: false, reason: 'unrecognized' };
+  const out = !res.ok
+    ? { ok: false, reason: res.timeout ? 'timeout' : res.destroyed ? 'destroyed' : 'error' }
+    : (res.value && typeof res.value === 'object' ? res.value : { ok: false, reason: 'unrecognized' });
+  if (!wc.isDestroyed()) {
+    try { isolatedObserver?.onChatList?.(wc, out); } catch {}
+  }
+  return out;
 }
 
 // 从 data-pre-plain-text（形如 "[10:31, 2026/10/24] 名字: "）里只取出时间，名字不出隔离环境。
@@ -450,11 +486,32 @@ const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
   // 有一个发送人不是标题，就可能是群（群里只有一个人说过话），不能按标题去找联系人的号码；
   // 有认不准收发的消息（guess）也不算，那些消息里可能就有群里别人发的
   const oneToOne = !group && !top.some((e) => e.out === false && e.guess) && (senders.size === 0 || (senders.size === 1 && senders.has(norm(title))));
-  // 一条都没有：没有标题也没有消息行，多半是没点开对话（右边是空白页）；有标题就是空对话
+  // 一条都没有：没有标题也没有消息行，多半是没点开对话（右边是空白页）；有标题就是空对话；
+  // 若全部行仅为日期分隔、端到端加密提示、加载占位或纯媒体过渡态，返回 loading / transitional 而非 nomatch
   if (!top.length) {
-    const rows = main.querySelectorAll('[role="row"]').length;
+    const rowEls = [...main.querySelectorAll('[role="row"]')].filter((r) => !r.closest('header, footer'));
+    const rows = rowEls.length;
     if (!t && !rows) return { ok: false, why: 'nochat' };
     if (!rows) return { ok: true, title, chat, msgs: [] };
+    const hasLoading = rowEls.some((r) => r.querySelector('progress, [role="progressbar"], [data-testid*="loading" i], [data-testid*="placeholder" i], [data-testid*="skeleton" i], [data-icon*="spinner" i]')
+      || /^(loading messages|正在加载消息|正在載入訊息)/i.test(String(r.textContent || '').trim()));
+    const DATE_ROW = /^(today|yesterday|今天|昨天|前天|(?:星期|周)[一二三四五六日天]|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\\d{1,4}[\\/.-]\\d{1,2}[\\/.-]\\d{1,4}|\\d{1,2}月\\d{1,2}日)$/i;
+    const E2E_ROW = /end-to-end encrypted|waiting for this message|端到端加密|端對端加密|正在等待此消息|等待此消息|等待此訊息|cifrados de extremo a extremo|chiffrés de bout en bout|ende-zu-ende-verschlüsselt/i;
+    const isTransitionalRow = (r) => {
+      const txt = String(r.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (!txt || DATE_ROW.test(txt)) return true;
+      if (r.querySelector('[data-icon="lock-small"], [data-testid*="e2e" i], [data-testid*="encryption" i], [data-testid*="waiting" i], progress, [role="progressbar"], [data-testid*="loading" i], [data-testid*="placeholder" i], [data-testid*="skeleton" i]')) return true;
+      if (E2E_ROW.test(txt)) return true;
+      const hasMedia = !!r.querySelector('img, video, audio, [data-icon*="media" i], [data-icon*="download" i], [data-icon*="document" i], [data-icon*="sticker" i], [data-icon*="audio" i]');
+      if (hasMedia) {
+        const stripped = txt.replace(/\\b\\d{1,2}:\\d{2}(?:\\s?[ap]\\.?m\\.?)?\\b/gi, '').replace(/\\b\\d+(?:\\.\\d+)?\\s?(?:kb|mb|gb|b)\\b/gi, '').trim();
+        if (!stripped) return true;
+      }
+      return false;
+    };
+    if (rowEls.every(isTransitionalRow)) {
+      return { ok: false, why: hasLoading ? 'loading' : 'transitional', title };
+    }
     return { ok: false, why: 'nomatch', title }; // 标题照样带回去：换到读不出的对话时，翻译页至少跟着换（见 floatcore.js 的 readFailed）
   }
   // 一条消息带出去的样子；超出字数限制返回 null
@@ -562,13 +619,22 @@ async function readOpenChat(wc, { max = MAX_MSGS, vis = false } = {}) {
   const withVis = vis === true && n === MAX_MSGS;
   const code = withVis ? READ_CHAT_VIS_CODE : n === MAX_MSGS ? READ_CHAT_CODE : n === MAX_MSGS_LIMIT ? READ_CHAT_MAX_CODE : readChatCode(n);
   const res = await runIsolated(wc, code, { timeout: TIMEOUTS.short, caller: 'readOpenChat' });
-  if (!res.ok) return { ok: false, why: res.timeout ? 'timeout' : 'error' };
-  const r = res.value;
-  if (!r || typeof r !== 'object' || !r.ok || !Array.isArray(r.msgs)) {
-    const title = r && typeof r.title === 'string' ? r.title.slice(0, 100) : '';
-    return { ok: false, why: (r && r.why) || 'bad', ...(title ? { title } : {}) };
+  let out;
+  if (!res.ok) {
+    out = { ok: false, why: res.timeout ? 'timeout' : 'error' };
+  } else {
+    const r = res.value;
+    if (!r || typeof r !== 'object' || !r.ok || !Array.isArray(r.msgs)) {
+      const title = r && typeof r.title === 'string' ? r.title.slice(0, 100) : '';
+      out = { ok: false, why: (r && r.why) || 'bad', ...(title ? { title } : {}) };
+    } else {
+      out = { ...cleanRead(r, n), ...(withVis ? { vis: cleanMsgs(r.vis, MAX_VIS) } : {}) };
+    }
   }
-  return { ...cleanRead(r, n), ...(withVis ? { vis: cleanMsgs(r.vis, MAX_VIS) } : {}) };
+  if (!wc.isDestroyed()) {
+    try { isolatedObserver?.onOpenChat?.(wc, out); } catch {}
+  }
+  return out;
 }
 
 // CRM 采集：网页号只读打开着的那个对话（main.js 的 crmReadWeb，15 秒或 60 秒一次）。发完一条马上切到别的对话，
@@ -1785,5 +1851,5 @@ async function readSelection(wc) {
   return { text: r.text.slice(0, 4000), src: typeof r.src === 'string' ? r.src.slice(0, 4000) : '', copyOnly: r.copyOnly === true, x: n(r.x), y: n(r.y), w: n(r.w), h: n(r.h), top: n(r.top), vw: n(r.vw), vh: n(r.vh) };
 }
 
-module.exports = { PENCIL_D, TIMEOUTS, runIsolated, setIsolatedObserver, takeChatSnaps, MAX_MSGS_LIMIT, SELECTORS, loginState, pageShown, readChatList, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
+module.exports = { PENCIL_D, TIMEOUTS, runIsolated, setIsolatedObserver, takeChatSnaps, MAX_MSGS_LIMIT, SELECTORS, loginState, loginStateDetail, pageShown, readChatList, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
 
