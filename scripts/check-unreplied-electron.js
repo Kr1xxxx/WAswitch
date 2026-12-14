@@ -361,6 +361,204 @@ window.wa = new Proxy({}, { get: (_t, k) => {
     assert.deepStrictEqual(await heads(), [], '三段都空没有标题');
     assert(/没有要回复或跟进的对话/.test(await js(() => document.querySelector('#content').textContent)), '空的时候写一句');
     await shot('unreplied-empty');
+
+    // ---- 5) C4 #39：每行中文意思 + 客户当地时间（7 项行为与布局断言） ----
+    const pickNightZone = () => {
+      const candidates = [
+        ['Pacific/Pago_Pago', 'Pago Pago'],
+        ['Pacific/Honolulu', 'Honolulu'],
+        ['America/Los_Angeles', 'Los Angeles'],
+        ['America/Denver', 'Denver'],
+        ['America/Chicago', 'Chicago'],
+        ['America/New_York', 'New York'],
+        ['America/Sao_Paulo', 'Sao Paulo'],
+        ['Atlantic/Azores', 'Azores'],
+        ['Europe/London', 'London'],
+        ['Europe/Berlin', 'Berlin'],
+        ['Europe/Athens', 'Athens'],
+        ['Asia/Dubai', 'Dubai'],
+        ['Asia/Karachi', 'Karachi'],
+        ['Asia/Bangkok', 'Bangkok'],
+        ['Asia/Shanghai', 'Shanghai'],
+        ['Asia/Tokyo', 'Tokyo'],
+        ['Australia/Sydney', 'Sydney'],
+        ['Pacific/Auckland', 'Auckland'],
+      ];
+      for (const [tz, place] of candidates) {
+        const parts = Object.fromEntries(new Intl.DateTimeFormat('zh-CN', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date()).map((p) => [p.type, p.value]));
+        const h = Number(parts.hour);
+        if (h >= 22 || h < 8) return { tz, place, approx: false };
+      }
+      return { tz: 'America/New_York', place: 'New York', approx: false };
+    };
+    const nightZone = pickNightZone();
+    const trunc120 = 'A'.repeat(120);
+    const c4Items = [
+      {
+        accountId: 'a2',
+        key: 'C4-NY',
+        kind: 'reply',
+        name: 'Emma Wilson',
+        since: now - 2 * 3600e3,
+        last: 'How much for 100 pcs with DHL?',
+        zh: '100 件走 DHL 多少钱？',
+        zone: { tz: 'America/New_York', place: 'New York', approx: false },
+      },
+      {
+        accountId: 'a1',
+        key: 'C4-Night',
+        kind: 'reply',
+        manual: true,
+        remindAt: now - 10 * 60e3,
+        what: '发报价',
+        name: 'Sophie Martin-Lefèvre (Lyon Beauty Supplies)',
+        since: now - 3 * 3600e3,
+        last: trunc120,
+        zh: '这是正好截断到一百二十字的原文译文',
+        zone: nightZone,
+      },
+      {
+        accountId: 'a1',
+        key: 'C4-XSS',
+        kind: 'reply',
+        name: 'XSS Client',
+        since: now - 4 * 3600e3,
+        last: 'Please check attached',
+        zh: '<img src=x onerror=alert(1)>',
+      },
+      {
+        accountId: 'a3',
+        key: 'C4-BadTz',
+        kind: 'reply',
+        name: 'Invalid Zone Client',
+        since: now - 5 * 3600e3,
+        last: 'Hello there',
+        zh: '你好',
+        zone: { tz: 'Invalid/Nonexistent_Zone', place: 'Nowhere', approx: false },
+      },
+    ];
+    w.setSize(1200, 760);
+    await push({ page: 'unreplied', collapsed: false, unreplied: { count: c4Items.length, list: c4Items, done: doneItems } });
+    await wait(200);
+
+    // 5.1 译文与时钟渲染正确，截断 120 字自动补省略号，整页零中点
+    const c4Check1 = await js(() => {
+      const rows = [...document.querySelectorAll('.ur-row:not(.done)')];
+      const r0 = rows[0];
+      const r1 = rows[1];
+      const r2 = rows[2];
+      const r3 = rows[3];
+      return {
+        zh0: r0.querySelector('.ur-zh')?.textContent || '',
+        hasZh0: r0.querySelector('.ur-bub')?.classList.contains('has-zh') || false,
+        clock0: r0.querySelector('.ur-clock')?.textContent || '',
+        clock0Aria: r0.querySelector('.ur-clock')?.getAttribute('aria-label') || '',
+        zh1: r1.querySelector('.ur-zh')?.textContent || '',
+        clock1Night: r1.querySelector('.ur-clock')?.classList.contains('night') || false,
+        clock1Text: r1.querySelector('.ur-clock')?.textContent || '',
+        r1HasCancel: !!r1.querySelector('.ur-cancel-btn'),
+        r2Clock: !!r2.querySelector('.ur-clock'),
+        r2MetaText: r2.querySelector('.ur-meta')?.textContent || '',
+        r2Zh: r2.querySelector('.ur-zh')?.textContent || '',
+        imgCount: document.querySelectorAll('#content img').length,
+        r3Clock: !!r3.querySelector('.ur-clock'),
+        hasMiddot: document.querySelector('#content').textContent.includes('\u00b7'),
+      };
+    });
+    assert.strictEqual(c4Check1.zh0, '100 件走 DHL 多少钱？', `应渲染译文：${JSON.stringify(c4Check1)}`);
+    assert.strictEqual(c4Check1.hasZh0, true, '有译文时气泡应带 has-zh');
+    assert(/^(约 )?\S.* \d{2}:\d{2}/.test(c4Check1.clock0), `时钟格式应匹配：${c4Check1.clock0}`);
+    assert(c4Check1.clock0Aria.startsWith('客户当地时间 '), `时钟应带 aria-label：${c4Check1.clock0Aria}`);
+    assert(c4Check1.zh1.endsWith('…'), `原文 120 字截断时译文末尾应补省略号：${c4Check1.zh1}`);
+    assert.strictEqual(c4Check1.hasMiddot, false, '整页内容严禁出现中点分隔符');
+
+    // 5.2 深夜/清晨时区带 .ur-clock.night 且含「深夜」或「清晨」；非法时区不崩页面且不渲染时钟
+    assert.strictEqual(c4Check1.clock1Night, true, `深夜/清晨应有 .ur-clock.night：${JSON.stringify(c4Check1)}`);
+    assert(/深夜|清晨/.test(c4Check1.clock1Text), `深夜/清晨应带「深夜」或「清晨」段：${c4Check1.clock1Text}`);
+    assert.strictEqual(c4Check1.r1HasCancel, true, '合并行取消按钮不受 .ur-meta 影响');
+    assert.strictEqual(c4Check1.r3Clock, false, '非法时区应安全吞错且不渲染时钟');
+
+    // 5.3 XSS 防护：无 img 标签，仅纯文本
+    assert.strictEqual(c4Check1.imgCount, 0, 'XSS 译文绝不能生成 img 元素');
+    assert.strictEqual(c4Check1.r2Zh, '<img src=x onerror=alert(1)>', 'XSS 译文必须按纯文本显示');
+
+    // 5.5 无 zone 的行无 .ur-clock，无「—」或「未知」占位
+    assert.strictEqual(c4Check1.r2Clock, false, '无 zone 的行不得渲染 .ur-clock');
+    assert(!/[—未知]/.test(c4Check1.r2MetaText), `无 zone 不得出现占位文字：${c4Check1.r2MetaText}`);
+
+    // 5.4 原地补丁保持 scrollTop：15 行滚到下面再仅补 zh，scrollTop 不变且 .ur-zh 补上
+    const scrollItems = Array.from({ length: 15 }, (_, i) => ({
+      accountId: 'a1',
+      key: `Scroll-${i}`,
+      kind: 'reply',
+      name: `Client ${i + 1}`,
+      since: now - (2 + i) * 3600e3,
+      last: `Please quote item ${i + 1} with shipping`,
+      zone: i % 2 === 0 ? { tz: 'America/New_York', place: 'New York', approx: true } : undefined,
+    }));
+    w.setSize(900, 600);
+    await push({ page: 'unreplied', collapsed: false, unreplied: { count: scrollItems.length, list: scrollItems, done: [] } });
+    await wait(200);
+    const beforeScroll = await js(() => {
+      const c = document.getElementById('content');
+      c.scrollTop = 420;
+      return c.scrollTop;
+    });
+    assert(beforeScroll > 100, `列表应可向下滚动，实际 scrollTop=${beforeScroll}`);
+    const patchedItems = scrollItems.map((it, i) => (i === 9 ? { ...it, zh: '请报第 10 项含运费价格' } : it));
+    await push({ page: 'unreplied', collapsed: false, unreplied: { count: patchedItems.length, list: patchedItems, done: [] } });
+    await wait(150);
+    const afterPatch = await js(() => {
+      const c = document.getElementById('content');
+      const row10 = document.querySelectorAll('.ur-row')[9];
+      return {
+        scrollTop: c.scrollTop,
+        zh10: row10?.querySelector('.ur-zh')?.textContent || '',
+        hasZh10: row10?.querySelector('.ur-bub')?.classList.contains('has-zh') || false,
+      };
+    });
+    assert.strictEqual(afterPatch.scrollTop, beforeScroll, `仅补 zh 不得重画打回顶部：${afterPatch.scrollTop} vs ${beforeScroll}`);
+    assert.strictEqual(afterPatch.zh10, '请报第 10 项含运费价格', '第 10 行译文应原地补齐');
+    assert.strictEqual(afterPatch.hasZh10, true, '第 10 行气泡应原地加上 has-zh');
+
+    // 5.6 900×600 与模拟 350px 窄工作台并存下 .ur-l1 高度仍为 20px（不换行）、.ur-clock 不被裁切
+    w.setSize(900, 600);
+    await push({ page: 'unreplied', collapsed: false, unreplied: { count: c4Items.length, list: c4Items, done: [] } });
+    await wait(200);
+    const checkNarrowLayout = () => js(() => {
+      const rows = [...document.querySelectorAll('.ur-row:not(.done)')];
+      return rows.map((r) => {
+        const l1 = r.querySelector('.ur-l1').getBoundingClientRect();
+        const open = r.querySelector('.ur-open').getBoundingClientRect();
+        const clock = r.querySelector('.ur-clock');
+        const cRect = clock ? clock.getBoundingClientRect() : null;
+        return {
+          l1h: Math.round(l1.height),
+          hasClock: !!clock,
+          clockClipped: clock ? clock.scrollWidth > clock.clientWidth + 1 : false,
+          clockOverflowRight: cRect ? cRect.right > open.right + 1 : false,
+        };
+      });
+    });
+    const narrow1 = await checkNarrowLayout();
+    assert(narrow1.every((x) => Math.abs(x.l1h - 20) <= 1 && !x.clockClipped && !x.clockOverflowRight), `900x600 第一行不换行且时钟不裁切：${JSON.stringify(narrow1)}`);
+    // 叠加 350px 右侧工作台宽度（侧栏收起，模拟最窄卡片宽）
+    await push({ page: 'unreplied', collapsed: true, unreplied: { count: c4Items.length, list: c4Items, done: [] } });
+    await js(() => { const p = document.getElementById('panel'); if (p) { p.hidden = false; p.style.width = '350px'; } });
+    await wait(150);
+    const narrow2 = await checkNarrowLayout();
+    assert(narrow2.every((x) => Math.abs(x.l1h - 20) <= 1 && !x.clockClipped && !x.clockOverflowRight), `900x600+350px 工作台下第一行不换行且时钟不裁切：${JSON.stringify(narrow2)}`);
+    await js(() => { const p = document.getElementById('panel'); if (p) { p.hidden = true; p.style.width = ''; } });
+
+    // 5.7 隐私锁态（list: []）：DOM 中没有任何 .ur-zh 或 .ur-clock
+    await push({ page: 'unreplied', locked: true, unreplied: { count: 2, list: [], done: [] } });
+    await wait(150);
+    const privCheck = await js(() => ({
+      zh: document.querySelectorAll('.ur-zh').length,
+      clock: document.querySelectorAll('.ur-clock').length,
+    }));
+    assert.deepStrictEqual(privCheck, { zh: 0, clock: 0 }, `隐私锁态不得渲染任何译文或时钟：${JSON.stringify(privCheck)}`);
+
     assert.deepStrictEqual(errs, [], `页面没有报错 ${JSON.stringify(errs)}`);
     fs.rmSync(preload, { force: true });
     console.error('check-unreplied-electron: ok');

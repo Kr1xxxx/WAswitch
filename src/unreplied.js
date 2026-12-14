@@ -335,6 +335,40 @@ class Unreplied {
 
   get(id, key) { return this.byAcc.get(String(id))?.get(String(key)) || null; }
   getTodo(id, key) { return this.todos.get(String(id))?.get(todoKey(key)) || null; }
+  // 被动回填客户号码（仅接收可信来源，只补不改，已有值不覆盖）
+  setDigits(id, key, digits) {
+    const accId = String(id || '');
+    const k = String(key || '');
+    const d = String(digits || '');
+    if (!accId || !k || !/^\d{7,15}$/.test(d)) return false;
+    let dirty = false;
+    const m = this.byAcc.get(accId);
+    if (m) {
+      let e = m.get(k);
+      let realKey = k;
+      if (!e) {
+        const tk = todoKey(k);
+        for (const [ek, ev] of m) {
+          if (todoKey(ek) === tk) { e = ev; realKey = ek; break; }
+        }
+      }
+      if (e && !e.digits) {
+        m.set(realKey, { ...e, digits: d });
+        dirty = true;
+      }
+    }
+    const tm = this.todos.get(accId);
+    if (tm) {
+      const tk = todoKey(k);
+      const t = tm.get(tk);
+      if (t && !t.digits) {
+        tm.set(tk, { ...t, digits: d });
+        dirty = true;
+      }
+    }
+    if (dirty) this.changed();
+    return dirty;
+  }
   // 打开对话用：待回复那条，没有就用待跟进那条（名字、号码、轻量号的 jid）；按成员归属隔离他人手动跟进
   entry(id, key, member = undefined) {
     const e = this.get(id, key);
@@ -637,6 +671,9 @@ function createUnrepliedOpener(deps) {
     if (!digits) {
       const r = await deps.waPage.lookupPeerPhone(wc, { title: e.name });
       digits = (r && r.digits) || '';
+      if (digits && /^(?:lid:|msg:|drawer:)/.test(String((r && r.why) || '')) && typeof deps.store().setDigits === 'function') {
+        if (deps.store().setDigits(accountId, key, digits) && typeof deps.onDigits === 'function') deps.onDigits();
+      }
     }
     if (!digits) { await deps.activate(accountId); return { result: 'switched' }; }
     if (!force) {

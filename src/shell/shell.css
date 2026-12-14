@@ -42,7 +42,7 @@ input, textarea,
 .dk-msg, .pn-msg, .ar-note, .lite-err, .tp-err, .login-err, .note.bad,
 .otp-sent-email, .ob-team-sub,
 .lite-msg .text, .lite-tr, .lite-head-sub,
-.ur-name, .ur-bub, .ur-what,
+.ur-name, .ur-bub, .ur-orig, .ur-zh, .ur-what,
 .oh-name, .oh-num,
 .dk-orig, .dk-tr, .dk-in, .dk-out,
 .tp-text,
@@ -1124,6 +1124,13 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
 /* 等了一天以上：全页唯一的提醒色 */
 .ur-wait.late { color: var(--amber-11); font-weight: var(--fw-regular); }
 .ur-wait.late::before { content: ''; width: 6px; height: 6px; border-radius: var(--r-full); background: var(--amber-9); }
+.ur-meta { flex: none; margin-left: auto; display: flex; align-items: center; gap: 12px; }
+.ur-meta .ur-wait { margin-left: 0; }
+.ur-clock { display: flex; align-items: center; font-size: var(--fs-s); color: var(--sand-11); white-space: nowrap; font-variant-numeric: tabular-nums; user-select: none; }
+.ur-clock.night { color: var(--amber-11); }
+.ur-bub.has-zh { display: flex; flex-direction: column; }
+.ur-orig, .ur-zh { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ur-zh { color: var(--sand-11); }
 .ur-tag { flex: none; padding: 1px 6px; border-radius: var(--r-s); background: var(--amber-3); color: var(--amber-11); font-size: var(--fs-s); font-weight: var(--fw-regular); line-height: 18px; white-space: nowrap; }
 .ur-manual-note { color: var(--amber-11); font-size: var(--fs-s); }
 .ur-cancel-btn { flex: none; align-self: center; height: var(--h-s); margin: 0 8px 0 4px; padding: 0 8px; border: var(--hair) solid var(--sand-6); border-radius: var(--r-s); background: transparent; color: var(--sand-11); font-family: inherit; font-size: var(--fs-s); font-weight: var(--fw-regular); white-space: nowrap; transition: background var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease), border-color var(--fx) var(--fx-ease); }
