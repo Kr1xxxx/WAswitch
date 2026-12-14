@@ -71,12 +71,15 @@ class CustomerGate {
     this.now = now;
     this.onChange = onChange;
     this.allows = new Map(); // session -> { client, until }
-    this.lastSearch = new Map(); // session -> 时间
-    this.denials = new Map(); // session -> 最近一次拒绝时间
-    this.denyHistory = new Map(); // session -> 最近的拒绝时间列表
-    this.blockedUntil = new Map(); // session -> 不再弹框直到
+    this.lastSearch = new Map(); // 'global' -> 时间（放行即预占）
+    this.inFlight = false;
+    this.denials = new Map(); // 'global' -> 最近一次拒绝时间（全局，不随换会话重置）
+    this.denyHistory = new Map(); // 'global' -> 最近的拒绝时间列表
+    this.blockedUntil = new Map(); // 'global' -> 不再弹框直到
     this.log = []; // { at, client, query, count }
   }
+
+  release() { this.inFlight = false; }
 
   activeAllows() {
     const t = this.now();
@@ -88,52 +91,61 @@ class CustomerGate {
   clearAll() { this.allows.clear(); this.onChange(); }
   clearSession(session) {
     this.allows.delete(session);
-    this.lastSearch.delete(session);
-    this.denials.delete(session);
-    this.denyHistory.delete(session);
-    this.blockedUntil.delete(session);
+    this.onChange();
   }
 
-  // 返回 null 表示可以搜，否则返回给 AI 的说明
+  // 返回 null 表示可以搜（同时预占限速时间戳与互斥），否则返回给 AI 的说明
   async check({ session, client, query, timeoutMs }) {
     const t = this.now();
-    const last = this.lastSearch.get(session);
+    if (this.inFlight) return '正在搜索客户资料，请稍后再试。';
+    const last = this.lastSearch.get('global');
     if (last && t - last < RATE_MS) return `每 2 秒最多搜一次，请 ${Math.ceil((RATE_MS - (t - last)) / 1000)} 秒后再试。`;
     const allow = this.allows.get(session);
-    if (allow && allow.until > t) return null;
+    if (allow && allow.until > t) {
+      this.lastSearch.set('global', t);
+      this.inFlight = true;
+      return null;
+    }
 
-    const blocked = this.blockedUntil.get(session);
-    if (blocked && blocked > t) return `用户在 10 分钟内拒绝了 ${DENY_LIMIT} 次，这个连接 ${Math.ceil((blocked - t) / 60000)} 分钟内不会再请求确认。`;
-    const denied = this.denials.get(session);
+    const blocked = this.blockedUntil.get('global');
+    if (blocked && blocked > t) return `用户在 10 分钟内拒绝了 ${DENY_LIMIT} 次，${Math.ceil((blocked - t) / 60000)} 分钟内不会再请求确认。`;
+    const denied = this.denials.get('global');
     if (denied && t - denied < DENY_COOLDOWN_MS) return `用户刚拒绝过，请 ${Math.ceil((DENY_COOLDOWN_MS - (t - denied)) / 1000)} 秒后再试。`;
 
     const answer = await this.hooks.confirmCustomers({ client, query, timeoutMs });
     if (answer === 'busy') return '已经有一个确认框在等用户处理，请稍后再试。';
-    // 拿不到会话 id 时所有这类调用会共用一个允许，所以只当“允许这一次”
-    if (answer === 'ten' && session !== 'unknown') {
-      this.allows.set(session, { client, until: this.now() + ALLOW_MS });
-      this.onChange();
+    if (answer === 'ten' || answer === 'once') {
+      const t2 = this.now();
+      if (this.inFlight) return '正在搜索客户资料，请稍后再试。';
+      const last2 = this.lastSearch.get('global');
+      if (last2 && t2 - last2 < RATE_MS) return `每 2 秒最多搜一次，请 ${Math.ceil((RATE_MS - (t2 - last2)) / 1000)} 秒后再试。`;
+      // 拿不到会话 id 时所有这类调用会共用一个允许，所以只当“允许这一次”
+      if (answer === 'ten' && session !== 'unknown') {
+        this.allows.set(session, { client, until: t2 + ALLOW_MS });
+        this.onChange();
+      }
+      this.lastSearch.set('global', t2);
+      this.inFlight = true;
       return null;
     }
-    if (answer === 'ten' || answer === 'once') return null;
-    this.recordDenial(session);
+    this.recordDenial();
     return '用户没有允许（拒绝或 2 分钟内没有确认）。60 秒内不要再请求。';
   }
 
-  recordDenial(session) {
+  recordDenial() {
     const t = this.now();
-    this.denials.set(session, t);
-    const recent = (this.denyHistory.get(session) || []).filter((x) => t - x < DENY_WINDOW_MS);
+    this.denials.set('global', t);
+    const recent = (this.denyHistory.get('global') || []).filter((x) => t - x < DENY_WINDOW_MS);
     recent.push(t);
-    this.denyHistory.set(session, recent);
+    this.denyHistory.set('global', recent);
     if (recent.length >= DENY_LIMIT) {
-      this.blockedUntil.set(session, t + DENY_WINDOW_MS);
-      this.denyHistory.set(session, []);
+      this.blockedUntil.set('global', t + DENY_WINDOW_MS);
+      this.denyHistory.set('global', []);
     }
   }
 
-  record({ session, client, query, count }) {
-    this.lastSearch.set(session, this.now());
+  record({ client, query, count }) {
+    this.lastSearch.set('global', this.now());
     this.log.unshift({ at: this.now(), client, query: String(query).slice(0, 40), count });
     this.log.length = Math.min(this.log.length, LOG_MAX);
     this.onChange();
@@ -184,7 +196,12 @@ function registerCustomerTools(server, hooks, { gate, confirmTimeoutMs, sessionI
     const refused = await gate.check({ session, client, query: shown, timeoutMs: confirmTimeoutMs });
     if (refused) return fail(refused);
 
-    const all = searchCustomers(hooks.listCustomers(), { query, tag, accountId: id || '' });
+    let all;
+    try {
+      all = searchCustomers(hooks.listCustomers(), { query, tag, accountId: id || '' });
+    } finally {
+      gate.release();
+    }
     const customers = all.slice(0, limit || DEFAULT_LIMIT);
     gate.record({ session, client, query: shown, count: customers.length });
     return {

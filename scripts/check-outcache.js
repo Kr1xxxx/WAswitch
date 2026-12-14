@@ -24,14 +24,22 @@ const { makeOutTranslate, OUT_ACC, OUT_CHAT } = require('../src/outcache');
     extra: () => role,
   });
   const biz = { id: 'm1', prompt: '商务', temperature: 0.3 };
-  const r1 = await run({ text: '您好，货已发出', target: '英语', mode: biz, context: [{ out: false, text: 'a' }] });
+  const r1 = await run({ text: '您好，货已发出', target: '英语', mode: biz, context: [] });
   assert.strictEqual(r1.text, '英语:您好，货已发出#1');
   assert(!r1.cached);
-  // 第二次：同一句、同语言、同模式（上下文不同也一样）——不调翻译
-  const r2 = await run({ text: '您好，货已发出', target: '英语', mode: biz, context: [] });
+  // 第二次：同一句、同语言、同模式（均无上下文）——不调翻译
+  const r2 = await run({ text: '您好，货已发出', target: '英语', mode: biz });
   assert.strictEqual(r2.text, r1.text);
   assert.strictEqual(r2.cached, true);
   assert.strictEqual(calls.length, 1, '同一句话术同语言第二次不能再调翻译');
+  // 带对话上下文的专属译文与无上下文隔离，不互相命中
+  const rc1 = await run({ text: '您好，货已发出', target: '英语', mode: biz, context: [{ out: false, text: 'a' }] });
+  assert(!rc1.cached && rc1.text.endsWith('#2'), '带上下文不应命中无上下文全局缓存');
+  const rc2 = await run({ text: '您好，货已发出', target: '英语', mode: biz, context: [{ out: false, text: 'a' }] });
+  assert(rc2.cached && rc2.text === rc1.text, '相同上下文可命中自身缓存');
+  const rc3 = await run({ text: '您好，货已发出', target: '英语', mode: biz, context: [{ out: false, text: 'b' }] });
+  assert(!rc3.cached && rc3.text.endsWith('#3'), '不同上下文不得串用缓存');
+  calls.length = 1; n = 1; // 保持后续断言计数不变
   // 前后空格不算不同
   assert((await run({ text: ' 您好，货已发出\n', target: '英语', mode: biz })).cached);
   // 换语言、改中文、换模式、改模式提示词：都重新翻

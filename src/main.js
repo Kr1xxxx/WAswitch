@@ -652,6 +652,7 @@ const isParked = (acc) => !!(team && acc && team.isParked(acc));
 // 后台要求必须登录、而这台电脑没登录（或被停用、7 天连不上）：所有号停着，只显示登录页。自动更新不看这个
 const loginLocked = () => !!(team && team.locked());
 const upgradeLocked = () => !!(team && team.upgradeRequired && team.enrolled() && !loginLocked());
+const uiPrivacyLocked = () => locked || loginLocked() || upgradeLocked();
 let upgradeWasLocked = false;
 let loginWasLocked = false;
 let loginPrompted = false; // 后台是“提示登录”时，这次打开软件已经提示过（或点了“稍后”）
@@ -680,13 +681,13 @@ const memoryManager = new memory.MemoryManager(settings, {
 // 网页号在隔离环境里只读（不往页面注入）；轻量号用后台进程推来的。
 // 聊天锁定、账号出错、页面还在加载时返回 null，弹窗退回“有 N 个未读对话”
 async function readUnreadChats(acc) {
-  if (locked || problems.has(acc.id)) return null;
+  if (uiPrivacyLocked() || problems.has(acc.id)) return null;
   if (isLite(acc)) return liteUnreadChats.get(acc.id) || null;
   const view = views.get(acc.id);
   if (!view || pendingLoad.has(acc.id)) return null;
   // 标题里的未读数先变，左边对话列表稍后才排好，等一下再读
   await new Promise((r) => setTimeout(r, 600));
-  if (locked || views.get(acc.id) !== view || view.webContents.isDestroyed()) return null;
+  if (uiPrivacyLocked() || views.get(acc.id) !== view || view.webContents.isDestroyed()) return null;
   const r = await waPage.readChatList(view.webContents, { includePreview: true });
   return r && r.ok ? r.chats : null;
 }
@@ -695,7 +696,7 @@ async function readUnreadChats(acc) {
 const popup = new PopupWindow({
   getWindow: () => win,
   account: (id) => { const a = accounts.find((x) => x.id === id); return a ? { name: a.name, color: a.color, emoji: a.emoji } : null; },
-  locked: () => locked,
+  locked: () => uiPrivacyLocked(),
   settings: () => settings,
   onOpen: (card) => notifier.open(card),
   onLater: (card) => notifier.later(card),
@@ -783,8 +784,17 @@ function accountStatus(id) {
   return pendingLoad.has(id) || view.webContents.isLoading() ? 'loading' : 'ready';
 }
 
-// 锁成登录页或 426 必更新锁屏时 MCP 的每个操作都拒绝（号都停着或旧协议已废弃，不该让 AI 继续读写）
+// 活动中的系统确认框（删除账号、读对话、搜客户共用）：停号/锁屏/退登时统一中止
+let activeConfirm = null; // { abort: AbortController, accountIds: Set<string> | null }
+function abortConfirm(accountId = null) {
+  if (!activeConfirm) return;
+  if (accountId && activeConfirm.accountIds && !activeConfirm.accountIds.has(String(accountId))) return;
+  try { activeConfirm.abort.abort(); } catch { /* 已中止 */ }
+}
+
+// 聊天锁、登录锁或 426 必更新锁屏时 MCP 的每个操作都拒绝（不该让 AI 继续读写或弹出含客户名的确认框）
 const guardMcp = (hooks) => Object.fromEntries(Object.entries(hooks).map(([k, fn]) => [k, typeof fn !== 'function' ? fn : (...args) => {
+  if (locked) throw new Error('WAswitch 聊天已锁定');
   if (loginLocked()) throw new Error('WAswitch 还没登录');
   if (upgradeLocked()) throw new Error('WAswitch 需要先更新到最新版本');
   return fn(...args);
@@ -807,7 +817,7 @@ const mcpHooks = guardMcp({
   // 不直接创建：打开“添加账号”页面并预填，由人确认代理后保存，避免新号先用真实 IP 联网
   openAddAccount: ({ name }) => aiAsk({ kind: 'add', name }),
   renameAccount: (id, name) => {
-    const acc = accounts.find((a) => a.id === id);
+    const acc = findAcc(id);
     if (!acc) return false;
     acc.name = String(name).slice(0, 40);
     saveAccounts();
@@ -867,10 +877,14 @@ const mcpHooks = guardMcp({
 
   // 返回 'deny' | 'once' | 'ten' | 'busy'。timeoutMs 内没人点算拒绝
   // kind：'list' 读对话列表 | 'search' 找对话（search_chats）| 'messages' 读某个对话的聊天消息（read_messages，弹窗写明会读到消息内容）
-  confirmRead: async ({ kind, query, client, account, includePreview, timeoutMs, chat, limit }) => {
-    if (confirmDialogOpen) return 'busy';
-    confirmDialogOpen = true;
+  confirmRead: async ({ kind, query, client, account, accountId, accountIds, includePreview, timeoutMs, chat, limit }) => {
+    if (uiPrivacyLocked()) return 'deny';
+    if (activeConfirm) return 'busy';
+    const ids = new Set();
+    if (accountId) ids.add(String(accountId));
+    if (Array.isArray(accountIds)) for (const x of accountIds) if (x) ids.add(String(x));
     const abort = new AbortController();
+    activeConfirm = { abort, accountIds: ids.size ? ids : null };
     const timer = setTimeout(() => abort.abort(), timeoutMs);
     notifier.showWindow();
     try {
@@ -915,11 +929,12 @@ const mcpHooks = guardMcp({
           ].join('\n'),
         }),
       });
-      if (abort.signal.aborted) return 'deny';
+      if (abort.signal.aborted || uiPrivacyLocked()) return 'deny';
+      for (const id of ids) if (!findAcc(id)) return 'deny';
       return ['deny', 'once', 'ten'][response] || 'deny';
     } finally {
       clearTimeout(timer);
-      confirmDialogOpen = false;
+      if (activeConfirm && activeConfirm.abort === abort) activeConfirm = null;
     }
   },
 
@@ -933,9 +948,10 @@ const mcpHooks = guardMcp({
   listCustomers: () => (customerStore ? panelData().customers : []),
   // 返回 'deny' | 'once' | 'ten' | 'busy'。timeoutMs 内没人点算拒绝
   confirmCustomers: async ({ client, query, timeoutMs }) => {
-    if (confirmDialogOpen) return 'busy';
-    confirmDialogOpen = true;
+    if (uiPrivacyLocked()) return 'deny';
+    if (activeConfirm) return 'busy';
     const abort = new AbortController();
+    activeConfirm = { abort, accountIds: null };
     const timer = setTimeout(() => abort.abort(), timeoutMs);
     notifier.showWindow();
     try {
@@ -955,11 +971,11 @@ const mcpHooks = guardMcp({
           '「10 分钟内允许」对这个连接的所有搜索有效，可以在 AI 接口设置里随时撤销。2 分钟内不选视为拒绝。',
         ].join('\n'),
       });
-      if (abort.signal.aborted) return 'deny';
+      if (abort.signal.aborted || uiPrivacyLocked()) return 'deny';
       return ['deny', 'once', 'ten'][response] || 'deny';
     } finally {
       clearTimeout(timer);
-      confirmDialogOpen = false;
+      if (activeConfirm && activeConfirm.abort === abort) activeConfirm = null;
     }
   },
   // ---- 辅助工具：话术、翻译（客户时间在 mcp/helpers.js 里按号码算，不用 hooks） ----
@@ -1044,6 +1060,7 @@ const messageReader = createMessageReader({
 const chatOpener = createChatOpener({
   findAcc: (id) => findAcc(id),
   isLite,
+  locked: () => uiPrivacyLocked(),
   userBusy: () => userBusy(),
   problem: (id) => problems.has(id),
   activate: (id) => { page = 'account'; activate(id, { focus: false }); },
@@ -1325,6 +1342,8 @@ function setLocked(on) {
   if (on && page === 'account' && activeId) crmReadWeb(activeId);
   locked = on;
   if (on) {
+    abortConfirm();
+    mcp?.controller.clearAuth();
     undoSlot.clear();
     mcpModule?.closeSettings();
   }
@@ -1395,12 +1414,12 @@ function panelData() {
   };
 }
 // MCP 修改客户资料（update_customer）和撤销用的接口，见 customer-mcp.js。改完让界面刷新客户名单
-Object.assign(mcpHooks, customerHooks({
+Object.assign(mcpHooks, guardMcp(customerHooks({
   store: () => customerStore,
   findAcc: (id) => findAcc(id),
   parked: parkedCustomer,
   onChange: () => { if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('panel:changed'); },
-}));
+})));
 
 // 跟进提醒：每分钟看一次，到时间的弹通知，只写名字（通知会显示在锁屏上，不写电话和备注）
 // 一次最多弹 3 条，其余合成一条“还有 N 条跟进提醒”
@@ -1417,7 +1436,7 @@ function checkFollowUps() {
     notifier.notifyApp('跟进提醒', c.name || '一位客户', () => {
       notifier.showWindow();
       if (findAcc(accId)) userActivate(accId); // 只切换账号，不自动打开面板
-    }, { sensitive: true });
+    }, { sensitive: true, accId });
   }
   if (due.length > 3) notifier.notifyApp('跟进提醒', `还有 ${due.length - 3} 条跟进提醒`, () => notifier.showWindow());
 }
@@ -1526,7 +1545,7 @@ function offlineIds() {
 // 某个客户的未读条数变多了就弹（合并到这个客户的卡片上）。没有未读的号、静音的号、正在看的号不看
 const RECHECK_MS = 10 * 1000;
 function recheckUnread() {
-  if (locked) return; // 勿扰时也看：不弹，只记下这期间来过的，关掉勿扰后不把它们当新消息弹
+  if (uiPrivacyLocked()) return; // 勿扰时也看：不弹，只记下这期间来过的，关掉勿扰后不把它们当新消息弹
   for (const acc of visibleAccounts()) {
     if (isLite(acc) || !(notifier.unread.get(acc.id) > 0) || problems.has(acc.id)) continue;
     notifier.recheck(acc, { isActive: acc.id === activeId && page === 'account' });
@@ -1543,7 +1562,7 @@ function checkOffline() {
   for (const acc of pop) console.warn(`账号 ${acc.id} 断线满 2 分钟，已提醒`);
   if (pop.length) {
     const { title, body } = offlineMessage(pop.map((a) => a.name));
-    notifier.notifyApp(title, body, () => { notifier.showWindow(); userActivate(pop[0].id); });
+    notifier.notifyApp(title, body, () => { notifier.showWindow(); userActivate(pop[0].id); }, pop.length === 1 ? { accId: pop[0].id } : {});
   }
   if (changed) notifier.refresh();
 }
@@ -1664,6 +1683,8 @@ function refresh() {
   layout();
   pushState();
   if (upgNow && !upgradeWasLocked) {
+    abortConfirm();
+    mcp?.controller.clearAuth();
     selTr?.hide();
     mcpModule?.closeSettings();
     undoSlot.clear();
@@ -1672,6 +1693,7 @@ function refresh() {
     if (win && (!win.isVisible() || win.isMinimized())) notifier.showWindow();
   }
   if (upgNow !== upgradeWasLocked) {
+    popup.refresh();
     paymentNotify?.sync();
     notifier.refresh();
   }
@@ -1729,6 +1751,8 @@ const TEAM_PROXY_PROBLEM = {
 
 // 停掉并隐藏一个号（被后台收回、电脑被停用、或不允许私人号）。数据全部保留
 function parkAccount(acc) {
+  abortConfirm(acc.id);
+  swAuthTracker.forgetAccount(acc.id);
   if (isLite(acc)) liteHost.stop(acc.id); else destroyView(acc.id);
   clearRetry(acc.id);
   problems.delete(acc.id);
@@ -1833,13 +1857,20 @@ const BLANK_PROBLEM = { kind: 'network', title: 'WhatsApp 页面打不开', shor
 // 同步进度，或者 WhatsApp 改了页面结构，不能每次换节点都整页重来
 const NET_RELOAD_MS = (!app.isPackaged && Number(process.env.WASWITCH_TEST_NET_RELOAD_MS)) || 180000;
 
+// 追踪无 webContents 的 Service Worker 请求归属，解决同网关住宅代理多号 407 冲突
+const swAuthTracker = proxy.createSwAuthTracker();
+
 function watchBlank(acc, view, ses) {
   const wc = view.webContents;
   // 这个号的会话里正在下载的请求（每个号一个会话）。webRequest 每种事件只能挂一个监听，别处不要再挂
   const inflight = new Map(); // 请求 id -> 开始时间
+  ses.webRequest.onBeforeRequest((d, cb) => {
+    if (!d.webContentsId || d.webContentsId < 0) swAuthTracker.onStart(acc.id, d.id, d.url);
+    cb({});
+  });
   ses.webRequest.onSendHeaders((d) => { if (d.resourceType !== 'webSocket') inflight.set(d.id, Date.now()); });
-  ses.webRequest.onCompleted((d) => inflight.delete(d.id));
-  ses.webRequest.onErrorOccurred((d) => inflight.delete(d.id));
+  ses.webRequest.onCompleted((d) => { inflight.delete(d.id); swAuthTracker.onDone(d.id); });
+  ses.webRequest.onErrorOccurred((d) => { inflight.delete(d.id); swAuthTracker.onDone(d.id); });
   const busy = () => { const now = Date.now(); for (const t of inflight.values()) if (now - t < BLANK_BUSY_MS) return true; return false; };
   const alive = () => !wc.isDestroyed() && views.get(acc.id) === view;
   let running = false;
@@ -2776,14 +2807,13 @@ function openEditor(id, prefill = null, { focus = true } = {}) {
 
 // 返回 'removed' | 'cancelled' | 'busy' | 'not_found'。timeoutMs：超时没人点就当取消（MCP 调用用）
 // MCP 引起的确认框同一时间只弹一个（删除账号、读对话列表、读聊天消息共用）
-let confirmDialogOpen = false;
 async function removeAccount(id, { timeoutMs } = {}) {
-  const acc = accounts.find((a) => a.id === id);
+  const acc = findAcc(id);
   if (!acc) return 'not_found';
   // 已经有一个确认框在等用户时，不再叠第二个
-  if (confirmDialogOpen) return 'busy';
-  confirmDialogOpen = true;
+  if (activeConfirm) return 'busy';
   const abort = new AbortController();
+  activeConfirm = { abort, accountIds: new Set([String(id)]) };
   const timer = timeoutMs ? setTimeout(() => abort.abort(), timeoutMs) : null;
   if (timeoutMs) notifier.showWindow();
   let response;
@@ -2802,9 +2832,11 @@ async function removeAccount(id, { timeoutMs } = {}) {
     }));
   } finally {
     clearTimeout(timer);
-    confirmDialogOpen = false;
+    if (activeConfirm && activeConfirm.abort === abort) activeConfirm = null;
   }
-  if (response !== 1 || abort.signal.aborted) return 'cancelled';
+  if (response !== 1 || abort.signal.aborted || uiPrivacyLocked()) return 'cancelled';
+  if (!findAcc(id)) return 'not_found';
+  swAuthTracker.forgetAccount(id);
   const lite = isLite(acc);
   if (lite) await liteHost.logout(id); else destroyView(id);
   problems.delete(id);
@@ -2844,11 +2876,20 @@ async function removeAccount(id, { timeoutMs } = {}) {
   return 'removed';
 }
 
-// 代理认证必须属于请求的 session。后台请求无法归属且凭据有歧义时直接取消，绝不取第一个账号。
-app.on('login', (event, webContents, _details, authInfo, callback) => {
+// 代理认证必须属于请求的 session；严禁向软件自身的后台/探测域名（laicrm.com/ipinfo.io）注入账号凭据。
+// 无 webContents 的 Service Worker 请求先按 swAuthTracker 精确归属，无法归属且凭据有歧义时直接取消。
+app.on('login', (event, webContents, details, authInfo, callback) => {
   if (!authInfo.isProxy) return;
+  if (proxy.isSensitiveAuthTarget(details && details.url)) {
+    event.preventDefault();
+    callback();
+    return;
+  }
+  const swOwners = !webContents && typeof swAuthTracker !== 'undefined' ? swAuthTracker.ownersFor(details && details.url) : [];
   const candidates = accounts.filter((a) => !isLite(a) && !isParked(a)
-    && (!webContents || session.fromPartition(`persist:wa-${a.id}`) === webContents.session));
+    && (webContents
+      ? session.fromPartition(`persist:wa-${a.id}`) === webContents.session
+      : (!swOwners.length || swOwners.includes(a.id))));
   const credentials = proxy.credentialsFor(authInfo, candidates);
   event.preventDefault();
   if (credentials) callback(credentials.username, credentials.password);
@@ -3294,6 +3335,8 @@ async function checkLoginLock() {
   loginWasLocked = now;
   if (now) {
     console.warn('团队后台要求登录：所有账号停下，显示登录页');
+    abortConfirm();
+    mcp?.controller.clearAuth();
     undoSlot.clear();
     mcpModule?.closeSettings();
     paymentNotify?.reset();
@@ -3301,6 +3344,7 @@ async function checkLoginLock() {
     for (const acc of accounts) parkAccount(acc);
     setAiRequest(null);
     page = 'login';
+    popup.refresh();
     refresh();
     notifier.refresh();
     // 缩在托盘里（开机自启）时账号已经全停了，不弹出来谁也不知道要登录
@@ -3311,6 +3355,7 @@ async function checkLoginLock() {
   paymentNotify?.sync();
   page = visibleAccounts().length ? 'account' : 'welcome';
   activeId = (findAcc(settings.lastAccountId) || visibleAccounts()[0])?.id ?? null;
+  popup.refresh();
   refresh();
   notifier.refresh();
   if (loginStarting) return;
@@ -3332,6 +3377,10 @@ function onUpgradeRequired() {
   if (team && team.tokenPlain()) updater?.checkForUpgrade();
 }
 
+function clearMcpAiLogDisk() {
+  try { fs.rmSync(path.join(app.getPath('userData'), 'mcp-ai-log.json'), { force: true }); } catch { /* 已经没了 */ }
+}
+
 function setupTeam() {
   team = new TeamSync({
     dir: app.getPath('userData'),
@@ -3351,9 +3400,20 @@ function setupTeam() {
       // 刚解锁（登录成功、恢复）：交给 checkLoginLock 按 2.5 秒错开启动，不在这里一起启动
       unpark: (acc) => { if (loginWasLocked) return; unparkAccount(acc).then(refresh, (e) => console.warn(`恢复账号 ${acc.id} 失败：${e.message}`)); },
       createSeat: (seat) => createTeamSeat(seat),
-      // 换了人登录：上一个人解不开的旧队列文件也删（还在的队列由 crmReconcile 按 keepQueue 删）；清空客户卡、收款通知、AI 回复/草稿与撤销槽
-      personChanged: () => { crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); },
-      onTokenGone: () => { crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); },
+      // 换了人登录：上一个人解不开的旧队列文件也删（还在的队列由 crmReconcile 按 keepQueue 删）；断开 MCP 会话并清空日志/授权、弹窗、客户卡、收款通知、AI 回复/草稿与撤销槽
+      personChanged: () => {
+        abortConfirm();
+        mcp?.controller.clearForPersonChange();
+        clearMcpAiLogDisk();
+        notifier.clearPopups();
+        crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear();
+      },
+      onTokenGone: () => {
+        abortConfirm();
+        mcp?.controller.clearAuth();
+        notifier.clearPopups();
+        crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear();
+      },
       onUpgradeRequired,
       onUpgradeCleared: () => updater?.clearForcedUpgrade(),
       refresh: () => {
@@ -3443,8 +3503,8 @@ app.whenReady().then(async () => {
   win.on('blur', () => { unfocusedSince = Date.now(); syncWaSound(); });
   win.on('focus', () => {
     syncWaSound();
-    // 锁着时切回窗口：焦点放回锁屏卡片，也不把轻量号的消息标成已读
-    if (locked) { if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.focus(); return; }
+    // 锁着（聊天锁/登录锁/426 强更锁屏）时切回窗口：焦点放回壳层，绝不把轻量号消息标成已读
+    if (uiPrivacyLocked()) { if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.focus(); return; }
     focusGuard.onWindowFocus();
     const jid = liteOpen.get(activeId);
     if (jid && page === 'account' && isLite(findAcc(activeId))) liteHost.read(activeId, jid);
@@ -4015,6 +4075,9 @@ handleShell('team:login', async ({ email, code } = {}) => {
 });
 // 主动退出登录：停止采集，本机还没传的聊天留着（同一个人再登录接着传；换了人登录时 login() 清掉团队号，crmReconcile 再删）
 handleShell('team:logout', async () => {
+  abortConfirm();
+  mcp?.controller.clearAuth();
+  notifier.clearPopups();
   undoSlot.clear();
   mcpModule?.closeSettings();
   paymentNotify?.reset();

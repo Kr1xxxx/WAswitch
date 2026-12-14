@@ -223,12 +223,18 @@ const COLUMNS = {
   tmodes: [['name', '名字'], ['direction', '方向'], ['prompt', '提示词'], ['temperature', '温度']],
   customers: [['name', '名字'], ['phone', '电话'], ['tags', '标签'], ['note', '备注'], ['followUpAt', '下次跟进'], ['accountId', '账号编号'], ['accountName', '账号'], ['lang', '语言']],
 };
+function formatLocalDateTime(ms) {
+  const d = new Date(ms);
+  if (!Number.isFinite(d.getTime())) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 function toCsv(kind, rows) {
   const cols = COLUMNS[kind];
   const head = cols.map(([, label]) => csvCell(label)).join(',');
   const body = rows.map((r) => cols.map(([k]) => {
     if (k === 'tags') return csvCell((r.tags || []).join(','));
-    if (k === 'followUpAt') return csvCell(r.followUpAt ? new Date(r.followUpAt).toISOString().slice(0, 16).replace('T', ' ') : '');
+    if (k === 'followUpAt') return csvCell(r.followUpAt ? formatLocalDateTime(r.followUpAt) : '');
     return csvCell(r[k]);
   }).join(','));
   return `\ufeff${[head, ...body].join('\r\n')}\r\n`; // 开头写 BOM，Excel 打开中文不乱码

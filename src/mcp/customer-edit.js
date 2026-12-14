@@ -34,7 +34,7 @@ class AiLog {
     this.hooks = hooks;
     this.now = now;
     this.onChange = onChange;
-    this.rate = new Map(); // session -> [调用时间]
+    this.rate = []; // 全局最近 1 分钟调用时间，不随换会话重置
     this.entries = this.read();
   }
 
@@ -51,20 +51,25 @@ class AiLog {
     try { writeJsonAtomic(this.file, this.entries, 1); } catch (e) { console.warn('AI 操作记录保存失败', e.message); }
   }
 
-  // 返回 null 表示可以改，否则返回给 AI 的说明
-  limit(session) {
+  // 返回 null 表示可以改，否则返回给 AI 的说明（全局限流，不随换会话重置）
+  limit(_session) {
     const t = this.now();
-    const recent = (this.rate.get(session) || []).filter((x) => t - x < RATE_WINDOW_MS);
-    if (recent.length >= RATE_MAX) {
-      this.rate.set(session, recent);
-      return `每分钟最多改 ${RATE_MAX} 次客户资料，请 ${Math.ceil((RATE_WINDOW_MS - (t - recent[0])) / 1000)} 秒后再试。`;
+    this.rate = this.rate.filter((x) => t - x < RATE_WINDOW_MS);
+    if (this.rate.length >= RATE_MAX) {
+      return `每分钟最多改 ${RATE_MAX} 次客户资料，请 ${Math.ceil((RATE_WINDOW_MS - (t - this.rate[0])) / 1000)} 秒后再试。`;
     }
-    recent.push(t);
-    this.rate.set(session, recent);
+    this.rate.push(t);
     return null;
   }
 
-  clearSession(session) { this.rate.delete(session); }
+  clearSession(_session) { /* 全局限流不随换会话重置 */ }
+
+  // 换人登录时清空内存记录并删除磁盘 mcp-ai-log.json
+  clearAll() {
+    this.entries = [];
+    try { fs.rmSync(this.file, { force: true }); } catch { /* 已经没了 */ }
+    this.onChange();
+  }
 
   add({ op, client, accountName, customerId, before, after, changed }) {
     const entry = { id: crypto.randomUUID(), at: this.now(), op, client, account: accountName, customerId, before, after, changed, undone: false, undoNote: '' };

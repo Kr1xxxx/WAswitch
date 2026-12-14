@@ -172,7 +172,7 @@ async function checkLoader(bundleFile, expected, tmp) {
   check(m.view().legacy === false && m.view().enabled === false && m.available(), '下载后提示消失，开关显示关，托盘里有 MCP 设置');
   await m.setEnabled(true);
   check(calls.start.length === 1 && calls.start[0].ok && m.view().enabled === true, '打开开关时校验并加载');
-  check(calls.start[0].bridgeArgs[0] === path.join(dir, 'waswitch-mcp.js') && calls.start[0].bridgeArgs[1] === BRIDGE_ARG, '桥接用固定文件名，升级后 Claude Desktop 配置不用改');
+  check(calls.start[0].bridgeArgs[0] === path.join(root, 'src', 'mcp-module.js') && calls.start[0].bridgeArgs[1] === BRIDGE_ARG && calls.start[0].bridgeArgs[2] === path.join(dir, 'waswitch-mcp.js'), '桥接经只读校验入口启动固定文件名，升级后 Claude Desktop 配置不用改');
   fs.writeFileSync(path.join(dataDir, 'mcp.json'), JSON.stringify({ ...conf, enabled: true }));
 
   // 重启：开关开着，直接加载，不再下载

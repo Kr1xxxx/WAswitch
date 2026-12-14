@@ -64,6 +64,7 @@ class McpController {
     this.sessions = new Map(); // sessionId -> { transport, server, connectedAt, lastSeen, calls }
     this.error = '';
     this.sweeper = null;
+    this._op = Promise.resolve(); // 启停/换 token/换人清理严格异步串行化
     // 二层的“10 分钟内允许”和读取记录，只在内存里
     this.gate = new ChatGate({ hooks, onChange: () => this.onChange() });
     // 起草回复的记录（谁给哪个对话起草了几个字，不含内容），只在内存里
@@ -110,26 +111,56 @@ class McpController {
     };
   }
 
-  // 软件启动时调用：上次开着就继续开，沿用 token 文件里的 token（HTTP 客户端的配置不用改）
-  async init() {
-    if (!this.settings.enabled) { cfg.removeTokenFile(this.dataDir); return; }
-    const saved = cfg.readTokenFile(this.dataDir);
-    this.token = saved && saved.port === this.settings.port ? saved.token : cfg.newToken();
-    await this.listen();
+  _serialize(fn) {
+    const next = this._op.then(fn, fn);
+    this._op = next.catch(() => {});
+    return next;
   }
 
-  async setEnabled(enabled) {
-    this.settings.enabled = !!enabled;
-    cfg.saveSettings(this.dataDir, this.settings);
-    if (enabled) {
-      this.token = cfg.newToken();
-      await this.listen();
-    } else {
-      await this.close();
-      this.token = null;
-      cfg.removeTokenFile(this.dataDir);
-    }
-    this.onChange();
+  // 锁屏/退登/token 失效时立即清空 10 分钟读取授权
+  clearAuth() {
+    this.gate.clearAll();
+    this.customerGate.clearAll();
+  }
+
+  // 换人登录：断开活动会话并清空内存读取日志与磁盘 mcp-ai-log.json
+  clearForPersonChange() {
+    return this._serialize(async () => {
+      for (const id of [...this.sessions.keys()]) await this.dropSession(id);
+      this.gate.clearAll();
+      this.gate.log = [];
+      this.customerGate.clearAll();
+      this.customerGate.log = [];
+      this.drafts.log = [];
+      this.aiLog.clearAll();
+      this.onChange();
+    });
+  }
+
+  // 软件启动时调用：上次开着就继续开，沿用 token 文件里的 token（HTTP 客户端的配置不用改）
+  init() {
+    return this._serialize(async () => {
+      if (!this.settings.enabled) { cfg.removeTokenFile(this.dataDir); return; }
+      const saved = cfg.readTokenFile(this.dataDir);
+      this.token = saved && saved.port === this.settings.port ? saved.token : cfg.newToken();
+      await this._listen();
+    });
+  }
+
+  setEnabled(enabled) {
+    return this._serialize(async () => {
+      this.settings.enabled = !!enabled;
+      cfg.saveSettings(this.dataDir, this.settings);
+      if (enabled) {
+        this.token = cfg.newToken();
+        await this._listen();
+      } else {
+        await this._close();
+        this.token = null;
+        cfg.removeTokenFile(this.dataDir);
+      }
+      this.onChange();
+    });
   }
 
   // 第二层开关。打开/关闭时通知已连接的客户端工具列表变了（tools/list_changed）
@@ -204,15 +235,23 @@ class McpController {
   }
 
   // 断开所有客户端并换新 token，旧配置立即失效
-  async regenerateToken() {
-    if (!this.settings.enabled) return;
-    await this.close();
-    this.token = cfg.newToken();
-    await this.listen();
-    this.onChange();
+  regenerateToken() {
+    return this._serialize(async () => {
+      if (!this.settings.enabled) return;
+      await this._close();
+      this.token = cfg.newToken();
+      await this._listen();
+      this.onChange();
+    });
   }
 
-  async listen() {
+  listen() {
+    return this._serialize(() => this._listen());
+  }
+
+  async _listen() {
+    if (this.httpServer) await this._close();
+    if (!this.settings.enabled) return;
     this.error = '';
     const { port } = this.settings;
     // 依赖只在开启时加载
@@ -250,7 +289,11 @@ class McpController {
     this.onChange();
   }
 
-  async close() {
+  close() {
+    return this._serialize(() => this._close());
+  }
+
+  async _close() {
     clearInterval(this.sweeper);
     this.sweeper = null;
     for (const id of [...this.sessions.keys()]) await this.dropSession(id);

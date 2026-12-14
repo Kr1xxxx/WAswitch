@@ -296,9 +296,17 @@ const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
   const S = ${JSON.stringify({ main: SELECTORS.chatMain, title: SELECTORS.chatTitle, msg: SELECTORS.message, body: SELECTORS.messageBody, text: SELECTORS.messageText, skip: SELECTORS.messageSkip, mIn: SELECTORS.messageIn, mOut: SELECTORS.messageOut, bubble: SELECTORS.bubble, tick: SELECTORS.messageTick, voice: SELECTORS.voiceMark, loggedIn: SELECTORS.loggedIn, qr: SELECTORS.needsQr })};
   const first = (root, list) => { for (const s of list) { const el = root.querySelector(s); if (el) return el; } return null; };
   const main = document.querySelector(S.main);
-  const chat = (${chatIdentity.toString()})(main);
   // 没打开对话：还停在二维码页（没登录）时单独说，翻译页提示“扫码登录后可用”
   if (!main) return { ok: false, why: !first(document, S.loggedIn) && first(document, S.qr) ? 'qr' : 'nochat' };
+  // 切对话过渡态 DOM 同时存在 >=2 个顶层 JID 时严格 fail-closed，避免跨客混读与别名串写
+  const topIds = new Set();
+  for (const el of main.querySelectorAll('[data-id]')) {
+    if (el.parentElement && el.parentElement.closest('[data-id]')) continue;
+    const m = /^(?:true|false)_([^_]+@(?:c\\.us|s\\.whatsapp\\.net|g\\.us|lid))_/.exec(el.getAttribute('data-id') || '');
+    if (m) topIds.add(m[1]);
+  }
+  if (topIds.size > 1) return { ok: false, why: 'mixed' };
+  const chat = topIds.size === 1 ? [...topIds][0] : '';
   const t = first(main, S.title);
   const title = t ? String(t.getAttribute('title') || textWithEmoji(t) || '').trim().slice(0, 100) : '';
   // 能读就读：方向先看编号前缀 true_/false_，再看气泡 class，都认不出就当成收到的

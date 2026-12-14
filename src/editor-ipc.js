@@ -17,6 +17,7 @@ function setupEditorIpc(ctx) {
   } = ctx;
   // 新号的图标：随机挑一个别的号没用的
   const nextEmoji = () => EMOJI.pick(ctx.accounts.map((a) => a.emoji));
+  let saving = false; // 保存互斥锁，防并发双击保存创建重复账号
   let lastTest = null; // 编辑页最近一次测试的结果，保存时记下出口所在地
   let testGeneration = 0;
   const resetTest = () => { lastTest = null; testGeneration += 1; };
@@ -102,122 +103,128 @@ function setupEditorIpc(ctx) {
   });
 
   handleShell('editor:save', async ({ id, name, note, phone, color, emoji, proxy: proxyText, password, mode, primary, liteConfirm, allowCalls, groupId } = {}) => {
-    name = String(name || '').trim().slice(0, 40);
-    note = cleanNote(note);
-    phone = cleanPhone(phone);
-    if (!name) return { error: '请填写名称' };
-    if (!COLORS.includes(color)) color = nextColor();
-    if (!EMOJI.valid(emoji)) emoji = findAcc(id)?.emoji || nextEmoji();
-    const parsed = proxy.parse(String(proxyText || ''));
-    if (parsed && parsed.error) return { error: parsed.error };
-    const proxyStored = parsed ? parsed.display : '';
-    // 允许通话只对网页版直连号有意义
-    const callsWanted = allowCalls === true && !parsed && mode !== 'lite';
-    let acc = findAcc(id);
-    // 模式只在添加时选，之后不能改（换模式等于换一台关联设备）
-    mode = acc ? acc.mode : (mode === 'lite' ? 'lite' : 'web');
-    // 主号只能在别的账号里勾选来更换，不能直接取消
-    const wantPrimary = mode === 'web' && (primary === true || !!(acc && acc.primary) || !ctx.accounts.some((a) => a.primary && a.id !== id));
-    const identity = testIdentity(acc, proxyText, password, mode);
-    const testedNow = lastTest && parsed && lastTest.identity === identity ? lastTest : null;
-    if (mode === 'lite') {
-      if (primary === true) return { error: '主号只能用网页版，不能用轻量模式' };
-      if (!acc && liteConfirm !== true) return { error: '请先勾选下面的风险确认' };
-      // 直连可以（用户自己选，编辑页有风险提示）；设了代理就要测试通过、出口不能和主号相同
-      if (parsed && !LITE_SCHEMES.includes(parsed.scheme)) return { error: '轻量模式只支持 socks5 和 http 代理' };
-      const proxyChanged = !acc || acc.proxy !== proxyStored
-        || proxy.passwordFor(acc.proxy, acc.proxyPassword, String(proxyText || ''), password) !== proxy.decryptPassword(acc.proxyPassword);
-      if (parsed && proxyChanged) {
-        if (!testedNow) return { error: '请先点「测试」，代理测试通过后才能保存' };
-        const pe = await primaryExit(id);
-        if (lastTest !== testedNow) return { error: '测试结果已变化，请重新测试后保存' };
-        if (pe.error) return { error: pe.error };
-        if (pe.ip && pe.ip === testedNow.ip) return { error: `这个代理的出口 IP（${testedNow.ip}）和主号「${pe.name}」相同。轻量小号必须和主号用不同的 IP，请换一个代理端口或节点。` };
-      }
-    }
-
-    // 后台分来的号第一次保存：填了代理必须测试通过；不填就是直连（编辑页有一行风险提示，不拦）
-    if (acc && acc.teamNeedsProxy && mode === 'web' && parsed && !testedNow) return { error: '请先点「测试」，代理测试通过后才能保存' };
-
-    // 密码：新填的优先；地址里带的其次；都没有时，只有主机、端口、用户名都没变才保留原来的，否则清掉
-    const plan = proxy.passwordPlan(acc ? acc.proxy : '', String(proxyText || ''), password);
-    // 重新填了同一个密码也算没改，沿用原来那份（下面比较 changed 时才不会误判）
-    const keepOld = !!acc && proxy.keepOldPassword(plan, plan.kind === 'new' ? proxy.decryptPassword(acc.proxyPassword) : '');
-    let encPassword = keepOld ? acc.proxyPassword : '';
+    if (saving) return { error: '正在保存，请稍候' };
+    saving = true;
     try {
-      if (plan.kind === 'new' && !keepOld) encPassword = proxy.encryptPassword(plan.password);
-    } catch (e) {
-      return { error: e.message };
-    }
-    let liteKey = '';
-    if (mode === 'lite' && !acc) {
-      try { liteKey = newLiteKey(); } catch (e) { return { error: e.message }; }
-    }
-    // 换了主号、或主号换了代理：轻量小号只在保存时和主号比过出口，提醒跑一次隔离自检
-    const oldPrimary = ctx.accounts.find((a) => a.primary);
-    const primaryMoved = wantPrimary && oldPrimary && oldPrimary.id !== id;
-    const primaryProxyChanged = wantPrimary && acc && acc.primary && acc.proxy !== proxyStored;
-    const remindCheck = (primaryMoved || primaryProxyChanged) && ctx.accounts.some(isLite);
-    if (wantPrimary) for (const a of ctx.accounts) if (a.id !== id) a.primary = false;
-
-    const teamFirstSave = !!(acc && acc.teamNeedsProxy);
-    if (teamFirstSave) { acc.teamNeedsProxy = false; problems.delete(acc.id); }
-    if (!acc) {
-      acc = { id: newAccountId(ctx.accounts), name, note, phone, phoneManual: !!phone, color, emoji, proxy: proxyStored, proxyPassword: encPassword, exitLabel: testedNow ? testedNow.label : '', fingerprint: fingerprint.generate(), muted: false, mode, primary: wantPrimary, liteKey, loggedIn: false, allowCalls: callsWanted };
-      ctx.accounts.push(acc);
-      if (testedNow) recordExit(acc, testedNow.ip);
-      saveAccounts();
-      ctx.page = 'account';
-      ctx.activeId = acc.id;
-      await startAccount(acc);
-      refresh();
-    } else if (isLite(acc)) {
-      const changed = acc.proxy !== proxyStored || acc.proxyPassword !== encPassword;
-      if (acc.proxy !== proxyStored) { acc.exitLabel = ''; acc.lastExit = null; exitIps.delete(acc.id); exitChanges.delete(acc.id); }
-      if (testedNow) { acc.exitLabel = testedNow.label; recordExit(acc, testedNow.ip); }  // 测试过的出口所在地显示在侧栏
-      acc.name = name;
-      acc.note = note;
-      applyPhone(acc, phone);
-      acc.color = color;
-      acc.emoji = emoji;
-      acc.proxy = proxyStored;
-      acc.proxyPassword = encPassword;
-      saveAccounts();
-      ctx.page = 'account';
-      ctx.activeId = acc.id;
-      if (changed || teamFirstSave) { problems.delete(acc.id); startLite(acc); }
-      // 换了代理：上面已经和主号比过；改成直连的没比过，后台再比一次
-      if (changed) { ctx.primaryClash.delete(acc.id); if (!parsed) ctx.comparePrimary(); }
-      refresh();
-    } else {
-      acc.primary = wantPrimary;
-      const changed = acc.proxy !== proxyStored || acc.proxyPassword !== encPassword || acc.allowCalls !== callsWanted;
-      acc.allowCalls = callsWanted;
-      if (acc.proxy !== proxyStored) { acc.exitLabel = ''; acc.lastExit = null; exitIps.delete(acc.id); exitChanges.delete(acc.id); }
-      if (testedNow) { acc.exitLabel = testedNow.label; recordExit(acc, testedNow.ip); }  // 测试过的出口所在地显示在侧栏
-      acc.name = name;
-      acc.note = note;
-      applyPhone(acc, phone);
-      acc.color = color;
-      acc.emoji = emoji;
-      acc.proxy = proxyStored;
-      acc.proxyPassword = encPassword;
-      saveAccounts();
-      ctx.page = 'account';
-      ctx.activeId = acc.id;
-      if (changed || teamFirstSave) {
-        destroyView(acc.id);
-        problems.delete(acc.id);
-        await createView(acc);
+      name = String(name || '').trim().slice(0, 40);
+      note = cleanNote(note);
+      phone = cleanPhone(phone);
+      if (!name) return { error: '请填写名称' };
+      if (!COLORS.includes(color)) color = nextColor();
+      if (!EMOJI.valid(emoji)) emoji = findAcc(id)?.emoji || nextEmoji();
+      const parsed = proxy.parse(String(proxyText || ''));
+      if (parsed && parsed.error) return { error: parsed.error };
+      const proxyStored = parsed ? parsed.display : '';
+      // 允许通话只对网页版直连号有意义
+      const callsWanted = allowCalls === true && !parsed && mode !== 'lite';
+      let acc = findAcc(id);
+      // 模式只在添加时选，之后不能改（换模式等于换一台关联设备）
+      mode = acc ? acc.mode : (mode === 'lite' ? 'lite' : 'web');
+      // 主号只能在别的账号里勾选来更换，不能直接取消
+      const wantPrimary = mode === 'web' && (primary === true || !!(acc && acc.primary) || !ctx.accounts.some((a) => a.primary && a.id !== id));
+      const identity = testIdentity(acc, proxyText, password, mode);
+      const testedNow = lastTest && parsed && lastTest.identity === identity ? lastTest : null;
+      if (mode === 'lite') {
+        if (primary === true) return { error: '主号只能用网页版，不能用轻量模式' };
+        if (!acc && liteConfirm !== true) return { error: '请先勾选下面的风险确认' };
+        // 直连可以（用户自己选，编辑页有风险提示）；设了代理就要测试通过、出口不能和主号相同
+        if (parsed && !LITE_SCHEMES.includes(parsed.scheme)) return { error: '轻量模式只支持 socks5 和 http 代理' };
+        const proxyChanged = !acc || acc.proxy !== proxyStored
+          || proxy.passwordFor(acc.proxy, acc.proxyPassword, String(proxyText || ''), password) !== proxy.decryptPassword(acc.proxyPassword);
+        if (parsed && proxyChanged) {
+          if (!testedNow) return { error: '请先点「测试」，代理测试通过后才能保存' };
+          const pe = await primaryExit(id);
+          if (lastTest !== testedNow) return { error: '测试结果已变化，请重新测试后保存' };
+          if (pe.error) return { error: pe.error };
+          if (pe.ip && pe.ip === testedNow.ip) return { error: `这个代理的出口 IP（${testedNow.ip}）和主号「${pe.name}」相同。轻量小号必须和主号用不同的 IP，请换一个代理端口或节点。` };
+        }
       }
-      refresh();
+
+      // 后台分来的号第一次保存：填了代理必须测试通过；不填就是直连（编辑页有一行风险提示，不拦）
+      if (acc && acc.teamNeedsProxy && mode === 'web' && parsed && !testedNow) return { error: '请先点「测试」，代理测试通过后才能保存' };
+
+      // 密码：新填的优先；地址里带的其次；都没有时，只有主机、端口、用户名都没变才保留原来的，否则清掉
+      const plan = proxy.passwordPlan(acc ? acc.proxy : '', String(proxyText || ''), password);
+      // 重新填了同一个密码也算没改，沿用原来那份（下面比较 changed 时才不会误判）
+      const keepOld = !!acc && proxy.keepOldPassword(plan, plan.kind === 'new' ? proxy.decryptPassword(acc.proxyPassword) : '');
+      let encPassword = keepOld ? acc.proxyPassword : '';
+      try {
+        if (plan.kind === 'new' && !keepOld) encPassword = proxy.encryptPassword(plan.password);
+      } catch (e) {
+        return { error: e.message };
+      }
+      let liteKey = '';
+      if (mode === 'lite' && !acc) {
+        try { liteKey = newLiteKey(); } catch (e) { return { error: e.message }; }
+      }
+      // 换了主号、或主号换了代理：轻量小号只在保存时和主号比过出口，提醒跑一次隔离自检
+      const oldPrimary = ctx.accounts.find((a) => a.primary);
+      const primaryMoved = wantPrimary && oldPrimary && oldPrimary.id !== id;
+      const primaryProxyChanged = wantPrimary && acc && acc.primary && acc.proxy !== proxyStored;
+      const remindCheck = (primaryMoved || primaryProxyChanged) && ctx.accounts.some(isLite);
+      if (wantPrimary) for (const a of ctx.accounts) if (a.id !== id) a.primary = false;
+
+      const teamFirstSave = !!(acc && acc.teamNeedsProxy);
+      if (teamFirstSave) { acc.teamNeedsProxy = false; problems.delete(acc.id); }
+      if (!acc) {
+        acc = { id: newAccountId(ctx.accounts), name, note, phone, phoneManual: !!phone, color, emoji, proxy: proxyStored, proxyPassword: encPassword, exitLabel: testedNow ? testedNow.label : '', fingerprint: fingerprint.generate(), muted: false, mode, primary: wantPrimary, liteKey, loggedIn: false, allowCalls: callsWanted };
+        ctx.accounts.push(acc);
+        if (testedNow) recordExit(acc, testedNow.ip);
+        saveAccounts();
+        ctx.page = 'account';
+        ctx.activeId = acc.id;
+        await startAccount(acc);
+        refresh();
+      } else if (isLite(acc)) {
+        const changed = acc.proxy !== proxyStored || acc.proxyPassword !== encPassword;
+        if (acc.proxy !== proxyStored) { acc.exitLabel = ''; acc.lastExit = null; exitIps.delete(acc.id); exitChanges.delete(acc.id); }
+        if (testedNow) { acc.exitLabel = testedNow.label; recordExit(acc, testedNow.ip); }  // 测试过的出口所在地显示在侧栏
+        acc.name = name;
+        acc.note = note;
+        applyPhone(acc, phone);
+        acc.color = color;
+        acc.emoji = emoji;
+        acc.proxy = proxyStored;
+        acc.proxyPassword = encPassword;
+        saveAccounts();
+        ctx.page = 'account';
+        ctx.activeId = acc.id;
+        if (changed || teamFirstSave) { problems.delete(acc.id); startLite(acc); }
+        // 换了代理：上面已经和主号比过；改成直连的没比过，后台再比一次
+        if (changed) { ctx.primaryClash.delete(acc.id); if (!parsed) ctx.comparePrimary(); }
+        refresh();
+      } else {
+        acc.primary = wantPrimary;
+        const changed = acc.proxy !== proxyStored || acc.proxyPassword !== encPassword || acc.allowCalls !== callsWanted;
+        acc.allowCalls = callsWanted;
+        if (acc.proxy !== proxyStored) { acc.exitLabel = ''; acc.lastExit = null; exitIps.delete(acc.id); exitChanges.delete(acc.id); }
+        if (testedNow) { acc.exitLabel = testedNow.label; recordExit(acc, testedNow.ip); }  // 测试过的出口所在地显示在侧栏
+        acc.name = name;
+        acc.note = note;
+        applyPhone(acc, phone);
+        acc.color = color;
+        acc.emoji = emoji;
+        acc.proxy = proxyStored;
+        acc.proxyPassword = encPassword;
+        saveAccounts();
+        ctx.page = 'account';
+        ctx.activeId = acc.id;
+        if (changed || teamFirstSave) {
+          destroyView(acc.id);
+          problems.delete(acc.id);
+          await createView(acc);
+        }
+        refresh();
+      }
+      // 选了别的分组：放到那个组的最后（没传就不动）
+      if (typeof groupId === 'string' && groupId !== groupIdOf(acc) && (!groupId || ctx.groups.some((g) => g.id === groupId))) ctx.moveAccount(acc.id, groupId, null);
+      notifier.refresh();
+      // 不弹窗提醒去自检：后台自动和主号比一次出口，撞了在侧栏和顶栏标出来
+      if (remindCheck) ctx.comparePrimary();
+      return { ok: true };
+    } finally {
+      saving = false;
     }
-    // 选了别的分组：放到那个组的最后（没传就不动）
-    if (typeof groupId === 'string' && groupId !== groupIdOf(acc) && (!groupId || ctx.groups.some((g) => g.id === groupId))) ctx.moveAccount(acc.id, groupId, null);
-    notifier.refresh();
-    // 不弹窗提醒去自检：后台自动和主号比一次出口，撞了在侧栏和顶栏标出来
-    if (remindCheck) ctx.comparePrimary();
-    return { ok: true };
   });
 
   return {

@@ -23,13 +23,23 @@ class PopupQueue {
   // 一张卡一开始的剩余时间：0（不自动消失）记成 Infinity
   fullLeft(ms = this.durationMs) { return ms > 0 ? ms : Infinity; }
 
-  // item: { key, ... }，返回放进去的那张（合并时 merged = true）
+  // item: { key, ... }，返回放进去的那张（合并时 merged = true 并复用 old.uid；hover 中不抢占可见顶槽）
   push(item) {
     const now = this.now();
-    const old = this.items.find((x) => x.key === item.key);
-    this.items = this.items.filter((x) => x !== old);
+    const idx = this.items.findIndex((x) => x.key === item.key);
+    const old = idx >= 0 ? this.items[idx] : null;
     const merged = !!old;
-    const card = { ...item, uid: ++this.seq, at: now, leftMs: this.fullLeft(), merged };
+    const card = { ...item, uid: old ? old.uid : ++this.seq, at: now, leftMs: this.fullLeft(), merged };
+    if (this.hoverSince > 0) {
+      if (idx >= 0) {
+        this.items[idx] = card;
+      } else {
+        this.items.push(card);
+        if (this.items.length > MAX_ITEMS) this.items.length = MAX_ITEMS;
+      }
+      return card;
+    }
+    if (idx >= 0) this.items.splice(idx, 1);
     this.items.unshift(card);
     if (this.items.length > MAX_ITEMS) this.items.length = MAX_ITEMS;
     return card;

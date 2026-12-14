@@ -9,7 +9,53 @@
 const { net, safeStorage, session } = require('electron');
 const { canEncrypt } = require('./secure-storage');
 const errtext = require('./errtext');
-const { parse, passwordPlan, keepOldPassword } = require('./proxy-parse');
+const { parse, normHost, passwordPlan, keepOldPassword } = require('./proxy-parse');
+
+// 严禁向软件自身访问的后台/出口探测域名注入某个 WhatsApp 账号的代理凭据
+function isSensitiveAuthTarget(rawUrl) {
+  if (!rawUrl) return false;
+  try {
+    const host = normHost(new URL(String(rawUrl)).hostname);
+    return host === 'laicrm.com' || host.endsWith('.laicrm.com')
+      || host === 'ipinfo.io' || host.endsWith('.ipinfo.io');
+  } catch {
+    return false;
+  }
+}
+
+// 追踪各账号会话里由 Service Worker / 后台发起（无 webContents）的在途请求，
+// 使 app.on('login') 能精确归属到对应账号，解决同网关住宅代理多号 407 冲突。
+function createSwAuthTracker({ now = Date.now, ttlMs = 60 * 1000 } = {}) {
+  const inflight = new Map(); // reqId -> { accId, url, at }
+  const prune = () => {
+    const cut = now() - ttlMs;
+    for (const [id, rec] of inflight) if (rec.at < cut) inflight.delete(id);
+  };
+  return {
+    onStart(accId, reqId, url) {
+      if (!accId || reqId === undefined || !url) return;
+      prune();
+      inflight.set(reqId, { accId: String(accId), url: String(url), at: now() });
+    },
+    onDone(reqId) {
+      inflight.delete(reqId);
+    },
+    forgetAccount(accId) {
+      const id = String(accId);
+      for (const [reqId, rec] of inflight) if (rec.accId === id) inflight.delete(reqId);
+    },
+    ownersFor(url) {
+      if (!url) return [];
+      prune();
+      const target = String(url);
+      const ids = new Set();
+      for (const rec of inflight.values()) {
+        if (rec.url === target) ids.add(rec.accId);
+      }
+      return [...ids];
+    },
+  };
+}
 
 // 地址写错时用的“黑洞”代理：所有请求都会失败，而不是直连
 const BLACKHOLE = 'socks5://127.0.0.1:9';
@@ -29,10 +75,11 @@ function decryptPassword(enc) {
 
 // 候选账号必须先按请求所属 session 筛选。无法归属的后台请求仅在凭据完全一致时放行。
 function credentialsFor(authInfo, accounts) {
+  const targetHost = normHost(authInfo && authInfo.host);
   const choices = new Map();
   for (const acc of accounts) {
     const p = parse(acc.proxy);
-    if (!p || p.error || !p.username || p.host !== authInfo.host || p.port !== authInfo.port) continue;
+    if (!p || p.error || !p.username || normHost(p.host) !== targetHost || p.port !== authInfo.port) continue;
     if (acc.proxyPassword && !canEncrypt(safeStorage)) return null;
     const password = decryptPassword(acc.proxyPassword);
     if (acc.proxyPassword && !password) return null;
@@ -54,8 +101,8 @@ function closeConnections(ses) {
 
 // 把代理应用到账号的会话。返回 { ok } 或 { error }，出错时会话被设成黑洞，不会直连。
 async function apply(ses, raw) {
-  const p = parse(raw);
   try {
+    const p = parse(raw);
     if (p && p.error) {
       await ses.setProxy({ mode: 'fixed_servers', proxyRules: BLACKHOLE });
       return { error: p.error };
@@ -165,5 +212,5 @@ function passwordFor(oldRaw, oldEnc, newRaw, typed) {
   return '';
 }
 
-module.exports = { parse, passwordPlan, keepOldPassword, passwordFor, apply, test, testDirect, testSystem, encryptPassword, decryptPassword, credentialsFor };
+module.exports = { parse, normHost, isSensitiveAuthTarget, createSwAuthTracker, passwordPlan, keepOldPassword, passwordFor, apply, test, testDirect, testSystem, encryptPassword, decryptPassword, credentialsFor };
 

@@ -101,8 +101,13 @@ function registerSearchTools(server, hooks, { gate, previewAllowed, confirmTimeo
     const m = matcher(query);
     const searched = [];
     let found = [];
-    const reads = await Promise.all(targets.map((a) => Promise.resolve(hooks.readAllChats(a.id, { includePreview: preview }))
-      .catch(() => ({ ok: false, reason: 'unrecognized' }))));
+    let reads;
+    try {
+      reads = await Promise.all(targets.map((a) => Promise.resolve(hooks.readAllChats(a.id, { includePreview: preview }))
+        .catch(() => ({ ok: false, reason: 'unrecognized' }))));
+    } finally {
+      gate.releaseMany(targets, 'list');
+    }
     targets.forEach((a, i) => {
       const r = reads[i];
       if (!r || !r.ok) { skipped.push({ id: a.id, name: a.name, reason: REASONS[r && r.reason] || REASONS.unrecognized }); return; }

@@ -4,8 +4,10 @@
 // 纯函数，渲染进程和 node 自检脚本都能用。
 (function (root) {
   const NOT_HAN = '[^\\s\\u3400-\\u4dbf\\u4e00-\\u9fff]';
+  const NOT_HAN_AT = '[^\\s@\\u3400-\\u4dbf\\u4e00-\\u9fff]';
+  const NOT_HAN_DOM = '[^\\s@.\\u3400-\\u4dbf\\u4e00-\\u9fff]';
   const URL_RE = new RegExp(`(?:https?://|www\\.)${NOT_HAN}+`, 'gi');
-  const MAIL_RE = new RegExp(`${NOT_HAN}+@${NOT_HAN}+\\.${NOT_HAN}+`, 'g');
+  const MAIL_RE = new RegExp(`${NOT_HAN_AT}+@${NOT_HAN_DOM}+(?:\\.${NOT_HAN_DOM}+)+`, 'g');
   // 汉字数不少于外文单词数就算中文（中文里夹几个英文行业词还是中文）；没写字也按中文（默认是写中文回客户）
   function isChinese(text) {
     // 链接、邮箱、@账号里的英文单词不算（“看这个 https://…/lace-front-wig” 还是中文）

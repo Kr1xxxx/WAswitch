@@ -12,6 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const Module = require('module');
 const { finished } = require('stream/promises');
 const { writeJsonAtomic } = require('./atomic');
 const errtext = require('./errtext');
@@ -51,6 +52,40 @@ function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
 }
 
+// 单次 readFile 校验 Buffer SHA-512 并从内存 module._compile 加载，消除校验与加载之间的 TOCTOU；
+// lstatSync 拒绝软链与非常规文件。
+function loadVerifiedBundle(filePath, expectedSha512) {
+  if (!filePath || typeof filePath !== 'string') throw new Error('MCP 文件路径为空');
+  if (!expectedSha512 || typeof expectedSha512 !== 'string') throw new Error('缺少 MCP 校验值');
+  let st;
+  try { st = fs.lstatSync(filePath); } catch { throw new Error('MCP 文件不存在'); }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error('MCP 文件类型不合法（拒绝软链或非常规文件）');
+  }
+  const buf = fs.readFileSync(filePath);
+  const got = crypto.createHash('sha512').update(buf).digest('base64');
+  if (got !== expectedSha512) {
+    try { fs.unlinkSync(filePath); } catch { /* 已经没了 */ }
+    throw new Error('MCP 文件校验不通过，已删除');
+  }
+  const resolved = path.resolve(filePath);
+  const m = new Module(resolved, module);
+  m.filename = resolved;
+  m.paths = Module._nodeModulePaths(path.dirname(resolved));
+  m._compile(buf.toString('utf8'), resolved);
+  m.loaded = true;
+  return m.exports;
+}
+
+// 只读 app.asar 侧的 Claude Desktop stdio 桥接校验入口：先按只读 mcp-module.json 校验再内存编译执行
+function runVerifiedBridge({ bundleFile, expectedFile = path.join(__dirname, 'mcp-module.json') } = {}) {
+  const expected = loadExpected(expectedFile);
+  if (!expected) throw new Error('缺少有效的 MCP 校验清单');
+  const mod = loadVerifiedBundle(bundleFile, expected.sha512);
+  if (!mod || typeof mod.runBridge !== 'function') throw new Error('MCP 桥接入口无效');
+  return mod.runBridge();
+}
+
 // 安装包里带的 MCP 文件信息；开发版没有
 function loadExpected(file) {
   const e = readJson(file);
@@ -85,6 +120,9 @@ class McpModule {
     this.abort = null;
     this.retryTimer = null;
     this.sig = '';
+    this._op = Promise.resolve(); // 启停/加载/卸载异步串行队列
+    this._downloading = null; // 当前下载单飞 Promise
+    this._uninstalled = false;
     // 设置页刷新很频繁，这两个只在启动和下载、卸载时读盘
     this.hasInstalled = !!this.installedInfo();
     const s = readJson(path.join(opts.dataDir, 'mcp.json'));
@@ -132,6 +170,12 @@ class McpModule {
     return !!(c && c.enabled === true);
   }
 
+  _runOp(fn) {
+    const next = this._op.then(fn, fn);
+    this._op = next.catch(() => {});
+    return next;
+  }
+
   async init() {
     if (this.status === 'dev') { if (this.configEnabled()) await this.ensureLoaded(); return; }
     if (this.status === 'unavailable') return;
@@ -140,7 +184,7 @@ class McpModule {
     if (info.sha512 === this.o.expected.sha512 && fs.existsSync(this.file)) {
       this.status = 'ready';
       if (!this.configEnabled()) return;
-      try { await this.load(); return; } catch (e) { this.o.log?.(`MCP 模块加载失败：${e.message}`); }
+      try { await this._runOp(() => this._load()); return; } catch (e) { this.o.log?.(`MCP 模块加载失败：${e.message}`); }
     }
     // 下载过，但版本对不上（软件更新了）或文件坏了：自动补下
     this.status = 'none';
@@ -148,12 +192,16 @@ class McpModule {
     this.download().catch(() => {});
   }
 
-  // 用到时才加载（打开开关、打开详细设置）。本地文件坏了：报错，点“重试”重新下载
-  async ensureLoaded() {
+  // 用到时才加载（打开开关、打开详细设置）。串行单飞防并发双启动僵尸端口
+  ensureLoaded() {
+    return this._runOp(() => this._ensureLoaded());
+  }
+
+  async _ensureLoaded() {
     if (this.mcp) return true;
     try {
-      if (this.status === 'dev') await this.startWith(this.o.loadDev(), [path.join(this.o.appDir, 'bin', 'waswitch-mcp.js')]);
-      else if (this.status === 'ready') await this.load();
+      if (this.status === 'dev') await this._startWith(this.o.loadDev(), [path.join(this.o.appDir, 'bin', 'waswitch-mcp.js')]);
+      else if (this.status === 'ready') await this._load();
       else return false;
       return true;
     } catch (e) {
@@ -165,8 +213,16 @@ class McpModule {
     }
   }
 
-  async download() {
+  download() {
+    if (this._downloading) return this._downloading;
+    const p = this._doDownload().finally(() => { if (this._downloading === p) this._downloading = null; });
+    this._downloading = p;
+    return p;
+  }
+
+  async _doDownload() {
     if (!this.o.expected || this.status === 'downloading' || this.status === 'ready' || this.status === 'dev') return this.view();
+    this._uninstalled = false;
     clearTimeout(this.retryTimer);
     const fresh = !this.installedInfo();
     const { expected } = this.o;
@@ -213,6 +269,7 @@ class McpModule {
       out.end();
       await completed;
       if (hash.digest('base64') !== expected.sha512) throw new Error('下载的文件校验不通过（sha512 不一致），已删除');
+      if (this._uninstalled || this.abort?.signal.aborted) throw Object.assign(new Error('已取消'), { cancelled: true });
       fs.renameSync(part, this.file);
       // 第一次下载：开关一律从关开始，要用户自己打开（旧版本开着的也一样）
       if (fresh) this.resetEnabled();
@@ -220,7 +277,7 @@ class McpModule {
       this.hasInstalled = true;
       this.percent = 100;
       // 软件更新后补下的：原来开着就接着开；第一次下载的开关是关的，先不加载
-      if (this.configEnabled()) await this.load();
+      if (this.configEnabled()) await this._runOp(() => (this._uninstalled ? null : this._load()));
       else this.status = 'ready';
       this.updating = false;
       this.o.log?.(`MCP 模块 ${expected.version} 已下载`);
@@ -252,37 +309,41 @@ class McpModule {
     return this.view();
   }
 
-  // 校验后加载
-  async load() {
-    const got = await sha512File(this.file);
-    if (got !== this.o.expected.sha512) {
-      try { fs.unlinkSync(this.file); } catch { /* 已经没了 */ }
-      throw new Error('MCP 文件校验不通过，已删除');
-    }
-    delete require.cache[require.resolve(this.file)];
-    const mod = require(this.file);
-    if (typeof mod.setupMcp !== 'function') throw new Error('MCP 文件内容不对');
-    await this.startWith(mod, [this.file, BRIDGE_ARG]);
+  // 校验后加载（单次读盘 + 内存编译）
+  load() {
+    return this._runOp(() => this._load());
   }
 
-  async startWith(mod, bridgeArgs) {
+  async _load() {
+    if (this.mcp) return;
+    const mod = loadVerifiedBundle(this.file, this.o.expected.sha512);
+    if (!mod || typeof mod.setupMcp !== 'function') throw new Error('MCP 文件内容不对');
+    await this._startWith(mod, [__filename, BRIDGE_ARG, this.file]);
+  }
+
+  async _startWith(mod, bridgeArgs) {
+    if (this.mcp) return;
     this.mcp = await this.o.start(mod.setupMcp, { uiDir: this.o.uiDir, bridgeArgs });
     if (this.status !== 'dev') this.status = 'ready';
     this.error = '';
     this.changed();
   }
 
-  async setEnabled(on) {
-    if (on) await this.ensureLoaded();
-    if (this.mcp) await this.mcp.controller.setEnabled(!!on);
-    return this.view();
+  setEnabled(on) {
+    return this._runOp(async () => {
+      if (on) await this._ensureLoaded();
+      if (this.mcp) await this.mcp.controller.setEnabled(!!on);
+      return this.view();
+    });
   }
 
   // 能不能打开详细设置（托盘菜单用）
   available() { return this.status === 'ready' || this.status === 'dev'; }
 
-  async openSettings() {
-    if (await this.ensureLoaded()) this.mcp.openSettings();
+  openSettings() {
+    return this._runOp(async () => {
+      if (await this._ensureLoaded()) this.mcp.openSettings();
+    });
   }
 
   closeSettings() {
@@ -298,33 +359,51 @@ class McpModule {
 
   async uninstall() {
     if (this.status === 'dev' || this.status === 'unavailable') return this.view();
+    this._uninstalled = true;
     this.cancel();
     clearTimeout(this.retryTimer);
-    if (this.mcp) {
-      const m = this.mcp;
-      this.mcp = null;
-      try { await m.dispose(); } catch (e) { this.o.log?.(`MCP 关闭出错：${e.message}`); }
-      this.o.stopped?.();
-    }
-    try { delete require.cache[require.resolve(this.file)]; } catch { /* 没加载过 */ }
-    this.resetEnabled();
-    for (const f of [this.file, `${this.file}.part`, this.infoFile, path.join(this.o.dataDir, 'mcp-token.json')]) {
-      try { fs.unlinkSync(f); } catch { /* 本来就没有 */ }
-    }
-    this.hasInstalled = false;
-    this.status = 'none';
-    this.updating = false;
-    this.error = '';
-    this.percent = 0;
-    this.changed();
-    return this.view();
+    if (this._downloading) await this._downloading.catch(() => {});
+    return this._runOp(async () => {
+      if (this.mcp) {
+        const m = this.mcp;
+        this.mcp = null;
+        try { await m.dispose(); } catch (e) { this.o.log?.(`MCP 关闭出错：${e.message}`); }
+        this.o.stopped?.();
+      }
+      try { delete require.cache[require.resolve(this.file)]; } catch { /* 没加载过 */ }
+      this.resetEnabled();
+      for (const f of [this.file, `${this.file}.part`, this.infoFile, path.join(this.o.dataDir, 'mcp-token.json')]) {
+        try { fs.unlinkSync(f); } catch { /* 本来就没有 */ }
+      }
+      this.hasInstalled = false;
+      this.status = 'none';
+      this.updating = false;
+      this.error = '';
+      this.percent = 0;
+      this.changed();
+      return this.view();
+    });
   }
 
   async close() {
     this.cancel();
     clearTimeout(this.retryTimer);
-    if (this.mcp) await this.mcp.close();
+    if (this._downloading) await this._downloading.catch(() => {});
+    await this._runOp(async () => {
+      if (this.mcp) await this.mcp.close();
+    });
   }
 }
 
-module.exports = { McpModule, loadExpected, sha512File, FILE, BRIDGE_ARG };
+if (require.main === module && process.argv.includes(BRIDGE_ARG)) {
+  const idx = process.argv.indexOf(BRIDGE_ARG);
+  const bundleFile = process.argv[idx + 1] || '';
+  try {
+    runVerifiedBridge({ bundleFile });
+  } catch (e) {
+    process.stderr.write(`[waswitch-mcp] ${e.message || e}\n`);
+    process.exit(1);
+  }
+}
+
+module.exports = { McpModule, loadExpected, sha512File, loadVerifiedBundle, runVerifiedBridge, FILE, BRIDGE_ARG };

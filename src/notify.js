@@ -426,14 +426,23 @@ class Notifier {
     this.refresh();
   }
 
+  // 退登/换人/token 失效：立即清空全部稍后提醒定时器与弹窗队列，防旧账号敏感预览残留
+  clearPopups() {
+    this.cancelLater();
+    if (this.popup) {
+      this.popup.queue.clear();
+      this.popup.render();
+    }
+  }
+
   // 号自己的提醒（退出登录、被封、连接出错）：标题是账号名
   notify(acc, body) {
     return this.show({ key: `n:${acc.id}:${body}`, kind: 'notice', accId: acc.id, text: body });
   }
 
-  // 软件自己的提醒（新版本已下载、断线、跟进提醒）。sensitive：带客户名字，聊天锁着时不显示
-  notifyApp(title, body, onClick, { sensitive = false } = {}) {
-    return this.show({ key: `app:${title}:${body}`, kind: 'app', title, text: body, onClick, sensitive });
+  // 软件自己的提醒（新版本已下载、断线、跟进提醒）。sensitive：带客户名字，聊天锁着时不显示；accId：关联账号，停号/删号时一并回收
+  notifyApp(title, body, onClick, { sensitive = false, accId = '' } = {}) {
+    return this.show({ key: `app:${title}:${body}`, kind: 'app', title, text: body, onClick, sensitive, ...(accId ? { accId } : {}) });
   }
 
   // 刷新任务栏角标、托盘提示和托盘菜单
