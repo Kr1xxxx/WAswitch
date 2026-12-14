@@ -76,6 +76,7 @@ const { setupPeerClock, webPeerNumber } = require('./peer-clock');
 const { setupCustomerIpc } = require('./crm/customer-ipc');
 const { zoneOfNumber } = require('./customer-time');
 const { OfflineWatch, LITE_OFFLINE, WEB_OFFLINE, offlineMessage } = require('./offline-watch');
+const { createNetWatch, formatOfflineNotice, netDownDetail } = require('./net-watch');
 
 // 页面缩放的几档（和 Chrome 一样），网页版号默认 90%
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
@@ -814,6 +815,50 @@ let mcpModule = null;
 
 // 分批启动时还没开始加载的账号（页面停在 about:blank，不能算 ready）
 const pendingLoad = new Set();
+// 开机与解锁错峰启动队列中等待建视图的账号：teamStatusOf 期间上报 loading，不误报 stopped
+const bootQueued = new Set();
+const bootQueueGen = new Map(); // id -> 最近一次入队代数，防锁屏闪断重入时旧队列 finally 误清
+let bootQueueSeq = 0;
+
+function dropBootQueued(id, gen = null) {
+  if (gen !== null && bootQueueGen.get(id) !== gen) return;
+  bootQueued.delete(id);
+  bootQueueGen.delete(id);
+}
+
+async function runBootQueue(order, { checkAbort = () => false } = {}) {
+  const gen = ++bootQueueSeq;
+  const queued = [];
+  for (const acc of order) {
+    if (!acc || isParked(acc) || acc.teamNeedsProxy) continue;
+    if (isLite(acc) ? liteStates.has(acc.id) : views.has(acc.id)) continue;
+    bootQueued.add(acc.id);
+    bootQueueGen.set(acc.id, gen);
+    queued.push(acc);
+  }
+  try {
+    for (const [i, acc] of order.entries()) {
+      if (checkAbort() || gen !== bootQueueSeq) break;
+      if (isParked(acc) || !findAcc(acc.id)) {
+        dropBootQueued(acc.id, gen);
+        continue;
+      }
+      if (isLite(acc) ? liteStates.has(acc.id) : views.has(acc.id)) {
+        dropBootQueued(acc.id, gen);
+        continue;
+      }
+      try {
+        await startAccount(acc, i * 2500);
+      } finally {
+        dropBootQueued(acc.id, gen);
+      }
+      if (gen !== bootQueueSeq) break;
+      refresh();
+    }
+  } finally {
+    for (const acc of queued) dropBootQueued(acc.id, gen);
+  }
+}
 
 function accountStatus(id) {
   const view = views.get(id);
@@ -877,7 +922,12 @@ const mcpHooks = guardMcp({
     const view = views.get(id);
     if (!view || problems.has(id)) return 'unknown';
     const state = await waPage.loginState(view.webContents);
-    if (state !== 'unknown' && state !== loginStates.get(id)) { loginStates.set(id, state); noteLoggedIn(id, state); if (state === 'needs_qr') armQrWatch(); pushState(); }
+    const hadNetDown = state !== 'unknown' && state !== 'logged_in' && netDown.has(id);
+    if (state !== 'unknown' && state !== 'logged_in') netWatch.forget(id);
+    if ((state !== 'unknown' && state !== loginStates.get(id)) || hadNetDown) {
+      if (state !== 'unknown') { loginStates.set(id, state); noteLoggedIn(id, state); if (state === 'needs_qr') armQrWatch(); }
+      pushState();
+    }
     return state;
   },
   readChatList: async (id, opts) => {
@@ -1551,7 +1601,10 @@ function trackNet() {
     const p = problems.get(acc.id);
     const rawProblem = p ? String(p.kind || 'unknown').slice(0, 20) : '';
     // 页面反复崩溃暂停刷新属于渲染进程故障，已由 crash_stop 单独记录，不混入网络掉线（down）统计
-    const problem = rawProblem === 'crash' ? '' : rawProblem;
+    const downDetail = (typeof netDown !== 'undefined' && netDown.has(acc.id))
+      ? netDownDetail(acc, { online: typeof electronNet === 'undefined' || electronNet.isOnline() })
+      : '';
+    const problem = rawProblem === 'crash' ? '' : (rawProblem || downDetail);
     const login = loginStates.get(acc.id) || '';
     const next = { ...prev, problem, login };
     if (problem && problem !== prev.problem) {
@@ -1572,6 +1625,29 @@ function trackNet() {
 // 登录过的号断线满 2 分钟：弹一次通知，托盘和托盘菜单标出来（规则在 offline-watch.js）。
 // 状态变化时（pushState）和每 15 秒各看一次；两次之间隔了很久说明电脑睡过，断线时间从现在重新算。
 const offlineWatch = new OfflineWatch();
+// 网页号线路中途断线集合：独立于 problems，只喂给 offlineIds / teamStatusOf / trackNet，不触发整页重载或停读聊天
+const netDown = new Set();
+const netWatch = createNetWatch({
+  netDown,
+  getAccountSnapshot: (id) => {
+    const acc = findAcc(id);
+    if (!acc) return { exists: false, parked: false, loggedIn: false, hasProblem: false, hasProxy: false, proxyKey: '' };
+    return {
+      exists: true,
+      parked: isParked(acc),
+      loggedIn: loginStates.get(id) === 'logged_in',
+      hasProblem: problems.has(id),
+      hasProxy: !!acc.proxy,
+      proxyKey: acc.proxy ? `${acc.proxy}\0${acc.proxyPassword || ''}` : '',
+    };
+  },
+  verifyProxy: (id) => {
+    const acc = findAcc(id);
+    if (!acc || !acc.proxy) return Promise.resolve({ ok: true });
+    return proxy.test(acc.proxy, proxy.decryptPassword(acc.proxyPassword));
+  },
+  onChange: () => { if (!quitting) pushState(); },
+});
 const OFFLINE_TICK_MS = 15 * 1000;
 let offlineLastTick = 0;
 function offlineIds() {
@@ -1580,7 +1656,7 @@ function offlineIds() {
     if (!acc.loggedIn) continue; // 还没登录过的新号：在设置阶段，不提醒
     const down = isLite(acc)
       ? LITE_OFFLINE.has(liteStates.get(acc.id)?.status || 'connecting')
-      : WEB_OFFLINE.has(problems.get(acc.id)?.kind);
+      : loginStates.get(acc.id) !== 'needs_qr' && (WEB_OFFLINE.has(problems.get(acc.id)?.kind) || netDown.has(acc.id));
     if (down) ids.add(acc.id);
   }
   return ids;
@@ -1605,7 +1681,7 @@ function checkOffline() {
   const pop = due.map(findAcc).filter((acc) => acc && !looking(acc.id));
   for (const acc of pop) console.warn(`账号 ${acc.id} 断线满 2 分钟，已提醒`);
   if (pop.length) {
-    const { title, body } = offlineMessage(pop.map((a) => a.name));
+    const { title, body } = formatOfflineNotice(pop.map((a) => a.name), { online: electronNet.isOnline(), fallback: offlineMessage });
     notifier.notifyApp(title, body, () => { notifier.showWindow(); userActivate(pop[0].id); }, pop.length === 1 ? { accId: pop[0].id } : {});
   }
   if (changed) notifier.refresh();
@@ -1768,15 +1844,21 @@ function noteProxyHealth(acc, res) {
 function teamStatusOf(acc) {
   const problem = problems.get(acc.id);
   const health = proxyHealth.get(acc.id);
+  const pcOnline = typeof electronNet === 'undefined' || electronNet.isOnline();
   let state;
   if (acc.teamNeedsProxy) state = 'needs_proxy';
+  else if (isParked(acc)) state = 'stopped';
   else if (problem) state = ['proxy', 'proxyDown', 'unreachable'].includes(problem.kind) ? 'proxy_down' : problem.kind === 'banned' ? 'banned' : 'error';
   else if (loginStates.get(acc.id) === 'needs_qr') state = 'needs_qr';
-  else state = accountStatus(acc.id) === 'ready' ? 'ready' : accountStatus(acc.id) === 'not_loaded' ? 'stopped' : 'loading';
+  else if (netDown.has(acc.id)) state = acc.proxy && pcOnline ? 'proxy_down' : 'error';
+  else {
+    const st = accountStatus(acc.id);
+    state = st === 'ready' ? 'ready' : st === 'not_loaded' ? (bootQueued.has(acc.id) ? 'loading' : 'stopped') : 'loading';
+  }
   return {
     state,
     unread: notifier.unread.get(acc.id) || 0,
-    proxy_ok: acc.proxy ? (problem && ['proxy', 'proxyDown', 'unreachable'].includes(problem.kind) ? false : health ? health.ok : null) : null,
+    proxy_ok: acc.proxy ? ((problem && ['proxy', 'proxyDown', 'unreachable'].includes(problem.kind)) || (netDown.has(acc.id) && pcOnline && loginStates.get(acc.id) !== 'needs_qr') ? false : health ? health.ok : null) : null,
     proxy_ms: acc.proxy && health ? health.ms : null,
     exit_ip: acc.proxy ? exitIps.get(acc.id) || '' : '',
     exit_country: acc.proxy && health ? health.country : '',
@@ -1798,6 +1880,8 @@ function parkAccount(acc) {
   abortConfirm(acc.id);
   swAuthTracker.forgetAccount(acc.id);
   hangGuard.forget(acc.id);
+  netWatch.forget(acc.id);
+  dropBootQueued(acc.id);
   if (isLite(acc)) liteHost.stop(acc.id); else destroyView(acc.id);
   clearRetry(acc.id);
   problems.delete(acc.id);
@@ -1845,7 +1929,12 @@ function webrtcPolicy(acc) {
 }
 
 function setProblem(id, problem) {
-  if (problem) problems.set(id, problem); else problems.delete(id);
+  if (problem) {
+    netWatch.forget(id);
+    problems.set(id, problem);
+  } else {
+    problems.delete(id);
+  }
   refresh();
 }
 
@@ -1932,11 +2021,11 @@ function watchBlank(acc, view, ses) {
       cb({});
     },
   );
-  ses.webRequest.onSendHeaders((d) => { if (d.resourceType !== 'webSocket') inflight.set(d.id, Date.now()); });
-  ses.webRequest.onCompleted((d) => { inflight.delete(d.id); swAuthTracker.onDone(d.id); });
-  ses.webRequest.onErrorOccurred((d) => { inflight.delete(d.id); swAuthTracker.onDone(d.id); });
-  const busy = () => { const now = Date.now(); for (const t of inflight.values()) if (now - t < BLANK_BUSY_MS) return true; return false; };
   const alive = () => !wc.isDestroyed() && views.get(acc.id) === view;
+  ses.webRequest.onSendHeaders((d) => { if (d.resourceType !== 'webSocket') inflight.set(d.id, Date.now()); });
+  ses.webRequest.onCompleted((d) => { inflight.delete(d.id); swAuthTracker.onDone(d.id); if (alive()) { try { netWatch.onDone(acc.id, d); } catch {} } });
+  ses.webRequest.onErrorOccurred((d) => { inflight.delete(d.id); swAuthTracker.onDone(d.id); if (alive()) { try { netWatch.onError(acc.id, d); } catch {} } });
+  const busy = () => { const now = Date.now(); for (const t of inflight.values()) if (now - t < BLANK_BUSY_MS) return true; return false; };
   let running = false;
   let since = 0;
   async function loop() {
@@ -2078,8 +2167,10 @@ async function checkLogin(acc) {
       const phone = await waPage.readOwnNumber(view.webContents);
       if (phone) { phoneRead.add(acc.id); setDetectedPhone(acc, phone); }
     }
+    const hadNetDown = state !== 'logged_in' && typeof netDown !== 'undefined' && netDown.has(acc.id);
+    if (state !== 'logged_in' && typeof netWatch !== 'undefined') netWatch.forget(acc.id);
     const before = loginStates.get(acc.id);
-    if (state === before) return false;
+    if (state === before) return hadNetDown;
     if (state === 'needs_qr') mcp?.controller.gate.clearAccount(acc.id);
     if (state === 'needs_qr' && before === 'logged_in') team?.recordEvent(acc, 'dropped');
     if (state === 'logged_in' && before === 'needs_qr') team?.recordEvent(acc, 'recovered');
@@ -2505,6 +2596,7 @@ async function createView(acc, loadDelay = 0) {
 function destroyView(id) {
   clearRetry(id);
   hangGuard.resetHang(id);
+  netWatch.forget(id);
   blankCount.delete(id);
   loadStartedAt.delete(id);
   pendingLoad.delete(id);
@@ -2949,6 +3041,8 @@ async function removeAccount(id, { timeoutMs } = {}) {
   if (!findAcc(id)) return 'not_found';
   swAuthTracker.forgetAccount(id);
   hangGuard.forget(id);
+  netWatch.forget(id);
+  dropBootQueued(id);
   const lite = isLite(acc);
   if (lite) await liteHost.logout(id); else destroyView(id);
   problems.delete(id);
@@ -3492,12 +3586,7 @@ async function checkLoginLock() {
   loginStarting = true;
   try {
     const order = visibleAccounts().sort((a, b) => (b.id === activeId) - (a.id === activeId));
-    for (const [i, acc] of order.entries()) {
-      if (loginLocked()) break;
-      if (isLite(acc) ? liteStates.has(acc.id) : views.has(acc.id)) continue;
-      await startAccount(acc, i * 2500);
-      refresh();
-    }
+    await runBootQueue(order, { checkAbort: () => loginLocked() });
   } finally {
     loginStarting = false;
   }
@@ -3780,6 +3869,7 @@ app.whenReady().then(async () => {
   powerMonitor.on('resume', () => checkDndEnd());
   const onPowerResume = () => {
     hangGuard.noteResume();
+    netWatch.noteResume();
     offlineWatch.restart();
     crmQueue?.sweep();
     setTimeout(reconnectStuck, 5000);
@@ -3790,10 +3880,7 @@ app.whenReady().then(async () => {
 
   // 分批启动：先打开当前账号，其他账号每隔 2.5 秒打开一个，避免同时加载卡顿
   const order = visibleAccounts().sort((a, b) => (b.id === activeId) - (a.id === activeId)); // 正在看的号先开
-  for (const [i, acc] of order.entries()) {
-    await startAccount(acc, i * 2500);
-    refresh();
-  }
+  await runBootQueue(order, { checkAbort: () => loginLocked() });
   memoryManager.start();
   setInterval(checkOffline, OFFLINE_TICK_MS);
   setInterval(recheckUnread, RECHECK_MS);

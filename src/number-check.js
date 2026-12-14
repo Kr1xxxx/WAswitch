@@ -1,0 +1,883 @@
+// 纯本地确定性数字核对（零外部依赖、零 AI 费用）：
+// 比对原文与译文中的数量、金额与美睫/假发行业规格（0.07mm、12mm、3D/10D、D curl、C/CC/D 卷度、8-15mm、#613 色号等）。
+// 严格跳过时间、日期、URL、邮箱、7-15 位手机号、字母数字混排或 >=8 位纯数字订单号、#1 / No.3 序号与单个「1」。
+// 按源/目标语言区解析小数点与千分位；遇歧义（如西语 1,500）两种解释均算一致（宁漏报不误报）。
+// 主进程通过 require('./number-check') 加载，渲染层通过 <script> 挂在 window.NumberCheck。
+(function (root) {
+  'use strict';
+
+  const PREFIX = '数字和原文不一样：';
+  const MAX_LEN = 8000;
+  const MAX_SHOW = 4;
+  const KUHN_CAP = 64;
+
+  const EURO_COMMA_LANGS = new Set([
+    'de', 'es', 'fr', 'pt', 'it', 'tr', 'ru',
+    '德语', '西班牙语', '法语', '葡萄牙语', '意大利语', '土耳其语', '俄语',
+  ]);
+  const SPACE_THOUSANDS_LANGS = new Set(['fr', 'ru', '法语', '俄语']);
+  const DOT_DECIMAL_LANGS = new Set([
+    'en', 'zh', 'ja', 'ko',
+    '英语', '中文', '日语', '韩语',
+  ]);
+  const SPEC_UNITS = new Set(['mm', 'cm', 'inch', 'd', '%', 'g', 'kg', 'oz', 'ml']);
+  const CURRENCY_UNITS = new Set(['usd', 'eur', 'gbp', 'cny']);
+
+  function getDetector() {
+    if (typeof require === 'function' && typeof module !== 'undefined' && module.exports) {
+      try { return require('./langdetect').detectLang; } catch { return null; }
+    }
+    if (root && root.LangDetect && typeof root.LangDetect.detectLang === 'function') {
+      return root.LangDetect.detectLang;
+    }
+    return null;
+  }
+
+  function normLang(lang) {
+    const raw = String(lang || '').trim();
+    if (!raw) return '';
+    if (EURO_COMMA_LANGS.has(raw) || DOT_DECIMAL_LANGS.has(raw)) return raw;
+    return raw.toLowerCase().split(/[-_]/)[0];
+  }
+
+  function resolveLocale(lang, text) {
+    let code = normLang(lang);
+    if (!code) {
+      const detect = getDetector();
+      if (detect) code = normLang(detect(text));
+    }
+    if (!code) return { mode: 'unknown', spaceThousands: false };
+    if (EURO_COMMA_LANGS.has(code)) {
+      return { mode: 'euro', spaceThousands: SPACE_THOUSANDS_LANGS.has(code) };
+    }
+    if (DOT_DECIMAL_LANGS.has(code)) {
+      return { mode: 'dot', spaceThousands: false };
+    }
+    return { mode: 'unknown', spaceThousands: false };
+  }
+
+  // 全角数字与部分符号归一化（不转换中文逗号「，」，避免把「500，100」粘成千分位）
+  function normalizeChars(input) {
+    const s = String(input || '').slice(0, MAX_LEN);
+    if (!/[^\x00-\x7f]/.test(s)) return s;
+    return s
+      .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+      .replace(/[％]/g, '%')
+      .replace(/[＄]/g, '$')
+      .replace(/[×✕✖]/g, 'x')
+      .replace(/[″”＂]/g, '"')
+      .replace(/[–—−]/g, '-');
+  }
+
+  const blank = (m) => ' '.repeat(m.length);
+
+  // 允许保留的「字母+数字」业务组合（货币前缀、规格单位、尺寸、范围、德语复合词如 5D-Wimpern）
+  const KEEP_PREFIX_CURRENCY = /^(?:USD|EUR|GBP|RMB|CNY|AUD|CAD|JPY|HKD|SGD|MXN|BRL|TRY|RUB)\d+(?:[.,]\d+)?$/i;
+  const KEEP_NUM_SUFFIX = /^\d+(?:[.,]\d+)?(?:mm|cm|m|inch|inches|zoll|d|k|g|kg|oz|ml|l|pcs|pc|box|boxes|tray|trays|pack|packs|set|sets|pair|pairs|bag|bags|ctn|ctns|usd|eur|gbp|rmb|cny|st|nd|rd|th)$/i;
+  const KEEP_RANGE_SPEC = /^\d+(?:[.,]\d+)?-\d+(?:[.,]\d+)?(?:mm|cm|inch|inches|zoll|d|k|g|kg|oz|ml|pcs|pc)?$/i;
+  const KEEP_DIM = /^\d+(?:[.,]\d+)?x\d+(?:[.,]\d+)?(?:mm|cm|inch|inches)?$/i;
+  const KEEP_CURL_HYPHEN = /^(?:CC|DD|[JBCMDL])-curls?$/i;
+  const KEEP_SPEC_COMPOUND = /^\d+(?:[.,]\d+)?(?:mm|cm|d)-[\p{L}]+$/iu;
+
+  const TRAILING_QTY_OR_UNIT = /^\s*(?:€|£|\$|¥|￥|mm\b|cm\b|inch(?:es)?\b|zoll\b|%|kg\b|g\b|oz\b|ml\b|usd\b|eur\b|gbp\b|rmb\b|cny\b|k(?![A-Za-z])|pcs?\b|box(?:es)?\b|trays?\b|packs?\b|sets?\b|pairs?\b|千|万|萬|亿|億|百|盒|个|件|条|顶|副|对|套|箱|包|支|根|排|盘|元|块|美元|美金|欧元|英镑|人民币|毫米|厘米|公分|英寸|寸|公斤|克|毫升)/i;
+  const DATE_SPEC_FOLLOW = /^\s*(?:\/\s*\d+|(?:mm\b|cm\b|inch(?:es)?\b|zoll\b|d\b|%|g\b|kg\b|oz\b|ml\b|毫米|厘米|公分|英寸|寸|克|公斤|毫升))/i;
+  const SPACE_THOUSANDS_RE = /^[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+$/;
+
+  function maskNoise(text, locale) {
+    let s = text;
+    const hasHan = /[\u4e00-\u9fff]/.test(s);
+    const hasAlpha = /[A-Za-z]/.test(s);
+    const hasDateSep = /[-/.]/.test(s);
+
+    // 1. URL 与邮箱（先做 O(N) 关键词快筛 + 无回溯边界，防 ReDoS）
+    if (hasAlpha && /https?:\/\/|www\./i.test(s)) {
+      s = s.replace(/(?:https?:\/\/|www\.)[^\s<>"'）)\u4e00-\u9fff]+/gi, blank);
+    }
+    if (s.includes('@')) {
+      s = s.replace(/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/g, blank);
+    }
+
+    // 2. 日期（ISO / 斜杠 / 点分 / 中文年月日 / 英文月份；后跟规格单位时如 10/12 mm、8/10/12 mm 不当日期抹掉）
+    if (hasDateSep) {
+      const maskShortDate = (m, off, full) => (DATE_SPEC_FOLLOW.test(full.slice(off + m.length, off + m.length + 16)) ? m : blank(m));
+      s = s.replace(/\b(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01])\b/g, blank);
+      s = s.replace(/\b(?:0?[1-9]|[12]\d|3[01])[-/.](?:0?[1-9]|1[0-2])[-/.](?:(?:19|20)?\d{2})\b/g, maskShortDate);
+      s = s.replace(/\b(?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01])[-/.](?:(?:19|20)?\d{2})\b/g, maskShortDate);
+      s = s.replace(/\b(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])\b/g, blank);
+      if (s.includes('/')) {
+        s = s.replace(/\b(?:0?[1-9]|1[0-2])\/(?:0?[1-9]|[12]\d|3[01])\b/g, maskShortDate);
+        s = s.replace(/\b(?:0?[1-9]|[12]\d|3[01])\/(?:0?[1-9]|1[0-2])\b/g, maskShortDate);
+      }
+    }
+    if (hasHan) {
+      s = s.replace(/(?:19|20)?\d{2}\s*年(?:\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*[日号])?)?/g, blank);
+      s = s.replace(/\d{1,2}\s*月\s*\d{1,2}\s*[日号]/g, blank);
+      s = s.replace(/(?<!\d)(?:0?[1-9]|1[0-2])\s*月/g, blank);
+    }
+    if (hasAlpha) {
+      s = s.replace(/\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+(?:19|20)\d{2})?\b/gi, blank);
+      s = s.replace(/\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?(?:,?\s+(?:19|20)\d{2})?\b/gi, blank);
+    }
+
+    // 3. 时间（10:30 / 10am / 10点30分）
+    if (s.includes(':')) {
+      s = s.replace(/\b(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*(?:am|pm|a\.m\.|p\.m\.))?\b/gi, blank);
+    }
+    if (hasAlpha) {
+      s = s.replace(/\b(?:[01]?\d|2[0-3])\s*(?:am|pm|a\.m\.|p\.m\.)\b/gi, blank);
+    }
+    if (hasHan) {
+      s = s.replace(/(?<!\d)(?:[01]?\d|2[0-3])\s*点(?:\s*[0-5]?\d\s*分?|\s*半|\s*整)?/g, blank);
+    }
+
+    // 4. 序号（显式订单 #4471、1-2 位序号 #1 / #12、No.3 / Nummer 2 / 第12款 / 2 号 / 行首 1. ；3 位假发色号如 #613 保留参与比对）
+    if (s.includes('#')) {
+      s = s.replace(/(?:\b(?:order|bestellung|commande|pedido|invoice|ref|ticket|case)|订单|单号)\s*#\s*\d+\b/gi, blank);
+      s = s.replace(/#\s*\d{1,2}\b/g, blank);
+    }
+    if (hasAlpha) {
+      s = s.replace(/\b(?:No|Nr|Nummer|Num)\.?\s*\d+\b/gi, blank);
+    }
+    if (s.includes('°') || s.includes('№')) {
+      s = s.replace(/(?:N°|№)\s*\d+\b/g, blank);
+    }
+    if (hasHan) {
+      s = s.replace(/第\s*\d+\s*[个条步项批次排款号位种版轮次]/g, blank);
+      s = s.replace(/(?<![\d.])\d{1,2}\s*号(?![\d])/g, blank);
+    }
+    if (s.includes('.') || s.includes(')') || s.includes('、')) {
+      s = s.replace(/(?:^|\n)[ \t]*\d{1,2}[.)、][ \t]+/g, blank);
+    }
+
+    // 5. 带分隔符手机号（7-15 位，已由 extraContacts 覆盖；跳过法/俄语空格千分位大数与后跟货币/单位的数量）
+    if ((s.includes('+') || s.includes('(') || /\d\d/.test(s)) && /[+\-() ]/.test(s)) {
+      s = s.replace(/(?<![\d.$€£¥￥])(?:\+\d[\d\s\-()]{6,18}\d|\(\d{2,4}\)\s*\d[\d\s\-]{4,14}\d|\d{2,4}[-\s]\d{3,4}[-\s]\d{3,4}(?:[-\s]\d{1,4})?)(?!\d)/g, (m, off, full) => {
+        let digitCount = 0;
+        let hasPhonePunct = false;
+        for (let k = 0; k < m.length; k += 1) {
+          const ch = m.charCodeAt(k);
+          if (ch >= 48 && ch <= 57) digitCount += 1;
+          else if (ch === 43 || ch === 45 || ch === 40 || ch === 41) hasPhonePunct = true;
+        }
+        if (digitCount < 7 || digitCount > 15) return m;
+        if (!hasPhonePunct) {
+          const after = full.slice(off + m.length, off + m.length + 16);
+          if (TRAILING_QTY_OR_UNIT.test(after)) return m;
+          if (locale && locale.spaceThousands && SPACE_THOUSANDS_RE.test(m)) return m;
+        }
+        return blank(m);
+      });
+    }
+
+    // 6. 字母数字混排订单号 / 运单号 / SKU（如 ORD20261214、SKU-9981）
+    if (hasAlpha) {
+      s = s.replace(/(?<![A-Za-z0-9.])([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?![A-Za-z0-9.])/g, (m) => {
+        if (!/[A-Za-z]/.test(m) || !/\d/.test(m)) return m;
+        if (KEEP_PREFIX_CURRENCY.test(m) || KEEP_NUM_SUFFIX.test(m) || KEEP_RANGE_SPEC.test(m) || KEEP_DIM.test(m) || KEEP_CURL_HYPHEN.test(m) || KEEP_SPEC_COMPOUND.test(m)) {
+          return m;
+        }
+        return blank(m);
+      });
+    }
+
+    // 7. 连续 7-15 位手机号 & >=8 位纯数字订单号（前面不带货币且后面不带数量/单位）
+    if (/\d{7}/.test(s)) {
+      s = s.replace(/(?<![\d.,$€£¥￥])\d{7,}(?![\d.,])/g, (m, off, full) => {
+        const after = full.slice(off + m.length, off + m.length + 16);
+        if (TRAILING_QTY_OR_UNIT.test(after)) return m;
+        return blank(m);
+      });
+    }
+
+    return s;
+  }
+
+  function extractCurls(text) {
+    const tokens = [];
+    let s = text;
+
+    const pushCodes = (codesRaw, suffixRaw) => {
+      const codes = codesRaw.split(/\s*[/,、]\s*/).map((x) => x.trim().toUpperCase()).filter(Boolean);
+      for (const code of codes) {
+        tokens.push({
+          kind: 'curl',
+          values: [code],
+          unit: 'curl',
+          raw: suffixRaw ? `${code} ${suffixRaw}`.trim() : `${code} curl`,
+        });
+      }
+    };
+
+    // 先做无回溯关键词快筛，避免在无卷度词的超长 / , 链上浪费时间
+    if (/(?:curls?|schwung|curv(?:a|atura)|courb(?:ure|e)|[卷翘弧])/i.test(s)) {
+      // 前置卷度：收紧负向环视防 /,、 链中间 O(N^2) 重入，链长上限 8
+      s = s.replace(/(?<![A-Za-z0-9/,、])((?:CC|DD|[JBCMDL])(?:\s*[/,、]\s*(?:CC|DD|[JBCMDL])){0,8})\s*[-]?\s*(curls?\b|Schwung\b|卷度|卷曲|卷|翘度|翘|弧度)/gi, (m, codes, kw) => {
+        pushCodes(codes, kw);
+        return blank(m);
+      });
+
+      // 后置卷度：末尾排除撇号 ' / ’（避免法语 C'est la courbe d'apprentissage 误匹配 courbe d）
+      s = s.replace(/\b(curls?|curva|curvatura|courbure|courbe)\s+((?:CC|DD|[JBCMDL])(?:\s*[/,、]\s*(?:CC|DD|[JBCMDL])){0,8})(?![A-Za-z0-9'’])/gi, (m, kw, codes) => {
+        pushCodes(codes, kw);
+        return blank(m);
+      });
+    }
+
+    // 美睫高频简写：粗度 0.03-0.25[mm]（含欧陆逗号小数 0,07）后紧跟独立大写卷度字母（如 0.07 D 12mm / 0,07 D 12mm）
+    if (s.includes('0.') || s.includes('0,')) {
+      s = s.replace(/(\b0[.,]\d{1,2}(?:mm)?\s+)((?:CC|DD|[JBCMDL])(?:\s*\/\s*(?:CC|DD|[JBCMDL])){0,5})(?![A-Za-z0-9'’])(?=\s*(?:\d|$|[,;.)）\n]|(?:lashes|trays|tray|fans|mix|卷|睫毛)))/g, (_m, pre, codes) => {
+        pushCodes(codes, 'curl');
+        return pre + blank(codes);
+      });
+    }
+
+    return { text: s, tokens };
+  }
+
+  function parsePrefixCurrency(before) {
+    const m = /(US\$|AU\$|CA\$|\$|€|£|¥|￥|\b(?:USD|EUR|GBP|RMB|CNY))\s*$/i.exec(before);
+    if (!m) return '';
+    const tok = m[1].toUpperCase();
+    if (tok === '$' || tok.endsWith('$') || tok === 'USD') return 'usd';
+    if (tok === '€' || tok === 'EUR') return 'eur';
+    if (tok === '£' || tok === 'GBP') return 'gbp';
+    if (tok === '¥' || tok === '￥' || tok === 'RMB' || tok === 'CNY') return 'cny';
+    return '';
+  }
+
+  function parseScale(after) {
+    const m = /^(?:\s*(千万|百万|十万|亿|億|万|萬|千|百)|\s*([kK])(?![A-Za-z])|\s+(thousand|million)\b)/i.exec(after);
+    if (!m) return { mult: 1, len: 0, text: '' };
+    const matched = m[0];
+    const token = (m[1] || m[2] || m[3] || '').toLowerCase();
+    let mult = 1;
+    if (token === '百') mult = 1e2;
+    else if (token === '千' || token === 'k' || token === 'thousand') mult = 1e3;
+    else if (token === '万' || token === '萬') mult = 1e4;
+    else if (token === '十万') mult = 1e5;
+    else if (token === '百万' || token === 'million') mult = 1e6;
+    else if (token === '千万') mult = 1e7;
+    else if (token === '亿' || token === '億') mult = 1e8;
+    return { mult, len: matched.length, text: matched.trim() };
+  }
+
+  function parseSuffixUnit(after, numStr) {
+    // 紧贴的 3D / 10D（不跨空格，避免误抓独立字母 D）
+    const dMatch = /^([dD])(?![A-Za-z0-9])/.exec(after);
+    if (dMatch && /^\d{1,2}$/.test(numStr)) {
+      const n = Number(numStr);
+      if (n >= 2 && n <= 30) return { unit: 'd', text: dMatch[1], len: dMatch[0].length };
+    }
+    // 紧贴的英寸引号 18"
+    const quoteMatch = /^"/.exec(after);
+    if (quoteMatch) return { unit: 'inch', text: '"', len: 1 };
+
+    // 行业与物理规格单位
+    const specMatch = /^\s*(mm\b|毫米|cm\b|厘米|公分|inches\b|inch\b|zoll\b|英寸|寸|%|kg\b|公斤|千克|g\b|克|oz\b|盎司|ml\b|毫升)/i.exec(after);
+    if (specMatch) {
+      const u = specMatch[1].toLowerCase();
+      let unit = '';
+      if (u === 'mm' || u === '毫米') unit = 'mm';
+      else if (u === 'cm' || u === '厘米' || u === '公分') unit = 'cm';
+      else if (u === 'inch' || u === 'inches' || u === 'zoll' || u === '英寸' || u === '寸') unit = 'inch';
+      else if (u === '%') unit = '%';
+      else if (u === 'kg' || u === '公斤' || u === '千克') unit = 'kg';
+      else if (u === 'g' || u === '克') unit = 'g';
+      else if (u === 'oz' || u === '盎司') unit = 'oz';
+      else if (u === 'ml' || u === '毫升') unit = 'ml';
+      return { unit, text: specMatch[1], len: specMatch[0].length };
+    }
+
+    // 后置货币（含欧元/英镑/美元/人民币符号）
+    const curMatch = /^\s*(€|£|\$|¥|￥|usd\b|dollars?\b|美元|美金|eur\b|euros?\b|欧元|gbp\b|pounds?\b|英镑|rmb\b|cny\b|人民币|元|块)/i.exec(after);
+    if (curMatch) {
+      const c = curMatch[1].toLowerCase();
+      let unit = '';
+      if (c === '$' || c === 'usd' || c.startsWith('dollar') || c === '美元' || c === '美金') unit = 'usd';
+      else if (c === '€' || c === 'eur' || c.startsWith('euro') || c === '欧元') unit = 'eur';
+      else if (c === '£' || c === 'gbp' || c.startsWith('pound') || c === '英镑') unit = 'gbp';
+      else if (c === '¥' || c === '￥' || c === 'rmb' || c === 'cny' || c === '人民币' || c === '元' || c === '块') unit = 'cny';
+      return { unit, text: '', len: curMatch[0].length };
+    }
+
+    return { unit: '', text: '', len: 0 };
+  }
+
+  function parseUintSlice(s, from, to) {
+    let n = 0;
+    for (let i = from; i < to; i += 1) {
+      const d = s.charCodeAt(i) - 48;
+      if (d < 0 || d > 9) return NaN;
+      n = n * 10 + d;
+    }
+    return n;
+  }
+
+  function parseLocaleNumber(raw, locale) {
+    const s = raw;
+    const len = s.length;
+    if (!len) return null;
+
+    const firstDot = s.indexOf('.');
+    const firstComma = s.indexOf(',');
+    const hasSpace = s.indexOf(' ') >= 0 || s.indexOf('\u00a0') >= 0 || s.indexOf('\u202f') >= 0;
+
+    if (firstDot < 0 && firstComma < 0 && !hasSpace) {
+      const v = len <= 15 ? parseUintSlice(s, 0, len) : Number(s);
+      return Number.isFinite(v) ? [v] : null;
+    }
+
+    // 空格/不换行空格千分位（如 1 500、12 500 000、1\u00a0500,25）
+    if (hasSpace) {
+      const compact = s.replace(/[ \u00a0\u202f]/g, '');
+      if (firstComma >= 0 && firstDot < 0) {
+        const v = Number(compact.replace(',', '.'));
+        return Number.isFinite(v) ? [v] : null;
+      }
+      const v = Number(compact.replace(/,/g, ''));
+      return Number.isFinite(v) ? [v] : null;
+    }
+
+    // 同时包含点与逗号：看最后一个分隔符
+    if (firstDot >= 0 && firstComma >= 0) {
+      const lastDot = s.lastIndexOf('.');
+      const lastComma = s.lastIndexOf(',');
+      if (lastComma > lastDot) {
+        if (!/^[1-9]\d{0,2}(?:\.\d{3})+,\d+$/.test(s)) return null;
+        const v = Number(s.replace(/\./g, '').replace(',', '.'));
+        return Number.isFinite(v) ? [v] : null;
+      }
+      if (!/^[1-9]\d{0,2}(?:,\d{3})+\.\d+$/.test(s)) return null;
+      const v = Number(s.replace(/,/g, ''));
+      return Number.isFinite(v) ? [v] : null;
+    }
+
+    // 仅有点号
+    if (firstDot >= 0) {
+      if (s.indexOf('.', firstDot + 1) >= 0) {
+        if (/^[1-9]\d{0,2}(?:\.\d{3}){2,}$/.test(s)) {
+          const v = Number(s.replace(/\./g, ''));
+          return Number.isFinite(v) ? [v] : null;
+        }
+        return null;
+      }
+      if (firstDot >= 1 && firstDot <= 3 && len - firstDot === 4 && s.charCodeAt(0) !== 48) {
+        const left = parseUintSlice(s, 0, firstDot);
+        const right = parseUintSlice(s, firstDot + 1, len);
+        const asThousand = left * 1000 + right;
+        const asDecimal = left + right / 1000;
+        if (locale.mode === 'euro') return [asThousand];
+        if (locale.mode === 'dot') return [asDecimal];
+        return [asDecimal, asThousand];
+      }
+      const v = Number(s);
+      return Number.isFinite(v) ? [v] : null;
+    }
+
+    // 仅有逗号
+    if (s.indexOf(',', firstComma + 1) >= 0) {
+      if (/^[1-9]\d{0,2}(?:,\d{3}){2,}$/.test(s)) {
+        const v = Number(s.replace(/,/g, ''));
+        return Number.isFinite(v) ? [v] : null;
+      }
+      return null;
+    }
+    // 单逗号三位：如 1,500（en/zh 视千分位；西语/欧陆/未知视歧义，两种解释均算一致）
+    if (firstComma >= 1 && firstComma <= 3 && len - firstComma === 4 && s.charCodeAt(0) !== 48) {
+      const left = parseUintSlice(s, 0, firstComma);
+      const right = parseUintSlice(s, firstComma + 1, len);
+      const asThousand = left * 1000 + right;
+      if (locale.mode === 'dot') return [asThousand];
+      return [left + right / 1000, asThousand];
+    }
+    const v = Number(s.replace(',', '.'));
+    return Number.isFinite(v) ? [v] : null;
+  }
+
+  function cleanFloat(n) {
+    return Math.round(n * 1e9) / 1e9;
+  }
+
+  const NO_SCALE = Object.freeze({ mult: 1, len: 0, text: '' });
+  const NO_SUFFIX = Object.freeze({ unit: '', text: '', len: 0 });
+  const isDigitCode = (c) => c >= 48 && c <= 57;
+  const isSpaceThousandSep = (c, allowSpace) => c === 160 || c === 8239 || (allowSpace && c === 32);
+
+  function scanNumberEnd(body, start, bodyLen, allowSpace) {
+    // 尝试匹配千分位空格/不换行空格分组：[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?
+    const c0 = body.charCodeAt(start);
+    if (c0 >= 49 && c0 <= 57) {
+      let p = start + 1;
+      while (p < bodyLen && p - start < 3 && isDigitCode(body.charCodeAt(p))) p += 1;
+      if (p < bodyLen && isSpaceThousandSep(body.charCodeAt(p), allowSpace)) {
+        let q = p;
+        let groups = 0;
+        while (
+          q + 3 < bodyLen
+          && isSpaceThousandSep(body.charCodeAt(q), allowSpace)
+          && isDigitCode(body.charCodeAt(q + 1))
+          && isDigitCode(body.charCodeAt(q + 2))
+          && isDigitCode(body.charCodeAt(q + 3))
+          && (q + 4 >= bodyLen || !isDigitCode(body.charCodeAt(q + 4)))
+        ) {
+          q += 4;
+          groups += 1;
+        }
+        if (groups > 0) {
+          if (q + 1 < bodyLen && (body.charCodeAt(q) === 44 || (!allowSpace && body.charCodeAt(q) === 46)) && isDigitCode(body.charCodeAt(q + 1))) {
+            q += 2;
+            while (q < bodyLen && isDigitCode(body.charCodeAt(q))) q += 1;
+          }
+          return q;
+        }
+      }
+    }
+    // 普通数字：\d+(?:[.,]\d+)*
+    let p = start + 1;
+    while (p < bodyLen && isDigitCode(body.charCodeAt(p))) p += 1;
+    while (p + 1 < bodyLen) {
+      const sep = body.charCodeAt(p);
+      if ((sep === 46 || sep === 44 || (allowSpace && (sep === 160 || sep === 8239))) && isDigitCode(body.charCodeAt(p + 1))) {
+        p += 2;
+        while (p < bodyLen && isDigitCode(body.charCodeAt(p))) p += 1;
+      } else {
+        break;
+      }
+    }
+    return p;
+  }
+
+  function extractNumbers(rawText, lang) {
+    const norm = normalizeChars(rawText);
+    const locale = resolveLocale(lang, norm);
+    const masked = maskNoise(norm, locale);
+    const { text: body, tokens: curlTokens } = extractCurls(masked);
+
+    const rawNums = [];
+    const bodyLen = body.length;
+    const allowSpace = locale.spaceThousands;
+    let hasSpecUnit = false;
+    let hasSingleOne = false;
+    let hasLeadZeroDec = false;
+
+    for (let pos = 0; pos < bodyLen; ) {
+      const ch = body.charCodeAt(pos);
+      if (ch < 48 || ch > 57) {
+        pos += 1;
+        continue;
+      }
+      const start = pos;
+      let p = start + 1;
+      let intVal = ch - 48;
+      while (p < bodyLen) {
+        const dc = body.charCodeAt(p);
+        if (dc < 48 || dc > 57) break;
+        intVal = intVal * 10 + (dc - 48);
+        p += 1;
+      }
+      const sep = p < bodyLen ? body.charCodeAt(p) : 0;
+      let end;
+      let numStr;
+      let baseVals;
+      if (sep !== 46 && sep !== 44 && sep !== 160 && sep !== 8239 && !(allowSpace && sep === 32)) {
+        // 纯整数直扫快路径：跳过 scanNumberEnd 与 parseLocaleNumber 5 次 indexOf
+        end = p;
+        pos = end;
+        numStr = body.slice(start, end);
+        const v = end - start <= 15 ? intVal : Number(numStr);
+        baseVals = Number.isFinite(v) ? [v] : null;
+      } else if (
+        (sep === 44 || sep === 46) && p - start <= 3 && ch !== 48 && p + 3 < bodyLen
+        && isDigitCode(body.charCodeAt(p + 1)) && isDigitCode(body.charCodeAt(p + 2)) && isDigitCode(body.charCodeAt(p + 3))
+        && (p + 4 >= bodyLen || (!isDigitCode(body.charCodeAt(p + 4)) && body.charCodeAt(p + 4) !== 46 && body.charCodeAt(p + 4) !== 44 && body.charCodeAt(p + 4) !== 160 && body.charCodeAt(p + 4) !== 8239))
+      ) {
+        // 单千分位/三位小数直扫快路径（如 1,500 / 1.500）
+        const right = (body.charCodeAt(p + 1) - 48) * 100 + (body.charCodeAt(p + 2) - 48) * 10 + (body.charCodeAt(p + 3) - 48);
+        const asThousand = intVal * 1000 + right;
+        end = p + 4;
+        pos = end;
+        numStr = body.slice(start, end);
+        if (sep === 44) baseVals = locale.mode === 'dot' ? [asThousand] : [intVal + right / 1000, asThousand];
+        else if (locale.mode === 'euro') baseVals = [asThousand];
+        else if (locale.mode === 'dot') baseVals = [intVal + right / 1000];
+        else baseVals = [intVal + right / 1000, asThousand];
+      } else {
+        end = scanNumberEnd(body, start, bodyLen, allowSpace);
+        pos = end;
+        numStr = body.slice(start, end);
+        baseVals = parseLocaleNumber(numStr, locale);
+      }
+      if (!baseVals || !baseVals.length) continue;
+
+      // 前置货币快筛：前一个非空字符是数字时直接跳过正则
+      let prefixCur = '';
+      if (start > 0) {
+        let bp = start - 1;
+        while (bp >= 0 && body.charCodeAt(bp) === 32) bp -= 1;
+        if (bp >= 0) {
+          const bc = body.charCodeAt(bp);
+          if (bc < 48 || bc > 57) {
+            prefixCur = parsePrefixCurrency(body.slice(Math.max(0, start - 8), start));
+          }
+        }
+      }
+
+      // 后置量级与单位快筛：后一个非空字符是数字或标点时直接跳过全部后置正则
+      let scale = NO_SCALE;
+      let suffix = NO_SUFFIX;
+      let after = '';
+      if (end < bodyLen) {
+        let ap = end;
+        while (ap < bodyLen && body.charCodeAt(ap) === 32) ap += 1;
+        if (ap < bodyLen) {
+          const ac = body.charCodeAt(ap);
+          const skipAfter = (ac >= 48 && ac <= 57) || ac === 44 || ac === 46 || ac === 59 || ac === 58 || ac === 10;
+          if (!skipAfter) {
+            after = body.slice(end, end + 24);
+            scale = parseScale(after);
+            suffix = parseSuffixUnit(after.slice(scale.len), numStr);
+          }
+        }
+      }
+
+      const unit = suffix.unit || prefixCur;
+      if (SPEC_UNITS.has(unit)) hasSpecUnit = true;
+      const values = scale.mult === 1 ? baseVals : baseVals.map((v) => cleanFloat(v * scale.mult));
+
+      // 展示用的精简原文片段（保留规格单位空格写法如 12mm / 24 Zoll，以及假发色号前缀 #613）
+      let display = start > 0 && body.charCodeAt(start - 1) === 35 ? `#${numStr}` : numStr;
+      if (scale.text) display = `${display}${scale.text}`;
+      const rawUnit = SPEC_UNITS.has(unit) && suffix.text ? after.slice(scale.len, scale.len + suffix.len) : '';
+      if (rawUnit) display = `${display}${rawUnit}`;
+
+      if (unit === '' && values.length === 1 && values[0] === 1 && scale.len === 0 && numStr.length === 1) hasSingleOne = true;
+      if (unit === '' && numStr.length >= 3 && numStr.length <= 4 && numStr.charCodeAt(0) === 48 && (numStr.charCodeAt(1) === 46 || numStr.charCodeAt(1) === 44)) hasLeadZeroDec = true;
+
+      rawNums.push({
+        kind: 'num',
+        values,
+        unit,
+        altUnits: null,
+        raw: display,
+        numStr,
+        scaleLen: scale.len,
+        suffixText: suffix.text,
+        rawUnit,
+        start,
+        end: end + scale.len + suffix.len,
+      });
+    }
+
+    // 真范围连词（- / ~ / to / 到 / 至 / bis）将右侧规格单位强绑定到左侧（如 8-15mm）；
+    // 逗号/斜杠/并列连词（, / 、 and 和）仅赋予可选兼容单位（altUnits），不把「Need 500, 12mm」里的 500 强绑成 500mm，也不剥夺单 1 豁免
+    if (hasSpecUnit && rawNums.length >= 2) {
+      const TRUE_RANGE_CONN = /^\s*(?:-|~|to|到|至|bis)\s*$/i;
+      const LIST_CONN = /^\s*(?:\/|、|,|，|and|和|与)\s*$/i;
+      for (let i = rawNums.length - 2; i >= 0; i -= 1) {
+        const cur = rawNums[i];
+        const next = rawNums[i + 1];
+        const nextSpec = SPEC_UNITS.has(next.unit) ? next.unit : (next.altUnits && next.altUnits[0]) || '';
+        if (cur.unit === '' && nextSpec) {
+          const between = body.slice(cur.end, next.start);
+          if (SPEC_UNITS.has(next.unit) && TRUE_RANGE_CONN.test(between)) {
+            cur.unit = next.unit;
+            cur.suffixText = next.suffixText;
+            cur.rawUnit = next.rawUnit;
+            if (next.rawUnit) cur.raw = `${cur.raw}${next.rawUnit}`;
+          } else if (LIST_CONN.test(between)) {
+            cur.altUnits = [nextSpec];
+          }
+        }
+      }
+    }
+
+    // 美睫粗度简写兼容：上下文含卷度或 mm/D 规格时，0.03-0.25 裸小数（含欧陆 0,07）可与带 mm 互认
+    if (hasLeadZeroDec && (curlTokens.length > 0 || hasSpecUnit)) {
+      for (const t of rawNums) {
+        if (t.unit === '' && /^0[.,]\d{1,2}$/.test(t.numStr) && t.values.length === 1 && t.values[0] > 0 && t.values[0] <= 0.3) {
+          t.altUnits = t.altUnits ? (t.altUnits.includes('mm') ? t.altUnits : t.altUnits.concat('mm')) : ['mm'];
+        }
+      }
+    }
+
+    // 跳过单个无单位的「1」（因 one / 一个 常译成文字）
+    let out = rawNums;
+    if (hasSingleOne) {
+      out = [];
+      for (let i = 0; i < rawNums.length; i += 1) {
+        const t = rawNums[i];
+        if (t.unit === '' && t.values.length === 1 && t.values[0] === 1 && t.scaleLen === 0 && !/[.,]/.test(t.numStr)) {
+          continue;
+        }
+        out.push(t);
+      }
+    }
+    if (curlTokens.length) {
+      for (let i = 0; i < curlTokens.length; i += 1) out.push(curlTokens[i]);
+    }
+    return out;
+  }
+
+  function valsMatch(aVals, bVals) {
+    for (const a of aVals) {
+      for (const b of bVals) {
+        if (Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b))) return true;
+      }
+    }
+    return false;
+  }
+
+  function unitsCompatible(a, b) {
+    if (a.unit === b.unit) return true;
+    if (a.altUnits && a.altUnits.includes(b.unit)) return true;
+    if (b.altUnits && b.altUnits.includes(a.unit)) return true;
+    if (a.altUnits && b.altUnits && a.altUnits.some((u) => b.altUnits.includes(u))) return true;
+    // 物理/行业规格单位必须一致（12mm 只能对 12mm / 12毫米，不能对裸 12 或 12cm）
+    if (SPEC_UNITS.has(a.unit) || SPEC_UNITS.has(b.unit)) return false;
+    // 金额货币与裸数值之间按数值比对（如「报价 5」<->「$5」）
+    if ((CURRENCY_UNITS.has(a.unit) || a.unit === '') && (CURRENCY_UNITS.has(b.unit) || b.unit === '')) return true;
+    return false;
+  }
+
+  function tokensCompatible(a, b) {
+    if (a.kind !== b.kind) return false;
+    if (a.kind === 'curl') return a.values[0] === b.values[0];
+    return unitsCompatible(a, b) && valsMatch(a.values, b.values);
+  }
+
+  function exactSig(t) {
+    return t.kind === 'curl'
+      ? `c|${t.values[0]}`
+      : `n|${t.unit}|${t.values.length === 1 ? t.values[0] : `${t.values[0]},${t.values[1]}`}`;
+  }
+
+  function pickFromBucket(srcTok, dstTokens, dstByVal, matchedR, requireSameUnit) {
+    const vals = srcTok.values;
+    for (let k = 0; k < vals.length; k += 1) {
+      const entry = dstByVal.get(vals[k]);
+      if (!entry) continue;
+      const list = entry.list;
+      while (entry.head < list.length && matchedR[list[entry.head]]) entry.head += 1;
+      for (let p = entry.head; p < list.length; p += 1) {
+        const j = list[p];
+        if (matchedR[j]) continue;
+        const dstTok = dstTokens[j];
+        if (requireSameUnit ? dstTok.unit === srcTok.unit : unitsCompatible(srcTok, dstTok)) {
+          if (p === entry.head) entry.head += 1;
+          return j;
+        }
+      }
+    }
+    return -1;
+  }
+
+  function kuhnDfs(u, adj, matchR, matchL, seen) {
+    const edges = adj[u];
+    for (let k = 0; k < edges.length; k += 1) {
+      const v = edges[k];
+      if (seen[v]) continue;
+      seen[v] = 1;
+      if (matchR[v] === -1 || kuhnDfs(matchR[v], adj, matchR, matchL, seen)) {
+        matchR[v] = u;
+        matchL[u] = v;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function runKuhn(srcTokens, dstTokens, matchedL, matchedR) {
+    const n = srcTokens.length;
+    const m = dstTokens.length;
+    const remL = [];
+    const remR = [];
+    for (let i = 0; i < n; i += 1) if (!matchedL[i]) remL.push(i);
+    for (let j = 0; j < m; j += 1) if (!matchedR[j]) remR.push(j);
+    const rLen = remR.length;
+    const lLen = remL.length;
+    const adj = new Array(lLen);
+    for (let u = 0; u < lLen; u += 1) {
+      const srcTok = srcTokens[remL[u]];
+      const edges = [];
+      for (let r = 0; r < rLen; r += 1) {
+        if (tokensCompatible(srcTok, dstTokens[remR[r]])) edges.push(r);
+      }
+      adj[u] = edges;
+    }
+    const matchR = new Int32Array(rLen).fill(-1);
+    const matchL = new Int32Array(lLen).fill(-1);
+    for (let u = 0; u < lLen; u += 1) {
+      if (adj[u].length) kuhnDfs(u, adj, matchR, matchL, new Uint8Array(rLen));
+    }
+    for (let u = 0; u < lLen; u += 1) {
+      if (matchL[u] !== -1) {
+        matchedL[remL[u]] = 1;
+        matchedR[remR[matchL[u]]] = 1;
+      }
+    }
+  }
+
+  // O(n+m) 线性桶抵消 + 限量二分匹配（全零闭包，杜绝多候选大输入触发 O(N^3) 卡顿与 V8 闭包上下文退化）
+  function matchTokens(srcTokens, dstTokens) {
+    const n = srcTokens.length;
+    const m = dstTokens.length;
+    const matchedL = new Uint8Array(n);
+    const matchedR = new Uint8Array(m);
+    let leftUnmatched = n;
+    let rightUnmatched = m;
+
+    // 阶段 1：O(n+m) 精确桶 1:1 抵消（纯裸单值/双值数字直走数值 Map 零字符串拼接，其余走签名桶）
+    const dstPlain = new Map(); // number -> number[]
+    const dstPlain2 = new Map(); // values[1] -> number[]（用于 1,500 等双候选裸数）
+    const dstExact = new Map(); // string -> number[]
+    for (let j = 0; j < m; j += 1) {
+      const t = dstTokens[j];
+      if (t.kind === 'num' && t.unit === '' && t.values.length === 1) {
+        const v = t.values[0];
+        let b = dstPlain.get(v);
+        if (!b) { b = []; dstPlain.set(v, b); }
+        b.push(j);
+      } else if (t.kind === 'num' && t.unit === '' && t.values.length === 2) {
+        const v = t.values[1];
+        let b = dstPlain2.get(v);
+        if (!b) { b = []; dstPlain2.set(v, b); }
+        b.push(j);
+      } else {
+        const k = exactSig(t);
+        let b = dstExact.get(k);
+        if (!b) { b = []; dstExact.set(k, b); }
+        b.push(j);
+      }
+    }
+    for (let i = 0; i < n; i += 1) {
+      const t = srcTokens[i];
+      let j = -1;
+      if (t.kind === 'num' && t.unit === '' && t.values.length === 1) {
+        if (dstPlain.size) {
+          const b = dstPlain.get(t.values[0]);
+          if (b && b.length) j = b.pop();
+        }
+      } else if (t.kind === 'num' && t.unit === '' && t.values.length === 2) {
+        if (dstPlain2.size) {
+          const b = dstPlain2.get(t.values[1]);
+          if (b && b.length) {
+            for (let p = b.length - 1; p >= 0; p -= 1) {
+              if (dstTokens[b[p]].values[0] === t.values[0]) {
+                j = b[p];
+                b.splice(p, 1);
+                break;
+              }
+            }
+          }
+        }
+      } else if (dstExact.size) {
+        const b = dstExact.get(exactSig(t));
+        if (b && b.length) j = b.pop();
+      }
+      if (j >= 0) {
+        matchedL[i] = 1;
+        matchedR[j] = 1;
+        leftUnmatched -= 1;
+        rightUnmatched -= 1;
+      }
+    }
+    if (leftUnmatched === 0 && rightUnmatched === 0) return { missing: [], extra: [] };
+
+    // 阶段 2：O(n+m) 按数值哈希桶匹配剩余兼容 token（先同单位、再跨货币/可选单位，覆盖 es 1,500 x1333 <-> 1500 x1333）
+    if (leftUnmatched > 0 && rightUnmatched > 0) {
+      const dstByVal = new Map(); // val -> { list: number[], head: number }
+      let srcHasSingle = false;
+      let srcHasMulti = false;
+      for (let i = 0; i < n; i += 1) {
+        if (matchedL[i] || srcTokens[i].kind !== 'num') continue;
+        if (srcTokens[i].values.length > 1) srcHasMulti = true;
+        else srcHasSingle = true;
+      }
+      for (let j = 0; j < m; j += 1) {
+        if (matchedR[j] || dstTokens[j].kind !== 'num') continue;
+        const vals = dstTokens[j].values;
+        for (let k = 0; k < vals.length; k += 1) {
+          const v = vals[k];
+          let entry = dstByVal.get(v);
+          if (!entry) { entry = { list: [], head: 0 }; dstByVal.set(v, entry); }
+          entry.list.push(j);
+        }
+      }
+
+      // 先处理单值 token，再处理多候选歧义 token，避免歧义 token 抢占精确单值的槽位
+      for (let multi = 0; multi <= 1 && leftUnmatched > 0 && rightUnmatched > 0; multi += 1) {
+        if (multi === 0 && !srcHasSingle) continue;
+        if (multi === 1 && !srcHasMulti) continue;
+        for (let sameUnit = 1; sameUnit >= 0 && leftUnmatched > 0 && rightUnmatched > 0; sameUnit -= 1) {
+          for (let i = 0; i < n && rightUnmatched > 0; i += 1) {
+            if (matchedL[i] || srcTokens[i].kind !== 'num') continue;
+            if ((srcTokens[i].values.length > 1 ? 1 : 0) !== multi) continue;
+            const j = pickFromBucket(srcTokens[i], dstTokens, dstByVal, matchedR, sameUnit === 1);
+            if (j >= 0) {
+              matchedL[i] = 1;
+              matchedR[j] = 1;
+              leftUnmatched -= 1;
+              rightUnmatched -= 1;
+            }
+          }
+        }
+      }
+    }
+    if (leftUnmatched === 0 && rightUnmatched === 0) return { missing: [], extra: [] };
+
+    // 阶段 3：阶段 1+2 未完全抵消时，常规短消息（n,m <= KUHN_CAP）清零重跑全量二分图增广路消除贪心锁定误报；
+    // 超长输入（> KUHN_CAP）保持残余集限额，确保 2500~8000 字恶意输入仍 < 5ms
+    if (leftUnmatched > 0 && rightUnmatched > 0) {
+      if (n <= KUHN_CAP && m <= KUHN_CAP) {
+        matchedL.fill(0);
+        matchedR.fill(0);
+        leftUnmatched = n;
+        rightUnmatched = m;
+      }
+      if (leftUnmatched <= KUHN_CAP && rightUnmatched <= KUHN_CAP) {
+        runKuhn(srcTokens, dstTokens, matchedL, matchedR);
+      }
+    }
+
+    const missing = [];
+    const extra = [];
+    for (let i = 0; i < n; i += 1) if (!matchedL[i]) missing.push(srcTokens[i].raw);
+    for (let j = 0; j < m; j += 1) if (!matchedR[j]) extra.push(dstTokens[j].raw);
+    return { missing, extra };
+  }
+
+  function formatDiffMessage(missing, extra) {
+    const items = [];
+    const seen = new Set();
+    const maxLen = Math.max(missing.length, extra.length);
+    for (let i = 0; i < maxLen && items.length < MAX_SHOW; i += 1) {
+      for (const x of [missing[i], extra[i]]) {
+        if (!x || seen.has(x) || items.length >= MAX_SHOW) continue;
+        seen.add(x);
+        items.push(x);
+      }
+    }
+    return items.length ? `${PREFIX}${items.join('，')}` : '';
+  }
+
+  function checkNumbers(source, target, opts = {}) {
+    const srcText = String(source || '');
+    const dstText = String(target || '');
+    if (!srcText.trim() || !dstText.trim()) return { ok: true, message: '', missing: [], extra: [] };
+    const srcTokens = extractNumbers(srcText, opts.sourceLang || opts.source || '');
+    const dstTokens = extractNumbers(dstText, opts.targetLang || opts.target || '');
+    if (!srcTokens.length && !dstTokens.length) return { ok: true, message: '', missing: [], extra: [] };
+    const { missing, extra } = matchTokens(srcTokens, dstTokens);
+    if (!missing.length && !extra.length) return { ok: true, message: '', missing: [], extra: [] };
+    return { ok: false, message: formatDiffMessage(missing, extra), missing, extra };
+  }
+
+  function numberWarn(source, target, opts = {}) {
+    const r = checkNumbers(source, target, opts);
+    return r.ok || !r.message ? [] : [r.message];
+  }
+
+  const api = { PREFIX, extractNumbers, checkNumbers, numberWarn };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.NumberCheck = api;
+})(typeof window !== 'undefined' ? window : globalThis);

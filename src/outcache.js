@@ -45,7 +45,7 @@ function makeOutTranslate({ store, translate, warnOf = () => [], extra = () => '
       const hit = st.get(OUT_ACC, OUT_CHAT, key);
       if (hit) {
         hit.at = Date.now(); // 刚用过的最后删（下次写盘时一起存）
-        return { text: hit.tr, cached: true, warn: warnOf(args.text, hit.tr) };
+        return { text: hit.tr, cached: true, warn: warnOf(args.text, hit.tr, args) };
       }
     }
     const r = await translate(args);
