@@ -4127,12 +4127,8 @@ handleShell('diag:copy', async () => {
     netLog: events,
   });
   if (!text) return { ok: false };
-  try {
-    await clipboard.writeText(text);
-    return { ok: true, count };
-  } catch {
-    return { ok: false };
-  }
+  const ok = await copyText(text, 32000);
+  return ok ? { ok: true, count } : { ok: false };
 });
 // ---- 面板 ----
 onShell('panel:toggle', (on) => togglePanel(typeof on === 'boolean' ? on : !panelWanted()));

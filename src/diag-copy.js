@@ -4,7 +4,7 @@ const MAX_EVENTS = 20;
 const REDACTED = '[已脱敏]';
 const PATH_REDACTED = '[路径已脱敏]';
 
-const PROBLEM_LABELS = {
+const PROBLEM_LABELS = Object.assign(Object.create(null), {
   proxy: '代理不通',
   proxyDown: '代理不通',
   unreachable: '代理不通',
@@ -31,9 +31,9 @@ const PROBLEM_LABELS = {
   'launch-failed': '页面启动失败',
   'integrity-failure': '页面校验失败',
   unknown: '未知',
-};
+});
 
-const ACCOUNT_STATUS_LABELS = {
+const ACCOUNT_STATUS_LABELS = Object.assign(Object.create(null), {
   ready: '正常',
   loading: '加载中',
   not_loaded: '已停用',
@@ -43,10 +43,46 @@ const ACCOUNT_STATUS_LABELS = {
   proxy_down: '代理不通',
   banned: '账号受限',
   error: '异常',
-};
+});
 
 const ISO_DATE_RE = /^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])/;
 const SAFE_ERR_CODE_RE = /^ERR_[A-Z0-9_]{2,40}$/;
+const SAFE_SEMVER_RE = /^v?\d{1,3}\.\d{1,4}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,24})?$/;
+
+const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+const FULLWIDTH_DETECT_RE = /[\uFF08-\uFF5A\u3000]/;
+const FULLWIDTH_DIGIT_PARENS_RE = /\uFF08(\d{1,5})\uFF09/g;
+const FULLWIDTH_ASCII_COLON_RE = /(?<=[A-Za-z0-9._%+-:]|\])\uFF1A(?=[A-Za-z0-9/\\:@._%+-])/g;
+const FULLWIDTH_KEY_COLON_RE = /(?<=\b(?:cookie|set-cookie|authorization|token|password|passwd|pwd|secret|key|api_?key|app_?key|client_?secret|private_?key|x[-_]api[-_]key|auth|sid|jwt|sig|signature))\uFF1A/gi;
+
+const URL_RE = /(?:https?|wss?|socks[45]?h?|ftp|file):\/\/[^\s"'<>，。；、）)\]]+/gi;
+const AUTH_HOST_RE = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+:[^\s@/:]+@(?:\[[^\]]+\]|[\p{L}\p{N}.-]+)(?::\d{1,5})?/gu;
+const EMAIL_RE = /(?<![\p{L}\p{N}._%+@-])[\p{L}\p{N}._%+-]*@[\p{L}\p{N}._%+@-]*/gu;
+
+const BEARER_RE = /(?<![A-Za-z0-9_-])(?:authorization\s*[:=]\s*)?(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
+const JWT_RE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_-])/g;
+const COOKIE_RE = /(?<![A-Za-z0-9_-])(?:set-)?cookie\s*[:=]\s*[^;\s"'<>，。；）)]+(?:\s*;\s*[A-Za-z0-9_.-]+\s*=\s*[^;\s"'<>，。；）)]+)*/gi;
+const SECRET_KV_RE = /(?<![A-Za-z0-9_-])(?:access_?token|refresh_?token|id_?token|api_?key|app_?key|x[-_]api[-_]key|client_?secret|private_?key|secret|password|passwd|pwd|token|auth|sid|session(?:_?id)?|jwt|sig|signature|key)\s*[:=]\s*[^\s&;,"'<>，。；）)]+/gi;
+const NAMED_SECRET_RE = /(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}(?![0-9A-Z]))/g;
+const HEX32_RE = /(?<![0-9a-fA-F])[0-9a-fA-F]{32,}(?![0-9a-fA-F])/g;
+const HIGH_ENTROPY_RE = /(?<![A-Za-z0-9_+/=-])[A-Za-z0-9_+/=-]{32,}(?![A-Za-z0-9_+/=-])/g;
+
+const PATH_ROOT_RE = /(?<![A-Za-z0-9_.-])(?:\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/])/g;
+const PATH_HARD_STOP = new Set(['\r', '\n', '\t', '"', "'", '<', '>', '，', '。', '；', '、', '）', ')', ']', '：']);
+const FILE_EXT_RE = /\.[A-Za-z0-9]{2,5}$/;
+
+const BRACKET_V6_RE = /\[[0-9a-fA-F:.]+\](?::\d{1,5})?/g;
+const V4_MAPPED_V6_RE = /(?<![A-Za-z0-9:])(?:[0-9a-fA-F]{0,4}:){2,6}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?::\d{1,5})?(?![A-Za-z0-9:])/g;
+const PURE_V6_RE = /(?<![A-Za-z0-9:])(?:(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:|:(?::[0-9a-fA-F]{1,4}){1,7}|(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,5})(?::\d{1,5})?(?![A-Za-z0-9:])/g;
+const IPV4_RE = /(?<!\d)(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?::\d{1,5})?(?!\d)/g;
+const HOST_PORT_RE = /(?<![A-Za-z0-9.-])(?:localhost|(?:[A-Za-z0-9-]{1,63}\.){1,16}[A-Za-z]{2,24}):\d{1,5}(?!\d)/gi;
+const BARE_DOMAIN_RE = /(?<![A-Za-z0-9.-])(?:[A-Za-z0-9-]{1,63}\.){1,16}(?:com|net|org|io|cn|co|me|dev|app|xyz|top|cc|tv|info|biz|ru|de|uk|fr|jp|hk|tw|sg|us|eu|pro|vip|site|online|cloud|local|internal|lan|corp)(?![A-Za-z0-9.-])/gi;
+
+const INTL_PHONE_RE = /\+\d(?:[\s\-/.()_]{0,4}\d){6,14}(?!\d)/g;
+const PAREN_PHONE_RE = /\(\d{2,5}\)(?:[\s\-/.]{0,3}\d{1,6}){1,4}(?!\d)/g;
+const SEP_PHONE_RE = /(?<!\d)(?:(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:[ T]\d{2}:\d{2}(?::\d{2})?)?|\d{1,6}(?:[\s\-/_]{1,3}(?:\(\d{1,4}\)[\s\-/_]{1,3})?\d{1,6}){1,6})(?!\d)/g;
+const DOT_PHONE_RE = /(?<!\d)\d{2,4}(?:\.\d{2,4}){2,4}(?!\d)/g;
+const LONG_DIGITS_RE = /\d{7,}/g;
 
 function pad2(n) {
   return String(n).padStart(2, '0');
@@ -71,54 +107,218 @@ function formatDuration(ms) {
   return `${Math.floor(mins / 60)} 小时 ${mins % 60} 分钟`;
 }
 
-// 强脱敏：剥离 URL/代理账密、Token/JWT/Cookie、邮箱/JID/@、用户目录路径、IPv4/IPv6/host:port、分隔手机号与 7+ 位连续数字
-// 保留正常 ISO 日期时间（如 2026-12-15 04:30:00）与短版本号（如 1.0.44、10.0.22631）
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+function normalizeFullwidth(s) {
+  if (!FULLWIDTH_DETECT_RE.test(s)) return s;
+  const n = s.length;
+  const codes = new Uint16Array(n);
+  let changed = false;
+  for (let i = 0; i < n; i += 1) {
+    let c = s.charCodeAt(i);
+    if (
+      (c >= 0xFF10 && c <= 0xFF19)
+      || (c >= 0xFF21 && c <= 0xFF3A)
+      || (c >= 0xFF41 && c <= 0xFF5A)
+      || c === 0xFF0B || c === 0xFF0D || c === 0xFF0E || c === 0xFF0F
+      || c === 0xFF20 || c === 0xFF3F || c === 0xFF3C
+    ) {
+      c -= 0xFEE0;
+      changed = true;
+    } else if (c === 0x3000) {
+      c = 0x20;
+      changed = true;
+    }
+    codes[i] = c;
+  }
+  let out = s;
+  if (changed) {
+    if (IS_LITTLE_ENDIAN && typeof Buffer !== 'undefined') {
+      out = Buffer.from(codes.buffer, codes.byteOffset, codes.byteLength).toString('utf16le');
+    } else {
+      const parts = [];
+      for (let i = 0; i < n; i += 4096) {
+        parts.push(String.fromCharCode.apply(null, codes.subarray(i, Math.min(n, i + 4096))));
+      }
+      out = parts.join('');
+    }
+  }
+  if (out.includes('\uFF08')) out = out.replace(FULLWIDTH_DIGIT_PARENS_RE, '($1)');
+  if (out.includes('\uFF1A')) {
+    out = out.replace(FULLWIDTH_ASCII_COLON_RE, ':');
+    out = out.replace(FULLWIDTH_KEY_COLON_RE, ':');
+  }
+  return out;
+}
+
+function isPathRootAt(s, pos) {
+  if (s.startsWith('/Users/', pos) || s.startsWith('/home/', pos) || s.startsWith('~/', pos)) return true;
+  if (pos + 2 < s.length && s[pos + 1] === ':' && (s[pos + 2] === '\\' || s[pos + 2] === '/')) {
+    const c = s.charCodeAt(pos);
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+  }
+  return false;
+}
+
+// 严格 O(N) 线性路径脱敏：覆盖含空格用户名与标准目录（如 Zhang Wei / Application Support），不吞路径后正文，绝无正则回溯
+function redactPaths(s) {
+  if (!s.includes('/') && !s.includes('\\')) return s;
+  PATH_ROOT_RE.lastIndex = 0;
+  let match = PATH_ROOT_RE.exec(s);
+  if (!match) return s;
+
+  let out = '';
+  let lastPos = 0;
+  const n = s.length;
+  const MAX_LOOKAHEAD = 64;
+  const MAX_SPACES_IN_SEG = 3;
+
+  while (match) {
+    const start = match.index;
+    const rootEnd = start + match[0].length;
+    const sep = match[0].endsWith('\\') ? '\\' : '/';
+    let cur = rootEnd;
+
+    while (cur < n) {
+      const ch = s[cur];
+      if (PATH_HARD_STOP.has(ch)) break;
+      if (ch !== ' ') {
+        cur += 1;
+        continue;
+      }
+      // 遇到空格：向后线性前瞻最多 64 字符、3 个空格，仅当后续仍有同分隔符目录段或带扩展名文件名时归入路径
+      let p = cur;
+      let spaces = 0;
+      let foundSep = -1;
+      let foundExtEnd = -1;
+      const limit = Math.min(n, cur + MAX_LOOKAHEAD);
+      let tokStart = cur + 1;
+      while (p < limit) {
+        const c = s[p];
+        if (PATH_HARD_STOP.has(c)) break;
+        if (c === ' ') {
+          if (p > tokStart && FILE_EXT_RE.test(s.slice(tokStart, p))) foundExtEnd = p;
+          spaces += 1;
+          if (spaces > MAX_SPACES_IN_SEG) break;
+          p += 1;
+          if (p < limit && isPathRootAt(s, p)) break;
+          tokStart = p;
+          continue;
+        }
+        if (c === sep) {
+          foundSep = p;
+          break;
+        }
+        p += 1;
+      }
+      if (foundSep < 0 && p === limit || (foundSep < 0 && p < n && PATH_HARD_STOP.has(s[p])) || (foundSep < 0 && p === n)) {
+        if (p > tokStart && FILE_EXT_RE.test(s.slice(tokStart, p))) foundExtEnd = p;
+      }
+      if (foundSep >= 0) {
+        cur = foundSep + 1;
+      } else if (foundExtEnd > cur) {
+        cur = foundExtEnd;
+        break;
+      } else {
+        break;
+      }
+    }
+
+    if (cur > rootEnd) {
+      out += s.slice(lastPos, start) + PATH_REDACTED;
+      lastPos = cur;
+      PATH_ROOT_RE.lastIndex = cur;
+    } else {
+      PATH_ROOT_RE.lastIndex = rootEnd;
+    }
+    match = PATH_ROOT_RE.exec(s);
+  }
+
+  return lastPos === 0 ? s : out + s.slice(lastPos);
+}
+
+function isHighEntropySecret(token) {
+  if (SAFE_ERR_CODE_RE.test(token)) return false;
+  const hasDigit = /\d/.test(token);
+  if (!hasDigit) return false;
+  const hasUpper = /[A-Z]/.test(token);
+  const hasLower = /[a-z]/.test(token);
+  if (hasUpper && hasLower) return true;
+  if ((hasUpper || hasLower) && /[+/=_-]/.test(token)) return true;
+  return false;
+}
+
+// 强脱敏：剥离零宽/双向控制符、归一化全角数字与符号、剥离 URL/代理账密、Token/JWT/Cookie/高熵密钥、
+// Unicode 邮箱/JID/@、含空格本机用户目录路径、IPv4-mapped/纯 IPv6/IPv4/host:port/裸域名、分隔手机号与 7+ 位连续数字；
+// 保留正常 ISO 日期时间（如 2026-12-15 04:30:00）与短三段版本号（如 1.0.44、10.10.100、24.10.102、10.0.22631）
 function stripPii(raw) {
   if (raw == null) return '';
   let s = String(raw);
   if (!s) return '';
 
+  // 0. 去除零宽与双向控制符，归一化全角数字/字母/连接符（保护模板中文标点）
+  s = s.replace(ZERO_WIDTH_RE, '');
+  s = normalizeFullwidth(s);
+
   // 1. URL / 代理协议串及无协议 user:pass@host(:port)
-  s = s.replace(/(?:https?|wss?|socks[45]?h?|ftp|file):\/\/[^\s"'<>，。；、）)\]]+/gi, REDACTED);
-  s = s.replace(/[A-Za-z0-9._%+-]+:[^\s@/:]+@(?:\[[^\]]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?/g, REDACTED);
+  if (s.includes('://')) s = s.replace(URL_RE, REDACTED);
+  if (s.includes('@') && s.includes(':')) s = s.replace(AUTH_HOST_RE, REDACTED);
 
-  // 2. Bearer / Basic / JWT / Cookie / 常见密钥参数
-  s = s.replace(/\b(?:authorization\s*[:=]\s*)?(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{6,}/gi, REDACTED);
-  s = s.replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g, REDACTED);
-  s = s.replace(/\b(?:set-)?cookie\s*[:=]\s*[^;\s"'<>，。；）)]+(?:\s*;\s*[A-Za-z0-9_.-]+\s*=\s*[^;\s"'<>，。；）)]+)*/gi, REDACTED);
-  s = s.replace(/\b(?:access_?token|refresh_?token|id_?token|api_?key|secret|password|passwd|pwd|token|auth|sid|session(?:_?id)?|jwt)\s*[:=]\s*[^\s&;,"'<>，。；）)]+/gi, REDACTED);
+  // 2. Bearer / Basic / JWT / Cookie / 常见密钥参数 / 已知前缀令牌 / 高熵 32+ 密钥
+  if (s.includes(' ') || s.includes('\t')) s = s.replace(BEARER_RE, REDACTED);
+  if (s.includes('eyJ')) s = s.replace(JWT_RE, REDACTED);
+  if (s.includes(':') || s.includes('=')) {
+    s = s.replace(COOKIE_RE, REDACTED);
+    s = s.replace(SECRET_KV_RE, REDACTED);
+  }
+  if (s.includes('-') || s.includes('_') || s.includes('AKIA')) s = s.replace(NAMED_SECRET_RE, REDACTED);
+  s = s.replace(HEX32_RE, REDACTED);
+  const hasDigitBeforeEntropy = /\d/.test(s);
+  if (hasDigitBeforeEntropy) {
+    s = s.replace(HIGH_ENTROPY_RE, (m) => (isHighEntropySecret(m) ? REDACTED : m));
+  }
 
-  // 3. 邮箱、WhatsApp JID 以及任何残留 @ 符号
-  s = s.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+(?:\.[A-Za-z]{2,})?/g, REDACTED);
-  s = s.replace(/@/g, REDACTED);
+  // 3. Unicode 邮箱、WhatsApp JID 以及任何残留 @（连续 @ 合并防输出膨胀）
+  if (s.includes('@')) {
+    s = s.replace(EMAIL_RE, REDACTED);
+    s = s.replace(/@+/g, REDACTED);
+  }
 
-  // 4. Windows / macOS / Linux 本机用户目录与本地文件路径
-  s = s.replace(/[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/][^\\/\s"'<>，。；）)]+(?:[\\/][^\s"'<>，。；）)]*)?/gi, PATH_REDACTED);
-  s = s.replace(/(?:\/Users\/|\/home\/)[^/\s"'<>，。；）)]+(?:\/[^\s"'<>，。；）)]*)?/g, PATH_REDACTED);
-  s = s.replace(/(?:[A-Za-z]:[\\/]|~\/)[^\s"'<>，。；）)]+/g, PATH_REDACTED);
+  // 4. Windows / macOS / Linux 本机用户目录与本地文件路径（严格 O(N) 线性扫描，支持含空格用户名与目录）
+  s = redactPaths(s);
 
-  // 5. IPv6（区分 HH:MM:SS）、IPv4、host:port 及裸域名
-  s = s.replace(/\[[0-9a-fA-F:]+\](?::\d{1,5})?/g, REDACTED);
-  s = s.replace(/(?<![A-Za-z0-9:])(?:(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:|:(?::[0-9a-fA-F]{1,4}){1,7}|(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,5})(?::\d{1,5})?(?![A-Za-z0-9:])/g, REDACTED);
-  s = s.replace(/(?<!\d)(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?::\d{1,5})?(?!\d)/g, REDACTED);
-  s = s.replace(/\b(?:localhost|(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}):\d{1,5}\b/gi, REDACTED);
-  s = s.replace(/\b(?:[A-Za-z0-9-]+\.)+(?:com|net|org|io|cn|co|me|dev|app|xyz|top|cc|tv|info|biz|ru|de|uk|fr|jp|hk|tw|sg|us|eu|pro|vip|site|online|cloud|local|internal|lan|corp)\b/gi, REDACTED);
+  // 5. 方括号 IPv6 / IPv4-mapped IPv6 / 纯 IPv6（区分 HH:MM:SS）/ IPv4 / host:port / 裸域名
+  if (s.includes('[')) s = s.replace(BRACKET_V6_RE, REDACTED);
+  if (s.includes(':')) {
+    if (s.includes('.')) s = s.replace(V4_MAPPED_V6_RE, REDACTED);
+    s = s.replace(PURE_V6_RE, REDACTED);
+    if (s.includes('.') || s.includes('l') || s.includes('L')) s = s.replace(HOST_PORT_RE, REDACTED);
+  }
+  if (s.includes('.')) {
+    if (hasDigitBeforeEntropy) s = s.replace(IPV4_RE, REDACTED);
+    s = s.replace(BARE_DOMAIN_RE, REDACTED);
+  }
 
-  // 6. 分隔格式手机号与 7 位以上连续数字（放行合法 ISO 时间戳与短版本号）
-  s = s.replace(/\+\d[\d\s\-().]{6,22}\d/g, (m) => (m.replace(/\D/g, '').length >= 7 ? REDACTED : m));
-  s = s.replace(/\(\d{2,5}\)[\s\-.]?\d{2,6}[\s\-.]\d{3,5}/g, (m) => (m.replace(/\D/g, '').length >= 7 ? REDACTED : m));
-  s = s.replace(
-    /\b(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:[ T]\d{2}:\d{2}(?::\d{2})?)?\b|\b\d{1,6}(?:[\s-]\d{2,6}){1,5}\b/g,
-    (m) => {
+  // 6. 分隔格式手机号与 7 位以上连续数字（放行合法 ISO 时间戳与三段语义版本号）
+  if (hasDigitBeforeEntropy) {
+    if (s.includes('+')) {
+      s = s.replace(INTL_PHONE_RE, (m) => (m.replace(/\D/g, '').length >= 7 ? REDACTED : m));
+    }
+    if (s.includes('(')) {
+      s = s.replace(PAREN_PHONE_RE, (m) => (m.replace(/\D/g, '').length >= 7 ? REDACTED : m));
+    }
+    s = s.replace(SEP_PHONE_RE, (m) => {
       if (ISO_DATE_RE.test(m)) return m;
       return m.replace(/\D/g, '').length >= 7 ? REDACTED : m;
-    },
-  );
-  s = s.replace(/\b\d{2,4}(?:\.\d{2,4}){2,4}\b/g, (m) => (m.replace(/\D/g, '').length >= 7 ? REDACTED : m));
-  s = s.replace(/\d{7,}/g, REDACTED);
+    });
+    if (s.includes('.')) {
+      s = s.replace(DOT_PHONE_RE, (m) => (m.replace(/\D/g, '').length >= 10 ? REDACTED : m));
+    }
+    s = s.replace(LONG_DIGITS_RE, REDACTED);
+  }
 
   // 7. 兜底移除中点字符（使用 Unicode 转义避免触发源码字面量守卫）
-  s = s.replace(/\u00b7/g, ' ');
+  if (s.includes('\u00b7')) s = s.replace(/\u00b7/g, ' ');
   return s;
 }
 
@@ -164,6 +364,7 @@ function eventKindLabel(entry = {}) {
 
   switch (kind) {
     case 'down':
+    case 'net_down':
       return detail ? `连不上（${detail}）` : '连不上';
     case 'up': {
       const dur = formatDuration(entry.ms);
@@ -216,7 +417,10 @@ function selectRecentEvents(netLog, maxEvents = MAX_EVENTS) {
 
 function sanitizeEnvToken(val, fallback = '未知') {
   if (typeof val !== 'string') return fallback;
-  const cleaned = stripPii(val).replace(/[^\w.-]/g, '').slice(0, 40);
+  const trimmed = val.trim();
+  if (!trimmed) return fallback;
+  if (SAFE_SEMVER_RE.test(trimmed) && !LONG_DIGITS_RE.test(trimmed)) return trimmed;
+  const cleaned = stripPii(trimmed).replace(/[^\w.-]/g, '').slice(0, 40);
   return cleaned || fallback;
 }
 

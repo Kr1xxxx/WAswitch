@@ -54,9 +54,9 @@ function assertZeroPii(text, forbiddenLiterals = []) {
   const sepCandidates = noDates.match(/\b\d{1,6}(?:[\s\-.]\d{2,6}){1,5}\b/g) || [];
   for (const cand of sepCandidates) {
     const digits = cand.replace(/\D/g, '');
-    // 排除三段短版本号（如 1.0.44、10.0.22631：中间段仅 1 位或总位数 < 7）
-    const isOsRel = /^\d{1,2}\.\d\.\d{1,5}$/.test(cand);
-    assert.ok(digits.length < 7 || isOsRel, `禁止出现分隔手机号/长数字串「${cand}」：\n${text}`);
+    // 排除三段短语义版本号（如 1.0.44、10.10.100、24.10.102、10.0.22631，总位数 < 10）
+    const isSemver = /^\d{1,3}\.\d{1,3}\.\d{1,5}$/.test(cand) && digits.length < 10;
+    assert.ok(digits.length < 7 || isSemver, `禁止出现分隔手机号/长数字串「${cand}」：\n${text}`);
   }
 
   // 禁止 IPv4 / IPv6 / host:port / URL 协议
@@ -310,12 +310,13 @@ function extractDiagCopyHandler(src) {
     assert.ok(eventKindLabel({ kind: 'exit_fail' }).includes('网络检测失败'));
   });
 
-  await test('5. 锁屏拦截实测（真实 main.js diag:copy 处理器）：locked / loginLocked / upgradeLocked 零读业务、零写剪贴板', async () => {
+  await test('5. 锁屏拦截与 copyText 复核实测（真实 main.js diag:copy 处理器）：三态锁屏零读业务零写剪贴板，复核失败返 false', async () => {
     const fnCode = extractDiagCopyHandler(mainSrc);
 
-    const runHandler = async ({ locked = false, loginLockedVal = false, upgradeLockedVal = false, clipThrow = false } = {}) => {
-      let clipWrites = 0;
-      let clipText = '';
+    const runHandler = async ({ locked = false, loginLockedVal = false, upgradeLockedVal = false, copyOk = true } = {}) => {
+      let copyCalls = 0;
+      let copyTextArg = '';
+      let copyMaxLenArg = null;
       let visibleReads = 0;
       let netLogReads = 0;
 
@@ -352,22 +353,21 @@ function extractDiagCopyHandler(src) {
         process: { platform: 'darwin', arch: 'arm64' },
         os: { release: () => '24.3.0' },
         Date,
-        clipboard: {
-          writeText: async (t) => {
-            clipWrites += 1;
-            if (clipThrow) throw new Error('clipboard busy');
-            clipText = t;
-          },
+        copyText: async (t, maxLen) => {
+          copyCalls += 1;
+          copyTextArg = t;
+          copyMaxLenArg = maxLen;
+          return copyOk;
         },
       };
 
       const fn = vm.runInNewContext(`(${fnCode})`, sandbox);
       const rawRes = await fn();
       const res = rawRes && typeof rawRes === 'object' ? { ...rawRes } : rawRes;
-      return { res, clipWrites, clipText, visibleReads, netLogReads };
+      return { res, copyCalls, copyTextArg, copyMaxLenArg, visibleReads, netLogReads };
     };
 
-    // 三种锁屏态全部严格拒绝且零读取、零写剪贴板
+    // 三种锁屏态全部严格拒绝且零读取、零调用 copyText
     for (const [label, opts] of [
       ['locked', { locked: true }],
       ['loginLocked', { loginLockedVal: true }],
@@ -375,24 +375,26 @@ function extractDiagCopyHandler(src) {
     ]) {
       const r = await runHandler(opts);
       assert.deepStrictEqual(r.res, { ok: false }, `${label} 锁屏必须返回 { ok: false }`);
-      assert.strictEqual(r.clipWrites, 0, `${label} 锁屏严禁调用 clipboard.writeText`);
+      assert.strictEqual(r.copyCalls, 0, `${label} 锁屏严禁调用 copyText`);
       assert.strictEqual(r.visibleReads, 0, `${label} 锁屏严禁读取账号数据`);
       assert.strictEqual(r.netLogReads, 0, `${label} 锁屏严禁读取 netLog`);
     }
 
-    // 剪贴板写入异常时返回 { ok: false }，绝不谎报成功
-    const failRun = await runHandler({ clipThrow: true });
-    assert.deepStrictEqual(failRun.res, { ok: false }, '剪贴板写入失败必须返回 { ok: false }');
-    assert.strictEqual(failRun.clipWrites, 1);
+    // 剪贴板读回校验失败时返回 { ok: false }，绝不谎报成功
+    const failRun = await runHandler({ copyOk: false });
+    assert.deepStrictEqual(failRun.res, { ok: false }, 'copyText 读回校验失败必须返回 { ok: false }');
+    assert.strictEqual(failRun.copyCalls, 1);
+    assert.strictEqual(failRun.copyMaxLenArg, 32000, 'diag:copy 必须传 maxLen = 32000');
 
-    // 正常解锁态写入脱敏纯文本并返回 { ok: true, count: 2 }，不暴露文本
+    // 正常解锁态通过 copyText 写入脱敏纯文本并返回 { ok: true, count: 2 }，不暴露文本
     const okRun = await runHandler();
     assert.deepStrictEqual(okRun.res, { ok: true, count: 2 }, '解锁正常复制返回 { ok: true, count }');
-    assert.strictEqual(okRun.clipWrites, 1, '正常复制只写一次剪贴板');
+    assert.strictEqual(okRun.copyCalls, 1, '正常复制只调一次 copyText');
+    assert.strictEqual(okRun.copyMaxLenArg, 32000, 'diag:copy 必须传 maxLen = 32000');
     assert.ok(!('text' in okRun.res), 'IPC 返回值不暴露诊断全文');
-    assertZeroPii(okRun.clipText, ['客户张伟', '138-1234-5678', '1.2.3.4']);
-    assert.ok(okRun.clipText.includes('账号 1（网页）：正常，代理 有，出口 GB'));
-    assert.ok(okRun.clipText.includes('页面卡死') && okRun.clipText.includes('读不到对话'));
+    assertZeroPii(okRun.copyTextArg, ['客户张伟', '138-1234-5678', '1.2.3.4']);
+    assert.ok(okRun.copyTextArg.includes('账号 1（网页）：正常，代理 有，出口 GB'));
+    assert.ok(okRun.copyTextArg.includes('页面卡死') && okRun.copyTextArg.includes('读不到对话'));
   });
 
   await test('6. preload 与 shell UI 接线及守卫断言', async () => {
@@ -415,6 +417,120 @@ function extractDiagCopyHandler(src) {
     const renderIdx = shellJs.indexOf('function render(');
     const renderBlock = shellJs.slice(renderIdx, renderIdx + 2600);
     assert.ok(renderBlock.includes('resetDiagCopy'), 'render() 必须在离页/切页签/锁屏时调用 resetDiagCopy 清理定时器');
+  });
+
+  await test('7. [R1 B-2 / B-3 / I-1 / N-1] 零宽/全角/Unicode 邮箱/IPv4-mapped IPv6/高熵密钥/含空格路径/三段版本/原型安全/net_down', async () => {
+    // B-2a: 零宽/双向控制符与全角手机号/代理
+    const fwCases = [
+      ['全角分隔号', '＋８６　１３８－００１３－８０００', ['138', '0013', '8000', '８６']],
+      ['全角裸号', '１３８００１３８０００', ['13800138000', '１３８']],
+      ['全角括号号', '＋１（４１５）５５５－０１９９ 与 （４１５）５５５－０１９９', ['415', '555', '0199']],
+      ['零宽拆号', '138\u200B1234\u200C5678 与 \u202E+86 139-8765-4321\uFEFF', ['138', '1234', '5678', '8765', '4321']],
+      ['全角代理 URL', 'ｈｔｔｐ：／／ｕｓｅｒ：ｐａｓｓ＠１．２．３．４：８０８０', ['user', 'pass', '1.2.3.4', '8080']],
+    ];
+    for (const [label, raw, forb] of fwCases) {
+      const out = stripPii(raw);
+      assertZeroPii(out, forb);
+      assert.ok(out.includes('[已脱敏]'), `${label} 应替换为脱敏标记：${out}`);
+    }
+
+    // B-2b: Unicode 邮箱与 user:pass@host
+    const uniOut = stripPii('联系 张伟@公司.中国 或 müller@büro.de 或 账号:密码@代理.中国:8080');
+    assertZeroPii(uniOut, ['张伟', '公司.中国', 'müller', 'büro.de', '账号:密码', '代理.中国', '8080']);
+
+    // B-2c: IPv4-mapped IPv6
+    const v6Out = stripPii('节点 ::ffff:192.0.2.1 与 ::ffff:192.0.2.1:8080 与 [::ffff:192.0.2.1]:8080 与 0:0:0:0:0:ffff:192.0.2.1');
+    assertZeroPii(v6Out, ['ffff', '192.0.2.1', '0.2.1', '8080', ']:']);
+
+    // B-2d: 凭据与高熵密钥（并保留合法 ERR_ 错误码）
+    const secretOut = stripPii([
+      'key=myVal99 app_key=ak_123 client_secret=cs_987 private_key=pk_abc sig=sg_001 signature=sig_999 x-api-key: xak_777',
+      'sk-proj1234567890abcdef1234 ghp_1234567890abcdefghij123456 AKIAIOSFODNN7EXAMPLE',
+      'hex 0123456789abcdef0123456789abcdef b64 AbCdEf123456GhIjKl7890MnOpQrStUvWx',
+      '合法错误 ERR_PROXY_CONNECTION_FAILED',
+    ].join('\n'));
+    assertZeroPii(secretOut, [
+      'myVal99', 'ak_123', 'cs_987', 'pk_abc', 'sg_001', 'sig_999', 'xak_777',
+      'sk-proj', 'ghp_12345', 'AKIAIOSFODNN7EXAMPLE',
+      '0123456789abcdef0123456789abcdef', 'AbCdEf123456GhIjKl7890MnOpQrStUvWx',
+    ]);
+    assert.ok(secretOut.includes('ERR_PROXY_CONNECTION_FAILED'), `合法错误码不应误杀：${secretOut}`);
+
+    // B-2e: 分隔手机号增强（前缀下划线、斜杠、括号、单段数字）
+    const sepPhoneOut = stripPii('acc_13800-138-000 | tel_1415-555-0123 | +49 (0) 151 / 2345 - 6789 | 138_0013_8000 | 0033 6 12 34 56 78 | 2026-12-15 04:30:00');
+    assertZeroPii(sepPhoneOut, ['13800', '1415', '0123', '151', '2345', '6789', '0013', '8000', '0033', '56 78']);
+    assert.ok(sepPhoneOut.includes('2026-12-15 04:30:00'), `应继续保留合法 ISO 时间：${sepPhoneOut}`);
+
+    // B-2f: 字典原型链防御
+    assert.strictEqual(accountStatusLabel({ problemKind: 'toString' }), '异常');
+    assert.strictEqual(accountStatusLabel({ status: 'constructor' }), '异常');
+    assert.strictEqual(eventKindLabel({ kind: 'down', detail: 'toString' }), '连不上');
+    assert.strictEqual(eventKindLabel({ kind: 'down', detail: '__proto__' }), '连不上');
+
+    // B-3: 本机路径含空格用户名与标准目录完整脱敏，同时保留后续正文
+    const pathCases = [
+      ['Mac 空格用户名', '打开 /Users/Zhang Wei/Desktop/报价单.pdf 失败，请重试', ['Zhang Wei', 'Zhang', 'Wei', 'Desktop', '报价单.pdf'], '失败，请重试'],
+      ['Win 空格用户名', '保存 C:\\Users\\Zhang Wei\\Desktop\\报价单.pdf 失败，请重试', ['Zhang Wei', 'Zhang', 'Wei', 'Desktop', '报价单.pdf'], '失败，请重试'],
+      ['Mac Application Support', '读取 /Users/张伟/Library/Application Support/WAswitch/team.json 出错', ['张伟', 'Library', 'Application Support', 'WAswitch', 'team.json'], '出错'],
+      ['Linux 空格用户名', '拒绝 /home/zhang wei/secrets/id_rsa 权限', ['zhang wei', 'zhang', 'wei', 'secrets', 'id_rsa'], '权限'],
+    ];
+    for (const [label, raw, forb, keep] of pathCases) {
+      const out = stripPii(raw);
+      assertZeroPii(out, forb);
+      assert.ok(out.includes('[路径已脱敏]'), `${label} 必须替换为 [路径已脱敏]：${out}`);
+      assert.ok(out.includes(keep), `${label} 不得吞掉路径后的正常句子「${keep}」：${out}`);
+    }
+
+    // I-1: 保留合法三段软件版本与内核版本，同时保持模板中文标点
+    const verRep = buildDiagReport({
+      version: '10.10.100',
+      platform: 'darwin',
+      arch: 'arm64',
+      release: '24.10.102',
+      now: Date.UTC(2026, 11, 15, 4, 30, 0),
+      accounts: [{ id: 'a1', mode: 'web', hasProxy: true, exitCountry: 'DE', status: 'ready' }],
+      netLog: [{ id: 'a1', at: Date.UTC(2026, 11, 15, 4, 29, 0), kind: 'net_down', detail: 'proxy' }],
+    });
+    assertZeroPii(verRep.text);
+    assert.ok(verRep.text.includes('软件版本：10.10.100'), `不应误杀合法三段软件版本 10.10.100：\n${verRep.text}`);
+    assert.ok(verRep.text.includes('系统环境：darwin arm64（24.10.102）'), `不应误杀合法三段内核版本 24.10.102：\n${verRep.text}`);
+    assert.ok(verRep.text.includes('账号 1（网页）：正常，代理 有，出口 DE'), `模板中文标点必须保持完整：\n${verRep.text}`);
+    // N-1: net_down 映射
+    assert.strictEqual(eventKindLabel({ kind: 'net_down', detail: 'proxy' }), '连不上（代理不通）');
+    assert.ok(verRep.text.includes('连不上（代理不通）'), `net_down 事件应映射为连不上（代理不通）：\n${verRep.text}`);
+  });
+
+  await test('8. [R1 B-1] 100KB 极端恶意输入 ReDoS 压测（无 O(N^2) 回溯，全员线性耗时）', async () => {
+    const limitMs = process.env.CI ? 20 : 5;
+    // 预热 V8 JIT（含全角与多符号路径）
+    stripPii('warmup １２３４ 13812345678 alice@example.com /Users/a b/c.txt ::ffff:192.0.2.1 a:a:');
+    const payloads = [
+      ['100KB 重复数字', '1'.repeat(100000)],
+      ['100KB 点号', '.'.repeat(100000)],
+      ['100KB 12. 重复', '12.'.repeat(33333)],
+      ['100KB a. 重复+!', `${'a.'.repeat(50000)}!`],
+      ['100KB 冒号', ':'.repeat(100000)],
+      ['100KB a: 重复', 'a:'.repeat(50000)],
+      ['100KB 斜杠', '/'.repeat(100000)],
+      ['100KB /Users/ 空格段', `/Users/${'a '.repeat(50000)}`],
+      ['100KB C:\\Users\\ 空格段', `C:\\Users\\${'a '.repeat(50000)}`],
+      ['100KB 连续 @', '@'.repeat(100000)],
+      ['100KB a 重复+!', `${'a'.repeat(100000)}!`],
+      ['100KB a@ 重复', 'a@'.repeat(50000)],
+      ['100KB Users/a 重复', 'Users/a '.repeat(12500)],
+      ['100KB token= 重复', 'token='.repeat(16666)],
+      ['100KB eyJ+a', `eyJ${'a'.repeat(100000)}`],
+      ['100KB 全角数字', '１２３４'.repeat(25000)],
+      ['100KB 12- 重复+a', `${'12-'.repeat(33333)}a`],
+    ];
+    for (const [label, input] of payloads) {
+      const t0 = process.hrtime.bigint();
+      const out = stripPii(input);
+      const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+      console.log(`  [ReDoS 100KB] ${label}: ${ms.toFixed(2)}ms (outLen=${out.length})`);
+      assert.ok(ms < limitMs, `${label} 耗时 ${ms.toFixed(2)}ms 超过上限 ${limitMs}ms`);
+      assert.ok(out.length <= input.length + 64, `${label} 输出异常膨胀：${out.length}`);
+    }
   });
 
   console.log(failures ? `\n${failures} 项失败` : '\n全部通过');
