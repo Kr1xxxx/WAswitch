@@ -196,7 +196,7 @@ const account = (id, name, proxyPort, seed) => ({
       check(codeHits >= 1 && afterCode.text.includes('这个版本太旧，请联系管理员获取最新安装包') && afterCode.btn === '' && !afterCode.hasDiagCode && afterCode.emailDisabled && afterCode.codeBtnDisabled,
         `真实发码遇 426（codeHits=${codeHits}）后切换联系管理员升级提示且锁定表单、不退化成重试（${JSON.stringify(afterCode)}）`);
 
-      // 阶段 3：已登录状态下收到 426，展示整页「必须更新 WAswitch」锁屏界面（min_version + 实时下载进度 + 立即更新 + 退出登录）
+      // 阶段 3：已登录状态下收到 426，展示整页「必须更新 WAswitch」锁屏界面（一句话写版本 + 实时下载进度 + 立即更新 + 退出登录）
       const fullPage = await shell.evaluate(`(() => {
         s = {
           ...s,
@@ -239,14 +239,60 @@ const account = (id, name, proxyPort, seed) => ({
           readySideHasDot: !!document.querySelector('#side .foot .dot.new'),
           stayedOutOfSettings: !document.querySelector('#side .back'),
         };
-        return { ...dlSnap, manualText, ...readySnap };
+        // 第二轮第 16 条：各状态一句话、一个按钮（或没有按钮）
+        const look = (update, team) => {
+          s = { ...s, update, team: { ...s.team, ...(team || {}) } };
+          render(true);
+          const c = document.querySelector('.upgrade-card');
+          const p = c.querySelector('.upg-primary');
+          const out = c.querySelector('.upg-logout');
+          const cs = getComputedStyle(c);
+          return {
+            lead: c.querySelector('.upg-lead')?.textContent.trim() || '',
+            status: c.querySelector('.upg-status')?.textContent.trim() || '',
+            primary: p ? p.textContent.trim() : '',
+            primaryFirst: !p || !out || !!(p.compareDocumentPosition(out) & Node.DOCUMENT_POSITION_FOLLOWING),
+            logoutLeft: out ? Math.abs(out.getBoundingClientRect().left - (c.getBoundingClientRect().left + parseFloat(cs.paddingLeft) + parseFloat(cs.borderLeftWidth))) <= 1 : null,
+            pctText: c.querySelector('.upg-bar-row .pct')?.textContent.trim() || '',
+            leftovers: ['.upg-badge', '.upg-versions'].filter((sel) => c.querySelector(sel)),
+            hasV: /v\\d/.test(c.innerText),
+          };
+        };
+        const states = {
+          downloading: look({ status: 'downloading', current: '1.0.39', version: '1.0.45', percent: 64, manual: false }),
+          downloaded: look({ status: 'downloaded', current: '1.0.39', version: '1.0.45', percent: 100, manual: false }),
+          downloadedManual: look({ status: 'downloaded', current: '1.0.39', version: '1.0.45', percent: 100, manual: true }),
+          checking: look({ status: 'checking', current: '1.0.39' }),
+          idle: look({ status: 'idle', current: '1.0.39' }),
+          error: look({ status: 'error', current: '1.0.39', errorText: '连不上更新服务器' }),
+          errorPlain: look({ status: 'error', current: '1.0.39' }),
+          off: look({ status: 'off', current: '1.0.39' }),
+          targetOnly: look({ status: 'idle', current: '1.0.39', version: '1.0.45' }, { minVersion: '' }),
+          noVersion: look({ status: 'idle' }, { minVersion: '' }),
+        };
+        s = { ...s, team: { ...s.team, minVersion: '1.0.45' } };
+        return { ...dlSnap, manualText, ...readySnap, states };
       })()`);
-      check(fullPage.shown && fullPage.title === '必须更新 WAswitch' && fullPage.text.includes('v1.0.45') && fullPage.pct === '64' && fullPage.dlBtnDisabled && fullPage.hasLogout && fullPage.readyBtnText === '立即更新' && !fullPage.readyBtnDisabled,
-        `已登录 426 展示整页必更新界面（min_version、下载进度、立即更新与退出登录，${JSON.stringify(fullPage)}）`);
+      check(fullPage.shown && fullPage.title === '必须更新 WAswitch' && fullPage.pct === '64' && fullPage.hasLogout && fullPage.readyBtnText === '立即更新' && !fullPage.readyBtnDisabled,
+        `已登录 426 展示整页必更新界面（下载进度、立即更新与退出登录，${JSON.stringify(fullPage)}）`);
       check(!fullPage.sideHasUpdCard && fullPage.sideAllDisabled && !fullPage.readySideHasUpdCard && !fullPage.readySideHasDot && fullPage.stayedOutOfSettings,
         `设计 P1 #1：426 锁屏态左栏无重复更新卡与设置绿点，所有侧栏按钮禁用且无法切入设置列表（${JSON.stringify(fullPage)}）`);
-      check(fullPage.manualText.includes('完成后将打开安装包'),
-        `设计 P2 #4：manual=true 下载态提示「完成后将打开安装包」（${fullPage.manualText}）`);
+      check(fullPage.manualText === '下载完会打开安装包',
+        `manual=true 下载中写「下载完会打开安装包」（${fullPage.manualText}）`);
+      const S = fullPage.states;
+      check(Object.values(S).every((x) => !x.leftovers.length && !x.hasV), `不再有「需更新」徽标和版本格子，版本号不带 v（${JSON.stringify(S)}）`);
+      check(S.downloading.lead === '现在是 1.0.39，要 1.0.45 以上才能继续用。', `有最低要求时一句话写清版本（${S.downloading.lead}）`);
+      check(S.targetOnly.lead === '现在是 1.0.39，要更新到 1.0.45 才能继续用。', `只有目标版本时写「要更新到」（${S.targetOnly.lead}）`);
+      check(S.noVersion.lead === '这个版本太旧，要更新才能继续用。', `读不到版本号时（${S.noVersion.lead}）`);
+      check(S.downloading.primary === '' && S.downloading.status === '下载完自动安装' && S.downloading.pctText === '64%' && S.downloading.logoutLeft,
+        `下载中没有主按钮，进度条带百分比，「退出登录」单独靠左（${JSON.stringify(S.downloading)}）`);
+      check(S.downloaded.primary === '立即更新' && S.downloaded.status === '新版本已下载好' && S.downloaded.primaryFirst,
+        `下载完主按钮是「立即更新」，排在「退出登录」前面（${JSON.stringify(S.downloaded)}）`);
+      check(S.downloadedManual.primary === '打开安装包' && S.downloadedManual.status === '新版本已下载好', `手动安装包下载完是「打开安装包」（${JSON.stringify(S.downloadedManual)}）`);
+      check(S.checking.primary === '' && S.checking.status === '正在检查更新…' && S.checking.logoutLeft, `检查中不放按不了的按钮（${JSON.stringify(S.checking)}）`);
+      check(S.idle.primary === '立即更新' && S.idle.status === '点「立即更新」开始下载。', `空闲（${JSON.stringify(S.idle)}）`);
+      check(S.error.primary === '立即更新' && S.error.status === '连不上更新服务器' && S.errorPlain.status === '检查更新失败，请再试一次。', `出错（${JSON.stringify([S.error, S.errorPlain])}）`);
+      check(S.off.primary === '' && S.off.status === '这种安装方式不能自动更新，请找管理员要最新的安装包。' && S.off.logoutLeft, `不能自动更新（${JSON.stringify(S.off)}）`);
     } finally {
       await p2.cleanup();
     }

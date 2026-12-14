@@ -7,7 +7,7 @@
 //   5) 426 锁屏单入口（已下载更新：右侧唯一「立即更新」主钮调 updateInstall，左栏无全宽更新卡仅遥测琥珀微灯「需更新」+ 真实版本号；未下载提示联系管理员）；
 //   6) optional 策略显示「稍后」与欢迎页未绑「去绑定团队」（调 showLogin）；required 策略隐藏「稍后」且无运维黑话；
 //   7) 已有账号的用户打开登录/换绑，保留原有账号列表侧栏；
-//   8) welcomePage 暖纸底色 + .set-card 2 步清爽指引 + 默认直连轻说明 + Clash 折叠默认收起与点击展开 + 已绑定左栏铭牌（右区不重复堆芯片）+ s.dataNote 兼容 + 底部安全措辞；
+//   8) welcomePage 暖纸底色，只留标题、主按钮、Clash 链接并居中成一列，顶栏空着不画线，左栏不放状态卡；Clash 折叠默认收起与点击展开（展开左对齐不裁）+ 已绑定左栏铭牌 + s.dataNote 兼容；
 //   9) 900×600 窄屏容器查询自然折行、零横向滚动条与裁切；
 //  10) editorPage 新建无代理账号默认收折代理区，点开后展示完整预设/输入框/测试/Clash 说明，已有代理与编辑已有号默认展开。
 //
@@ -605,7 +605,7 @@ app.whenReady().then(async () => {
   assert.strictEqual(existingAccSide.hasObSteps, false, '已有账号用户不应被替换为首次启用进度轨');
   assert(existingAccSide.sideText.includes('Lukas DE'));
 
-  // ---------- 9) 绑定后 0 账号欢迎页（精简 2 步 + 默认直连轻说明 + Clash 折叠 + 左栏铭牌不重复） ----------
+  // ---------- 9) 绑定后 0 账号欢迎页（标题、主按钮、Clash 折叠居中一列 + 左栏铭牌） ----------
   await push({
     loginLocked: false,
     page: 'welcome',
@@ -618,45 +618,50 @@ app.whenReady().then(async () => {
   const welBound = await js(() => {
     const side = document.getElementById('side');
     const steps = [...side.querySelectorAll('.ob-step')];
-    const head = document.querySelector('.ob-welcome-head');
-    const stepRows = [...document.querySelectorAll('.ob-step-card .ob-step-row')];
-    const clashBox = document.querySelector('.ob-net-wrap .clash-guide');
+    const top = document.getElementById('topbar');
+    const page = document.querySelector('.welcome-page').getBoundingClientRect();
+    const mid = (el) => { const r = el.getBoundingClientRect(); return (r.left + r.right) / 2; };
+    const shown = [...document.querySelectorAll('.ob-welcome > *')].filter((el) => !el.hidden);
+    const col = { top: Math.min(...shown.map((el) => el.getBoundingClientRect().top)), bottom: Math.max(...shown.map((el) => el.getBoundingClientRect().bottom)) };
     const visibleText = [...document.querySelectorAll('.ob-welcome *')]
       .filter((el) => !el.closest('[hidden]') && el.childElementCount === 0)
       .map((el) => el.textContent).join(' ');
     return {
-      topbar: document.getElementById('topbar').innerText.replace(/\s+/g, ' ').trim(),
+      topbarShown: !top.hidden && top.getBoundingClientRect().height > 0,
+      topbarText: top.innerText.trim(),
+      topbarLine: getComputedStyle(top).borderBottomColor,
+      sideStatusCard: !!side.querySelector('.ob-status-card'),
       step1Done: steps[0]?.classList.contains('done'),
       step2Active: steps[1]?.classList.contains('active'),
       badgeText: side.querySelector('.ob-team-badge')?.innerText.replace(/\s+/g, ' ').trim() || '',
-      headHasTeamDup: head.innerText.includes('Northstar Trade'),
       rebindBtn: !!document.querySelector('.ob-rebind-btn'),
       paperBg: getComputedStyle(document.querySelector('.welcome-page')).backgroundColor,
-      hasSetCard: !!document.querySelector('.welcome-page .set-card'),
-      stepCount: stepRows.length,
-      stepLabels: stepRows.map((r) => r.querySelector('.ob-step-label')?.textContent.trim()),
-      netText: document.querySelector('.ob-net-bar')?.innerText.replace(/\s+/g, ' ').trim() || '',
-      clashHidden: !!clashBox?.hidden,
-      hasSocksVisible: /socks5:\/\/127\.0\.0\.1/.test(visibleText),
-      footerText: document.querySelector('.ob-cta-note')?.innerText.replace(/\s+/g, ' ').trim() || '',
+      visibleText: visibleText.replace(/\s+/g, ' ').trim(),
+      leftovers: ['.ob-welcome-head p', '.ob-step-card', '.ob-net-direct', '.ob-net-bar', '.ob-cta-note', '.set-card'].filter((sel) => document.querySelector(`.welcome-page ${sel}`)),
+      centers: ['.ob-welcome-head h1', '.ob-add-btn', '.ob-clash-toggle'].map((sel) => Math.round(mid(document.querySelector(sel)) - (page.left + page.right) / 2)),
+      order: ['.ob-welcome-head h1', '.ob-add-btn', '.ob-clash-toggle'].map((sel) => document.querySelector(sel).getBoundingClientRect().top),
+      vGap: Math.round((col.top - page.top) - (page.bottom - col.bottom)),
+      clashHidden: !!document.querySelector('.ob-net-wrap .clash-guide')?.hidden,
       hasForbiddenWords: /轻量模式|上传聊天记录/.test(document.querySelector('.ob-welcome').innerText),
       sideSettingsText: side.querySelector('.ob-side-settings')?.innerText.replace(/\s+/g, ' ').trim() || '',
     };
   });
-  assert(welBound.topbar.includes('步骤 2 首次接入账号') && welBound.topbar.includes('当前账号 0'), `欢迎页顶栏应显示步序与账号数：${welBound.topbar}`);
+  // 第二轮第 15 条：首次使用页只留标题、主按钮和 Clash 链接，居中成一列；顶栏空着不画线；侧栏不放「团队服务 / 客户端」
+  assert.strictEqual(welBound.topbarShown, true, '欢迎页顶栏仍占位（窗口拖动区）');
+  assert.strictEqual(welBound.topbarText, '', `欢迎页顶栏不写步序和账号数：${welBound.topbarText}`);
+  assert.strictEqual(welBound.topbarLine, 'rgba(0, 0, 0, 0)', `欢迎页顶栏不画线：${welBound.topbarLine}`);
+  assert.strictEqual(welBound.sideStatusCard, false, '欢迎页左栏不显示「团队服务 / 客户端」');
   assert.strictEqual(welBound.step1Done, true, '已绑定欢迎页左栏步骤 01 亮绿勾');
   assert.strictEqual(welBound.step2Active, true, '欢迎页左栏步骤 02 激活');
   assert(welBound.badgeText.includes('Northstar Trade') && welBound.badgeText.includes('claire@northstar-trade.example'), `左栏铭牌应读真实 s.team 字段：${welBound.badgeText}`);
-  assert.strictEqual(welBound.headHasTeamDup, false, '右区主标题旁不重复堆团队名芯片');
   assert.strictEqual(welBound.rebindBtn, false, '已绑定时不显示去绑定按钮');
   assert.strictEqual(welBound.paperBg, hexToRgb(RADIX.hex('gold', 2)), '欢迎页必须用暖纸底 --paper 而非纯白');
-  assert.strictEqual(welBound.hasSetCard, true, '欢迎页复用 .set-card 单层分组白卡');
-  assert.strictEqual(welBound.stepCount, 2, '欢迎页精简为 2 步指引');
-  assert.deepStrictEqual(welBound.stepLabels, ['起个名字，选个颜色', '手机扫码登录']);
-  assert(welBound.netText.includes('网络默认直连，无需额外配置') && welBound.netText.includes('需要多号分 IP？查看 Clash 说明'), `默认直连轻说明与中文全角问号：${welBound.netText}`);
+  assert.strictEqual(welBound.visibleText, '添加你的第一个 WhatsApp 账号 添加第一个账号 需要多号分 IP？查看 Clash 说明', `欢迎页只留标题、按钮、Clash 链接：${welBound.visibleText}`);
+  assert.deepStrictEqual(welBound.leftovers, [], `副标题、两步说明、直连说明、按钮旁说明都去掉：${welBound.leftovers}`);
+  assert(welBound.centers.every((d) => Math.abs(d) <= 1), `标题、按钮、链接左右居中：${welBound.centers}`);
+  assert(welBound.order[0] < welBound.order[1] && welBound.order[1] < welBound.order[2], `从上到下是标题、按钮、链接：${welBound.order}`);
+  assert(Math.abs(welBound.vGap) <= 2, `这一列在页面里上下居中：上下空白差 ${welBound.vGap}`);
   assert.strictEqual(welBound.clashHidden, true, 'Clash 说明默认收起');
-  assert.strictEqual(welBound.hasSocksVisible, false, '首屏绝不直接暴露 socks5://127.0.0.1 等代理技术串');
-  assert.strictEqual(welBound.footerText, '官方网页版独立运行，各号线路互不串线');
   assert.strictEqual(welBound.hasForbiddenWords, false, '欢迎页绝不提及轻量模式或上传聊天记录');
   assert.strictEqual(welBound.sideSettingsText, '设置', '0 账号欢迎页左栏底部应保留克制的「设置」入口');
   await shot('waswitch-pr-welcome-2x.png');
@@ -689,6 +694,28 @@ app.whenReady().then(async () => {
   assert.strictEqual(clashOpen.hasYaml, true);
   assert.strictEqual(clashOpen.chevTransform, 'matrix(-1, 0, 0, -1, 0, 0)', `展开态箭头应完全翻转 180 度：${clashOpen.chevTransform}`);
   await shot('waswitch-pr-welcome-clash-2x.png');
+  // 展开的说明左对齐、和这一列一样宽、不被裁；900×600 下页面不横向溢出
+  for (const [cw, ch] of [[1060, 720], [900, 600]]) {
+    w.setContentSize(cw, ch);
+    await wait(200);
+    const g = await js(() => {
+      const guide = document.querySelector('.ob-net-wrap .clash-guide');
+      const col = document.querySelector('.ob-welcome').getBoundingClientRect();
+      const r = guide.getBoundingClientRect();
+      const content = document.getElementById('content');
+      const page = document.querySelector('.welcome-page');
+      return {
+        align: getComputedStyle(guide).textAlign,
+        fullWidth: Math.abs(r.left - col.left) <= 1 && Math.abs(r.right - col.right) <= 1,
+        noClip: guide.scrollWidth <= guide.clientWidth + 1,
+        noHoriz: content.scrollWidth <= content.clientWidth + 1 && page.scrollWidth <= page.clientWidth + 1,
+      };
+    });
+    assert.strictEqual(g.align, 'left', `${cw}×${ch}：展开的 Clash 说明左对齐`);
+    assert(g.fullWidth && g.noClip && g.noHoriz, `${cw}×${ch}：Clash 说明和这一列一样宽、不被裁、页面不横向溢出：${JSON.stringify(g)}`);
+  }
+  w.setContentSize(1060, 720);
+  await wait(150);
 
   await js(() => { document.querySelector('.ob-add-btn').click(); });
   assert.strictEqual(await js(() => window.__mock.calls.some((c) => c[0] === 'add')), true, '主按钮应调 window.wa.add()');
