@@ -487,8 +487,12 @@ function setDetectedPhone(acc, phone) {
   if (!acc || !phone) return;
   let changed = false;
   const prevDetected = acc.phoneDetected || '';
+  const prevPhone = !acc.phoneManual && acc.phone ? cleanDetected(acc.phone) : '';
   const detected = cleanDetected(phone);
-  if (detected && prevDetected && prevDetected !== detected && typeof blindWatch !== 'undefined') {
+  if (detected && typeof blindWatch !== 'undefined' && (
+    (prevDetected && prevDetected !== detected)
+    || (!prevDetected && prevPhone && prevPhone !== detected)
+  )) {
     blindWatch.resetAccount(acc.id);
   }
   if (detected && acc.phoneDetected !== detected) { acc.phoneDetected = detected; changed = true; }
@@ -1845,6 +1849,7 @@ function refresh() {
     selTr?.hide();
     mcpModule?.closeSettings();
     undoSlot.clear();
+    if (typeof blindWatch !== 'undefined') blindWatch.pauseAll();
     focusActive();
     // 版本太旧、必须更新：缩在托盘里（开机自启）谁也看不到，弹出窗口
     if (win && (!win.isVisible() || win.isMinimized())) notifier.showWindow();
@@ -2538,6 +2543,8 @@ async function createView(acc, loadDelay = 0) {
   wc.on('did-start-loading', () => {
     failed = false;
     failToken = null;
+    phoneRead.delete(acc.id);
+    blindWatch.pause(acc.id, { clearChat: true });
     // 连续刷新时保留第一次的原数；软件刚打开时用上次记下的数
     if (Date.now() >= quietUntil) baseline = notifier.unread.has(acc.id) ? notifier.unread.get(acc.id) : savedUnread(acc.id);
     quietUntil = Date.now() + RELOAD_QUIET_MAX_MS;
@@ -2550,7 +2557,11 @@ async function createView(acc, loadDelay = 0) {
     while (run === settleRun && Date.now() < quietUntil && !wc.isDestroyed()) {
       const st = await waPage.loginState(wc); // 隔离环境只读检查，和掉线检测同一个
       if (run !== settleRun || Date.now() >= quietUntil) break;
-      if (st === 'needs_qr') { quietUntil = 0; break; }
+      if (st === 'needs_qr') {
+        quietUntil = 0;
+        blindWatch.onLoginResult(acc.id, { state: 'needs_qr', reason: 'needs_qr' });
+        break;
+      }
       if (st === 'logged_in') { quietUntil = Math.min(quietUntil, Date.now() + RELOAD_QUIET_MS); break; }
       await new Promise((r) => setTimeout(r, 2000));
     }
@@ -2577,6 +2588,7 @@ async function createView(acc, loadDelay = 0) {
   wc.on('zoom-changed', (_e, dir) => { if (!locked) stepZoom(acc.id, dir === 'in' ? 1 : -1); });
   wc.on('did-finish-load', () => {
     hangGuard.resetHang(acc.id);
+    blindWatch.clearChatSignal(acc.id);
     // 每次加载完都按这个号记下的比例设一次（刷新、崩溃重建后也一样）
     applyZoom(acc);
     if (failed || applied.error) return;
@@ -2650,6 +2662,7 @@ function destroyView(id) {
   hangGuard.resetHang(id);
   netWatch.forget(id);
   blindWatch.forget(id);
+  phoneRead.delete(id);
   blankCount.delete(id);
   loadStartedAt.delete(id);
   pendingLoad.delete(id);
@@ -4383,6 +4396,7 @@ handleShell('team:logout', async () => {
   undoSlot.clear();
   mcpModule?.closeSettings();
   paymentNotify?.reset();
+  blindWatch.resetAll();
   trIpc?.clearSessionDrafts();
   cloudCaps = { ...NO_CAPS };
   userPickedTab = false;

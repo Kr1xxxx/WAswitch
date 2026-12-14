@@ -93,11 +93,11 @@ const CHECK_DETAIL_CODE = `(() => {
   if (has(${JSON.stringify(SELECTORS.loggedIn)})) return { state: 'logged_in', reason: 'logged_in' };
   if (has(${JSON.stringify(SELECTORS.needsQr)})) return { state: 'needs_qr', reason: 'needs_qr' };
   const b = document.body;
-  const text = b ? String(b.innerText || '').replace(/\\s+/g, ' ').trim() : '';
+  const text = b ? String(b.innerText !== undefined ? b.innerText : (b.textContent || '')).replace(/\\s+/g, ' ').trim() : '';
   if (!text) return { state: 'unknown', reason: 'empty' };
   const btns = [...document.querySelectorAll('button, [role="button"]')];
-  const useHereBtn = btns.some((el) => /^(use here|在此使用|在此處使用|usar aqu[ií]|utiliser ici|hier verwenden|usa qui)$/i.test(String(el.textContent || '').trim()));
-  if (useHereBtn || /whatsapp\\s+is\\s+open\\s+in\\s+another\\s+window|click\\s+["“]?use\\s+here["”]?|已在另[一一个個](?:个|個)?(?:窗口|視窗|浏览器|瀏覽器)|(?:点击|點按).*(?:在此使用|在此處使用)/i.test(text)) {
+  const useHereBtn = btns.some((el) => /^(use(?:\\s+whatsapp)?\\s+here|在此[处處]?使用|usar aqu[ií]|utiliser ici|hier verwenden|usa qui)$/i.test(String(el.textContent || '').replace(/\\s+/g, ' ').trim()));
+  if (useHereBtn || /whatsapp\\s+is\\s+open\\s+(?:in|on)\\s+another\\s+(?:window|computer|browser)|click\\s+["“]?use(?:\\s+whatsapp)?\\s+here["”]?|(?:已在|正在)另[一一个個台](?:个|個|台)?(?:电脑|電腦|计算机|計算機|窗口|視窗|浏览器|瀏覽器)|(?:点击|點按).*(?:在此[处處]?使用)/i.test(text)) {
     return { state: 'unknown', reason: 'use_here' };
   }
   if (document.querySelector('#initial_startup, #startup, progress, [role="progressbar"], [data-testid*="startup" i], [data-testid*="sync" i]')) {
@@ -170,13 +170,23 @@ const LIST_CODE = (opts) => `((S, opts) => {
   const tabs = [...document.querySelectorAll(S.filterTab)];
   const selected = tabs.findIndex((t) => t.getAttribute('aria-selected') === 'true' || t.getAttribute('aria-pressed') === 'true');
   const filtered = searching || selected > 0;
+  const isEmptyOrArchivedPane = () => {
+    const listItems = pane.querySelectorAll('[data-testid^="list-item-"]').length;
+    if (listItems > 2) return false;
+    if (pane.querySelector('[data-icon*="archive" i], [data-testid*="archive" i], [data-testid*="empty" i]')) return true;
+    const raw = pane.innerText !== undefined ? pane.innerText : (pane.textContent || '');
+    const txt = String(raw || '').replace(/\\s+/g, ' ').trim();
+    if (!txt) return true;
+    return txt.length < 300 && /已归档|已封存|archived|暂无对话|暫無對話|没有对话|no chats|start a new chat|开始新对话/i.test(txt);
+  };
   let rows = [];
   for (const s of S.chatRow) { rows = [...pane.querySelectorAll(s)]; if (rows.length) break; }
   if (!rows.length) {
     if (pane.querySelector('progress, [role="progressbar"], [data-testid*="loading" i], [data-testid*="sync" i]')) {
       return { ok: false, reason: 'loading', filtered };
     }
-    return { ok: false, reason: (pane.innerText || '').trim() ? 'unrecognized' : 'empty', filtered };
+    if (isEmptyOrArchivedPane()) return { ok: false, reason: 'empty', filtered };
+    return { ok: false, reason: 'unrecognized', filtered };
   }
   const leafTexts = (row) => [...row.querySelectorAll('span, div')]
     .filter((el) => el.children.length === 0)
@@ -250,7 +260,10 @@ const LIST_CODE = (opts) => `((S, opts) => {
     }
     chats.push(chat);
   }
-  if (!chats.length) return { ok: false, reason: 'unrecognized', filtered };
+  if (!chats.length) {
+    if (rows.length <= 2 && isEmptyOrArchivedPane()) return { ok: false, reason: 'empty', filtered };
+    return { ok: false, reason: 'unrecognized', filtered };
+  }
   const out = { ok: true, chats, filtered, unrecognized, total: rows.length };
   // 待回复用：列表是不是在最上面（往下翻过时画出来的只是更早的对话）
   // 再看画出来的行里有没有第一行（list-item-0）：万一滚动的不是 #pane-side 本身，也认得出往下翻过
@@ -495,16 +508,22 @@ const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
     if (!rows) return { ok: true, title, chat, msgs: [] };
     const hasLoading = rowEls.some((r) => r.querySelector('progress, [role="progressbar"], [data-testid*="loading" i], [data-testid*="placeholder" i], [data-testid*="skeleton" i], [data-icon*="spinner" i]')
       || /^(loading messages|正在加载消息|正在載入訊息)/i.test(String(r.textContent || '').trim()));
-    const DATE_ROW = /^(today|yesterday|今天|昨天|前天|(?:星期|周)[一二三四五六日天]|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\\d{1,4}[\\/.-]\\d{1,2}[\\/.-]\\d{1,4}|\\d{1,2}月\\d{1,2}日)$/i;
-    const E2E_ROW = /end-to-end encrypted|waiting for this message|端到端加密|端對端加密|正在等待此消息|等待此消息|等待此訊息|cifrados de extremo a extremo|chiffrés de bout en bout|ende-zu-ende-verschlüsselt/i;
+    const MON = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+    const DATE_ROW = new RegExp('^(today|yesterday|今天|昨天|前天|heute|gestern|hoy|ayer|aujourd[\\'’]hui|hier|(?:星期|周)[一二三四五六日天]|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\\\\d{1,4}[\\\\/.-]\\\\d{1,2}[\\\\/.-]\\\\d{1,4}|(?:\\\\d{4}年)?\\\\d{1,2}月\\\\d{1,2}日|' + MON + '\\\\s+\\\\d{1,2}(?:,\\\\s*\\\\d{4})?|\\\\d{1,2}\\\\s+' + MON + '(?:\\\\s+\\\\d{4})?)$', 'i');
+    const SYSTEM_ROW = /end-to-end encrypted|waiting for this message|端到端加密|端對端加密|正在等待此消息|等待此消息|等待此訊息|cifrados de extremo a extremo|chiffrés de bout en bout|ende-zu-ende-verschlüsselt|商业账号|商業帳號|business account|cuenta de empresa|unternehmenskonto|compte professionnel|\\bmeta\\b|限时消息|限時訊息|disappearing messages|创建了|建立了|created group|security code|安全代码|安全碼|消息已删除|訊息已刪除|message was deleted|deleted this message|语音通话|视频通话|voice call|video call/i;
     const isTransitionalRow = (r) => {
       const txt = String(r.textContent || '').replace(/\\s+/g, ' ').trim();
       if (!txt || DATE_ROW.test(txt)) return true;
-      if (r.querySelector('[data-icon="lock-small"], [data-testid*="e2e" i], [data-testid*="encryption" i], [data-testid*="waiting" i], progress, [role="progressbar"], [data-testid*="loading" i], [data-testid*="placeholder" i], [data-testid*="skeleton" i]')) return true;
-      if (E2E_ROW.test(txt)) return true;
-      const hasMedia = !!r.querySelector('img, video, audio, [data-icon*="media" i], [data-icon*="download" i], [data-icon*="document" i], [data-icon*="sticker" i], [data-icon*="audio" i]');
-      if (hasMedia) {
-        const stripped = txt.replace(/\\b\\d{1,2}:\\d{2}(?:\\s?[ap]\\.?m\\.?)?\\b/gi, '').replace(/\\b\\d+(?:\\.\\d+)?\\s?(?:kb|mb|gb|b)\\b/gi, '').trim();
+      if (r.querySelector('[data-icon="lock-small"], [data-testid*="e2e" i], [data-testid*="encryption" i], [data-testid*="waiting" i], progress, [role="progressbar"], [data-testid*="loading" i], [data-testid*="placeholder" i], [data-testid*="skeleton" i], [data-icon*="business" i], [data-testid*="system" i], [data-testid*="notification" i], [data-icon*="disappearing" i], [data-icon*="recall" i], [data-icon*="call" i]')) return true;
+      if (SYSTEM_ROW.test(txt)) return true;
+      if (r.querySelector('video, audio, canvas, [data-icon*="media" i], [data-icon*="download" i], [data-icon*="document" i], [data-icon*="sticker" i], [data-icon*="audio" i], [data-icon*="ptt" i]')) {
+        return true;
+      }
+      if (r.querySelector('img')) {
+        const stripped = txt
+          .replace(/(?:(?:上午|下午|晚上|凌晨)\\s*)?\\d{1,2}:\\d{2}(?:\\s?[ap]\\.?m\\.?)?/gi, '')
+          .replace(/\\b\\d+(?:\\.\\d+)?\\s?(?:kb|mb|gb|b)\\b/gi, '')
+          .trim();
         if (!stripped) return true;
       }
       return false;

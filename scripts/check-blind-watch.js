@@ -126,6 +126,165 @@ function makeHarness(opts = {}) {
   };
 }
 
+// 轻量真实 DOM 沙箱：直接执行 wa-page.js 注入的 CHECK_DETAIL_CODE / LIST_CODE / READ_CHAT_CODE 源码
+function parseMiniDom(html) {
+  const VOID = new Set(['img', 'br', 'hr', 'input', 'meta', 'link', 'source']);
+  const makeNode = (tag, attrs = {}, parent = null) => {
+    const node = {
+      nodeType: tag === '#text' ? 3 : 1,
+      tagName: tag === '#text' ? '' : tag.toUpperCase(),
+      attrs,
+      parentElement: parent && parent.nodeType === 1 ? parent : null,
+      childNodes: [],
+      nodeValue: tag === '#text' ? String(attrs.value || '') : null,
+      get children() { return this.childNodes.filter((c) => c.nodeType === 1); },
+      get textContent() {
+        if (this.nodeType === 3) return this.nodeValue || '';
+        return this.childNodes.map((c) => c.textContent).join('');
+      },
+      get innerText() { return this.textContent; },
+      getAttribute(name) {
+        const k = String(name || '').toLowerCase();
+        return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+      },
+      getBoundingClientRect() { return { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }; },
+      matches(selList) { return matchesAny(this, selList); },
+      closest(selList) {
+        for (let cur = this; cur; cur = cur.parentElement) {
+          if (matchesAny(cur, selList)) return cur;
+        }
+        return null;
+      },
+      querySelectorAll(selList) {
+        const out = [];
+        const walk = (el) => {
+          for (const ch of el.children) {
+            if (matchesAny(ch, selList)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      querySelector(selList) {
+        const all = this.querySelectorAll(selList);
+        return all.length ? all[0] : null;
+      },
+    };
+    return node;
+  };
+
+  const matchCompound = (el, compound) => {
+    if (!el || el.nodeType !== 1) return false;
+    let rest = compound.trim();
+    if (!rest) return false;
+    const tagMatch = /^[a-zA-Z][a-zA-Z0-9-]*/.exec(rest);
+    if (tagMatch) {
+      if (el.tagName !== tagMatch[0].toUpperCase()) return false;
+      rest = rest.slice(tagMatch[0].length);
+    }
+    while (rest.length) {
+      if (rest[0] === '#') {
+        const m = /^#([a-zA-Z0-9_-]+)/.exec(rest);
+        if (!m || el.getAttribute('id') !== m[1]) return false;
+        rest = rest.slice(m[0].length);
+      } else if (rest[0] === '.') {
+        const m = /^\.([a-zA-Z0-9_-]+)/.exec(rest);
+        const cls = String(el.getAttribute('class') || '').split(/\s+/);
+        if (!m || !cls.includes(m[1])) return false;
+        rest = rest.slice(m[0].length);
+      } else if (rest[0] === '[') {
+        const m = /^\[([a-zA-Z0-9_-]+)(?:([*^$]?=)(?:"([^"]*)"|'([^']*)'|([^\s\]"']+))(?:\s+([iI]))?)?\]/.exec(rest);
+        if (!m) return false;
+        const val = el.getAttribute(m[1]);
+        if (val === null) return false;
+        if (m[2]) {
+          let expected = m[3] !== undefined ? m[3] : (m[4] !== undefined ? m[4] : m[5]);
+          let actual = String(val);
+          if (m[6]) { actual = actual.toLowerCase(); expected = expected.toLowerCase(); }
+          if (m[2] === '=' && actual !== expected) return false;
+          if (m[2] === '*=' && !actual.includes(expected)) return false;
+          if (m[2] === '^=' && !actual.startsWith(expected)) return false;
+          if (m[2] === '$=' && !actual.endsWith(expected)) return false;
+        }
+        rest = rest.slice(m[0].length);
+      } else {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const matchComplex = (el, complex) => {
+    const parts = complex.trim().match(/(?:\[[^\]]*\]|[^\s])+/g) || [];
+    if (!parts.length || !matchCompound(el, parts[parts.length - 1])) return false;
+    let cur = el.parentElement;
+    for (let i = parts.length - 2; i >= 0; i -= 1) {
+      while (cur && !matchCompound(cur, parts[i])) cur = cur.parentElement;
+      if (!cur) return false;
+      cur = cur.parentElement;
+    }
+    return true;
+  };
+
+  const matchesAny = (el, selList) => {
+    const sels = String(selList || '').split(',').map((s) => s.trim()).filter(Boolean);
+    return sels.some((s) => matchComplex(el, s));
+  };
+
+  const docRoot = makeNode('html', {}, null);
+  const body = makeNode('body', {}, docRoot);
+  docRoot.childNodes.push(body);
+  const stack = [body];
+  const tokenRe = /<\/([a-zA-Z][a-zA-Z0-9-]*)\s*>|<([a-zA-Z][a-zA-Z0-9-]*)([^>]*?)(\/?)>|([^<]+)/g;
+  let m;
+  while ((m = tokenRe.exec(String(html || '')))) {
+    const parent = stack[stack.length - 1];
+    if (m[1]) {
+      const closeTag = m[1].toUpperCase();
+      for (let i = stack.length - 1; i > 0; i -= 1) {
+        if (stack[i].tagName === closeTag) { stack.length = i; break; }
+      }
+    } else if (m[2]) {
+      const tag = m[2].toLowerCase();
+      const attrs = {};
+      const attrRe = /([a-zA-Z0-9_-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+      let am;
+      while ((am = attrRe.exec(m[3] || ''))) {
+        const v = am[2] !== undefined ? am[2] : (am[3] !== undefined ? am[3] : (am[4] !== undefined ? am[4] : ''));
+        attrs[am[1].toLowerCase()] = v;
+      }
+      const el = makeNode(tag, attrs, parent);
+      parent.childNodes.push(el);
+      if (!m[4] && !VOID.has(tag)) stack.push(el);
+    } else if (m[5]) {
+      parent.childNodes.push(makeNode('#text', { value: m[5] }, parent));
+    }
+  }
+  return {
+    documentElement: docRoot,
+    body,
+    querySelector: (s) => docRoot.querySelector(s),
+    querySelectorAll: (s) => docRoot.querySelectorAll(s),
+  };
+}
+
+function makeDomWc(html) {
+  const document = parseMiniDom(html);
+  return {
+    isDestroyed: () => false,
+    isLoading: () => false,
+    executeJavaScriptInIsolatedWorld: async (_world, scripts) => {
+      const code = scripts && scripts[0] && scripts[0].code;
+      return vm.runInNewContext(code, {
+        document,
+        window: {},
+        getComputedStyle: () => ({ overflowY: 'visible', flexDirection: 'column' }),
+      });
+    },
+  };
+}
+
 async function main() {
   await test('常量阈值符合 Opus 过审方案（15–20 分钟、>=3 次、60s 保护窗、文案无中点）', async () => {
     assert.ok(BLIND_THRESHOLD_MS >= 15 * 60 * 1000 && BLIND_THRESHOLD_MS <= 20 * 60 * 1000, `阈值应为 15–20 分钟，实际 ${BLIND_THRESHOLD_MS}`);
@@ -637,6 +796,157 @@ async function main() {
     });
     assert.strictEqual(findAll(okRow, (n) => n.attrs.class === 'dot warn').length, 0, '恢复后黄点必须彻底清除');
     assert.ok(!okRow.attrs.title.includes('读不到对话'), '恢复后悬停提示不残留');
+  });
+
+  await test('[B-1] 真实 READ_CHAT_CODE：Business 空对话、带年份中文/英文日期、撤回/通话行、zh-CN 上下午媒体与 ptt/canvas 归 transitional，未知行仍报 nomatch', async () => {
+    const casesTransitional = [
+      ['WhatsApp Business 0 消息空对话', '<div id="main"><header><span title="Acme Lash Co">Acme Lash Co</span></header><div role="row">2026年12月15日</div><div role="row"><span data-icon="business-info"></span><span>此商业账号使用来自 Meta 的安全服务来管理此对话。</span></div></div>'],
+      ['英文 Business + 英文月份日期 + 限时消息', '<div id="main"><header><span title="Salon Paris">Salon Paris</span></header><div role="row">December 15, 2026</div><div role="row">15 Dec 2026</div><div role="row">This business account uses a secure service.</div><div role="row"><span data-icon="disappearing"></span>Disappearing messages are on</div></div>'],
+      ['德/西/法日期 + 群创建 + 安全代码变更', '<div id="main"><header><span title="EU Team">EU Team</span></header><div role="row">Heute</div><div role="row">Ayer</div><div role="row">Aujourd\'hui</div><div role="row">Anna created group EU Team</div><div role="row">你的安全代码已更改</div></div>'],
+      ['无 msg-container 的撤回行与通话记录行', '<div id="main"><header><span title="Carlos">Carlos</span></header><div role="row"><span data-icon="recalled"></span><span>此消息已删除</span></div><div role="row"><span data-icon="call-missed"></span><span>未接语音通话</span></div><div role="row"><span>You deleted this message</span></div><div role="row"><span>Missed video call</span></div></div>'],
+      ['zh-CN 上下午时间图片行 + ptt 语音行 + canvas 动态贴纸 + PDF 文件行', '<div id="main"><header><span title="Lena">Lena</span></header><div role="row"><img src="blob:1"><span>下午 3:45</span></div><div role="row"><span data-icon="ptt-in"></span><span>0:18</span><span>上午 9:10</span></div><div role="row"><canvas></canvas><span>下午 4:02</span></div><div role="row"><span data-icon="document"></span><span>Catalog.pdf</span><span>2.4 MB</span><span>下午 4:05</span></div></div>'],
+    ];
+    for (const [label, html] of casesTransitional) {
+      const r = await waPage.readOpenChat(makeDomWc(html));
+      assert.strictEqual(r.ok, false, `${label}: ok 应为 false`);
+      assert.strictEqual(r.why, 'transitional', `${label}: 应返回 transitional，实际 ${JSON.stringify(r)}`);
+    }
+    // 未知结构非系统消息行（含普通文字或带 emoji img 的改版消息行）仍必须准确报 nomatch
+    const bad1 = await waPage.readOpenChat(makeDomWc('<div id="main"><header><span title="Client A">Client A</span></header><div role="row"><div>Can you quote 500 trays?</div></div></div>'));
+    assert.strictEqual(bad1.why, 'nomatch', `未知非系统行应报 nomatch，实际 ${JSON.stringify(bad1)}`);
+    const bad2 = await waPage.readOpenChat(makeDomWc('<div id="main"><header><span title="Client A">Client A</span></header><div role="row"><img alt="smile" src="data:,"><span>Need 200 boxes</span><span>下午 3:45</span></div></div>'));
+    assert.strictEqual(bad2.why, 'nomatch', `带 emoji img 的改版文本消息行应报 nomatch，实际 ${JSON.stringify(bad2)}`);
+  });
+
+  await test('[B-2] 真实 CHECK_DETAIL_CODE：zh-CN「在此处使用 / 已在另一台电脑或浏览器中打开」与英文「open on another computer / Use WhatsApp here」返 use_here', async () => {
+    const useHerePages = [
+      ['zh-CN 按钮「在此处使用」', '<div><p>对话正在别处使用</p><button>  在此处使用 </button></div>'],
+      ['zh-CN 正文「已在另一台电脑或浏览器中打开」', '<div><p>WhatsApp 已在另一台电脑或浏览器中打开。点击“在此处使用”即可继续。</p></div>'],
+      ['zh-CN 正文「正在另一台计算机」', '<div><p>WhatsApp 正在另一台计算机上打开</p></div>'],
+      ['EN 按钮「Use WhatsApp here」（含多余空白）', '<div><p>Session conflict</p><div role="button">Use   WhatsApp\n here</div></div>'],
+      ['EN 正文「open on another computer」', '<div><p>WhatsApp is open on another computer. Click "Use WhatsApp here" to use it in this window.</p></div>'],
+    ];
+    for (const [label, html] of useHerePages) {
+      const d = await waPage.loginStateDetail(makeDomWc(html));
+      assert.deepStrictEqual(d, { state: 'unknown', reason: 'use_here' }, `${label}: 应返 use_here，实际 ${JSON.stringify(d)}`);
+    }
+    // 真实改版未知 DOM 仍准确报 unrecognized
+    const unk = await waPage.loginStateDetail(makeDomWc('<div id="new-root"><section><div>Lena Weber</div><div>Order 200 boxes</div></section></div>'));
+    assert.deepStrictEqual(unk, { state: 'unknown', reason: 'unrecognized' });
+  });
+
+  await test('[B-3] 真实 LIST_CODE：全部已归档或空收件箱返 empty，大批量未识别 list-item-* 仍返 unrecognized', async () => {
+    const emptyCases = [
+      ['全部已归档（无 row，含 archive 图标）', '<div id="side"><div id="pane-side"><button><span data-icon="archived"></span><span>已归档</span><span>12</span></button></div></div>'],
+      ['全部已归档（1 个归档 row 无 span[title]）', '<div id="side"><div id="pane-side"><div role="row"><span data-testid="archived"></span><span>Archived</span><span>4</span></div></div></div>'],
+      ['空收件箱中文「暂无对话」', '<div id="side"><div id="pane-side"><div>暂无对话，开始新对话</div></div></div>'],
+      ['空收件箱英文「No chats」', '<div id="side"><div id="pane-side"><div data-testid="empty-state">No chats</div></div></div>'],
+    ];
+    for (const [label, html] of emptyCases) {
+      const r = await waPage.readChatList(makeDomWc(html));
+      assert.strictEqual(r.ok, false, `${label}: ok 应为 false`);
+      assert.strictEqual(r.reason, 'empty', `${label}: 应返 empty，实际 ${JSON.stringify(r)}`);
+    }
+    // 大批量未识别 list-item-*（即使带一个归档按钮）仍必须报 unrecognized
+    const brokenList = '<div id="side"><div id="pane-side">'
+      + '<button><span data-icon="archived"></span>Archived</button>'
+      + '<div role="row" data-testid="list-item-0"><div>Lena Weber</div></div>'
+      + '<div role="row" data-testid="list-item-1"><div>Carlos Garcia</div></div>'
+      + '<div role="row" data-testid="list-item-2"><div>Emma Brown</div></div>'
+      + '</div></div>';
+    const badList = await waPage.readChatList(makeDomWc(brokenList));
+    assert.strictEqual(badList.ok, false);
+    assert.strictEqual(badList.reason, 'unrecognized', `大批量未识别 list-item-* 应报 unrecognized，实际 ${JSON.stringify(badList)}`);
+  });
+
+  await test('[I-1] 信号 C 置位后收到 nochat 或页面重载立即自动消警，跨 nochat 散点 nomatch 不拼凑累加，且保留 everHadChats', async () => {
+    const h = makeHarness({ startupGraceMs: 0, acc: { loggedIn: true, unread: 0 } });
+    // 先成功读一次列表，建立 everHadChats = true
+    h.bw.onChatListResult('a1', { ok: true, chats: [{ name: 'Lena' }] });
+    // 信号 C 连续 nomatch 满阈值触发失明
+    const mins = Math.ceil(BLIND_THRESHOLD_MS / 60000);
+    for (let i = 0; i <= mins; i += 1) {
+      h.bw.onOpenChatResult('a1', { ok: false, why: 'nomatch', title: 'Lena' });
+      if (i < mins) h.advance(60 * 1000);
+    }
+    assert.strictEqual(h.bw.isBlind('a1'), true);
+
+    // 1) 回到欢迎页（why: 'nochat'）必须立即消警
+    h.bw.onOpenChatResult('a1', { ok: false, why: 'nochat' });
+    assert.strictEqual(h.bw.isBlind('a1'), false, '信号 C 置位后收到 nochat 必须立即消警');
+    assert.strictEqual(h.changes.at(-1).blind, false);
+
+    // 2) 跨 nochat 的多次 5 分钟孤立 nomatch 绝不能拼凑累加触发失明
+    for (let round = 0; round < 5; round += 1) {
+      for (let m = 0; m < 6; m += 1) {
+        h.bw.onOpenChatResult('a1', { ok: false, why: 'nomatch', title: `Chat ${round}` });
+        if (m < 5) h.advance(60 * 1000);
+      }
+      assert.strictEqual(h.bw.isBlind('a1'), false, `第 ${round + 1} 轮 5 分钟 nomatch 不应触发`);
+      h.bw.onOpenChatResult('a1', { ok: false, why: 'nochat' });
+      h.advance(60 * 1000);
+    }
+    assert.strictEqual(h.bw.isBlind('a1'), false, '跨 nochat 的孤立 5 分钟 nomatch 绝不可拼凑累加触发失明');
+
+    // 3) 页面重载（pause(id, { clearChat: true }) / clearChatSignal）也能立即清除已置位的信号 C 且不抹掉 everHadChats
+    for (let i = 0; i <= mins; i += 1) {
+      h.bw.onOpenChatResult('a1', { ok: false, why: 'nomatch', title: 'Lena' });
+      if (i < mins) h.advance(60 * 1000);
+    }
+    assert.strictEqual(h.bw.isBlind('a1'), true);
+    h.bw.pause('a1', { clearChat: true });
+    assert.strictEqual(h.bw.isBlind('a1'), false, '主框架重载 pause({ clearChat: true }) 必须立即清除信号 C 失明');
+
+    // 验证 everHadChats 未被误清：即使 unread=0，列表持续 unrecognized 仍能正常触发信号 B
+    for (let i = 0; i <= mins; i += 1) {
+      h.bw.onChatListResult('a1', { ok: false, reason: 'unrecognized' });
+      if (i < mins) h.advance(60 * 1000);
+    }
+    assert.strictEqual(h.bw.isBlind('a1'), true, 'clearChat 不应误清 everHadChats');
+  });
+
+  await test('[I-2 & N-1] main.js 换号 phoneRead 清理、did-finish-load needs_qr、setDetectedPhone 兜底及 logout/426/did-start-loading 接线', async () => {
+    const setDetectedSrc = extractFn(mainSrc, 'function setDetectedPhone(acc, phone)');
+    const destroySrc = extractFn(mainSrc, 'function destroyView(id)');
+    const refreshSrc = extractFn(mainSrc, 'function refresh()');
+    const createViewSrc = extractFn(mainSrc, 'async function createView(acc, loadDelay = 0)');
+    const logoutIdx = mainSrc.indexOf("handleShell('team:logout'");
+    assert.ok(logoutIdx >= 0, '找不到 team:logout');
+    const logoutSrc = mainSrc.slice(logoutIdx, mainSrc.indexOf("onShell('team:later'", logoutIdx));
+
+    // I-2a: setDetectedPhone 在 !prevDetected && !acc.phoneManual && cleanDetected(acc.phone) !== detected 时触发 resetAccount
+    const resetCalls = [];
+    const saved = [];
+    const ctx = vm.createContext({
+      cleanDetected: (p) => String(p || '').replace(/\D/g, ''),
+      blindWatch: { resetAccount: (id) => resetCalls.push(id) },
+      saveAccounts: () => saved.push(1),
+      pushState: () => {},
+    });
+    vm.runInContext(`${setDetectedSrc}\nthis.setDetectedPhone = setDetectedPhone;`, ctx);
+    // 场景 1：旧号 phoneDetected 已被清，但自动填过的 acc.phone 仍是旧号，新读到不同号码 -> 必须 resetAccount
+    const accSwap = { id: 's1', phone: '+49 151 2345 6789', phoneDetected: '', phoneManual: false };
+    ctx.setDetectedPhone(accSwap, '+44 7700 900123');
+    assert.deepStrictEqual(resetCalls, ['s1'], '!prevDetected 且非手填旧号与新号不同时必须触发 resetAccount');
+    // 场景 2：手填号码（phoneManual=true）首次读到本号 -> 不误清
+    const accManual = { id: 's2', phone: '+49 151 2345 6789', phoneDetected: '', phoneManual: true };
+    ctx.setDetectedPhone(accManual, '+44 7700 900123');
+    assert.deepStrictEqual(resetCalls, ['s1'], '手填号码首次检测到不应误触发 resetAccount');
+
+    // I-2b: destroyView 与 did-start-loading 清 phoneRead，did-finish-load 检出 needs_qr 喂给 blindWatch
+    assert.ok(destroySrc.includes('phoneRead.delete(id)'), 'destroyView 必须清理 phoneRead');
+    const startLoadIdx = createViewSrc.indexOf("wc.on('did-start-loading'");
+    const startLoadBlock = createViewSrc.slice(startLoadIdx, createViewSrc.indexOf('let settleRun', startLoadIdx));
+    assert.ok(startLoadBlock.includes('phoneRead.delete(acc.id)'), 'did-start-loading 必须清理 phoneRead');
+    assert.ok(startLoadBlock.includes('blindWatch.pause(acc.id'), 'did-start-loading 必须暂停并清理信号 C（N-1 & I-1）');
+    const finishSettleIdx = createViewSrc.indexOf('let settleRun');
+    const finishSettleBlock = createViewSrc.slice(finishSettleIdx, createViewSrc.indexOf("wc.on('did-fail-load'", finishSettleIdx));
+    assert.ok(finishSettleBlock.includes("if (st === 'needs_qr')") && finishSettleBlock.includes('blindWatch.onLoginResult(acc.id'), 'did-finish-load 检出 needs_qr 必须喂给 blindWatch');
+
+    // N-1: team:logout 调 resetAll()，refresh() 进入 426 upgradeLocked 调 pauseAll()
+    assert.ok(logoutSrc.includes('blindWatch.resetAll()'), 'team:logout 必须调用 blindWatch.resetAll()');
+    const upgBlock = refreshSrc.slice(refreshSrc.indexOf('if (upgNow && !upgradeWasLocked)'), refreshSrc.indexOf('if (upgNow !== upgradeWasLocked)'));
+    assert.ok(upgBlock.includes('blindWatch.pauseAll()'), 'refresh() 进入 426 upgradeLocked 必须调用 blindWatch.pauseAll()');
   });
 
   if (failures > 0) {

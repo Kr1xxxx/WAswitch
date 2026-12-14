@@ -179,10 +179,23 @@ function createBlindWatch({
     }
   }
 
-  function pause(id) {
+  function clearChatSignal(id) {
+    if (!id) return false;
+    const st = states.get(id);
+    if (!st) return false;
+    resetSignal(st.signals.chat);
+    return syncBlind(id, st, '');
+  }
+
+  function pause(id, { clearChat = false } = {}) {
     if (!id) return;
     const st = states.get(id);
-    if (st) pauseState(st);
+    if (!st) return;
+    pauseState(st);
+    if (clearChat) {
+      resetSignal(st.signals.chat);
+      syncBlind(id, st, '');
+    }
   }
 
   function pauseAll() {
@@ -283,6 +296,10 @@ function createBlindWatch({
       resetAccount(id);
       return false;
     }
+    if (result.why === 'nochat') {
+      clearChatSignal(id);
+      return isBlind(id);
+    }
 
     const st = ensure(id);
     const t = now();
@@ -319,6 +336,7 @@ function createBlindWatch({
     onChatListResult,
     onOpenChatResult,
     noteResume,
+    clearChatSignal,
     pause,
     pauseAll,
     resetAccount,
