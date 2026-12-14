@@ -221,8 +221,8 @@ function createFakeIndexedDB(storesSpec) {
 }
 
 async function main() {
-  // 1. 滑动窗口新来 1 条与 2 条消息安全部分命中、追加 msgIds 上限保护、以及满 FOUND_MS 强制复核
-  await test('1. 部分命中：新来 1-2 条消息命中缓存、安全追加 msgIds（含上限保护），且每满 FOUND_MS 强制完整复核', async () => {
+  // 1. 滑动窗口新来 1-2 条消息只读部分命中（绝不写入 byMsg），第 3 条新消息自然触发快查，且满 FOUND_MS 强制复核
+  await test('1. 部分命中：新来 1-2 条消息只读命中缓存（不污染 byMsg），第 3 条新消息触发复核，且每满 FOUND_MS 强制完整复核', async () => {
     await withClock(1_700_000_000_000, async (clock) => {
       let lookupCalls = 0;
       const wc = { isDestroyed: () => false, page: null };
@@ -238,67 +238,54 @@ async function main() {
       const pc = setupPeerClock(ctx);
       pc.stop();
 
-      // 初始 3 条消息全量查表并缓存
+      // 初始 3 条消息全量查表并写入 byMsg
       wc.page = { chat: '', title: 'Lena Fischer', msgIds: ['3EB0LENA0000000001', '3EB0LENA0000000002', '3EB0LENA0000000003'], pair: null, drawerPhone: '' };
       await pc.tick();
       assert.strictEqual(lookupCalls, 1);
       assert.strictEqual(peers.at(-1).info.digits, '4915112345678');
 
-      // 新来 1 条（窗口 4 条：前 3 条旧锚点全命中，最新 1 条未命中）-> 必须部分命中，不查表
+      // 新来 1 条（窗口 4 条：前 3 条旧锚点全命中，最新 1 条未命中）-> 顶栏只读部分命中，反复 2s 轮询零扫库
       clock.advance(2000);
       wc.page = { chat: '', title: 'Lena Fischer', msgIds: ['3EB0LENA0000000001', '3EB0LENA0000000002', '3EB0LENA0000000003', '3EB0LENA0000000004'], pair: null, drawerPhone: '' };
       await pc.tick();
-      assert.strictEqual(lookupCalls, 1, '新来 1 条消息时必须部分命中缓存，不再扫库');
-      assert.strictEqual(peers.at(-1).info.digits, '4915112345678');
-
-      // 确认 M4 已被安全追加：共享 webPeerNumber 仅带 [M4] 也能直接命中缓存
-      const d4 = await webPeerNumber(wc, 'acc-1', { chat: '', title: 'Lena Fischer', oneToOne: true, msgIds: ['3EB0LENA0000000004'] });
-      assert.strictEqual(d4, '4915112345678');
-      assert.strictEqual(lookupCalls, 1, '追加到 byMsg 的 M4 应能直接被 webPeerNumber 命中');
-
-      // 新来 2 条（窗口 [M3, M4, M5, M6]：前 2 条旧锚点全命中，最新 2 条未命中）-> 必须部分命中，不查表
       clock.advance(2000);
-      wc.page = { chat: '', title: 'Lena Fischer', msgIds: ['3EB0LENA0000000003', '3EB0LENA0000000004', '3EB0LENA0000000005', '3EB0LENA0000000006'], pair: null, drawerPhone: '' };
       await pc.tick();
-      assert.strictEqual(lookupCalls, 1, '新来 2 条消息时必须部分命中缓存，不再扫库');
+      assert.strictEqual(lookupCalls, 1, '新来 1 条消息时顶栏必须部分命中缓存，不再扫库');
       assert.strictEqual(peers.at(-1).info.digits, '4915112345678');
 
-      // 连续滚动 40 条新消息（仍在 FOUND_MS 内）：始终命中缓存，同时早期旧 msgId 应按上限淘汰防膨胀
-      for (let k = 7; k <= 46; k += 1) {
-        clock.advance(5000); // 共推进 200s，仍远小于 600s FOUND_MS
-        const win = [];
-        for (let j = Math.max(1, k - 7); j <= k; j += 1) {
-          win.push(`3EB0LENA${String(j).padStart(10, '0')}`);
-        }
-        wc.page = { chat: '', title: 'Lena Fischer', msgIds: win, pair: null, drawerPhone: '' };
-        await pc.tick();
-      }
-      assert.strictEqual(lookupCalls, 1, '40 条连续滚动新消息在 FOUND_MS 内均应部分命中，零重复扫库');
+      // 新来 2 条（窗口 5 条：前 3 条旧锚点全命中，最新 2 条未命中）-> 顶栏仍只读部分命中，零扫库
+      clock.advance(2000);
+      wc.page = { chat: '', title: 'Lena Fischer', msgIds: ['3EB0LENA0000000001', '3EB0LENA0000000002', '3EB0LENA0000000003', '3EB0LENA0000000004', '3EB0LENA0000000005'], pair: null, drawerPhone: '' };
+      await pc.tick();
+      assert.strictEqual(lookupCalls, 1, '新来 2 条消息时顶栏必须部分命中缓存，不再扫库');
+      assert.strictEqual(peers.at(-1).info.digits, '4915112345678');
 
-      // 验证单条记录 msgIds 上限保护：最早的 M1 应已被淘汰，不再留在 byMsg 中
-      const callsBeforeM1 = lookupCalls;
-      await webPeerNumber(wc, 'acc-1', { chat: '', title: 'Lena Fischer', oneToOne: true, msgIds: ['3EB0LENA0000000001'] });
-      assert.strictEqual(lookupCalls, callsBeforeM1 + 1, '超出单条记录 msgIds 上限后，最早的 M1 应已从 byMsg 淘汰');
+      // 关键验证（R1 P0）：getCached 纯只读，未核验的 M4/M5 绝不得写入 byMsg！单查 [M4] 或切到 [M4, M5, M6] 必须触发真实查库
+      const beforeM4 = lookupCalls;
+      await webPeerNumber(wc, 'acc-1', { chat: '', title: 'Lena Fischer', oneToOne: true, msgIds: ['3EB0LENA0000000004'] });
+      assert.strictEqual(lookupCalls, beforeM4 + 1, '未核验的 M4 绝不能被部分命中写入 byMsg，单查 M4 必须走真实查库');
 
-      // 重新用新窗口验证定期复核：记录在 t0 建立，即使中途持续追加新 msgId，满 FOUND_MS（10 分钟）必强制完整复核
-      const freshAcc = 'acc-ttl';
-      const { ctx: ctx2 } = makeCtx(freshAcc, wc, { now: () => clock.now() });
+      // 新账号验证：累计第 3 条未核验新消息自然触发一次快查并由 putCached 写入权威锚点，且满 FOUND_MS 强制复核
+      const { ctx: ctx2 } = makeCtx('acc-ttl', wc, { now: () => clock.now() });
       const pc2 = setupPeerClock(ctx2);
       pc2.stop();
       const baseCalls = lookupCalls;
       wc.page = { chat: '', title: 'Hans Weber', msgIds: ['3EB0HANS0000000001', '3EB0HANS0000000002', '3EB0HANS0000000003'], pair: null, drawerPhone: '' };
       await pc2.tick();
       assert.strictEqual(lookupCalls, baseCalls + 1);
-      // 9 分钟后新来 1 条：仍部分命中，且绝不无限续期原时间戳
+      // 9 分钟后新来 1 条：仍只读部分命中，不延长原 FOUND_MS 期限
       clock.advance(9 * 60 * 1000);
-      wc.page = { chat: '', title: 'Hans Weber', msgIds: ['3EB0HANS0000000002', '3EB0HANS0000000003', '3EB0HANS0000000004'], pair: null, drawerPhone: '' };
+      wc.page = { chat: '', title: 'Hans Weber', msgIds: ['3EB0HANS0000000001', '3EB0HANS0000000002', '3EB0HANS0000000003', '3EB0HANS0000000004'], pair: null, drawerPhone: '' };
       await pc2.tick();
-      assert.strictEqual(lookupCalls, baseCalls + 1, '9 分钟时应仍命中原记录');
-      // 再过 1 分钟（满 10 分钟 FOUND_MS）：即使刚追加过 M4，也必须强制做一次完整查表复核
-      clock.advance(60 * 1000);
-      wc.page = { chat: '', title: 'Hans Weber', msgIds: ['3EB0HANS0000000003', '3EB0HANS0000000004', '3EB0HANS0000000005'], pair: null, drawerPhone: '' };
+      assert.strictEqual(lookupCalls, baseCalls + 1, '9 分钟时应仍只读命中原记录');
+      // 累计第 3 条未核验新消息（M4, M5, M6）：自然触发一次真实查库
+      wc.page = { chat: '', title: 'Hans Weber', msgIds: ['3EB0HANS0000000001', '3EB0HANS0000000002', '3EB0HANS0000000003', '3EB0HANS0000000004', '3EB0HANS0000000005', '3EB0HANS0000000006'], pair: null, drawerPhone: '' };
       await pc2.tick();
-      assert.strictEqual(lookupCalls, baseCalls + 2, '满 FOUND_MS 后必须强制完整查表复核，绝不因部分命中追加而永久续期');
+      assert.strictEqual(lookupCalls, baseCalls + 2, '累计第 3 条未核验新消息必须自然触发真实查库');
+      // 再满 10 分钟 FOUND_MS：即使窗口无新消息，也必须强制完整查表复核
+      clock.advance(10 * 60 * 1000);
+      await pc2.tick();
+      assert.strictEqual(lookupCalls, baseCalls + 3, '满 FOUND_MS 后必须强制完整查表复核');
     });
   });
 
@@ -751,6 +738,208 @@ async function main() {
     pc.reset();
     await pc.tick();
     assert.strictEqual(sent.length, 2, '调用 reset() 后同对话同值必须重新下发 peer:zone');
+  });
+
+  // 7. R1 [P0 Blocker-1] 对抗回归：只读防假锚点传染、resolveAnchoredCandidate 防提权、空标题拒绝、同名私聊切同名群防污染、CRM 禁部分命中
+  await test('7. R1 P0 对抗回归：同名异客过渡帧不污染 byMsg/不误提权、空标题拒绝、同名私聊切群防污染、CRM webPeerNumber 禁用部分命中', async () => {
+    await withClock(1_700_000_000_000, async (clock) => {
+      let lookupCalls = 0;
+      let nextResp = { digits: '', chat: '', why: 'notfound', stores: [] };
+      const wc = { isDestroyed: () => false, page: null };
+      const fakeWaPage = {
+        readChatPeer: async () => wc.page,
+        lookupPeerPhone: async () => { lookupCalls += 1; return nextResp; },
+      };
+      const { setupPeerClock, webPeerNumber } = loadPeerClock(fakeWaPage);
+      const { ctx, peers } = makeCtx('acc-r1-p0', wc, { now: () => clock.now() });
+      const pc = setupPeerClock(ctx);
+      pc.stop();
+
+      // (7a) 同名异客过渡帧：先验证同名客户 A（A1, A2, A3）
+      wc.page = { chat: '', title: 'Alex Smith', msgIds: ['3EB0R1A00000000001', '3EB0R1A00000000002', '3EB0R1A00000000003'], pair: null, drawerPhone: '' };
+      nextResp = { digits: '13125550111', chat: '13125550111@c.us', why: 'msg:message', stores: [] };
+      await pc.tick();
+      assert.strictEqual(lookupCalls, 1);
+
+      // 过渡帧混入另一同名客户 B 的新消息 B1, B2（未在 byMsg）：即便顶栏瞬时部分命中，绝不得把 B1/B2 写进 byMsg
+      clock.advance(2000);
+      wc.page = { chat: '', title: 'Alex Smith', msgIds: ['3EB0R1A00000000002', '3EB0R1A00000000003', '3EB0R1B00000000001', '3EB0R1B00000000002'], pair: null, drawerPhone: '' };
+      await pc.tick();
+      assert.strictEqual(lookupCalls, 1);
+
+      // 切聊稳定后窗口变为 [B1, B2, B3]：因为 B1/B2 未被写进 byMsg，必须走真实查库准确识别客户 B（零假锚点传染）
+      clock.advance(2000);
+      nextResp = { digits: '14155550122', chat: '14155550122@c.us', why: 'msg:message', stores: [] };
+      wc.page = { chat: '', title: 'Alex Smith', msgIds: ['3EB0R1B00000000001', '3EB0R1B00000000002', '3EB0R1B00000000003'], pair: null, drawerPhone: '' };
+      await pc.tick();
+      assert.strictEqual(lookupCalls, 2, 'B1/B2 绝不能被过渡帧部分命中写入 byMsg，切到客户 B 后必须真实查库');
+      assert.strictEqual(peers.at(-1).info.digits, '14155550122', '必须准确识别为客户 B，绝不串号到客户 A');
+
+      // (7a-2) resolveAnchoredCandidate 防假锚点提权：过渡帧 [A2, A3, B9] 后，单帧 title_mismatch 带 A candidate + [B9] 绝不得被假锚点提权
+      clock.advance(2000);
+      wc.page = { chat: '', title: 'Alex Smith', msgIds: ['3EB0R1A00000000002', '3EB0R1A00000000003', '3EB0R1B00000000009'], pair: null, drawerPhone: '' };
+      await pc.tick();
+      clock.advance(2000);
+      nextResp = { digits: '', chat: '', why: 'title_mismatch', stores: [], candidate: { digits: '13125550111', chat: '13125550111@c.us' } };
+      const dPromote = await webPeerNumber(wc, 'acc-r1-p0', {
+        chat: '', title: 'Alex Smith', oneToOne: true, msgIds: ['3EB0R1B00000000009'],
+      });
+      assert.strictEqual(dPromote, '', '未核验的 B9 未进入 byMsg，resolveAnchoredCandidate 绝不得误提权为 msg:stable');
+
+      // (7b) 空标题 / 纯空白 / 不可见字符标题严禁部分命中
+      for (const blankTitle of ['', '   ', '\u200e\ufe0f  ']) {
+        const prefix = blankTitle === '' ? 'EMP' : blankTitle === '   ' ? 'SPC' : 'INV';
+        nextResp = { digits: '4915112345678', chat: '4915112345678@c.us', why: 'msg:message', stores: [] };
+        const beforeBlank = lookupCalls;
+        await webPeerNumber(wc, 'acc-r1-p0', {
+          chat: '', title: blankTitle, oneToOne: true,
+          msgIds: [`3EB0${prefix}00000000001`, `3EB0${prefix}00000000002`],
+        });
+        assert.strictEqual(lookupCalls, beforeBlank + 1);
+        wc.page = {
+          chat: '', title: blankTitle,
+          msgIds: [`3EB0${prefix}00000000001`, `3EB0${prefix}00000000002`, `3EB0${prefix}00000000003`],
+          pair: null, drawerPhone: '',
+        };
+        await pc.tick();
+        if (blankTitle === '') {
+          assert.strictEqual(peers.at(-1).info.digits, '', '空标题不得通过部分命中返回号码');
+          await webPeerNumber(wc, 'acc-r1-p0', {
+            chat: '', title: blankTitle, oneToOne: true,
+            msgIds: [`3EB0${prefix}00000000001`, `3EB0${prefix}00000000002`, `3EB0${prefix}00000000003`],
+          });
+          assert.strictEqual(lookupCalls, beforeBlank + 2, '空标题含新 msgId 必须走真实查库');
+        } else {
+          assert.strictEqual(lookupCalls, beforeBlank + 2, `纯空白或不可见字符标题（${JSON.stringify(blankTitle)}）严禁部分命中`);
+        }
+      }
+
+      // (7c) 同名私聊 -> 同名群聊过渡帧防污染
+      nextResp = { digits: '13125550188', chat: '13125550188@c.us', why: 'msg:message', stores: [] };
+      wc.page = { chat: '', title: 'ACME Lash', msgIds: ['3EB0DM000000000001', '3EB0DM000000000002', '3EB0DM000000000003'], pair: null, drawerPhone: '' };
+      await pc.tick();
+      const afterDm = lookupCalls;
+      // 过渡帧混入 1 条同名群聊消息 G1
+      clock.advance(2000);
+      wc.page = { chat: '', title: 'ACME Lash', msgIds: ['3EB0DM000000000002', '3EB0DM000000000003', '3EB0GRP00000000001'], pair: null, drawerPhone: '' };
+      await pc.tick();
+      assert.strictEqual(lookupCalls, afterDm);
+      // 稳定进入同名群聊 [G1, G2, G3]：绝不误认私聊号码，必真实查库返回 group
+      clock.advance(2000);
+      nextResp = { digits: '', chat: '120363012345678901@g.us', why: 'group', stores: [] };
+      wc.page = { chat: '', title: 'ACME Lash', msgIds: ['3EB0GRP00000000001', '3EB0GRP00000000002', '3EB0GRP00000000003'], pair: null, drawerPhone: '' };
+      await pc.tick();
+      assert.strictEqual(lookupCalls, afterDm + 1, '切到同名群聊后必须真实查库，绝不被私聊过渡帧污染');
+      assert.strictEqual(peers.at(-1).info.digits, '');
+      assert.strictEqual(peers.at(-1).info.why, 'group');
+
+      // (7d) CRM 归档路径 webPeerNumber 禁用部分命中（含 1-2 条新 msgId 必须强制走真实查库）
+      const beforeCrmPartial = lookupCalls;
+      nextResp = { digits: '', chat: '', why: 'mixed_msg_chat', stores: [] };
+      const crmRes1 = await webPeerNumber(wc, 'acc-r1-p0', {
+        chat: '', title: 'ACME Lash', oneToOne: true,
+        msgIds: ['3EB0DM000000000001', '3EB0DM000000000002', '3EB0DM000000000003', '3EB0CRMNEW00000001'],
+      });
+      assert.strictEqual(lookupCalls, beforeCrmPartial + 1, 'webPeerNumber 含 1 条新 msgId 时必须禁用部分命中并走真实查库');
+      assert.strictEqual(crmRes1, '', 'webPeerNumber 查库遇 mixed_msg_chat 必须返回空，绝不错归档');
+
+      const crmRes2 = await webPeerNumber(wc, 'acc-r1-p0', {
+        chat: '', title: 'ACME Lash', oneToOne: true,
+        msgIds: ['3EB0DM000000000001', '3EB0DM000000000002', '3EB0DM000000000003', '3EB0CRMNEW00000001', '3EB0CRMNEW00000002'],
+      });
+      assert.strictEqual(lookupCalls, beforeCrmPartial + 2, 'webPeerNumber 含 2 条新 msgId 时同样禁用部分命中并走真实查库');
+      assert.strictEqual(crmRes2, '');
+    });
+  });
+
+  // 8. R1 [Important-1] 对抗回归：长退避期内 >=60s 出现新 msgId 立即放行（不洗成旧消息），且 CRM webPeerNumber 超过 60s 不受长退避阻断
+  await test('8. R1 Important-1 对抗回归：5 分钟退避期内 >=60s 出现新 msgId 立即放行重查；CRM webPeerNumber 超过 60s 不受长退避阻断', async () => {
+    await withClock(1_700_000_000_000, async (clock) => {
+      let lookupCalls = 0;
+      let nextResp = { digits: '', chat: '', why: 'notfound', stores: [] };
+      const wc = { isDestroyed: () => false, page: null };
+      const fakeWaPage = {
+        readChatPeer: async () => wc.page,
+        lookupPeerPhone: async () => { lookupCalls += 1; return nextResp; },
+      };
+      const { setupPeerClock, webPeerNumber } = loadPeerClock(fakeWaPage);
+      const { ctx } = makeCtx('acc-r1-imp', wc, { now: () => clock.now() });
+      const pc = setupPeerClock(ctx);
+      pc.stop();
+
+      // (8a) weakTitle 路径打到 5 分钟（300s）退避（第 1..5 次 notfound）
+      wc.page = { chat: '', title: 'Slow Sync Client', msgIds: ['3EB0IMP00000000001', '3EB0IMP00000000002'], pair: null, drawerPhone: '' };
+      await pc.tick(); // #1 -> 60s
+      clock.advance(60_000); await pc.tick(); // #2 -> 60s
+      clock.advance(60_000); await pc.tick(); // #3 -> 120s
+      clock.advance(120_000); await pc.tick(); // #4 -> 240s
+      clock.advance(240_000); await pc.tick(); // #5 -> 300s (at = T5, until = T5 + 300s)
+      const callsAt5 = lookupCalls;
+
+      // 在第 5 次退避的前 60s 内（+30s）新来 M3：60s 内可节流，但绝不能把 M3 洗成已核查旧消息！
+      clock.advance(30_000);
+      wc.page = { chat: '', title: 'Slow Sync Client', msgIds: ['3EB0IMP00000000001', '3EB0IMP00000000002', '3EB0IMP00000000003'], pair: null, drawerPhone: '' };
+      await pc.tick();
+      assert.strictEqual(lookupCalls, callsAt5, '60s 内仍照常节流，不频繁查库');
+
+      // 满 60s（+60s，仍在 300s 退避期内）：因为 M3 从未被真实查库核验，必须立即放行重查！
+      clock.advance(30_000);
+      await pc.tick();
+      assert.strictEqual(lookupCalls, callsAt5 + 1, '退避期满 60s 后存在未核查的新 msgId（M3），必须立即放行重查绝不吞新消息');
+
+      // 再验证：满 60s 后才新来 M4（仍在 300s 退避期内）也立即放行；但若无新消息，顶栏继续受 300s 退避节流
+      const callsAt6 = lookupCalls;
+      clock.advance(65_000); // 满 60s，窗口仍为 [M1, M2, M3]（无新消息）
+      await pc.tick();
+      assert.strictEqual(lookupCalls, callsAt6, '无新 msgId 时顶栏在 300s 退避期内继续受退避节流');
+      // 此时新来 M4 -> 立即放行重查
+      wc.page = { chat: '', title: 'Slow Sync Client', msgIds: ['3EB0IMP00000000002', '3EB0IMP00000000003', '3EB0IMP00000000004'], pair: null, drawerPhone: '' };
+      await pc.tick();
+      assert.strictEqual(lookupCalls, callsAt6 + 1, '退避期 >=60s 新到 M4 时必须立即放行重查');
+
+      // (8b) @lid（byChat）路径打到 300s 退避：60s 内 CRM 复用负缓存；超过 60s 且 <300s 时，顶栏仍受退避节流，CRM webPeerNumber 立即放行补查！
+      wc.page = { chat: '80011122233344@lid', title: 'CRM Lid Peer', msgIds: [], pair: null, drawerPhone: '' };
+      nextResp = { digits: '', chat: '', why: 'notfound', stores: [] };
+      await pc.tick(); // #1 -> 60s
+      clock.advance(60_000); await pc.tick(); // #2 -> 60s
+      clock.advance(60_000); await pc.tick(); // #3 -> 120s
+      clock.advance(120_000); await pc.tick(); // #4 -> 240s
+      clock.advance(240_000); await pc.tick(); // #5 -> 300s
+      const lidAt5 = lookupCalls;
+
+      // +30s（<60s）：顶栏与 CRM 均复用 60s 负缓存
+      clock.advance(30_000);
+      await pc.tick();
+      await webPeerNumber(wc, 'acc-r1-imp', { chat: '80011122233344@lid', title: 'CRM Lid Peer' });
+      assert.strictEqual(lookupCalls, lidAt5, '60s 内顶栏与 CRM 共用负缓存');
+
+      // +35s（总计 65s >= 60s 且 < 300s）：顶栏仍受 300s 退避节流，但 CRM webPeerNumber 必须放行补查并拿回号码
+      clock.advance(35_000);
+      await pc.tick();
+      assert.strictEqual(lookupCalls, lidAt5, '65s 时顶栏仍受 300s 退避节流');
+
+      nextResp = { digits: '33612345678', chat: '33612345678@c.us', why: 'lid:contact', stores: [] };
+      const crmFound = await webPeerNumber(wc, 'acc-r1-imp', { chat: '80011122233344@lid', title: 'CRM Lid Peer' });
+      assert.strictEqual(lookupCalls, lidAt5 + 1, '超过 60s 后 CRM webPeerNumber 绝不能被 300s 长退避阻断');
+      assert.strictEqual(crmFound, '33612345678', 'CRM webPeerNumber 补查应成功拿回号码');
+
+      // (8c) chat === ''（weakTitle）路径同样验证：超过 60s 且无新 msgId 时，顶栏继续节流，但 CRM webPeerNumber 立即放行补查
+      wc.page = { chat: '', title: 'CRM Weak Peer', msgIds: ['3EB0CRMWK000000001', '3EB0CRMWK000000002'], pair: null, drawerPhone: '' };
+      nextResp = { digits: '', chat: '', why: 'notfound', stores: [] };
+      await pc.tick(); // #1 -> 60s
+      clock.advance(60_000); await pc.tick(); // #2 -> 60s
+      clock.advance(60_000); await pc.tick(); // #3 -> 120s
+      const weakAt3 = lookupCalls;
+      clock.advance(65_000); // 65s >= 60s 且 < 120s，无新 msgId
+      await pc.tick();
+      assert.strictEqual(lookupCalls, weakAt3, 'weakTitle 65s 无新 msgId 时顶栏仍受 120s 退避节流');
+      nextResp = { digits: '447700900123', chat: '447700900123@c.us', why: 'msg:message', stores: [] };
+      const crmWeakFound = await webPeerNumber(wc, 'acc-r1-imp', {
+        chat: '', title: 'CRM Weak Peer', oneToOne: true, msgIds: ['3EB0CRMWK000000001', '3EB0CRMWK000000002'],
+      });
+      assert.strictEqual(lookupCalls, weakAt3 + 1, 'weakTitle 超过 60s 后 CRM webPeerNumber 绝不能被 120s 长退避阻断');
+      assert.strictEqual(crmWeakFound, '447700900123');
+    });
   });
 
   console.log(failures ? `\n共 ${failures} 项失败` : '\ncheck-peer-cache 全部通过');
