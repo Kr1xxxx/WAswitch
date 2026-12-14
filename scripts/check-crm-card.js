@@ -66,6 +66,21 @@ app.whenReady().then(async () => {
     check(!(await has('.lc-contact')) && await page("localStorage.getItem('crmCard.contacts') === '0'"), '联系人能收起，记住');
     await click('.lc-contacts .lc-toggle');
     check((await js(() => document.querySelectorAll('.lc-cfield[data-key=phone] .lc-copyrow').length)) === 2, '联系电话一行一个，各带复制');
+    // 2026-12-14：有图标的行只画图标，名称留给读屏（dt 里视觉隐藏）和悬停提示；邮箱在 350px 里完整显示
+    const iconRows = await js(() => [...document.querySelector('.lc-contacts .lc-contact').querySelectorAll('.lc-cfield')].map((r) => {
+      const dt = r.querySelector('dt'); const vh = dt && dt.querySelector('.lc-vh');
+      return { name: dt ? dt.textContent.trim() : '', ok: !!dt && !!dt.querySelector('svg') && !!vh && vh.getBoundingClientRect().width <= 1 && dt.title === vh.textContent && dt.getBoundingClientRect().width <= 16.5 };
+    }));
+    check(iconRows.every((r) => r.ok) && JSON.stringify(iconRows.map((r) => r.name)) === JSON.stringify(['邮箱', '联系电话', '地址', '职位']), `联系人有图标的行只显示图标，读屏和悬停仍有「邮箱」「联系电话」「地址」「职位」（${JSON.stringify(iconRows)}）`);
+    check(await js(() => { const r = (k) => document.querySelector(`.lc-contact .lc-cfield[data-key=${k}] dd`).getBoundingClientRect().left; const l = r('email'); return ['phone', 'address', 'contactTitle'].every((k) => Math.abs(r(k) - l) < 0.5); }), '联系人各行的值左边对齐');
+    check(await js(() => [...document.querySelectorAll('.lc-cfield[data-key=email] .lc-copyrow > span')].every((e) => e.scrollWidth <= e.clientWidth && getComputedStyle(e).textOverflow !== 'ellipsis' && e.getClientRects().length === 1 && e.getBoundingClientRect().height <= 21)), '联系人邮箱（emma@salon-schneider.example）在 350px 里一行完整显示，没被截断');
+    await page(`(() => { const s = ${F}.state(); s.customers[0].card.contacts[0].rows = [{ key: 'email', label: '邮箱', items: ['procurement.department.head@salon-schneider-friseurbedarf.example'] }, { key: 'website', label: '网站', text: 'salon-schneider.example' }]; card.update(s); return 1; })()`);
+    await wait();
+    check(await js(() => { const e = document.querySelector('.lc-cfield[data-key=email] .lc-copyrow > span'); return e.scrollWidth <= e.clientWidth && getComputedStyle(e).textOverflow !== 'ellipsis' && e.getBoundingClientRect().height > 30 && e.textContent.endsWith('.example'); }), '更长的邮箱折行显示，不用省略号');
+    check(await js(() => { const r = document.querySelector('.lc-cfield[data-key=website]'); const dt = r.querySelector('dt'); const dd = r.querySelector('dd'); const em = document.querySelector('.lc-cfield[data-key=email] dd');
+      return !dt.querySelector('svg') && dt.textContent === '网站' && dt.getBoundingClientRect().width > 16 && dt.getBoundingClientRect().bottom <= dd.getBoundingClientRect().top + 0.5 && Math.abs(dt.getBoundingClientRect().left - em.getBoundingClientRect().left) < 0.5 && Math.abs(dd.getBoundingClientRect().left - em.getBoundingClientRect().left) < 0.5; }), '没有图标的行照常写名称（在值上面），和别的行的值左对齐');
+    await page(`card.update(${F}.state()); 1`);
+    await wait();
     check(!(await has('.lc-contacts .lc-ghost')), '联系人旁边没有别的按钮');
     await click('.lc-field[data-key=customerCode] .lc-copy');
     await click('.lc-field[data-key=website] a');
@@ -148,8 +163,12 @@ app.whenReady().then(async () => {
     check(!(await page('card.busy()')), '没开表单时 busy() 是 false');
     await click('.lc-edit');
     check(await page('card.busy()'), '开着编辑表单时 busy() 是 true');
-    // 普通按钮常规字重、主按钮加粗（AGENTS.md「字重」）：编辑标题行的「取消」不能和「保存」一样粗
-    check(await js(() => { const c = document.querySelector('.lc-head .lc-cancel'); const sv = document.querySelector('.lc-head .lc-save'); return !!c && !!sv && getComputedStyle(c).fontWeight === '400' && getComputedStyle(sv).fontWeight === '600'; }), '编辑标题行的「取消」是常规字重（400），「保存」加粗（600）');
+    // 2026-12-14：「取消」「保存」从标题行挪到表单底部（和新建表单一样），标题行只留「客户资料」
+    check(await js(() => { const h = document.querySelector('.lc-editing .lc-head'); return !!h && !h.querySelector('button') && h.textContent.trim() === '客户资料'; }), '编辑标题行只留「客户资料」，没有按钮');
+    check(await js(() => { const card = document.querySelector('.lc-editing'); const bar = card.lastElementChild; return bar.classList.contains('lc-form-acts') && [...bar.querySelectorAll('button')].map((b) => b.textContent.trim()).join() === '取消,保存' && getComputedStyle(bar.querySelector('.lc-acts')).justifyContent === 'flex-end'; }), '编辑表单的「取消」「保存」在卡片最下面靠右，取消在前');
+    // 普通按钮常规字重、主按钮加粗（AGENTS.md「字重」）：底部的「取消」不能和「保存」一样粗
+    check(await js(() => { const c = document.querySelector('.lc-editing .lc-form-acts .lc-cancel'); const sv = document.querySelector('.lc-editing .lc-form-acts .lc-save'); return !!c && !!sv && getComputedStyle(c).fontWeight === '400' && getComputedStyle(sv).fontWeight === '600'; }), '编辑表单底部的「取消」是常规字重（400），「保存」加粗（600）');
+    check(await js(() => { const all = [...document.querySelectorAll('.lc-editing button, .lc-editing input, .lc-editing select, .lc-editing textarea')].filter((e) => e.tabIndex >= 0 && e.getClientRects().length); const c = all.indexOf(document.querySelector('.lc-editing .lc-cancel')); const sv = all.indexOf(document.querySelector('.lc-editing .lc-save')); return c > 0 && sv === c + 1 && sv === all.length - 1 && all.slice(0, c).every((e) => e.closest('fieldset')); }), 'Tab 顺序：先过完表单字段，最后才到「取消」「保存」');
     check(JSON.stringify(await js(() => [...document.querySelectorAll('.lc-editing .lc-ce')].map((e) => e.dataset.key))) === JSON.stringify(['name', 'country', 'payment_email', 'payment_method', 'tags', 'next_follow', 'note', 'contact', 'additional_phones', 'email', 'address']), '编辑表单的顺序');
     check(await js(() => { const i = document.querySelector('.lc-editing input[data-peer]'); return !!i && i.readOnly && i.value === '+49 151 2345 6789'; }), '这个对话的号码只能看，不能改');
     check(await js(() => document.querySelector('.lc-save').disabled), '没改的时候「保存」不能点');
@@ -230,6 +249,7 @@ app.whenReady().then(async () => {
     const pc = await calls('save');
     check(pc.length === 1 && JSON.stringify(pc[0].fields) === JSON.stringify({ tags: ['假发', '批发', '回头客', '样品'], additional_phones: ['+49 30 1234 5678', '+33 6 12 34 56 78'] }), '一次请求发电话和标签');
     check((await texts('.lc-formerr')).join() === '格式不对' && await has('.lc-editing'), '服务器回 bad_input：保存上面「格式不对」，表单不关');
+    check(await js(() => { const e = document.querySelector('.lc-formerr'); const sv = document.querySelector('.lc-editing .lc-save'); return !!e.closest('.lc-form-acts') && e.getBoundingClientRect().bottom <= sv.getBoundingClientRect().top; }), '出错提示在底部按钮条里、按钮上面');
 
     // B3：打开编辑表单后切换对话，立即关闭表单防串客；同对话后台推送重画时号码保持只读
     await mk(`${F}.state()`);
@@ -294,7 +314,7 @@ app.whenReady().then(async () => {
     // ---------- 状态 B：未建档暖纸卡、新建客户、关联已有客户、聊天线索卡 ----------
     await mk(`${F}.state({ customers: [] })`);
     check(await has('.lc-unlinked') && (await texts('.lc-unlinked-phone span')).join() === '+49 151 2345 6789' && (await texts('.lc-unlinked-nick')).join() === 'WhatsApp 昵称：Emma Schneider', '状态 B：暖纸白卡展示号码与 WhatsApp 昵称');
-    check((await texts('.lc-unlinked-status')).join() === '该联系人尚未在来财建档' && (await texts('.lc-create')).join() === '新建客户' && (await texts('.lc-link-btn')).join() === '关联已有客户', '状态 B：展示「新建客户」主按钮与「关联已有客户」次按钮');
+    check((await texts('.lc-unlinked-status')).join() === '来财里还没有这位客户' && (await texts('.lc-create')).join() === '新建客户' && (await texts('.lc-link-btn')).join() === '关联已有客户', '状态 B：展示「新建客户」主按钮与「关联已有客户」次按钮');
     check(!(await has('.lc-clue')), '无提取线索时不强行画空线索卡');
     await click('.lc-unlinked-phone .lc-copy');
     check(JSON.stringify(await calls('copy')) === JSON.stringify(['+49 151 2345 6789']), '状态 B 号码支持一键复制');
@@ -422,6 +442,7 @@ app.whenReady().then(async () => {
     // 状态 C 点「关联已有客户」：只走 bindChat 绝不调用 save 改电话
     await mk(`${F}.state({ chat: 'group', peer: '', jid: '120363@g.us', chatKey: 'jid:120363@g.us', customers: [] })`);
     check(await has('.lc-empty-card') && (await texts('.lc-create')).join() === '新建客户' && (await texts('.lc-link-btn')).join() === '关联已有客户', '状态 C（群聊）：同样展示新建与关联按钮');
+    check((await texts('.lc-empty-card p')).join() === '群聊和没有手机号的对话对不上客户', '状态 C（群聊）：说明写「群聊和没有手机号的对话对不上客户」');
     await page(`window.__searchReplies.push({ ok: true, customers: [${F}.customer({ id: 'c-1001', name: 'Salon Schneider' })] }); window.__bindReplies.push({ ok: true, customer: ${F}.customer({ id: 'c-1001', name: 'Salon Schneider' }) }); 1`);
     await click('.lc-link-btn');
     await wait(50);
@@ -591,6 +612,8 @@ app.whenReady().then(async () => {
     check(addrPre, '联系人地址支持按换行清晰分段展示（white-space: pre-line）');
     check(JSON.stringify(socials) === JSON.stringify([['Instagram', '@salonschneider_berlin'], ['Facebook', 'https://facebook.com/salonschneider'], ['TikTok', '@schneider_lashes']]), `社交账号按平台清晰多行展示（${JSON.stringify(socials)}）`);
     check((await oneCharLines()).length === 0, '多行地址与社交账号行无一字一行挤压');
+    check(await js(() => { const em = document.querySelector('.lc-cfield[data-key=email] dd').getBoundingClientRect().left; const ic = document.querySelector('.lc-cfield[data-key=email] dt').getBoundingClientRect().left;
+      return [...document.querySelectorAll('.lc-cfield-social')].every((r) => Math.abs(r.querySelector('dt').getBoundingClientRect().left - em) < 0.5 && Math.abs(r.firstElementChild.getBoundingClientRect().left - ic) < 0.5); }), '社交账号行：图标和平台名分别和别的行的图标、值左对齐');
     // 切聊瞬间 onChatSwitching 立即清空旧客户进入加载态
     await page(`card.onChatSwitching({ accountId: 'acc-1', chatKey: '33612345678@c.us', title: 'Claire' }); 1`);
     await wait(20);
