@@ -740,7 +740,7 @@ function loadCheckLoginsFromMain(bindings) {
     const mainSrc = fs.readFileSync(path.join(root, 'src/main.js'), 'utf8');
     const rStart = mainSrc.indexOf('async function retryNow(id)');
     const rEnd = mainSrc.indexOf('\n// ---------- 页面加载完却一直空白', rStart);
-    const sStart = mainSrc.indexOf('const viewStarting = new Set();');
+    const sStart = mainSrc.indexOf('const viewStarting = new Map();');
     const sEnd = mainSrc.indexOf('\n// 主进程看到的轻量模式状态', sStart);
     assert.ok(rStart > 0 && rEnd > rStart && sStart > 0 && sEnd > sStart, '未找到 retryNow 或 startAccount 定义');
 

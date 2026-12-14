@@ -1901,7 +1901,7 @@ let offlineLastTick = 0;
 function offlineIds() {
   const ids = new Set();
   for (const acc of visibleAccounts()) {
-    if (!acc.loggedIn) continue; // 还没登录过的新号：在设置阶段，不提醒
+    if (!acc.loggedIn || bootQueued.has(acc.id)) continue; // 还没登录过的新号或仍在开机排队中，不计断线
     const down = isLite(acc)
       ? LITE_OFFLINE.has(liteStates.get(acc.id)?.status || 'connecting')
       : loginStates.get(acc.id) !== 'needs_qr' && (WEB_OFFLINE.has(problems.get(acc.id)?.kind) || netDown.has(acc.id));
@@ -2228,6 +2228,7 @@ async function retryNow(id) {
     return;
   }
   if (!views.has(id)) {
+    if (typeof dropBootQueued === 'function') dropBootQueued(id);
     refresh();
     await startAccount(acc);
     refresh();
@@ -2672,7 +2673,15 @@ waPage.setIsolatedObserver({
   onSuccess: (wc, caller) => { const id = wcAccount.get(wc); if (id) hangGuard.onSuccess(id, caller, wc); },
 });
 
+const viewBuildSeq = new Map(); // id -> 递增视图构建代数，防并发/重建时旧代理晚到覆写或孤儿视图泄漏
+function nextViewBuildSeq(id) {
+  const seq = (viewBuildSeq.get(id) || 0) + 1;
+  viewBuildSeq.set(id, seq);
+  return seq;
+}
+
 async function createView(acc, loadDelay = 0) {
+  const mySeq = nextViewBuildSeq(acc.id);
   const ses = session.fromPartition(`persist:wa-${acc.id}`);
   const r = fingerprint.resolve();
   // 网络请求层面的 UA 和语言（包括 Service Worker 发出的请求）
@@ -2682,8 +2691,8 @@ async function createView(acc, loadDelay = 0) {
   ses.setSpellCheckerEnabled(false);
   downloads.setup(acc, ses);
   const applied = await proxy.apply(ses, acc.proxy);
-  // 等代理的这一会儿号被停了（锁成登录页、被收回）：不再建页面
-  if (isParked(acc)) return;
+  // 等代理的这一会儿号被停了（锁成登录页、被收回）、被删或已被更新的构建取代：不再建页面
+  if (isParked(acc) || !findAcc(acc.id) || viewBuildSeq.get(acc.id) !== mySeq) return;
   // 拼写检查每个号单独开关，默认关。代理设好了才打开（打开时 Windows 可能会下载词典）
   proxyReady.set(acc.id, !applied.error);
   if (!applied.error) applySpellcheck(acc, ses);
@@ -2702,6 +2711,12 @@ async function createView(acc, loadDelay = 0) {
   selTr.watch(acc.id, wc);
   focusGuard.watch(wc);
   view.setVisible(viewShown(acc.id));
+  if (views.has(acc.id)) {
+    const prevStart = typeof viewStarting !== 'undefined' ? viewStarting.get(acc.id) : undefined;
+    destroyView(acc.id);
+    viewBuildSeq.set(acc.id, mySeq);
+    if (prevStart !== undefined) viewStarting.set(acc.id, prevStart);
+  }
   win.contentView.addChildView(view);
   views.set(acc.id, view);
   memory.syncBackgroundThrottling([[acc.id, view]], { isVisible: viewVisible, throttled });
@@ -2829,6 +2844,7 @@ async function createView(acc, loadDelay = 0) {
     return view;
   }
   await fingerprint.attach(wc);
+  if (isParked(acc) || !findAcc(acc.id) || viewBuildSeq.get(acc.id) !== mySeq || views.get(acc.id) !== view || wc.isDestroyed()) return;
   if (loadDelay) {
     pendingLoad.add(acc.id);
     setTimeout(() => {
@@ -2842,6 +2858,8 @@ async function createView(acc, loadDelay = 0) {
 }
 
 function destroyView(id) {
+  nextViewBuildSeq(id);
+  if (typeof viewStarting !== 'undefined') viewStarting.delete(id);
   clearRetry(id);
   hangGuard.resetHang(id);
   netWatch.forget(id);
@@ -2911,15 +2929,19 @@ function startLite(acc) {
   liteHost.start(acc.id, { proxy: url, key, os: process.platform, crm: crmOn(acc) ? crmQueue.enable(acc.id) : 0 });
 }
 
-// 正在建页面的号：登录解锁和团队“恢复”可能同时要启动同一个号，第二次直接跳过
-const viewStarting = new Set();
+// 正在建页面的号：启动队列、切号按需加载与恢复可能同时启动同一个号，单飞共享同一在途 Promise
+const viewStarting = new Map();
 function startAccount(acc, loadDelay = 0) {
   if (isParked(acc)) return Promise.resolve();
   if (acc.teamNeedsProxy) { problems.set(acc.id, { ...TEAM_PROXY_PROBLEM }); return Promise.resolve(); }
   if (isLite(acc)) { startLite(acc); return Promise.resolve(); }
-  if (viewStarting.has(acc.id)) return Promise.resolve();
-  viewStarting.add(acc.id);
-  return createView(acc, loadDelay).finally(() => viewStarting.delete(acc.id));
+  if (viewStarting.has(acc.id)) return viewStarting.get(acc.id);
+  if (views.has(acc.id)) return Promise.resolve(views.get(acc.id));
+  const p = createView(acc, loadDelay).finally(() => {
+    if (viewStarting.get(acc.id) === p) viewStarting.delete(acc.id);
+  });
+  viewStarting.set(acc.id, p);
+  return p;
 }
 
 // 主进程看到的轻量模式状态 → 侧栏和卡片里的提示
@@ -3133,6 +3155,11 @@ function activate(id, { focus = false } = {}) {
   // 记住在看哪个号，下次启动直接打开它
   if (id && settings.lastAccountId !== id) { settings.lastAccountId = id; memory.saveSettings(settings); }
   if (!visibleAccounts().length) page = 'welcome';
+  const acc = id ? findAcc(id) : null;
+  if (acc && !loginLocked() && !acc.teamNeedsProxy && (isLite(acc) ? !liteStates.has(id) : !views.has(id))) {
+    dropBootQueued(id);
+    startAccount(acc, 0).then(() => { refresh(); if (focus && activeId === id) focusActive(); }, () => {});
+  }
   refresh();
   if (focus) focusActive();
 }
@@ -3548,7 +3575,7 @@ let updater = null;
 
 // 软件手上有没有事（有就返回原因）：没点按钮的自动更新、搬数据重启前都要等这些做完
 function updateWorkReason() {
-  if (pendingLoad.size || [...views.values()].some((v) => !v.webContents.isDestroyed() && v.webContents.isLoading())) return '有页面在加载';
+  if (pendingLoad.size || bootQueued.size || [...views.values()].some((v) => !v.webContents.isDestroyed() && v.webContents.isLoading())) return '有页面在加载';
   // 网页版停在二维码页、且 10 分钟内刚加载过：可能有人正要扫码。长期掉线的号不挡更新
   if (accounts.some((a) => !isLite(a) && loginStates.get(a.id) === 'needs_qr' && Date.now() - (webLoadedAt.get(a.id) || 0) < QUIET_MS)) return '有网页版账号在等扫码';
   if (rebuilding.size) return '有页面在重建';
@@ -3587,7 +3614,7 @@ function updateBusyReason() {
   if (accounts.some((a) => isLite(a) && liteStates.get(a.id)?.status === 'qr')) return '有账号在扫码';
   // 网页版停在二维码页、且 10 分钟内刚加载过：可能有人正要扫码。长期掉线的号不挡更新
   if (accounts.some((a) => !isLite(a) && loginStates.get(a.id) === 'needs_qr' && Date.now() - (webLoadedAt.get(a.id) || 0) < QUIET_MS)) return '有账号在扫码';
-  if (pendingLoad.size || [...views.values()].some((v) => !v.webContents.isDestroyed() && v.webContents.isLoading())) return '有页面在加载';
+  if (pendingLoad.size || bootQueued.size || [...views.values()].some((v) => !v.webContents.isDestroyed() && v.webContents.isLoading())) return '有页面在加载';
   if (rebuilding.size) return '有页面在重建';
   if (confirmDialogOpen || clearingCache) return '正在操作';
   if (!win || !win.isVisible() || win.isMinimized()) return null;
@@ -4521,7 +4548,7 @@ const ctx = {
   liteChat: (id) => ({ status: liteStates.get(id)?.status || '', jid: liteOpen.get(id) || null, view: liteViews.get(id) || null }),
   nextName, nextColor, cleanNote, cleanPhone, applyPhone, COLORS, LITE_SCHEMES, newLiteKey, WA_URL, webrtcPolicy,
   regionName, exitIps, exitChanges, recordExit, views, problems, notifier, primaryClash, comparePrimary,
-  saveAccounts, startAccount, startLite, createView, destroyView, refresh, pushState, layout, focusActive, lockLocalPage, insertText,
+  saveAccounts, startAccount, startLite, createView, destroyView, dropBootQueued, refresh, pushState, layout, focusActive, lockLocalPage, insertText,
 };
 
 // ---- 翻译和悬浮翻译窗（在 translate-ipc.js） ----
@@ -4553,8 +4580,9 @@ onShell('collapse', () => toggleSide());
 onShell('lock', (on) => setLocked(on === true));
 onShell('setting', ({ key, value } = {}) => setSetting(key, value));
 onShell('reload', (id) => {
-  if (!findAcc(id)) return;
-  if (problems.has(id) || isLite(findAcc(id))) retryNow(id);
+  const acc = findAcc(id);
+  if (!acc) return;
+  if (problems.has(id) || isLite(acc) || !views.has(id)) retryNow(id);
   else views.get(id)?.webContents.reload();
 });
 onShell('retry', (id) => { if (findAcc(id)) retryNow(id); });
@@ -4715,7 +4743,7 @@ onShell('context', (id, from) => {
   if (!acc) return;
   Menu.buildFromTemplate([
     { label: '编辑名称、颜色和代理…', click: () => openEditor(id) },
-    ...(from === 'top' ? [] : [{ label: isLite(acc) ? '重新连接' : '刷新', click: () => (problems.has(id) || isLite(acc) ? retryNow(id) : views.get(id)?.webContents.reload()) }]),
+    ...(from === 'top' ? [] : [{ label: isLite(acc) ? '重新连接' : '刷新', click: () => (problems.has(id) || isLite(acc) || !views.has(id) ? retryNow(id) : views.get(id)?.webContents.reload()) }]),
     {
       label: '不弹通知', type: 'checkbox', checked: acc.muted,
       click: () => { acc.muted = !acc.muted; saveAccounts(); notifier.refresh(); pushState(); },

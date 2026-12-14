@@ -877,6 +877,398 @@ function writeSizedFile(filePath, sizeBytes) {
     }
   });
 
+  await test('⑧ [R1 B-1] 点击排队中账号立即出队并按需启动，锁屏时不启动；未建视图点击刷新走 retryNow 拉起', async () => {
+    const activateSrc = extractFn(mainSrc, 'function activate(id, { focus = false } = {})');
+    const bootStart = mainSrc.indexOf('const bootQueued = new Set();');
+    const bootEnd = mainSrc.indexOf('\nfunction accountStatus(id)', bootStart);
+    const bootBlock = mainSrc.slice(bootStart, bootEnd).replace('const bootQueued = new Set();', '');
+
+    const acc1 = { id: '1', name: 'A1', mode: 'web' };
+    const acc2 = { id: '2', name: 'A2', mode: 'web' };
+    const acc3 = { id: '3', name: 'A3', mode: 'lite' };
+    const views = new Map([['1', {}]]);
+    const liteStates = new Map();
+    const bootQueued = new Set(['2', '3']);
+    const started = [];
+    let isLocked = false;
+    let refreshCount = 0;
+    let focusCount = 0;
+
+    const ctx = vm.createContext({
+      Set, Map, Array, Date, Math, String, Number, Boolean, Promise, console,
+      setTimeout: (fn) => ({ unref() {} }),
+      clearTimeout: () => {},
+      bootQueued,
+      views,
+      liteStates,
+      loginStates: new Map(),
+      problems: new Map(),
+      activeId: '1',
+      page: 'account',
+      settings: { lastAccountId: '1' },
+      memory: { saveSettings: () => {} },
+      crmReadWeb: () => {},
+      CRM_SWITCH_READ_MS: 1000,
+      crmIpc: { onAccountChange: () => {} },
+      peerClock: { poke: () => {} },
+      visibleAccounts: () => [acc1, acc2, acc3],
+      findAcc: (id) => [acc1, acc2, acc3].find((a) => a.id === id) || null,
+      isLite: (a) => a.mode === 'lite',
+      isParked: () => false,
+      loginLocked: () => isLocked,
+      refresh: () => { refreshCount += 1; },
+      focusActive: () => { focusCount += 1; },
+      startAccount: async (acc, delay) => {
+        started.push({ id: acc.id, delay });
+        if (acc.mode === 'lite') liteStates.set(acc.id, { status: 'connecting' });
+        else views.set(acc.id, { webContents: makeFakeWebContents() });
+      },
+    });
+    vm.runInContext(`${bootBlock}\n${activateSrc}\nthis.__run = { activate, dropBootQueued };`, ctx);
+
+    // 锁登录页期间切号绝不启动
+    isLocked = true;
+    ctx.__run.activate('2', { focus: true });
+    await flush();
+    assert.strictEqual(started.length, 0, 'loginLocked() 为 true 时切号绝不能启动账号');
+    assert.strictEqual(bootQueued.has('2'), true, '锁屏时不应错误移出 bootQueued');
+
+    // 解锁后点击排队中的网页号 acc2：立即出队并按需 startAccount(acc2, 0)
+    isLocked = false;
+    ctx.__run.activate('2', { focus: true });
+    await flush();
+    assert.strictEqual(bootQueued.has('2'), false, '点击排队中账号后必须立即 dropBootQueued');
+    assert.deepStrictEqual(started, [{ id: '2', delay: 0 }], '点击排队中账号必须按需立即 startAccount(acc, 0)');
+    assert.ok(refreshCount >= 2, '启动完成后必须 refresh 显示页面');
+    assert.ok(focusCount >= 2, '带 focus 切号启动完成后应归还焦点');
+
+    // 点击排队中的轻量号 acc3 同样立即出队并按需启动
+    ctx.__run.activate('3', { focus: false });
+    await flush();
+    assert.strictEqual(bootQueued.has('3'), false);
+    assert.deepStrictEqual(started[1], { id: '3', delay: 0 });
+
+    // 验证 reload IPC 与右键刷新均覆盖 !views.has(id) -> retryNow(id)
+    const reloadStart = mainSrc.indexOf("onShell('reload'");
+    const reloadEnd = mainSrc.indexOf("onShell('retry'", reloadStart);
+    const reloadSnippet = mainSrc.slice(reloadStart, reloadEnd);
+    assert.ok(
+      /problems\.has\(id\)\s*\|\|\s*isLite\(acc\)\s*\|\|\s*!views\.has\(id\)/.test(reloadSnippet),
+      'onShell(reload) 必须把 !views.has(id) 收口到 retryNow(id)',
+    );
+    const ctxMenuStart = mainSrc.indexOf("onShell('context'");
+    const ctxMenuEnd = mainSrc.indexOf("label: '不弹通知'", ctxMenuStart);
+    const ctxMenuSnippet = mainSrc.slice(ctxMenuStart, ctxMenuEnd);
+    assert.ok(
+      /problems\.has\(id\)\s*\|\|\s*isLite\(acc\)\s*\|\|\s*!views\.has\(id\)/.test(ctxMenuSnippet),
+      '右键菜单「刷新」必须把 !views.has(id) 收口到 retryNow(id)',
+    );
+  });
+
+  await test('⑨ [R1 B-2] startAccount 单飞共享 Promise、viewBuildSeq 阻断旧代理晚到覆写与孤儿视图、editor:save 走 dropBootQueued + startAccount', async () => {
+    // 9a + 9b + 9c：抽取 main.js 真实 viewBuildSeq / createView / destroyView / startAccount 行为验证
+    const sStart = mainSrc.indexOf('const viewStarting = new Map();');
+    assert.ok(sStart > 0, 'src/main.js 必须将 viewStarting 升级为 Map<id, Promise>');
+    const sEnd = mainSrc.indexOf('\n// 主进程看到的轻量模式状态', sStart);
+    const startBlock = mainSrc.slice(sStart, sEnd);
+
+    const buildSeqStart = mainSrc.indexOf('const viewBuildSeq = new Map();');
+    assert.ok(buildSeqStart > 0, 'src/main.js 必须定义 viewBuildSeq Map');
+    const createEnd = mainSrc.indexOf('\n// ---------- 轻量模式 ----------', buildSeqStart);
+    const viewBlock = mainSrc.slice(buildSeqStart, createEnd);
+
+    const acc = { id: 'a1', name: 'DE', mode: 'web', proxy: 'socks5://127.0.0.1:7891' };
+    const views = new Map();
+    const problems = new Map();
+    const proxyReady = new Map();
+    const wcAccount = new Map();
+    const pendingLoad = new Set();
+    const blankCount = new Map();
+    const loadStartedAt = new Map();
+    const childViews = new Set();
+    let createdCount = 0;
+    let closedCount = 0;
+    const proxyCalls = [];
+
+    class FakeWebContentsView {
+      constructor() {
+        createdCount += 1;
+        this.seq = createdCount;
+        this.closed = false;
+        const wc = new EventEmitter();
+        wc.setWebRTCIPHandlingPolicy = () => {};
+        wc.isDestroyed = () => this.closed;
+        wc.debugger = { isAttached: () => false, detach: () => {} };
+        wc.close = () => { this.closed = true; closedCount += 1; };
+        wc.loadURL = () => Promise.resolve();
+        this.webContents = wc;
+      }
+      setBorderRadius() {}
+      setVisible() {}
+    }
+
+    const proxyResolvers = [];
+    const ctx = vm.createContext({
+      Set, Map, Array, Date, Math, String, Number, Boolean, Promise, console,
+      setTimeout: (fn) => ({ unref() {} }),
+      clearTimeout: () => {},
+      WebContentsView: FakeWebContentsView,
+      VIEW_RADIUS: 10,
+      WA_URL: 'https://web.whatsapp.com/',
+      RELOAD_QUIET_MAX_MS: 120000,
+      RELOAD_QUIET_MS: 5000,
+      TEAM_PROXY_PROBLEM: { kind: 'teamProxy' },
+      accounts: [acc],
+      views,
+      problems,
+      proxyReady,
+      wcAccount,
+      pendingLoad,
+      blankCount,
+      loadStartedAt,
+      rebuilding: new Set(),
+      webLoadedAt: new Map(),
+      win: {
+        contentView: {
+          addChildView: (v) => childViews.add(v),
+          removeChildView: (v) => childViews.delete(v),
+        },
+      },
+      session: {
+        fromPartition: () => ({
+          setUserAgent: () => {},
+          setSpellCheckerEnabled: () => {},
+        }),
+      },
+      fingerprint: {
+        resolve: () => ({ userAgent: 'UA', acceptLanguage: 'en-US' }),
+        attach: async () => {},
+      },
+      proxy: {
+        apply: (_ses, raw) => new Promise((resolve) => {
+          proxyCalls.push(raw);
+          proxyResolvers.push(resolve);
+        }),
+      },
+      downloads: { setup: () => {} },
+      setupPermissions: () => {},
+      applySpellcheck: () => {},
+      webrtcPolicy: () => 'disable_non_proxied_udp',
+      setupNavigationGuards: () => {},
+      setupPageMenu: () => {},
+      selTr: { watch: () => {} },
+      focusGuard: { watch: () => {} },
+      viewShown: () => true,
+      viewVisible: () => true,
+      throttled: () => false,
+      memory: { syncBackgroundThrottling: () => {} },
+      watchBlank: () => {},
+      syncWaSound: () => {},
+      notifier: { unread: new Map(), update: () => {}, hold: () => {} },
+      savedUnread: () => 0,
+      rememberUnread: () => {},
+      pushState: () => {},
+      armQrWatch: () => {},
+      waPage: { loginState: async () => 'logged_in' },
+      portProbeFor: async () => null,
+      loadProblem: () => ({ kind: 'network' }),
+      setProblem: (id, p) => { if (p) problems.set(id, p); else problems.delete(id); },
+      scheduleRetry: () => {},
+      clearRetry: () => {},
+      stepZoom: () => {},
+      applyZoom: () => {},
+      hangGuard: { resetHang: () => {}, onUnresponsive: () => {}, onRenderProcessGone: () => ({ action: 'ignore' }) },
+      netWatch: { forget: () => {} },
+      netEvent: () => {},
+      isParked: () => false,
+      isLite: () => false,
+      findAcc: (id) => (id === acc.id ? acc : null),
+      startLite: () => {},
+      refresh: () => {},
+      activeId: 'a1',
+      page: 'account',
+    });
+    vm.runInContext(`${viewBlock}\n${startBlock}\nthis.__exports = { startAccount, createView, destroyView, viewStarting, viewBuildSeq };`, ctx);
+    const { startAccount, destroyView, viewStarting } = ctx.__exports;
+
+    // 9a: 并发两次 startAccount 返回同一个在途 Promise，只调用 1 次 proxy.apply
+    const p1 = startAccount(acc, 0);
+    const p2 = startAccount(acc, 0);
+    assert.strictEqual(p1, p2, '并发 startAccount 必须共享同一个在途 Promise');
+    assert.strictEqual(viewStarting.get('a1'), p1);
+    assert.strictEqual(proxyCalls.length, 1);
+
+    // 9b: 旧代理 p1 卡在 proxy.apply 时，模拟 editor:save：destroyView -> 换新代理 -> startAccount 发起新构建 p3
+    destroyView('a1');
+    acc.proxy = 'socks5://127.0.0.1:7899';
+    const p3 = startAccount(acc, 0);
+    assert.notStrictEqual(p3, p1, 'destroyView 作废旧构建后，新 startAccount 必须开启新构建 Promise');
+    assert.strictEqual(proxyCalls.length, 2);
+    assert.strictEqual(proxyCalls[1], 'socks5://127.0.0.1:7899');
+
+    // 先让新代理 p3 完成建视图
+    proxyResolvers[1]({ ok: true });
+    const newView = await p3;
+    assert.ok(newView, '新代理构建应成功创建视图');
+    assert.strictEqual(views.get('a1'), newView);
+    assert.strictEqual(childViews.size, 1, '窗口内应仅有 1 个活视图');
+    assert.strictEqual(createdCount, 1);
+
+    // 随后旧代理 p1 晚到返回错误结果：必须被 viewBuildSeq 拦下，绝不建孤儿视图也不覆写 proxyReady / views
+    proxyResolvers[0]({ error: 'old proxy failed' });
+    await p1;
+    assert.strictEqual(views.get('a1'), newView, '旧代理晚到不得覆写新视图');
+    assert.strictEqual(proxyReady.get('a1'), true, '旧代理晚到不得覆写新代理的 proxyReady 状态');
+    assert.strictEqual(childViews.size, 1, '旧代理晚到绝不能泄漏孤儿 WebContentsView');
+    assert.strictEqual(createdCount, 1, '旧代理晚到不得构造第二个 WebContentsView');
+    assert.strictEqual(viewStarting.has('a1'), false);
+
+    // 9c: 视图已存在时再次调 startAccount 幂等返回现有视图，不重建
+    const pIdem = await startAccount(acc, 0);
+    assert.strictEqual(pIdem, newView, '视图已存在时 startAccount 必须幂等返回原视图');
+    assert.strictEqual(createdCount, 1);
+
+    // 9c2: 兜底防御——若进入 addChildView 前 views 意外已有旧视图，先销毁旧视图且保持 mySeq 有效不自废
+    destroyView('a1');
+    const { createView } = ctx.__exports;
+    const orphanView = new FakeWebContentsView();
+    views.set('a1', orphanView);
+    childViews.add(orphanView);
+    const pFallback = createView(acc, 0);
+    proxyResolvers[proxyResolvers.length - 1]({ ok: true });
+    const replacementView = await pFallback;
+    assert.ok(replacementView && replacementView !== orphanView, '兜底清理旧视图后应继续完成新视图创建');
+    assert.strictEqual(orphanView.closed, true, '旧视图必须被销毁不泄漏');
+    assert.strictEqual(views.get('a1'), replacementView);
+    assert.strictEqual(childViews.size, 1, '销毁旧视图后窗口内仅留新视图');
+
+    // 9d: 验证 src/editor-ipc.js 真实 editor:save 调用 dropBootQueued + destroyView + startAccount（不裸调 createView）
+    const Module = require('module');
+    const origLoad = Module._load;
+    const fakeElectron = {
+      safeStorage: { isEncryptionAvailable: () => true, encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() },
+      net: {},
+      session: {},
+    };
+    Module._load = function (req, ...rest) {
+      if (req === 'electron') return fakeElectron;
+      return origLoad.call(this, req, ...rest);
+    };
+    try {
+      delete require.cache[require.resolve('../src/editor-ipc')];
+      const { setupEditorIpc } = require('../src/editor-ipc');
+      const handlers = {};
+      const seqLog = [];
+      const editorAcc = {
+        id: 'e1', name: 'EU', note: '', phone: '', color: '#25d366', emoji: '😀',
+        proxy: 'socks5://127.0.0.1:7891', proxyPassword: '', exitLabel: '', fingerprint: {},
+        mode: 'web', primary: true, allowCalls: false,
+      };
+      setupEditorIpc({
+        accounts: [editorAcc],
+        groups: [],
+        handleShell: (name, fn) => { handlers[name] = fn; },
+        findAcc: (id) => (id === 'e1' ? editorAcc : null),
+        isParked: () => false,
+        isLite: () => false,
+        visibleAccounts: () => [editorAcc],
+        nextName: () => '新号',
+        nextColor: () => '#25d366',
+        cleanNote: (s) => String(s || ''),
+        cleanPhone: (s) => String(s || ''),
+        applyPhone: (a, p) => { a.phone = p; },
+        COLORS: ['#25d366'],
+        LITE_SCHEMES: ['socks5', 'http'],
+        newLiteKey: () => 'k',
+        regionName: (c) => c,
+        exitIps: new Map(),
+        exitChanges: new Map(),
+        recordExit: () => {},
+        problems: new Map(),
+        saveAccounts: () => {},
+        dropBootQueued: (id) => seqLog.push(`dropBootQueued:${id}`),
+        destroyView: (id) => seqLog.push(`destroyView:${id}`),
+        startAccount: async (a) => seqLog.push(`startAccount:${a.id}`),
+        createView: async () => { seqLog.push('createView:FORBIDDEN'); throw new Error('editor:save 不得绕过 startAccount 裸调 createView'); },
+        startLite: () => {},
+        refresh: () => {},
+        notifier: { refresh: () => {} },
+        primaryClash: new Map(),
+        comparePrimary: () => {},
+      });
+      const res = await handlers['editor:save']({
+        id: 'e1', name: 'EU', color: '#25d366', emoji: '😀', proxy: 'socks5://127.0.0.1:7892', mode: 'web',
+      });
+      assert.deepStrictEqual(res, { ok: true });
+      assert.deepStrictEqual(seqLog, ['dropBootQueued:e1', 'destroyView:e1', 'startAccount:e1']);
+    } finally {
+      Module._load = origLoad;
+    }
+
+    // 确认 main.js 的 ctx 传入了 dropBootQueued
+    const ctxStart = mainSrc.indexOf('const ctx = {');
+    const ctxEnd = mainSrc.indexOf('\n// ---- 翻译和悬浮翻译窗', ctxStart);
+    assert.ok(mainSrc.slice(ctxStart, ctxEnd).includes('dropBootQueued'), 'main.js 的 ctx 必须传入 dropBootQueued 供 editor-ipc 使用');
+  });
+
+  await test('⑩ [R1 I-1] offlineIds() 排除 bootQueued 中尚未启动的已登录轻量号，出队后恢复断线判定', async () => {
+    const offlineSrc = extractFn(mainSrc, 'function offlineIds()');
+    const liteAcc = { id: 'l1', name: 'Lite-1', mode: 'lite', loggedIn: true };
+    const bootQueued = new Set(['l1']);
+    const liteStates = new Map();
+    const ctx = vm.createContext({
+      Set, Map,
+      visibleAccounts: () => [liteAcc],
+      bootQueued,
+      isLite: (a) => a.mode === 'lite',
+      LITE_OFFLINE: new Set(['connecting', 'proxyDown', 'unreachable']),
+      WEB_OFFLINE: new Set(['network', 'proxy']),
+      liteStates,
+      loginStates: new Map(),
+      problems: new Map(),
+      netDown: new Set(),
+    });
+    vm.runInContext(`${offlineSrc}\nthis.__offlineIds = offlineIds;`, ctx);
+
+    assert.strictEqual(ctx.__offlineIds().has('l1'), false, '仍在 bootQueued 排队中的已登录轻量号不得计入 offlineIds');
+    bootQueued.delete('l1');
+    assert.strictEqual(ctx.__offlineIds().has('l1'), true, '出队启动后处于 connecting 的轻量号应恢复正常断线判定');
+  });
+
+  await test('⑪ [R1 N-1] updateWorkReason() 与 updateBusyReason() 纳入 bootQueued.size，防止号间错峰空窗误判空闲', async () => {
+    const workSrc = extractFn(mainSrc, 'function updateWorkReason()');
+    const busySrc = extractFn(mainSrc, 'function updateBusyReason()');
+    const bootQueued = new Set(['a2']);
+    const ctx = vm.createContext({
+      Set, Map, Array, Date,
+      pendingLoad: new Set(),
+      bootQueued,
+      views: new Map(),
+      accounts: [],
+      isLite: () => false,
+      loginStates: new Map(),
+      webLoadedAt: new Map(),
+      QUIET_MS: 600000,
+      rebuilding: new Set(),
+      liteHost: null,
+      liteStates: new Map(),
+      clearingCache: false,
+      confirmDialogOpen: false,
+      win: { isVisible: () => false, isMinimized: () => false },
+      page: 'account',
+      lastTypedAt: 0,
+      TYPING_MS: 30000,
+    });
+    vm.runInContext(`${workSrc}\n${busySrc}\nthis.__fns = { updateWorkReason, updateBusyReason };`, ctx);
+
+    assert.strictEqual(ctx.__fns.updateWorkReason(), '有页面在加载', 'bootQueued 非空时 updateWorkReason 必须返回有页面在加载');
+    assert.strictEqual(ctx.__fns.updateBusyReason(), '有页面在加载', 'bootQueued 非空时 updateBusyReason 必须返回有页面在加载');
+
+    bootQueued.clear();
+    assert.strictEqual(ctx.__fns.updateWorkReason(), null, 'bootQueued 清空后 updateWorkReason 应返回 null');
+    assert.strictEqual(ctx.__fns.updateBusyReason(), null, 'bootQueued 清空后 updateBusyReason 应返回 null');
+  });
+
   finished = true;
   if (failures) {
     console.error(`\n共 ${failures} 项失败`);
