@@ -62,6 +62,23 @@ window.wa = new Proxy({}, { get: (_t, k) => {
     check(!(await pageGets('#topbar', 10)), '账号页顶栏能拖（对照）');
     check(await pageGets('#topbar .top-acts .icon-btn'), '账号页顶栏的按钮照常点（对照）');
 
+    // 锁着（第二轮第 25 条）：顶栏整条不画、不占高度，锁屏页顶上 44px 照样能拖窗口，滑块照常点
+    await push({ page: 'account', locked: true });
+    const lk = await js(() => {
+      const top = document.querySelector('#topbar');
+      const body = document.querySelector('#body').getBoundingClientRect();
+      const card = document.querySelector('#card').getBoundingClientRect();
+      const lc = document.querySelector('.lock-card').getBoundingClientRect();
+      return { shown: !!top && getComputedStyle(top).display !== 'none' && top.getBoundingClientRect().height > 0, bodyTop: body.top - card.top, cardMid: card.top + card.height / 2, lockMid: lc.top + lc.height / 2 };
+    });
+    check(!lk.shown && lk.bodyTop < 1, `锁着：顶栏不显示、主区从卡片顶上开始（${JSON.stringify(lk)}）`);
+    check(Math.abs(lk.cardMid - lk.lockMid) <= 2, `锁着：锁屏卡片在整块主区上下居中（${JSON.stringify(lk)}）`);
+    check(!(await pageGets('#lock', 10)), '锁着：顶上能拖');
+    check(!(await pageGets('#lock', 40)), '锁着：顶栏原来那么高的地方都能拖');
+    check(await pageGets('.lock-thumb'), '锁着：解锁滑块照常点');
+    await push({ page: 'account', locked: false });
+    check(!(await pageGets('#topbar', 10)), '解锁后：顶栏回来、能拖');
+
     await push({ page: 'unreplied' });
     check(!(await pageGets('#content', 10)), '待回复：顶上空白能拖');
     check(!(await pageGets('.page > h1')), '待回复：标题能拖');

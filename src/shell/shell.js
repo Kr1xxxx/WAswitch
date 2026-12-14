@@ -713,10 +713,10 @@ function renderTop() {
   }
   $top.classList.remove('ob-topbar');
   const acc = active();
-  $top.hidden = !(s.page === 'account' && acc);
-  if ($top.hidden) return;
-  // 锁着时顶栏留空：账号名、出口 IP、内存这些都不露出来；「聊天已锁定」只在中间的锁屏卡片上写一次
-  if (s.locked) { $top.replaceChildren(); return; }
+  // 锁着时整条顶栏不画（不占高度、没有底线），锁屏卡片在整块主区居中；账号名、出口 IP、内存这些都不露出来。
+  // 窗口照样能从顶上拖：锁屏页顶上有一条一样高的透明拖动区（shell.css 的 .lockpage::before）
+  $top.hidden = !(s.page === 'account' && acc) || !!s.locked;
+  if ($top.hidden) { if (s.locked) $top.replaceChildren(); return; }
   const lite = acc.mode === 'lite';
   // 缩放和内存在右边“⋯”菜单里（设计复查第 2 条）
   const exit = exitChip(acc);
@@ -975,7 +975,7 @@ function overviewPage() {
           h('span', { class: 'ov-name' }, a ? a.name : '已删除的号'),
           h('span', { class: 'hint' }, ...segs(`${e.count} 个未读`, e.popped ? null : '没弹')));
       }))
-      : h('div', { class: 'box' }, h('span', { class: 'hint' }, '还没有记录。'))));
+      : h('p', { class: 'empty-line' }, '还没有记录。')));
   return page;
 }
 
@@ -1065,7 +1065,7 @@ function unrepliedPage() {
     ? h('section', { class: 'ur-sec' }, h('div', { class: 'ur-sh' }, title, h('span', { class: 'ur-n' }, rows.length)), rows.flatMap((e) => urRows(e, byId.get(e.accountId), false)))
     : null);
   page.append(h('h1', null, '待回复'));
-  if (!list.length) page.append(h('p', { class: 'hint ur-empty' }, '没有要回复或跟进的对话。'));
+  if (!list.length) page.append(h('p', { class: 'empty-line ur-empty' }, '没有要回复或跟进的对话。'));
   page.append(...[
     sec('待回复', list.filter((e) => e.kind !== 'todo')),
     sec('待跟进', list.filter((e) => e.kind === 'todo')),
@@ -1216,7 +1216,7 @@ function openNumPage(entering) {
   const list = webAccs();
   if (entering) { opPickDefault(); if (!op.busy) { op.msg = ''; op.force = false; } } // 上次的提示（多半是在账号页上没看到的）不留到这次
   else if (!list.some((a) => a.id === op.acc)) opPickDefault();
-  if (!list.length) { page.append(h('div', { class: 'box' }, h('span', { class: 'hint' }, '没有网页号。'))); return page; }
+  if (!list.length) { page.append(h('p', { class: 'empty-line' }, '没有网页号。')); return page; }
   if (entering && op.phone.trim()) opLookup(); // 号码还在（上次没开成）：按现在的号再算一遍
   const enter = (e) => { if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return; e.preventDefault(); openNumber(); };
   const acc = h('div', { class: 'op-accs', role: 'radiogroup', 'aria-label': '账号', onkeydown: opAccKey },
@@ -1438,7 +1438,7 @@ function trCheckBox() {
         h('span', { class: 'tr-svc-ms' }, st.time));
     });
   return h('div', { class: 'tr-svcs-wrap' },
-    h('div', { class: 'tr-head' }, h('h2', { class: 'ov-h2' }, '翻译服务'),
+    secHead('翻译服务',
       h('button', { class: 'btn sm', disabled: busy, onclick: () => { trCheckLoad(true); render(true); } }, '重新检查')),
     h('div', { class: 'box tr-svcs' }, items));
 }
@@ -1525,7 +1525,7 @@ function translatePage(page) {
     page.append(...kids(...head,
       h('div', { class: 'set-card' }, trPlaceRow(c, apply)),
       h('div', { class: 'set-sec' },
-        h('div', { class: 'set-sec-head' }, h('h2', { class: 'ov-h2' }, '行业词汇')),
+        secHead('行业词汇'),
         trWigBox(c, apply))));
     return;
   }
@@ -1539,13 +1539,13 @@ function translatePage(page) {
       setRow('每个号每天最多自动翻译', '',
         (() => { const sel = h('select', { 'aria-label': '每天上限', onchange: async (e) => apply(await window.wa.trDailyCap(Number(e.target.value))) }, (c.dailyCaps || [500]).map((n) => h('option', { value: String(n) }, `${n} 条`))); sel.value = String(c.dailyCap || 500); return sel; })())),
     h('div', { class: 'set-sec' },
-      h('div', { class: 'set-sec-head' }, h('h2', { class: 'ov-h2' }, '角色设定')),
+      secHead('角色设定'),
       h('div', { class: 'box tr-form' }, trRoleBox(c, apply))),
     h('div', { class: 'set-sec' },
-      h('div', { class: 'set-sec-head' }, h('h2', { class: 'ov-h2' }, '行业词汇')),
+      secHead('行业词汇'),
       trWigBox(c, apply)),
     h('div', { class: 'set-sec' },
-      h('div', { class: 'set-sec-head' }, h('h2', { class: 'ov-h2' }, '翻译模式')),
+      secHead('翻译模式'),
       h('p', { class: 'hint' }, '工作台的回复用排第一个的「发出」模式。'),
       trModeEdit ? trModeForm() : null,
       h('div', { class: 'box' }, tr.modes.map((m) => h('div', { class: 'tr-prow' },
@@ -2389,6 +2389,16 @@ function setRow(title, desc, control, extra) {
   // 只有标题的行：标题和右边的控件上下居中
   return h('div', { class: `setrow${desc || extra ? '' : ' solo'}` }, h('div', { class: 'meta' }, h('span', { class: 'title' }, title), desc ? h('span', { class: 'desc' }, desc) : null, extra), control);
 }
+// 设置各页卡片上方的小标题，右边可以带一个按钮或链接
+function secHead(title, action) {
+  return h('div', { class: 'set-sec-head' }, h('h2', { class: 'sec-h' }, title), action || null);
+}
+// 设置里的时间：今天 16:48、昨天 16:48、12月13日 16:48，往年只写日期 2025年12月13日（钟点和日期沿用 TrInfo.when）
+function setWhen(at) {
+  const t = TrInfo.when(at);
+  if (/^\d{2}:\d{2}$/.test(t)) return `今天 ${t}`;
+  return t.includes('年') ? t.slice(0, t.lastIndexOf(' ')) : t;
+}
 
 // ---------- 连接记录 ----------
 let netLogCache = [];
@@ -2424,14 +2434,18 @@ function netPage(page) {
   const rows = netLogCache.filter((e) => !netFilter || e.id === netFilter).slice(0, 300);
   page.append(
     h('h1', null, '连接记录'),
-    h('div', { class: 'box' }, s.accounts.map((a) => {
-      const drops = netLogCache.filter((e) => e.id === a.id && e.at >= dayAgo && (e.kind === 'down' || e.kind === 'qr')).length;
-      return h('div', { class: 'tr-prow' },
-        h('span', null, mini(a), a.name),
-        h('span', { class: 'hint' }, a.direct ? '直连' : a.latency ? `最近用时 ${a.latency.ms} ms` : '还没测过'),
-        h('b', { style: { textAlign: 'right', color: drops ? 'var(--danger)' : null } }, `24 小时掉线 ${drops} 次`),
-        h('span', { class: 'hint' }, a.problem ? a.problemShort : '正常'));
-    })),
+    // 各号汇总：一张四列的表，每行用同一套列宽（subgrid）
+    h('div', { class: 'box net-sum', role: 'table', 'aria-label': '各账号连接情况' },
+      h('div', { class: 'net-row net-head', role: 'row' },
+        ['账号', '最近用时', '24 小时掉线', '现在'].map((t) => h('span', { role: 'columnheader' }, t))),
+      s.accounts.map((a) => {
+        const drops = netLogCache.filter((e) => e.id === a.id && e.at >= dayAgo && (e.kind === 'down' || e.kind === 'qr')).length;
+        return h('div', { class: 'net-row', role: 'row' },
+          h('span', { class: 'net-name', role: 'cell', title: a.name }, mini(a), a.name),
+          h('span', { class: 'net-soft', role: 'cell' }, a.direct ? '直连' : a.latency ? `${a.latency.ms} ms` : '没测过'),
+          h('span', { class: `net-drops${drops ? ' bad' : ''}`, role: 'cell' }, drops ? `${drops} 次` : '0'),
+          h('span', { class: a.problem ? 'net-soft bad' : 'net-soft', role: 'cell' }, a.problem ? a.problemShort : '正常'));
+      })),
     h('div', { class: 'hstack', style: { justifyContent: 'space-between' } }, filterSel,
       netLogCache.length ? h('button', { class: 'btn', onclick: async () => { await window.wa.netLogClear(); loadNetLog(); } }, '清空记录') : null),
     rows.length
@@ -2444,7 +2458,7 @@ function netPage(page) {
           h('span', { class: 'ov-name', style: { flex: 'none', width: '110px' } }, a ? a.name : '已删除的号'),
           h('span', { class: `ov-name${['down', 'qr', 'crash', 'exit_fail'].includes(e.kind) ? ' bad-text' : ''}` }, (NET_TEXT[e.kind] || (() => e.kind))(e)));
       }))
-      : h('div', { class: 'box' }, h('span', { class: 'hint' }, '还没有记录。')));
+      : h('p', { class: 'empty-line' }, '还没有记录。'));
   return page;
 }
 
@@ -2452,7 +2466,7 @@ function netPage(page) {
 // 设置的第一页：把常用的开关从各分页挑出来。每个开关用的都是原分页那一个（同一个设置、同一个接口），两边一起变。
 const goTab = (id) => { settingsTab = id; trSay = ''; render(true); };
 function qkHead(title, tab) {
-  return h('div', { class: 'qk-head' }, h('h2', { class: 'ov-h2' }, title),
+  return secHead(title,
     h('button', { class: 'link-btn qk-more', 'aria-label': `${title}的更多设置`, onclick: () => goTab(tab) }, '更多 ›'));
 }
 function qkTile(k, v, tone, sub, action) {
@@ -2460,7 +2474,7 @@ function qkTile(k, v, tone, sub, action) {
     h('span', { class: 'qk-k' }, k),
     h('b', { class: `qk-v${tone ? ` ${tone}` : ''}` }, v),
     sub ? h('span', { class: 'qk-s' }, sub) : null,
-    action instanceof Node ? action : action ? h('button', { class: 'link-btn qk-act', disabled: !!action.disabled, onclick: action.on }, action.label) : null);
+    action instanceof Node ? action : action ? h('button', { class: 'qk-act', disabled: !!action.disabled, onclick: action.on }, action.label) : null);
 }
 function quickTiles() {
   const st = s.settings;
@@ -2468,7 +2482,7 @@ function quickTiles() {
   const autoOn = st.autoRecycle !== false;
   const memTile = qkTile('内存', mb(s.totalMB || 0), autoOn && st.capMB > 0 && (s.totalMB || 0) > st.capMB ? 'bad' : '',
     autoOn && st.capMB > 0 ? `上限 ${mb(st.capMB)}` : '不设上限',
-    memCleanBtn('link-btn qk-act'));
+    memCleanBtn('qk-act'));
   // 翻译：来财那边能不能用（见 trCloudLoad）
   let trTile;
   const cw = trCloud.st;
@@ -2610,7 +2624,7 @@ function settingsPage() {
         setRow('测试通知', '',
           h('button', { class: 'btn', disabled: !!st.popupDnd, title: st.popupDnd ? '勿扰开着，先关掉勿扰' : '', onclick: () => window.wa.popupTest() }, '发送'))),
       h('div', { class: 'set-sec' },
-        h('div', { class: 'set-sec-head' }, h('h2', { class: 'ov-h2' }, '接收通知的账号')),
+        secHead('接收通知的账号'),
         s.accounts.length
           ? h('div', { class: 'set-card' }, s.accounts.map((a) => h('div', { class: 'setrow solo' },
             avatarOf(a),
@@ -2630,8 +2644,8 @@ function settingsPage() {
         setRow('聊天锁', '',
           h('select', { 'aria-label': '聊天锁等待时间', onchange: (e) => window.wa.setSetting('lockMinutes', Number(e.target.value)) },
             (s.lockChoices || [0, 5]).map((m) => h('option', { value: String(m), selected: st.lockMinutes === m }, m ? `${m} 分钟` : '关闭')))),
-        setRow('快捷键', `${mod} + 1 到 9 切换到第几个账号；${mod} + L 立即锁定聊天。`,
-          h('span', { class: 'chip' }, `${mod} + L`))));
+        setRow('切换到第几个账号', '', h('span', { class: 'chip' }, `${mod} + 1 … 9`)),
+        setRow('立即锁定聊天', '', h('span', { class: 'chip' }, `${mod} + L`))));
   } else if (settingsTab === 'net') {
     netPage(page);
   } else if (settingsTab === 'tips') {
@@ -2706,7 +2720,7 @@ function tipsList() {
 function tipsPage(page) {
   page.append(h('h1', null, '使用提示'),
     ...tipsList().map(([title, items]) => h('section', { class: 'tips' },
-      h('h2', { class: 'ov-h2' }, title),
+      secHead(title),
       h('ul', null, items.map((t) => h('li', null, t))))));
 }
 
@@ -2760,7 +2774,7 @@ function mcpPage(page, m) {
 function teamPage(t) {
   const wrap = h('div', { class: 'col', style: { gap: '16px' } });
   if (!t) return wrap;
-  const when = (ms) => (ms ? new Date(ms).toLocaleString('zh-CN', { hour12: false }) : '还没有');
+  const when = (ms) => (ms ? setWhen(ms) : '还没有');
   const result = teamForm.result ? h('div', { class: `note ${teamForm.result.startsWith('✓') ? 'ok' : 'bad'}`, role: 'status' }, teamForm.result, teamForm.result.startsWith('✓') ? null : rawDetail(teamForm.detail)) : null;
   wrap.append(h('h1', null, '团队'));
   // 退出登录能撤回（再登录一次就回来），直接退，不弹确认
@@ -2801,7 +2815,7 @@ function teamPage(t) {
 // 关于页里的“软件更新”：状态图标、标题、进度条、上次检查的时间和结果。连续失败 3 次标黄
 function updateBox(u) {
   if (!u) return null;
-  const when = u.lastCheckAt ? new Date(u.lastCheckAt).toLocaleString('zh-CN', { hour12: false }) : '还没检查过';
+  const when = u.lastCheckAt ? setWhen(u.lastCheckAt) : '还没检查过';
   const needUpgrade = !!(s.team && s.team.upgradeRequired);
   const [title, line, tone] = {
     dev: ['开发版不检查更新', '', 'idle'],
@@ -2811,7 +2825,7 @@ function updateBox(u) {
     // 没登录团队时不检查（更新从来财下，要设备令牌）
     none: u.needLogin ? [needUpgrade ? '需要更新 WAswitch' : '还没登录团队', needUpgrade ? '这个版本太旧，请联系管理员获取最新安装包' : '', needUpgrade ? 'new' : 'idle']
       : u.pending ? [`新版本${u.version ? ` ${u.version} ` : ''}正在上传`, '稍后自动再查', 'idle']
-      : ['已是最新版本', u.current ? `当前版本 ${u.current}` : '', 'ok'],
+      : ['已是最新版本', '', 'ok'],
     downloading: [`正在下载 ${u.version}`, u.userAsked ? (u.manual ? '下载完会自动打开安装包。' : '下载完自动更新') : '', 'busy'],
     downloaded: u.manual
       ? [`新版本 ${u.version} 已就绪`, `已下载并校验通过。${u.mac ? 'WAswitch 不在「应用程序」里或没有写入权限，没法自动替换：' : ''}打开安装包，把新的 WAswitch 拖进「应用程序」替换旧版。`, 'new']
@@ -2838,7 +2852,7 @@ function updateBox(u) {
       h('div', { class: 'progress' }, h('span', { style: { width: `${u.percent}%` } })),
       h('span', { class: 'pct' }, `${u.percent}%`)) : null,
     u.warn ? h('div', { class: 'note warn' }, `连续 ${u.failures} 次检查失败，可能是网络问题。`) : null,
-    u.status === 'dev' ? null : h('span', { class: 'hint upd-foot' }, `上次检查：${when}${u.lastResult && !line && u.status !== 'error' ? `，${u.lastResult}` : ''}`),
+    u.status === 'dev' ? null : h('span', { class: 'hint upd-foot' }, `上次检查：${when}${u.lastResult && !line && u.status !== 'error' && tone !== 'ok' ? `，${u.lastResult}` : ''}`),
     u.status === 'error' ? rawDetail(u.lastDetail) : null);
 }
 

@@ -328,7 +328,7 @@ app.whenReady().then(async () => {
   assert.strictEqual(tpSel.histHead, 'none', `最近记录标题应为 none，实际 ${tpSel.histHead}`);
   assert.strictEqual(tpSel.text, 'text', `翻译页文本框应为 text，实际 ${tpSel.text}`);
 
-  // 设置页 › 快捷设置：标题、标签、磁贴、按钮全为 none，且分组采用 14px 圆角纯白卡 + 凹槽机械开关
+  // 设置页 › 快捷设置：标题、标签、磁贴、按钮全为 none，且分组采用 14px 圆角纯白卡 + 拨动开关
   await push({ page: 'settings', panelOpen: false });
   const setSel = await js(() => {
     const u = (sel) => { const el = document.querySelector(sel); return el ? getComputedStyle(el).userSelect : 'MISSING'; };
@@ -344,7 +344,9 @@ app.whenReady().then(async () => {
       back: u('#side .back'),
       cardBg: card ? getComputedStyle(card).backgroundColor : '',
       cardRadius: card ? getComputedStyle(card).borderRadius : '',
-      swLed: swOn ? getComputedStyle(swOn, '::before').backgroundColor : '',
+      swBg: swOn ? getComputedStyle(swOn).backgroundColor : '',
+      swBorder: swOn ? getComputedStyle(swOn).borderTopColor : '',
+      swDot: swOn ? getComputedStyle(swOn, '::before').content : '',
     };
   });
   for (const k of ['content', 'h1', 'qkTile', 'setTitle', 'setDesc', 'tab', 'back']) {
@@ -352,7 +354,10 @@ app.whenReady().then(async () => {
   }
   assert.strictEqual(setSel.cardBg, 'rgb(255, 255, 255)', `设置页分组白卡应为纯白底，实际 ${setSel.cardBg}`);
   assert.strictEqual(setSel.cardRadius, '14px', `设置页分组白卡应为 14px 圆角，实际 ${setSel.cardRadius}`);
-  assert.strictEqual(setSel.swLed, hexToRgb(RADIX.hex('green', 9)), `机械开关开启态槽内 Micro-LED 应为绿色，实际 ${setSel.swLed}`);
+  // 第二轮第 14 条：开着时整条变绿（底色和边框都是 green 9），不再画槽里的 4px 小点
+  assert.strictEqual(setSel.swBg, hexToRgb(RADIX.hex('green', 9)), `开关开着时整条应为绿色，实际 ${setSel.swBg}`);
+  assert.strictEqual(setSel.swBorder, hexToRgb(RADIX.hex('green', 9)), `开关开着时边框应和底色同为绿色，实际 ${setSel.swBorder}`);
+  assert.strictEqual(setSel.swDot, 'none', `开关槽里不再画小点，实际 ::before content ${setSel.swDot}`);
 
   // 设置页 › 关于：标签 none，版本号与 KV 右列值 text
   await js(() => { const b = [...document.querySelectorAll('#side .tab')].find((x) => x.textContent.trim() === '关于'); if (b) b.click(); });
