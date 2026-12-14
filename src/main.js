@@ -716,7 +716,7 @@ const notifier = new Notifier({
     ...(visibleAccounts().length ? [{ label: locked ? '聊天已锁定' : '立即锁定聊天', enabled: !locked, click: () => setLocked(true) }] : []),
     { label: '未读总览…', click: () => { notifier.showWindow(); showPage('overview'); } },
     { label: '设置…', click: () => { notifier.showWindow(); showPage('settings'); } },
-    ...(mcpModule?.available() && !locked && !loginLocked() && !upgradeLocked() ? [{ label: 'MCP 接口设置…', click: () => mcpModule.openSettings() }] : []),
+    ...(mcpModule?.available() && !locked && !loginLocked() && !upgradeLocked() ? [{ label: 'AI 接口设置…', click: () => mcpModule.openSettings() }] : []),
   ],
   trayText: () => (updater ? updater.trayText() : ''),
   updateMenu: () => {
@@ -871,7 +871,7 @@ const mcpHooks = guardMcp({
             `客户端自称：${client}（这个名字是客户端自己报的，不一定真实）`,
             '会读到消息内容：每条消息的文字、时间、是不是你发的。',
             '只读，不会点开别的对话，不会标为已读，不保存到电脑。读到的内容会发给这个 AI 客户端所用的 AI 服务商。',
-            '「10 分钟内允许」只对这个连接、这个账号有效（期间读这个账号的其他对话也不再问），可以在 MCP 接口设置里随时撤销。2 分钟内不选视为拒绝。',
+            '「10 分钟内允许」只对这个连接、这个账号有效（期间读这个账号的其他对话也不再问），可以在 AI 接口设置里随时撤销。2 分钟内不选视为拒绝。',
           ].join('\n'),
         } : {
           title: kind === 'search' ? 'AI 想找对话' : 'AI 想读取对话列表',
@@ -885,13 +885,13 @@ const mcpHooks = guardMcp({
                 ? '会发给 AI：找到的对话的名称、号码、未读数、时间，以及最后一条消息预览（你在设置里打开了预览）。'
                 : '会发给 AI：找到的对话的名称、号码、未读数、时间。不含消息内容。',
               '网页版账号只看对话列表顶部已经显示的对话，轻量模式账号看本机保存的全部对话。只读，不会点开对话，不会标为已读。',
-              '「10 分钟内允许」只对这个连接、这些账号有效，可以在 MCP 接口设置里随时撤销。2 分钟内不选视为拒绝。',
+              '「10 分钟内允许」只对这个连接、这些账号有效，可以在 AI 接口设置里随时撤销。2 分钟内不选视为拒绝。',
             ] : [
               includePreview
                 ? '会读取：对话名称、未读数、时间，以及每个对话的最后一条消息预览（你在设置里打开了预览）。'
                 : '会读取：对话名称、未读数、时间。不含消息内容。',
               '只读，不会点开对话，不会标为已读。读到的内容会发给这个 AI 客户端所用的 AI 服务商。',
-              '「10 分钟内允许」只对这个连接、这个账号有效，可以在 MCP 接口设置里随时撤销。2 分钟内不选视为拒绝。',
+              '「10 分钟内允许」只对这个连接、这个账号有效，可以在 AI 接口设置里随时撤销。2 分钟内不选视为拒绝。',
             ]),
           ].join('\n'),
         }),
@@ -933,7 +933,7 @@ const mcpHooks = guardMcp({
           `客户端自称：${client}（这个名字是客户端自己报的，不一定真实）`,
           '会读到：搜到的客户的名字、电话、标签、备注和跟进时间。只读，不会改资料。',
           '读到的内容会发给这个 AI 客户端所用的 AI 服务商。',
-          '「10 分钟内允许」对这个连接的所有搜索有效，可以在 MCP 接口设置里随时撤销。2 分钟内不选视为拒绝。',
+          '「10 分钟内允许」对这个连接的所有搜索有效，可以在 AI 接口设置里随时撤销。2 分钟内不选视为拒绝。',
         ].join('\n'),
       });
       if (abort.signal.aborted) return 'deny';
