@@ -141,7 +141,7 @@
     }
     if (hasHan) {
       s = s.replace(/第\s*\d+\s*[个条步项批次排款号位种版轮次]/g, blank);
-      s = s.replace(/(?<![\d.])\d{1,3}\s*号(?![\d])/g, blank);
+      s = s.replace(/(?<![\d.])\d{1,2}\s*号(?![\d])/g, blank);
     }
     s = s.replace(/(?:^|\n)[ \t]*\d{1,2}[.)、][ \t]+/g, blank);
 
@@ -217,9 +217,9 @@
       });
     }
 
-    // 美睫高频简写：粗度 0.03-0.25[mm] 后紧跟独立大写卷度字母（如 0.07 D 12mm）
-    if (s.includes('0.')) {
-      s = s.replace(/(\b0\.\d{1,2}(?:mm)?\s+)((?:CC|DD|[JBCMDL])(?:\s*\/\s*(?:CC|DD|[JBCMDL])){0,5})(?![A-Za-z0-9'’])(?=\s*(?:\d|$|[,;.)）\n]|(?:lashes|trays|tray|fans|mix|卷|睫毛)))/g, (_m, pre, codes) => {
+    // 美睫高频简写：粗度 0.03-0.25[mm]（含欧陆逗号小数 0,07）后紧跟独立大写卷度字母（如 0.07 D 12mm / 0,07 D 12mm）
+    if (s.includes('0.') || s.includes('0,')) {
+      s = s.replace(/(\b0[.,]\d{1,2}(?:mm)?\s+)((?:CC|DD|[JBCMDL])(?:\s*\/\s*(?:CC|DD|[JBCMDL])){0,5})(?![A-Za-z0-9'’])(?=\s*(?:\d|$|[,;.)）\n]|(?:lashes|trays|tray|fans|mix|卷|睫毛)))/g, (_m, pre, codes) => {
         pushCodes(codes, 'curl');
         return pre + blank(codes);
       });
@@ -510,7 +510,7 @@
       if (rawUnit) display = `${display}${rawUnit}`;
 
       if (unit === '' && values.length === 1 && values[0] === 1 && scale.len === 0 && numStr.length === 1) hasSingleOne = true;
-      if (unit === '' && numStr.length >= 3 && numStr.length <= 4 && numStr.charCodeAt(0) === 48 && numStr.charCodeAt(1) === 46) hasLeadZeroDec = true;
+      if (unit === '' && numStr.length >= 3 && numStr.length <= 4 && numStr.charCodeAt(0) === 48 && (numStr.charCodeAt(1) === 46 || numStr.charCodeAt(1) === 44)) hasLeadZeroDec = true;
 
       rawNums.push({
         kind: 'num',
@@ -550,10 +550,10 @@
       }
     }
 
-    // 美睫粗度简写兼容：上下文含卷度或 mm/D 规格时，0.03-0.25 裸小数可与带 mm 互认（如 0.07 D curl 12mm <-> 0.07mm D卷 12mm）
+    // 美睫粗度简写兼容：上下文含卷度或 mm/D 规格时，0.03-0.25 裸小数（含欧陆 0,07）可与带 mm 互认
     if (hasLeadZeroDec && (curlTokens.length > 0 || hasSpecUnit)) {
       for (const t of rawNums) {
-        if (t.unit === '' && /^0\.\d{1,2}$/.test(t.numStr) && t.values.length === 1 && t.values[0] > 0 && t.values[0] <= 0.3) {
+        if (t.unit === '' && /^0[.,]\d{1,2}$/.test(t.numStr) && t.values.length === 1 && t.values[0] > 0 && t.values[0] <= 0.3) {
           t.altUnits = t.altUnits ? (t.altUnits.includes('mm') ? t.altUnits : t.altUnits.concat('mm')) : ['mm'];
         }
       }
@@ -733,40 +733,49 @@
     }
     if (leftUnmatched === 0 && rightUnmatched === 0) return { missing: [], extra: [] };
 
-    // 阶段 3：若仍有少量未抵消 token（<= KUHN_CAP），补跑二分图增广路处理极端歧义交叉配对
-    if (leftUnmatched > 0 && rightUnmatched > 0 && leftUnmatched <= KUHN_CAP && rightUnmatched <= KUHN_CAP) {
-      const remL = [];
-      const remR = [];
-      for (let i = 0; i < n; i += 1) if (!matchedL[i]) remL.push(i);
-      for (let j = 0; j < m; j += 1) if (!matchedR[j]) remR.push(j);
-      const adj = remL.map((li) => {
-        const edges = [];
-        for (let r = 0; r < remR.length; r += 1) {
-          if (tokensCompatible(srcTokens[li], dstTokens[remR[r]])) edges.push(r);
-        }
-        return edges;
-      });
-      const matchR = new Int32Array(remR.length).fill(-1);
-      const matchL = new Int32Array(remL.length).fill(-1);
-      function dfs(u, seen) {
-        for (const v of adj[u]) {
-          if (seen[v]) continue;
-          seen[v] = 1;
-          if (matchR[v] === -1 || dfs(matchR[v], seen)) {
-            matchR[v] = u;
-            matchL[u] = v;
-            return true;
+    // 阶段 3：阶段 1+2 未完全抵消时，常规短消息（n,m <= KUHN_CAP）清零重跑全量二分图增广路消除贪心锁定误报；
+    // 超长输入（> KUHN_CAP）保持残余集限额，确保 2500~8000 字恶意输入仍 < 5ms
+    if (leftUnmatched > 0 && rightUnmatched > 0) {
+      if (n <= KUHN_CAP && m <= KUHN_CAP) {
+        matchedL.fill(0);
+        matchedR.fill(0);
+        leftUnmatched = n;
+        rightUnmatched = m;
+      }
+      if (leftUnmatched <= KUHN_CAP && rightUnmatched <= KUHN_CAP) {
+        const remL = [];
+        const remR = [];
+        for (let i = 0; i < n; i += 1) if (!matchedL[i]) remL.push(i);
+        for (let j = 0; j < m; j += 1) if (!matchedR[j]) remR.push(j);
+        const adj = remL.map((li) => {
+          const edges = [];
+          for (let r = 0; r < remR.length; r += 1) {
+            if (tokensCompatible(srcTokens[li], dstTokens[remR[r]])) edges.push(r);
           }
+          return edges;
+        });
+        const matchR = new Int32Array(remR.length).fill(-1);
+        const matchL = new Int32Array(remL.length).fill(-1);
+        function dfs(u, seen) {
+          for (const v of adj[u]) {
+            if (seen[v]) continue;
+            seen[v] = 1;
+            if (matchR[v] === -1 || dfs(matchR[v], seen)) {
+              matchR[v] = u;
+              matchL[u] = v;
+              return true;
+            }
+          }
+          return false;
         }
-        return false;
-      }
-      for (let u = 0; u < remL.length; u += 1) {
-        if (adj[u].length) dfs(u, new Uint8Array(remR.length));
-      }
-      for (let u = 0; u < remL.length; u += 1) {
-        if (matchL[u] !== -1) {
-          matchedL[remL[u]] = 1;
-          matchedR[remR[matchL[u]]] = 1;
+        for (let u = 0; u < remL.length; u += 1) {
+          if (adj[u].length) dfs(u, new Uint8Array(remR.length));
+        }
+        for (let u = 0; u < remL.length; u += 1) {
+          if (matchL[u] !== -1) {
+            matchedL[remL[u]] = 1;
+            matchedR[remR[matchL[u]]] = 1;
+          }
         }
       }
     }

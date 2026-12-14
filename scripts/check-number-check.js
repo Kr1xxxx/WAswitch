@@ -315,6 +315,20 @@ function makeH(doc) {
     ['0.07 D 12mm', '0.07 D卷 12mm', { sourceLang: 'en', targetLang: 'zh' }],
     ['0.07 D curl 12mm', '0.07mm D卷 12mm', { sourceLang: 'en', targetLang: 'zh' }],
     ['Need #613 wig', '需要 613 头套', { sourceLang: 'en', targetLang: 'zh' }],
+    // [R2 I-1] 常规短消息（<= 64 token）贪心桶锁定后全量 Kuhn 重算防误报
+    ['We need 12/14mm and 12 trays', '我们需要 12mm 和 14mm，共 12 盒', { sourceLang: 'en', targetLang: 'zh' }],
+    ['10/12/14mm, 10 boxes and 12 boxes', '10mm、12mm、14mm，10 盒和 12 盒', { sourceLang: 'en', targetLang: 'zh' }],
+    ['单价 $1.5，总计 $1500', '1,500 cajas a 1,5', { sourceLang: 'zh', targetLang: 'es' }],
+    ['$1.5 each, total $1500', 'Total 1,500, cada uno 1,5', { sourceLang: 'en', targetLang: 'es' }],
+    // [R2 I-2] 欧陆逗号小数美睫粗度简写 & 3 位假发色号（#613 <-> 613号/613号色）双向零误报
+    ['0,07 D 12mm', '0.07mm D卷 12mm', { sourceLang: 'de', targetLang: 'zh' }],
+    ['0,07mm D 12mm', '0.07mm D卷 12mm', { sourceLang: 'de', targetLang: 'zh' }],
+    ['0,07 D Schwung 12mm', '0.07mm D卷 12mm', { sourceLang: 'de', targetLang: 'zh' }],
+    ['0,07 courbure D 12mm', '0.07mm D卷 12mm', { sourceLang: 'fr', targetLang: 'zh' }],
+    ['Need #613 wig', '需要 613 号假发', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Need #613 wig', '需要 613号色头套', { sourceLang: 'en', targetLang: 'zh' }],
+    ['需要 613 号假发', 'Need #613 wig', { sourceLang: 'zh', targetLang: 'en' }],
+    ['需要 613号色头套', 'Need 613 wig', { sourceLang: 'zh', targetLang: 'en' }],
   ];
   for (const [src, dst, opts] of okCases) {
     const res = NC.checkNumbers(src, dst, opts);
@@ -336,6 +350,12 @@ function makeH(doc) {
     ['0.07 D 12mm', '0.07 D卷 14mm', { sourceLang: 'en', targetLang: 'zh' }, ['12mm', '14mm']],
     ['0.07 D 12mm', '0.07 CC卷 12mm', { sourceLang: 'en', targetLang: 'zh' }, ['D']],
     ['Need #613 wig', 'Need #615 wig', { sourceLang: 'en', targetLang: 'en' }, ['#613', '#615']],
+    // [R2 I-2] 欧陆逗号小数真错数 & 3 位假发色号双向真错数必报
+    ['0,07 D 12mm', '0.07mm CC卷 12mm', { sourceLang: 'de', targetLang: 'zh' }, ['D']],
+    ['0,07 D 12mm', '0.05mm D卷 12mm', { sourceLang: 'de', targetLang: 'zh' }, ['0,07', '0.05mm']],
+    ['需要 613 号假发', 'Need #615 wig', { sourceLang: 'zh', targetLang: 'en' }, ['613', '#615']],
+    ['Need #613 wig', '需要 615 号假发', { sourceLang: 'en', targetLang: 'zh' }, ['#613', '615']],
+    ['需要 613 号假发', '需要 615 号假发', { sourceLang: 'zh', targetLang: 'zh' }, ['613', '615']],
   ];
   for (const [src, dst, opts, wantParts] of badCases) {
     const res = NC.checkNumbers(src, dst, opts);
