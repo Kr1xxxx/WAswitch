@@ -159,8 +159,16 @@ $('customers').onchange = async (e) => render(await window.mcp.setCustomers(e.ta
 $('helpers').onchange = async (e) => render(await window.mcp.setHelpers(e.target.checked));
 $('customerEdit').onchange = async (e) => render(await window.mcp.setCustomerEdit(e.target.checked));
 
-$('enabled').onchange = async (e) => render(await window.mcp.setEnabled(e.target.checked));
-$('regenerate').onclick = async () => render(await window.mcp.regenerate());
+$('enabled').onchange = async (e) => {
+  const el = e.target;
+  el.disabled = true;
+  try { render(await window.mcp.setEnabled(el.checked)); } finally { el.disabled = false; }
+};
+$('regenerate').onclick = async (e) => {
+  const el = e.currentTarget;
+  el.disabled = true;
+  try { render(await window.mcp.regenerate()); } finally { el.disabled = false; }
+};
 // 复制成功：按钮原地换成绿色小对勾（同位置同大小），约 1.5 秒后变回，和主窗口一致。对勾用全软件那套图标（icons.js）
 for (const b of document.querySelectorAll('[data-copy]')) {
   const label = b.textContent;

@@ -16,6 +16,7 @@ const tp = {
   autoFold: false, // 原文太长（超出输入框）：这一次自动收起对照栏，只翻一栏（不改记下的展开/收起）
   hist: [],
   busy: false,
+  seq: 0, // 异步请求代数守卫：清空、切记录、对调或退登换人时递增，晚到的旧结果直接丢弃
   waitUntil: 0, // 来财太忙、等着重试：等到什么时候（转圈的按钮上倒计时）
   cancelled: false, // 这次翻译被取消了：第二栏不再翻
   ui: null,
@@ -148,6 +149,7 @@ function tpBuild() {
     }
   });
   const clear = h('button', { class: 'tp-icon', type: 'button', 'aria-label': '清空', onclick: () => {
+    tp.seq += 1;
     input.value = '';
     for (const o of [ui.o1, ui.o2]) { o.box.value = ''; tpShowOut(o, null); }
     tp.detected = '';
@@ -205,6 +207,30 @@ function tpWait(ms) {
   tpWaitPaint();
 }
 if (window.wa.onTrWait) window.wa.onTrWait((w) => { if (w && w.lane === 'page') tpWait(Number(w.ms) || 0); });
+// 换人/退登/token 失效：立即作废在途翻译请求并清空翻译页输入框、译文与本地历史
+function tpResetSession() {
+  tp.seq += 1;
+  if (tp.busy) {
+    tp.cancelled = true;
+    if (window.wa && window.wa.trPageCancel) window.wa.trPageCancel();
+  }
+  tp.busy = false;
+  tpWait(0);
+  tp.detected = '';
+  tp.autoFold = false;
+  tp.hist = [];
+  tpUndoList = null;
+  tpAskClose();
+  try { localStorage.removeItem(TP_KEY); } catch {}
+  if (!tp.ui) return;
+  tp.ui.input.value = '';
+  for (const o of [tp.ui.o1, tp.ui.o2]) { o.box.value = ''; tpShowOut(o, null); }
+  tpIdle();
+  tpHist();
+  tpLabels();
+  tpUpdate();
+}
+if (window.wa && window.wa.onDockClear) window.wa.onDockClear(tpResetSession);
 
 // 改了原文或清空：主按钮回到「翻译」（不留着上一次的已翻译 / 重试）
 function tpIdle() {
@@ -305,12 +331,12 @@ function tpFoldFx(on) {
   }
 }
 
-// 栏里的报错：设置的问题后面跟一个去设置的链接
-function tpShowOut(o, r) {
+// 栏里的报错：设置的问题后面跟一个去设置的链接；keepBox 为 true 且译文框非空时保留手改草稿不隐藏
+function tpShowOut(o, r, { keepBox = false } = {}) {
   const err = r && r.error && r.kind !== 'cancel' ? r : null;
   o.err.replaceChildren();
   o.err.hidden = !err;
-  o.box.hidden = !!err;
+  o.box.hidden = !!err && !(keepBox && o.box.value.trim());
   if (!err) return;
   tpFx(o.err);
   if (err.kind === 'config') {
@@ -368,6 +394,7 @@ function tpHist(fresh) {
   }
 }
 function tpUseHist(x) {
+  tp.seq += 1;
   const ui = tp.ui;
   ui.input.value = x.src;
   tpShowOut(ui.o1, null); tpShowOut(ui.o2, null);
@@ -427,7 +454,9 @@ async function tpRun() {
   const ui = tp.ui;
   const text = ui.input.value;
   if (tp.busy || !text.trim()) return {};
+  const seq = ++tp.seq;
   if (!tp.cfg) await tpLoadCfg();
+  if (seq !== tp.seq) return {};
   const { source, target } = tpPick(text);
   // 超长原文（输入框装不下要滚动）：默认只用第一栏的模型翻，对照栏收起，想看可以再展开
   tp.autoFold = ui.input.scrollHeight > ui.input.clientHeight + 2;
@@ -440,9 +469,11 @@ async function tpRun() {
   tpUpdate();
   let r1;
   try { r1 = await window.wa.trPage({ text, source, target }); } catch { r1 = { error: '翻译失败' }; }
+  if (seq !== tp.seq) return {};
   if (r1 && !r1.error) tpSetOut(ui.o1, r1.text); else tpShowOut(ui.o1, r1);
   tp.detected = (r1 && r1.detected) || '';
-  if (both && !tp.cancelled) await tpRunOne(ui.o2, { text, source, target });
+  if (both && !tp.cancelled) await tpRunOne(ui.o2, { text, source, target }, seq);
+  if (seq !== tp.seq) return {};
   tp.busy = false; tpWait(0);
   const ok = r1 && !r1.error;
   // 只有重试可能有用的失败才显示「重试」；没登录、取消这些回到「翻译」
@@ -457,9 +488,10 @@ async function tpRun() {
   return res;
 }
 
-async function tpRunOne(o, req) {
+async function tpRunOne(o, req, seq) {
   let r;
   try { r = await window.wa.trPage(req); } catch { r = { error: '翻译失败' }; }
+  if (seq !== undefined && seq !== tp.seq) return false;
   if (r && !r.error) tpSetOut(o, r.text); else tpShowOut(o, r);
   return !!(r && !r.error);
 }
@@ -491,12 +523,14 @@ async function tpRerun(which) {
   const o = which === 1 ? ui.o1 : ui.o2;
   const text = ui.input.value;
   if (tp.busy || !text.trim() || (!o.box.value.trim() && o.err.hidden)) return;
+  const seq = ++tp.seq;
   const { source, target } = tpPick(text);
   await tpGoBusy(async () => {
     tp.busy = true;
     o.box.value = ''; tpShowOut(o, null);
     tpUpdate();
-    const ok = await tpRunOne(o, { text, source, target });
+    const ok = await tpRunOne(o, { text, source, target }, seq);
+    if (seq !== tp.seq) return false;
     tp.busy = false; tpWait(0);
     tpUpdate();
     tpLoadCfg();
@@ -509,11 +543,13 @@ async function tpFillCompare() {
   const ui = tp.ui;
   const text = ui.input.value;
   if (tp.busy || !text.trim() || !ui.o1.box.value.trim() || ui.o2.box.value.trim()) return;
+  const seq = ++tp.seq;
   const { source, target } = tpPick(text);
   await tpGoBusy(async () => {
     tp.busy = true;
     tpUpdate();
-    const ok = await tpRunOne(ui.o2, { text, source, target });
+    const ok = await tpRunOne(ui.o2, { text, source, target }, seq);
+    if (seq !== tp.seq) return false;
     tp.busy = false; tpWait(0);
     tpUpdate();
     tpLoadCfg();
@@ -527,14 +563,16 @@ async function tpFix(which) {
   const text = ui.input.value;
   const draft = o.box.value;
   if (tp.busy || !text.trim() || !draft.trim()) return {};
+  const seq = ++tp.seq;
   const { source, target } = tpPick(text);
   tp.busy = true;
   tpUpdate();
   let r;
   try { r = await window.wa.trPage({ text, source, target, fix: true, draft }); } catch { r = { error: '纠错失败' }; }
+  if (seq !== tp.seq) return {};
   tp.busy = false; tpWait(0);
   const ok = r && !r.error;
-  if (ok) { tpSetOut(o, r.text); tpShowOut(o, null); } else tpShowOut(o, r);
+  if (ok) { tpSetOut(o, r.text); tpShowOut(o, null); } else tpShowOut(o, r, { keepBox: true });
   tpUpdate();
   return ok ? { ok: true } : r && r.kind === 'cancel' ? {} : { ok: false };
 }
@@ -542,6 +580,7 @@ async function tpFix(which) {
 // ⇄：原文语言和目标语言对调；有译文就把译文换到左边当原文
 // 还没翻过时没有 detected，先在本机认一下原文语言，不然德语会被当成认不出、对调成 中文 → 英语
 function tpSwap() {
+  tp.seq += 1;
   const ui = tp.ui;
   const text = ui.input.value;
   const src = tp.src || tp.detected || (ReplyLang.isChinese(text) ? '' : tpDetect(text));

@@ -66,12 +66,15 @@ function countryName(region) {
   }
 }
 
-// 写法整理：去掉链接、不换行空格、国家码后面的 (0)。认不出的字符返回 null
+const BIDI_RE = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+// 写法整理：NFKC 归一、剥离双向控制符、去掉链接、展开开头 (+CC)/(00CC)、拒绝中间 +、去掉国家码后面的 (0)。认不出的字符返回 null
 function clean(raw) {
-  let s = String(raw || '').replace(/[  -‏ ⁠﻿]/g, ' ').trim();
+  let s = String(raw || '').normalize('NFKC').replace(BIDI_RE, '').replace(/[\u00a0\u2000-\u200b\u202f\u2060\ufeff]/g, ' ').trim();
   const link = s.match(/^(?:https?:\/\/)?(?:wa\.me\/|(?:api|web)\.whatsapp\.com\/send\/?\?(?:.*&)?phone=)\+?(\d+)/i);
   if (link) s = `+${link[1]}`;
+  s = s.replace(/^\(\s*\+\s*(\d{1,3})\s*\)/, '+$1 ').replace(/^\(\s*00\s*(\d{1,3})\s*\)/, '00$1 ').trim();
   if (!/^[+\d\s()./-]+$/.test(s)) return null;
+  if (s.indexOf('+', 1) !== -1) return null;
   return s.replace(/(?!^)\(\s*0\s*\)/g, ''); // 「+49 (0)151」「0049 (0)151」「(+49) (0)151」里的 (0) 不拨；单独 (0) 开头是本国写法
 }
 
@@ -109,6 +112,9 @@ function parsePhone(raw, defaultCc = '') {
     added = true;
   } else if (own && own !== '1' && META.MOB[META.CC[own][0]] && re(META.MOB[META.CC[own][0]], true).test(d)) {
     digits = own + d; // 本国手机号没写 0（德国「151 23456789」）：补本国区号，不当成漏了 + 的美国号
+    added = true;
+  } else if (own && own !== '1' && (!META.MOB[META.CC[own][0]] || !NP0.has(META.CC[own][0])) && own.length + d.length <= 15 && lengthInfo(META.CC[own][0], d).lenOk && !(d.startsWith(own) && fits(splitCc(d)))) {
+    digits = own + d; // 未收录 MOB 规则或闭合编号制国家（如中国 +86、西班牙 +34、波兰 +48、希腊 +30）：优先匹配本国有效号长
     added = true;
   } else if (d.length >= 7 && fits(splitCc(d))) {
     digits = d;

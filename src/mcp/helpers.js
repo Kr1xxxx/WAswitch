@@ -91,29 +91,28 @@ const DAYPART_NOTE = {
 const json = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
 const fail = (message) => ({ content: [{ type: 'text', text: message }], isError: true });
 
-// 每个连接：同时只翻一段，每分钟最多 TR_PER_MIN 次。只在内存里
+// 全局翻译限流：每个连接同时只翻一段，且每分钟总计最多 TR_PER_MIN 次（不随换会话重置）。只在内存里
 class TranslateLimit {
   constructor({ now = Date.now } = {}) {
     this.now = now;
-    this.sessions = new Map(); // session -> { running, times: [] }
+    this.running = new Set(); // 正在翻译中的 session
+    this.times = []; // 全局最近 1 分钟内的调用时间，不随换会话重置
   }
 
   // 返回 null 表示可以翻，否则返回给 AI 的说明
   take(session) {
-    const s = this.sessions.get(session) || { running: false, times: [] };
-    this.sessions.set(session, s);
-    if (s.running) return '上一段还在翻译，请等它返回后再调用。';
+    if (this.running.has(session)) return '上一段还在翻译，请等它返回后再调用。';
     const t = this.now();
-    s.times = s.times.filter((x) => t - x < 60 * 1000);
-    if (s.times.length >= TR_PER_MIN) return `每分钟最多翻译 ${TR_PER_MIN} 次（用的是用户自己的翻译额度），请稍后再试。`;
-    s.times.push(t);
-    s.running = true;
+    this.times = this.times.filter((x) => t - x < 60 * 1000);
+    if (this.times.length >= TR_PER_MIN) return `每分钟最多翻译 ${TR_PER_MIN} 次（用的是用户自己的翻译额度），请稍后再试。`;
+    this.times.push(t);
+    this.running.add(session);
     return null;
   }
 
-  done(session) { const s = this.sessions.get(session); if (s) s.running = false; }
+  done(session) { this.running.delete(session); }
 
-  clearSession(session) { this.sessions.delete(session); }
+  clearSession(session) { this.running.delete(session); }
 }
 
 // hooks（main.js 提供）：

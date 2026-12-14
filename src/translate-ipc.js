@@ -83,14 +83,16 @@ function setupTranslateIpc(ctx) {
   handleShell('tr:run', async ({ text, modeId, target, source, ctxAccount, fix, draft, fresh } = {}) => {
     const onWait = waitTo('dock');
     // 工作台写回复：带上当前对话最近几条当上下文（只在请求的号还是当前号时）
-    const context = typeof ctxAccount === 'string' && ctxAccount === ctx.activeId && floatCore ? floatCore.contextOf(ctx.activeId) : undefined;
+    const hasCtx = typeof ctxAccount === 'string' && ctxAccount === ctx.activeId && !!floatCore;
+    const context = hasCtx ? floatCore.contextOf(ctx.activeId) : undefined;
+    const chatKey = hasCtx ? (floatCore.viewOf(ctx.activeId)?.chatKey || '') : '';
     // __back：回译成中文核对，用固定的忠实翻译提示词
     // 纠错要发的译文：内置校对提示词，对照中文原文和上下文改
     if (fix === true && typeof draft === 'string' && draft.trim()) return userTranslate({ text, mode: FIX_OUT, target, source, context, draft, fix: true, onWait });
     let mode = modeId === '__back' ? { prompt: '把用户的文字忠实地翻译成中文，不增不减，不润色。', temperature: 0 }
       : typeof modeId === 'string' ? ctx.modeStore.get(modeId) : null;
     if (modeId === '__back') return userTranslate({ text, mode, target, source, onWait });
-    return outTranslate({ text, mode, target, source, context, onWait }, fresh === true);
+    return outTranslate({ text, mode, target, source, context, accountId: hasCtx ? ctxAccount : '', chatKey, onWait }, fresh === true);
   });
   handleShell('tr:cancel', () => userCancel());
   // ---- 工作台的「AI 回复」页（见 reply-ai.js、shell/ai-reply.js）：组装 v: 2 结构化上下文发给云端，解析单行 JSON 响应交回工作台，不发送 ----

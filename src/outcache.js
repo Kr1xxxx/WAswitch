@@ -5,15 +5,33 @@
 // 只记模型翻出来的：纠错、回译、手动改过的不记（改过的可能带着这个客户的名字，不能带到下一个客户）。
 // 译文里冒出原文没有的链接、电话、邮箱（黄色提醒那种）不记；超过存储上限（4000 字，trstore 会截断）的也不记，免得下次给出半截。
 // 和收到的译文放在同一个文件夹（见 trstore.js），只存 hash 和译文，在 _out/replies.json，最多留 OUT_MAX 条（最久没用的先删）。
+const crypto = require('crypto');
 const { TR_MAX } = require('./trstore');
 
 const OUT_ACC = '_out'; // 账号 id 都是数字，不会撞
 const OUT_CHAT = 'replies';
 const OUT_MAX = 3000;
 
+function contextHash(ctx) {
+  if (typeof ctx === 'string') {
+    const s = ctx.trim();
+    return s ? crypto.createHash('sha256').update(s).digest('hex').slice(0, 24) : '';
+  }
+  if (!Array.isArray(ctx) || !ctx.length) return '';
+  const norm = ctx
+    .filter((m) => m && typeof m.text === 'string' && m.text.trim())
+    .map((m) => [m.out === true ? 1 : 0, m.text.trim()]);
+  if (!norm.length) return '';
+  return crypto.createHash('sha256').update(JSON.stringify(norm)).digest('hex').slice(0, 24);
+}
+
 // extra：模式之外还影响译文的设置（角色设定），改了就算新的一句
-function outKey({ text, target, source, mode }, extra = '') {
-  return JSON.stringify(['out', String(text).trim(), target || '', source || '', mode.prompt, Number.isFinite(mode.temperature) ? mode.temperature : null, String(extra || '').trim()]);
+// 带对话上下文（context）时，把账号、对话键与规范化上下文哈希纳入缓存键，防止专属译文跨号/跨客串用
+function outKey({ text, target, source, mode, context, accountId, ctxAccount, chatKey }, extra = '') {
+  const base = ['out', String(text).trim(), target || '', source || '', mode.prompt, Number.isFinite(mode.temperature) ? mode.temperature : null, String(extra || '').trim()];
+  const ch = contextHash(context);
+  if (ch) base.push('ctx', String(accountId || ctxAccount || ''), String(chatKey || ''), ch);
+  return JSON.stringify(base);
 }
 
 // deps: { store: () => TrStore | null, translate(args) -> Promise<result>, warnOf(text, tr) -> [], extra: () => string }

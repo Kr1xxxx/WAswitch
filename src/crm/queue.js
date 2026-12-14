@@ -59,6 +59,13 @@ function keepQueue(acc) {
   return !!((acc.teamId && acc.teamCrm) || acc.teamKeepQueue);
 }
 
+function parsePurged(data) {
+  const out = new Map();
+  for (const [id, at] of Object.entries((data && data.purged) || {})) {
+    if (/^\d+$/.test(id) && Number.isFinite(at) && at > 0) out.set(id, at);
+  }
+  return out;
+}
 function parseAccs(data) {
   const out = new Map();
   for (const [id, a] of Object.entries((data && data.accs) || {})) {
@@ -107,6 +114,7 @@ class CrmQueue {
     this.timers = timers;
     this.timer = null;
     this.accs = null; // accId -> { since, items: [], held: [], seen: Set, skipped, notime, backfilled }
+    this.purged = new Map(); // accId -> purgedAt 水位，防 .bad-* 恢复已清除账号的旧私聊
     this.bytes = 0; // 上次 trim 算出的大小（估计值）
     this.unreadable = false; // 文件在，但系统还不能解密：不读不写，等能加密了再读
     this.badAt = 0; // 上次再试 .bad 文件的时间
@@ -120,10 +128,30 @@ class CrmQueue {
     return names.map((f) => BAD_RE.exec(f)).filter(Boolean).map((m) => ({ file: path.join(this.dir(), m[0]), at: Number(m[1]) })).sort((p, q) => q.at - p.at);
   }
   decode(buf) {
-    try { return parseAccs(JSON.parse(this.safe.decryptString(buf))); } catch { return null; }
+    try {
+      const data = JSON.parse(this.safe.decryptString(buf));
+      return { accs: parseAccs(data), purged: parsePurged(data) };
+    } catch { return null; }
   }
-  merge(map) {
-    for (const [id, a] of map) this.accs.set(id, this.accs.has(id) ? mergeAcc(this.accs.get(id), a) : a);
+  mergePurged(purgedMap) {
+    if (!purgedMap) return;
+    for (const [id, at] of purgedMap) {
+      if (at > (this.purged.get(id) || 0)) this.purged.set(id, at);
+    }
+  }
+  merge(map, { fromBad = false, badAt = 0 } = {}) {
+    for (const [id, rawAcc] of map) {
+      let a = rawAcc;
+      const purgedAt = this.purged.get(id) || 0;
+      if (purgedAt > 0) {
+        if (fromBad && badAt > 0 && badAt <= purgedAt) continue;
+        const items = a.items.filter((x) => x.at > purgedAt);
+        const held = a.held.filter((x) => x.at > purgedAt);
+        if (!this.accs.has(id) && a.since <= purgedAt) continue;
+        a = { ...a, since: Math.max(a.since, purgedAt), items, held };
+      }
+      this.accs.set(id, this.accs.has(id) ? mergeAcc(this.accs.get(id), a) : a);
+    }
   }
 
   // 解不开的旧文件：超过 30 天的删掉；最新的一个每 30 分钟再试一次，解开了并回来、删掉文件
@@ -137,11 +165,17 @@ class CrmQueue {
     if (!newest) return;
     let buf;
     try { buf = fs.readFileSync(newest.file); } catch { return; }
-    const map = this.decode(buf);
-    if (!map) return;
-    this.merge(map);
+    const decoded = this.decode(buf);
+    if (!decoded) return;
+    this.mergePurged(decoded.purged);
+    this.merge(decoded.accs, { fromBad: true, badAt: newest.at });
     this.saveNow();
-    if (!this.unreadable) { try { fs.rmSync(newest.file, { force: true }); } catch { /* 下次再删 */ } }
+    if (!this.unreadable) {
+      try { fs.rmSync(newest.file, { force: true }); } catch { /* 下次再删 */ }
+      if (!this.accs.size && !this.badFiles().length) {
+        try { fs.rmSync(this.file, { force: true }); } catch { /* 下次再删 */ }
+      }
+    }
   }
 
   // 换了人登录：解不开的旧队列（上一个人的聊天）一起删
@@ -162,9 +196,12 @@ class CrmQueue {
     if (buf) {
       // 系统还不能加密（启动早期 safeStorage 没准备好、钥匙环没解锁）：文件原样留着，能加密了再读（sweep）
       if (!this.canEncrypt()) { this.unreadable = true; return this.accs; }
-      const map = this.decode(buf);
-      if (map) this.accs = map;
-      else {
+      const decoded = this.decode(buf);
+      if (decoded) {
+        this.mergePurged(decoded.purged);
+        this.accs = new Map();
+        this.merge(decoded.accs);
+      } else {
         // 解不开（文件坏了、钥匙环拒绝）：改名留着，从空队列开始；checkBad 之后再试
         try { fs.renameSync(this.file, `${this.file}.bad-${this.now()}`); } catch { /* 改名失败就算了 */ }
         this.badAt = this.now(); // 刚失败的不马上再试
@@ -213,9 +250,13 @@ class CrmQueue {
     this.saveSoon();
   }
 
-  // 关开关、号被收回、电脑被停用、换成私人号、删号：队列和去重表一起删
+  // 关开关、号被收回、电脑被停用、换成私人号、删号：队列和去重表一起删，并记录 purged 水位防 .bad-* 复活
   purge(accId) {
-    if (this.load().delete(accId)) this.saveNow();
+    const id = String(accId);
+    const ts = this.now();
+    this.purged.set(id, Math.max(this.purged.get(id) || 0, ts));
+    const had = this.load().delete(id);
+    if (had || this.badFiles().length) this.saveNow();
   }
 
   // item: { mid, peer, out, at, approx?, text, name? }。返回是否新加入。
@@ -365,6 +406,9 @@ class CrmQueue {
     } else if (this.dropped.n && size < this.maxBytes * 0.9) {
       this.dropped = { n: 0, at: 0 }; // 队列传掉一些、回到上限以下了：清零
     }
+    if (!this.badFiles().length) {
+      for (const [id, at] of this.purged) if (at < cut) { this.purged.delete(id); changed = true; }
+    }
     this.bytes = size;
     return changed;
   }
@@ -379,12 +423,12 @@ class CrmQueue {
     if (this.timer) { this.timers.clearTimeout(this.timer); this.timer = null; }
     if (!this.accs || this.unreadable) return; // 读不了的文件不能被空队列覆盖或删掉
     try {
-      if (!this.accs.size) { fs.rmSync(this.file, { force: true }); return; }
+      if (!this.accs.size && !(this.purged.size && this.badFiles().length)) { fs.rmSync(this.file, { force: true }); return; }
       if (!this.canEncrypt()) throw new Error('系统不能加密，队列不写盘');
       this.trim();
       const accs = {};
       for (const [id, a] of this.accs) accs[id] = { ...a, seen: [...a.seen] };
-      const data = { v: 1, accs };
+      const data = { v: 1, accs, ...(this.purged.size ? { purged: Object.fromEntries(this.purged) } : {}) };
       writeFileAtomic(this.file, this.safe.encryptString(JSON.stringify(data)), { mode: 0o600 });
     } catch (e) {
       this.onError(e);

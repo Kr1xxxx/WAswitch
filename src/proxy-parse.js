@@ -1,5 +1,7 @@
 // 代理地址解析和“旧密码还能不能用”的判断。不依赖 Electron，自检脚本可以直接用 node 跑。
 
+const normHost = (h) => String(h || '').trim().replace(/^\[|\]$/g, '').toLowerCase();
+
 function parse(raw) {
   const text = (raw || '').trim();
   if (!text) return null;
@@ -8,7 +10,7 @@ function parse(raw) {
   let url;
   try { url = new URL(text); } catch { return { error: '代理地址格式不对' }; }
   const scheme = url.protocol.replace(':', '');
-  if (!['http', 'https', 'socks4', 'socks5'].includes(scheme)) return { error: `不支持的代理类型：${scheme}` };
+  if (!['http', 'https', 'socks5'].includes(scheme)) return { error: `不支持的代理类型：${scheme}` };
   // new URL() 会丢掉和协议默认值相同的端口（http 的 80、https 的 443）：用户明明写了，要从原文里补回来
   let port = url.port;
   if (!port) {
@@ -16,21 +18,33 @@ function parse(raw) {
     const m = /:(\d+)$/.exec(authority.slice(authority.lastIndexOf('@') + 1));
     if (m) port = String(Number(m[1]));
   }
-  if (!url.hostname || !port) return { error: '代理地址需要包含 IP 和端口，例如 socks5://127.0.0.1:7891' };
-  const username = decodeURIComponent(url.username || '');
-  const password = decodeURIComponent(url.password || '');
+  if (!url.hostname || !port) {
+    return { error: '代理地址需要包含 IP 和端口，例如 socks5://127.0.0.1:7891' };
+  }
+  const portNum = Number(port);
+  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    return { error: '代理端口无效（需为 1–65535）' };
+  }
+  let username;
+  let password;
+  try {
+    username = decodeURIComponent(url.username || '');
+    password = decodeURIComponent(url.password || '');
+  } catch {
+    return { error: '代理用户名或密码编码格式不对' };
+  }
   if (scheme.startsWith('socks') && (username || password)) {
     return { error: 'socks 代理不支持用户名密码，请改用 http:// 代理，或在 Clash 里转成本地端口' };
   }
   return {
     scheme,
-    host: url.hostname,
-    port: Number(port),
-    rules: `${scheme}://${url.hostname}:${port}`,
+    host: normHost(url.hostname),
+    port: portNum,
+    rules: `${scheme}://${url.hostname}:${portNum}`,
     username,
     password,
     // 保存到 accounts.json 的形式：不含密码
-    display: `${scheme}://${username ? `${encodeURIComponent(username)}@` : ''}${url.hostname}:${port}`,
+    display: `${scheme}://${username ? `${encodeURIComponent(username)}@` : ''}${url.hostname}:${portNum}`,
   };
 }
 
@@ -56,4 +70,4 @@ function keepOldPassword(plan, oldPlain) {
   return plan.kind === 'new' && !!oldPlain && plan.password === oldPlain;
 }
 
-module.exports = { parse, passwordPlan, keepOldPassword };
+module.exports = { parse, normHost, passwordPlan, keepOldPassword };

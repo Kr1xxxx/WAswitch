@@ -66,7 +66,12 @@ function registerMessageTools(server, hooks, { gate, confirmTimeoutMs, sessionIn
     const refused = await gate.check({ session, client, account, preview: false, timeoutMs: confirmTimeoutMs, kind: 'messages', chat: where.title, limit: n });
     if (refused) return fail(refused);
 
-    const r = await hooks.readMessages(id, { ref: where.ref, title: where.title, limit: n });
+    let r;
+    try {
+      r = await hooks.readMessages(id, { ref: where.ref, title: where.title, limit: n });
+    } finally {
+      gate.release(id, 'messages');
+    }
     if (!r.ok) return fail(REASONS[r.reason] || REASONS.unrecognized);
     const messages = r.messages.slice(-n).map((m) => {
       const item = { from_me: m.from_me === true, time: m.time || null, text: m.text || NO_TEXT };

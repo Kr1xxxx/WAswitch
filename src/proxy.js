@@ -9,7 +9,82 @@
 const { net, safeStorage, session } = require('electron');
 const { canEncrypt } = require('./secure-storage');
 const errtext = require('./errtext');
-const { parse, passwordPlan, keepOldPassword } = require('./proxy-parse');
+const { parse, normHost, passwordPlan, keepOldPassword } = require('./proxy-parse');
+
+// 严禁向软件自身访问的后台/出口探测域名注入某个 WhatsApp 账号的代理凭据
+function isSensitiveAuthTarget(rawUrl) {
+  if (!rawUrl) return false;
+  try {
+    const host = normHost(new URL(String(rawUrl)).hostname);
+    return host === 'laicrm.com' || host.endsWith('.laicrm.com')
+      || host === 'ipinfo.io' || host.endsWith('.ipinfo.io');
+  } catch {
+    return false;
+  }
+}
+
+function hostPortOf(rawUrl) {
+  if (!rawUrl) return '';
+  const s = String(rawUrl).trim();
+  if (!s) return '';
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`);
+    const host = normHost(u.hostname);
+    if (!host) return '';
+    const port = u.port || (u.protocol === 'https:' || u.protocol === 'wss:' ? '443' : u.protocol === 'http:' || u.protocol === 'ws:' ? '80' : '');
+    return port ? `${host}:${port}` : host;
+  } catch {
+    return '';
+  }
+}
+
+// 追踪各账号会话里由 Service Worker / 后台发起（无 webContents）的在途请求，
+// 使 app.on('login') 能精确归属到对应账号，解决同网关住宅代理多号 407 冲突。
+function createSwAuthTracker({ now = Date.now, ttlMs = 60 * 1000, maxEntries = 2048 } = {}) {
+  const inflight = new Map(); // reqId -> { accId, url, hostPort, at }
+  const prune = () => {
+    const cut = now() - ttlMs;
+    for (const [id, rec] of inflight) if (rec.at < cut) inflight.delete(id);
+  };
+  return {
+    onStart(accId, reqId, url) {
+      if (!accId || reqId === undefined || !url) return;
+      prune();
+      const s = String(url);
+      inflight.delete(reqId);
+      inflight.set(reqId, { accId: String(accId), url: s, hostPort: hostPortOf(s), at: now() });
+      while (inflight.size > maxEntries) inflight.delete(inflight.keys().next().value);
+    },
+    onDone(reqId) {
+      inflight.delete(reqId);
+    },
+    forgetAccount(accId) {
+      const id = String(accId);
+      for (const [reqId, rec] of inflight) if (rec.accId === id) inflight.delete(reqId);
+    },
+    size() {
+      prune();
+      return inflight.size;
+    },
+    ownersFor(url) {
+      if (!url) return [];
+      prune();
+      const target = String(url);
+      const exact = new Set();
+      for (const rec of inflight.values()) {
+        if (rec.url === target) exact.add(rec.accId);
+      }
+      if (exact.size) return [...exact];
+      const hp = hostPortOf(target);
+      if (!hp) return [];
+      const byHost = new Set();
+      for (const rec of inflight.values()) {
+        if (rec.hostPort && rec.hostPort === hp) byHost.add(rec.accId);
+      }
+      return [...byHost];
+    },
+  };
+}
 
 // 地址写错时用的“黑洞”代理：所有请求都会失败，而不是直连
 const BLACKHOLE = 'socks5://127.0.0.1:9';
@@ -29,10 +104,11 @@ function decryptPassword(enc) {
 
 // 候选账号必须先按请求所属 session 筛选。无法归属的后台请求仅在凭据完全一致时放行。
 function credentialsFor(authInfo, accounts) {
+  const targetHost = normHost(authInfo && authInfo.host);
   const choices = new Map();
   for (const acc of accounts) {
     const p = parse(acc.proxy);
-    if (!p || p.error || !p.username || p.host !== authInfo.host || p.port !== authInfo.port) continue;
+    if (!p || p.error || !p.username || normHost(p.host) !== targetHost || p.port !== authInfo.port) continue;
     if (acc.proxyPassword && !canEncrypt(safeStorage)) return null;
     const password = decryptPassword(acc.proxyPassword);
     if (acc.proxyPassword && !password) return null;
@@ -54,8 +130,8 @@ function closeConnections(ses) {
 
 // 把代理应用到账号的会话。返回 { ok } 或 { error }，出错时会话被设成黑洞，不会直连。
 async function apply(ses, raw) {
-  const p = parse(raw);
   try {
+    const p = parse(raw);
     if (p && p.error) {
       await ses.setProxy({ mode: 'fixed_servers', proxyRules: BLACKHOLE });
       return { error: p.error };
@@ -165,5 +241,5 @@ function passwordFor(oldRaw, oldEnc, newRaw, typed) {
   return '';
 }
 
-module.exports = { parse, passwordPlan, keepOldPassword, passwordFor, apply, test, testDirect, testSystem, encryptPassword, decryptPassword, credentialsFor };
+module.exports = { parse, normHost, isSensitiveAuthTarget, createSwAuthTracker, passwordPlan, keepOldPassword, passwordFor, apply, test, testDirect, testSystem, encryptPassword, decryptPassword, credentialsFor };
 

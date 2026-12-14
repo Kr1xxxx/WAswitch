@@ -421,7 +421,8 @@ class FloatCore {
       this.learnAlias(accId, st, msgs, true, chat, baseChat);
     } else {
       this.learnAlias(accId, st, msgs, false, '', baseChat);
-      chat = msgs.length ? this.canon(accId, chatHash(accId, msgs[msgs.length - 1].id)) : '';
+      const anchor = [...msgs].reverse().find((m) => !m.out && keyedId(m.id)) || msgs[msgs.length - 1];
+      chat = anchor ? this.canon(accId, chatHash(accId, anchor.id)) : '';
     }
     const newChat = chat !== st.chat;
     if (!newChat && this.behind(st, read, hs, newest)) return false;
@@ -674,12 +675,6 @@ class FloatCore {
     }
     if (!store || !store.link) return;
     let learned = false;
-    const chats = [...new Set(msgs.map((m) => chatOf(m.id)))];
-    if (chats.length === 2) {
-      const phone = chats.find((c) => PHONE_CHAT.test(c));
-      const lid = chats.find((c) => c.endsWith('@lid'));
-      if (phone && lid && store.link(accId, hashOf(accId, `chat|${phone}`), hashOf(accId, `chat|${lid}`))) learned = true;
-    }
     for (const m of msgs) {
       if (m.out || !shown(m) || !keyedId(m.id)) continue;
       const h = msgHash(accId, m.id);

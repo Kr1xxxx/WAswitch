@@ -6,6 +6,19 @@ const fs = require('fs');
 const path = require('path');
 
 const WIN_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
+// 高风险可执行/脚本/快捷方式扩展名：不静默落盘，统一退回系统“另存为”由用户显式确认
+const DANGEROUS_EXTS = new Set([
+  '.exe', '.msi', '.bat', '.cmd', '.ps1', '.vbs', '.js', '.hta',
+  '.scr', '.lnk', '.scf', '.url', '.library-ms', '.reg', '.pkg', '.command',
+]);
+function isDangerousFileName(name) {
+  const cleaned = cleanName(name);
+  if (!cleaned) return false;
+  const rawExt = path.extname(cleaned).toLowerCase();
+  if (DANGEROUS_EXTS.has(rawExt)) return true;
+  const safe = safeFileName(name, '');
+  return DANGEROUS_EXTS.has(path.extname(safe).toLowerCase());
+}
 function cleanName(name) {
   const n = String(name || '').replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, '_').replace(/\s+/g, ' ').trim();
   return n.replace(/[. ]+$/, ''); // Windows 不允许结尾是点或空格
@@ -31,9 +44,32 @@ function safeFileName(name, fallback) {
 // downloadsPath()：系统“下载”文件夹；getAccounts()：全部账号；findAcc(id)：按编号找号
 function createDownloads({ downloadsPath, getAccounts, findAcc, warn = console.warn }) {
   function downloadDirOf(acc) {
-    const base = safeName(acc.name, `account-${safeName(acc.id, 'x')}`);
-    const dup = getAccounts().some((a) => a !== acc && safeName(a.name, '') === base);
-    return path.join(downloadsPath(), 'WAswitch', dup ? `${base}-${safeName(acc.id, 'x')}` : base);
+    const list = getAccounts();
+    const baseOf = (a) => safeName(a.name, `account-${safeName(a.id, 'x')}`);
+    const idOf = (a) => safeName(a.id, 'x');
+    const names = new Map();
+    for (const a of list) names.set(a, baseOf(a));
+    if (!names.has(acc)) names.set(acc, baseOf(acc));
+    // 不区分大小写判重并做不动点迭代，彻底闭环解决连字符后缀撞车（如 Anna / anna / Anna-1）
+    for (let round = 0; round < list.length + 2; round += 1) {
+      const groups = new Map();
+      for (const [a, name] of names) {
+        const k = name.toLowerCase();
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(a);
+      }
+      let changed = false;
+      for (const grp of groups.values()) {
+        if (grp.length < 2) continue;
+        for (const a of grp) {
+          const cur = names.get(a);
+          const next = `${cur}-${idOf(a)}`;
+          if (next !== cur) { names.set(a, next); changed = true; }
+        }
+      }
+      if (!changed) break;
+    }
+    return path.join(downloadsPath(), 'WAswitch', names.get(acc));
   }
   const reserved = new Set(); // 正在下载的目标路径，同时下两个同名文件不会撞
   function uniquePath(dir, filename) {
@@ -59,13 +95,15 @@ function createDownloads({ downloadsPath, getAccounts, findAcc, warn = console.w
         const n = (active.get(id) || 1) - 1;
         if (n > 0) active.set(id, n); else active.delete(id);
       });
+      const rawName = path.basename(item.getFilename() || '');
+      if (isDangerousFileName(rawName)) return; // 危险扩展名不设路径，退回系统“另存为”对话框
       const dir = downloadDirOf(cur);
       let target = null;
       try {
         fs.mkdirSync(dir, { recursive: true });
         if (!fs.statSync(dir).isDirectory()) throw new Error('not a folder');
         fs.accessSync(dir, fs.constants.W_OK);
-        target = uniquePath(dir, safeFileName(path.basename(item.getFilename() || ''), 'download'));
+        target = uniquePath(dir, safeFileName(rawName, 'download'));
       } catch (e) {
         warn(`账号 ${id} 的下载文件夹不可写（${e.code || e.message}），改用另存为对话框`);
       }
@@ -78,4 +116,4 @@ function createDownloads({ downloadsPath, getAccounts, findAcc, warn = console.w
   return { setup, downloadDirOf, isDownloading: (id) => active.has(id) };
 }
 
-module.exports = { createDownloads, safeName, safeFileName };
+module.exports = { createDownloads, safeName, safeFileName, isDangerousFileName, DANGEROUS_EXTS };

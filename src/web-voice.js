@@ -75,7 +75,7 @@ const READ_CODE = (dataId) => `(async (ID, DB, PAGE, MAX) => {
       out.info.fields = Object.keys(rec).slice(0, 80);
       out.info.type = typeof rec.type === 'string' ? rec.type.slice(0, 20) : '';
       const sec = Number(rec.duration);
-      out.seconds = Number.isFinite(sec) && sec > 0 && sec < 36000 ? Math.round(sec) : 0;
+      out.seconds = Number.isFinite(sec) && sec > 0 ? Math.min(36000, Math.round(sec)) : 0;
       const mk = b64(rec.mediaKey);
       const dp = typeof rec.directPath === 'string' && rec.directPath.startsWith('/') ? rec.directPath : '';
       const url = typeof rec.deprecatedMms3Url === 'string' ? rec.deprecatedMms3Url : '';
@@ -204,7 +204,10 @@ async function fetchVoice(wc, fetch, dataId, opts = {}) {
   }
   if (r.why === 'loading') return { kind: 'loading', code: 'W2 loading', seconds: 0 };
   if (r.why) { note(opts.accId || '', r.why, r.info); return { kind: 'nomedia', code: `W2 ${r.why}`, seconds: r.seconds }; }
-  if (opts.maxSeconds && r.seconds > opts.maxSeconds) return { kind: 'long', code: '', seconds: r.seconds };
+  if (opts.maxSeconds) {
+    if (!(r.seconds > 0)) return { kind: 'nomedia', code: 'W2 bad_duration', seconds: 0 };
+    if (r.seconds > opts.maxSeconds) return { kind: 'long', code: '', seconds: r.seconds };
+  }
   const d = await download(fetch, r.key);
   r.key.mediaKey = '';
   if (d.ok) return { ok: true, data: d.data, seconds: r.seconds };

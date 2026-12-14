@@ -3,8 +3,18 @@
 //   带 --waswitch-mcp-bridge 参数直接运行时：当作 stdio 桥接（给 Claude Desktop 这类只支持 stdio 的客户端）。
 const BRIDGE_ARG = '--waswitch-mcp-bridge';
 
-if (process.argv.includes(BRIDGE_ARG)) {
+function runBridge() {
   require('../../bin/waswitch-mcp.js');
+}
+
+if (require.main === module && process.argv.includes(BRIDGE_ARG)) {
+  runBridge();
 } else {
-  module.exports = { setupMcp: require('./index').setupMcp, McpController: require('./server').McpController, BRIDGE_ARG };
+  // setupMcp / McpController 采用惰性 getter：runVerifiedBridge 仅调 runBridge() 时不求值 ./index，绝不触发顶层 require('electron')
+  module.exports = {
+    get setupMcp() { return require('./index').setupMcp; },
+    get McpController() { return require('./server').McpController; },
+    runBridge,
+    BRIDGE_ARG,
+  };
 }

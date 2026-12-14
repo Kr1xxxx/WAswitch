@@ -63,7 +63,7 @@ function detectLang(text) {
 function isChinese(text) {
   const t = String(text || '').slice(0, 2000)
     .replace(/(?:https?:\/\/|www\.)[^\s\u3400-\u4dbf\u4e00-\u9fff]+/gi, ' ')
-    .replace(/[^\s\u3400-\u4dbf\u4e00-\u9fff]+@[^\s\u3400-\u4dbf\u4e00-\u9fff]+\.[^\s\u3400-\u4dbf\u4e00-\u9fff]+/g, ' ');
+    .replace(/[^\s@\u3400-\u4dbf\u4e00-\u9fff]+@[^\s@.\u3400-\u4dbf\u4e00-\u9fff]+(?:\.[^\s@.\u3400-\u4dbf\u4e00-\u9fff]+)+/g, ' ');
   if (/[぀-ヿ가-힯]/.test(t)) return false;
   const han = (t.match(/[\u3400-\u4dbf\u4e00-\u9fff]/g) || []).length;
   const words = (t.replace(/[\u3400-\u4dbf\u4e00-\u9fff]/g, ' ').match(/\p{L}+/gu) || []).length;

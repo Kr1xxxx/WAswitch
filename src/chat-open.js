@@ -47,19 +47,42 @@ const WHY = {
 //   liteOpen(id, jid)                     轻量模式选中这个对话
 //   request() / setRequest(req, ms) / clearRequest()   窗口顶部的横幅（和切换账号、起草回复共用）
 //   wait(ms), now()
+const GROUP_JID_RE = /@(?:g\.us|broadcast|newsletter)$/i;
+const sameMsgIds = (a, b) => {
+  const x = Array.isArray(a) ? a : [];
+  const y = Array.isArray(b) ? b : [];
+  return x.length === y.length && x.every((v, i) => v === y[i]);
+};
+// 跳转前已有对话时，若读到的仍是同一 JID 或同一标题+消息列表，说明页面尚未完成跳转（旧 DOM）
+function isStalePeer(before, after) {
+  if (!before || !after) return false;
+  if (before.chat && after.chat && before.chat === after.chat) return true;
+  if (!after.chat && before.title && after.title && before.title === after.title && sameMsgIds(before.msgIds, after.msgIds)) return true;
+  return false;
+}
+function isOtherPhoneTitle(title, digits) {
+  const s = String(title || '').trim();
+  if (!s || !/^[\d\s+().-]+$/.test(s)) return false;
+  const d = s.replace(/\D/g, '');
+  if (d.length < 7) return false;
+  return !chatMatches(digits, { title: s, number: '' });
+}
+
 function createChatOpener(deps) {
   let inFlight = false;
   let nonce = 0;
   const now = deps.now || Date.now;
+  const isLocked = () => (typeof deps.locked === 'function' ? !!deps.locked() : false);
 
   const peerOf = (p) => (p ? { title: p.title, number: jidNumber(p.chat) } : null);
 
   // 网页版：已经开着就不刷新；否则跳转，等对话出现
   async function openWeb(acc, digits, { checkCompose, activate }) {
+    if (isLocked()) return { result: 'failed', reason: 'locked' };
     const wc = deps.webContents(acc.id);
     if (!wc) return { result: 'failed', reason: 'not_loaded' };
     const peer = await deps.waPage.readChatPeer(wc);
-    if (peer && chatMatches(digits, peerOf(peer))) {
+    if (peer && !GROUP_JID_RE.test(peer.chat || '') && chatMatches(digits, peerOf(peer))) {
       activate();
       return { result: 'already' };
     }
@@ -67,18 +90,36 @@ function createChatOpener(deps) {
       const st = await deps.waPage.composeState(wc, '');
       if (st && st.box && !st.empty) return { result: 'ask', why: 'not_empty' };
     }
+    if (isLocked()) return { result: 'failed', reason: 'locked' };
     activate();
     if (!deps.navigate(acc.id, sendUrl(digits))) return { result: 'failed', reason: 'not_loaded' };
     // 跳转后页面从头加载，加载完 WhatsApp 会打开这个号码的对话。号码对上算确认；
-    // 开了一个对话但看不出号码（已存成联系人、新版的隐藏号码 id）也算打开了，只是没确认
+    // 拒绝群聊、异客号码与未跳转的旧 DOM 误报 opened
     const until = now() + WEB_WAIT_MS;
     await deps.wait(WEB_STEP_MS);
     while (now() < until) {
+      if (isLocked()) return { result: 'failed', reason: 'locked' };
       const cur = deps.webContents(acc.id);
       if (!cur || !deps.findAcc(acc.id)) return { result: 'failed', reason: 'gone' };
       const p = await deps.waPage.readChatPeer(cur);
-      if (p && chatMatches(digits, peerOf(p))) return { result: 'opened' };
-      if (p && (p.title || p.chat)) return { result: 'opened', unconfirmed: true, title: p.title };
+      if (p) {
+        const chatStr = String(p.chat || '');
+        if (GROUP_JID_RE.test(chatStr)) {
+          await deps.wait(WEB_STEP_MS);
+          continue;
+        }
+        if (chatMatches(digits, peerOf(p))) return { result: 'opened' };
+        const pNum = jidNumber(chatStr);
+        if (pNum && pNum !== digits) {
+          await deps.wait(WEB_STEP_MS);
+          continue;
+        }
+        if (isOtherPhoneTitle(p.title, digits) || isStalePeer(peer, p)) {
+          await deps.wait(WEB_STEP_MS);
+          continue;
+        }
+        if (p.title || chatStr) return { result: 'opened', unconfirmed: true, title: p.title };
+      }
       await deps.wait(WEB_STEP_MS);
     }
     return { result: 'failed', reason: 'no_chat' };
@@ -107,6 +148,7 @@ function createChatOpener(deps) {
   // phone：只有数字的国际号码（不带 +），MCP 那边已经整理好。
   // 返回 { result: 'opened' | 'already' | 'pending' | 'busy' | 'gone' | 'failed', why?, reason?, unconfirmed?, found?, title? }
   async function open({ accountId, phone, client }) {
+    if (isLocked()) return { result: 'failed', reason: 'locked' };
     const cur = deps.request();
     if (inFlight || (cur && (cur.kind === 'open' || cur.kind === 'draft'))) return { result: 'busy' };
     const acc = deps.findAcc(accountId);
@@ -131,6 +173,7 @@ function createChatOpener(deps) {
   // 用户在侧栏「开聊」页选了号、粘贴号码点「开聊」。force：输入框里有没发的字，用户点了「仍然打开」。
   // 返回值和 open 一样，另外 reason 可能是 lite（轻量号不能给没聊过的号码发消息）、not_empty（输入框里有没发的字）
   async function openForUser({ accountId, phone, force = false }) {
+    if (isLocked()) return { result: 'failed', reason: 'locked' };
     const cur = deps.request();
     if (inFlight || (cur && (cur.kind === 'open' || cur.kind === 'draft'))) return { result: 'busy' };
     const acc = deps.findAcc(accountId);
@@ -153,7 +196,7 @@ function createChatOpener(deps) {
     if (!req || req.kind !== 'open' || inFlight) return;
     const acc = deps.findAcc(req.id);
     deps.clearRequest();
-    if (!yes || !acc) return;
+    if (!yes || !acc || isLocked()) return;
     inFlight = true;
     try {
       await deps.activateForUser(req.id);

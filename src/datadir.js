@@ -20,6 +20,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { writeJsonAtomic } = require('./atomic');
 
 const ROOT = 'D:\\WAswitch';
@@ -38,9 +39,26 @@ const MAX_TRIES = 3;
 const SPARE = 1.1; // D 盘剩余空间至少是要搬的 1.1 倍
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const exists = (p) => { try { fs.statSync(p); return true; } catch { return false; } };
-const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
+const isDir = (p) => { try { const st = fs.lstatSync(p); return !st.isSymbolicLink() && st.isDirectory(); } catch { return false; } };
 function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } }
+
+// Windows 创建或认领 D:\WAswitch\data 时收紧 NTFS DACL：去掉继承，仅保留 SYSTEM、Administrators 与当前用户完全控制
+function tightenAcl(dir, { platform = process.platform, runAcl = null, user: userOverride } = {}) {
+  if (platform !== 'win32') return false;
+  if (!runAcl && process.platform !== 'win32') return false;
+  const fallbackUser = () => { try { return os.userInfo().username || ''; } catch { return ''; } };
+  const user = userOverride !== undefined ? String(userOverride || '') : (userName() || fallbackUser());
+  if (!user) return false;
+  const args = [dir, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '/grant:r', `${user}:(OI)(CI)F`];
+  try {
+    if (runAcl) runAcl('icacls', args);
+    else execFileSync('icacls', args, { windowsHide: true, stdio: 'ignore', timeout: 10000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // 能在这个文件夹里写文件（文件夹要已经存在）
 function writable(dir) {
@@ -71,10 +89,22 @@ const sameHome = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toL
 function userName() {
   try { return `${process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\` : ''}${os.userInfo().username}`; } catch { return ''; }
 }
-// 'mine' | 'other' | 'none'（没有记号）| 'broken'（有记号但读不懂）
+// 'mine' | 'other' | 'none'（没有记号）| 'denied'（无权读取或软链）| 'broken'（有记号但读不懂）
 function ownerOf(dir, home) {
+  const file = path.join(dir, OWNER);
+  try {
+    if (fs.lstatSync(file).isSymbolicLink()) return 'denied';
+  } catch (e) {
+    if (e.code === 'ENOENT') return 'none';
+    if (e.code === 'EACCES' || e.code === 'EPERM') return 'denied';
+    return 'broken';
+  }
   let raw;
-  try { raw = fs.readFileSync(path.join(dir, OWNER), 'utf8'); } catch (e) { return e.code === 'ENOENT' ? 'none' : 'broken'; }
+  try { raw = fs.readFileSync(file, 'utf8'); } catch (e) {
+    if (e.code === 'ENOENT') return 'none';
+    if (e.code === 'EACCES' || e.code === 'EPERM') return 'denied';
+    return 'broken';
+  }
   let o;
   try { o = JSON.parse(raw); } catch { return 'broken'; }
   if (!o || typeof o.home !== 'string' || !o.home) return 'broken';
@@ -82,9 +112,10 @@ function ownerOf(dir, home) {
 }
 const ownerBody = (home) => ({ home, user: userName(), at: new Date().toISOString() });
 // 记成自己的。两个用户同时来：只有先建出文件的那个算（wx），另一个读回来不是自己就返回 false
-function claimOwner(dir, home) {
+function claimOwner(dir, home, aclOpts) {
   try {
     fs.writeFileSync(path.join(dir, OWNER), JSON.stringify(ownerBody(home), null, 2), { flag: 'wx' });
+    tightenAcl(dir, aclOpts);
     return true;
   } catch (e) {
     if (e.code === 'EEXIST') return ownerOf(dir, home) === 'mine';
@@ -92,11 +123,11 @@ function claimOwner(dir, home) {
   }
 }
 // 新装时能不能用这个文件夹：自己的，或者没记号也没账号数据（顺手记上自己）
-function adopt(dir, home) {
+function adopt(dir, home, aclOpts) {
   const who = ownerOf(dir, home);
   if (who === 'mine') return true;
   if (who !== 'none' || hasData(dir)) return false;
-  try { return claimOwner(dir, home); } catch { return false; }
+  try { return claimOwner(dir, home, aclOpts); } catch { return false; }
 }
 
 // 当前 Windows 用户是否实际拥有 D:\WAswitch（data/owner.json）所有权。
@@ -125,19 +156,43 @@ function rootUsable(root) {
 
 // 选这次用哪个文件夹。不抛错：任何意外都留在 home（C 盘），软件照常打开
 // 返回 { dir, home, pointer, fallback, wanted, fresh, shared }（shared：指针指的是别的用户的数据，这次去掉了指针）
-function resolve({ platform = process.platform, home, root = ROOT } = {}) {
+function resolve({ platform = process.platform, home, root = ROOT, runAcl = null } = {}) {
   const out = { dir: home, home, pointer: null, fallback: false, wanted: '', fresh: false, shared: '' };
   if (platform !== 'win32') return out;
+  const aclOpts = { platform, runAcl };
   try {
     const pointer = readPointer(home);
     out.pointer = pointer;
     if (pointer) {
-      if (writable(pointer.dir)) {
+      const pResolved = path.resolve(pointer.dir);
+      const pParent = path.dirname(pResolved);
+      const parentOk = pParent === pResolved || isDir(pParent);
+      if (parentOk && writable(pointer.dir)) {
         let who = ownerOf(pointer.dir, home);
-        // 1.0.1 的指针还没有记号：补记成自己。和别的用户同时补、被别人抢先 → 当别人的
-        if (who === 'none') { try { who = claimOwner(pointer.dir, home) ? 'mine' : 'other'; } catch { who = 'mine'; } }
-        // 记号坏了：分不清是谁的，照旧用（这是自己指针指的地方），重写成自己
-        else if (who === 'broken') { try { writeJsonAtomic(path.join(pointer.dir, OWNER), ownerBody(home), 2); } catch { /* 下次再写 */ } who = 'mine'; }
+        if (who === 'denied') {
+          out.fallback = true;
+          out.wanted = pointer.dir;
+          return out;
+        }
+        // 1.0.1 的指针还没有记号：补记成自己。写失败一律回退 C 盘，绝不放行
+        if (who === 'none') {
+          try { who = claimOwner(pointer.dir, home, aclOpts) ? 'mine' : 'other'; } catch {
+            out.fallback = true;
+            out.wanted = pointer.dir;
+            return out;
+          }
+        } else if (who === 'broken') {
+          // 记号内容坏了：重写成功才认成自己，写失败回退 C 盘
+          try {
+            writeJsonAtomic(path.join(pointer.dir, OWNER), ownerBody(home), 2);
+            tightenAcl(pointer.dir, aclOpts);
+            who = 'mine';
+          } catch {
+            out.fallback = true;
+            out.wanted = pointer.dir;
+            return out;
+          }
+        }
         if (who === 'mine') { out.dir = pointer.dir; return out; }
         // 别的用户的：不再共用。去掉指针，按没有指针的电脑处理（这次留在 C 盘，那份数据一点不动）
         try { fs.rmSync(path.join(home, POINTER), { force: true }); } catch { /* 删不掉：下次还会走到这里，结果一样 */ }
@@ -146,7 +201,7 @@ function resolve({ platform = process.platform, home, root = ROOT } = {}) {
         return out;
       }
       // 指的文件夹不见了，但 D:\WAswitch 在、C 盘也没数据（比如有人删了 data）：重新建，不要永远停在 C 盘
-      if (pointer.dir === dataDirOf(root) && !hasData(home) && rootUsable(root) && adopt(pointer.dir, home)) { out.dir = pointer.dir; return out; }
+      if (pointer.dir === dataDirOf(root) && !hasData(home) && rootUsable(root) && adopt(pointer.dir, home, aclOpts)) { out.dir = pointer.dir; return out; }
       // 打不开：这次用 C 盘，指针的位置不改。C 盘那份旧数据（如果还没删）这次又被用了，以后不再删它
       out.fallback = true;
       out.wanted = pointer.dir;
@@ -156,7 +211,7 @@ function resolve({ platform = process.platform, home, root = ROOT } = {}) {
     if (hasData(home)) return out; // 老电脑：先留在 C，空闲时再搬
     if (!rootUsable(root)) return out;
     // 同一台电脑别的用户已经在用 D:\WAswitch\data：不碰，用 C 盘
-    if (!adopt(dataDirOf(root), home)) return out;
+    if (!adopt(dataDirOf(root), home, aclOpts)) return out;
     out.dir = dataDirOf(root);
     out.fresh = true;
     try { writePointer(home, { dir: out.dir, cleanC: false }); out.pointer = { dir: out.dir, cleanC: false }; } catch { /* 下次启动 C 盘照样没数据，还会选 D */ }
@@ -270,14 +325,14 @@ function move({ home, root = ROOT, cp = fs.cpSync, statfs = fs.statfsSync, wait 
     if (readPointer(home)) return { ok: false, reason: 'already' };
     if (!hasData(home)) return { ok: false, reason: 'nodata' };
     if (!isDir(root)) return fail('noroot');
-    // 同一台电脑别的用户的（或者记号读不懂）：不碰
+    // 同一台电脑别的用户的（或者记号读不懂/无权读取）：不碰
     const who = ownerOf(dest, home);
-    if (who === 'other' || who === 'broken') return fail('owner');
+    if (who === 'other' || who === 'broken' || who === 'denied') return fail('owner');
     // D:\WAswitch\data 里已经有账号数据（以前在 D 盘用过）：不覆盖
     if (hasData(dest)) return fail('exists');
     // 复制要几分钟：先记上自己，这期间别的用户第一次打开不会用这个空文件夹（不然改名前删 dest 会删掉他刚写的东西）
     if (who === 'none') {
-      try { fs.mkdirSync(dest, { recursive: true }); claimed = claimOwner(dest, home); } catch (e) { return fail('owner', e); }
+      try { fs.mkdirSync(dest, { recursive: true }); claimed = claimOwner(dest, home, { platform: process.platform }); } catch (e) { return fail('owner', e); }
       if (!claimed) return fail('owner');
     }
     const src = measure(home);
@@ -296,6 +351,7 @@ function move({ home, root = ROOT, cp = fs.cpSync, statfs = fs.statfsSync, wait 
     if (hasData(dest)) return fail('exists');
     try { fs.rmSync(dest, { recursive: true, force: true }); } catch (e) { return fail('dest', e); }
     try { renameRetry(tmp, dest, wait); } catch (e) { return fail('rename', e); }
+    tightenAcl(dest, { platform: process.platform });
     try { writePointer(home, { dir: dest, cleanC: true, movedAt: Date.now() }); } catch (e) {
       // 指针写不进去：这份 D 盘的副本没人会用，改回 tmp 再删，留在 C
       try { fs.renameSync(dest, tmp); } catch { /* 删不掉就留着，下次搬前会先删 tmp */ }
@@ -363,4 +419,4 @@ function fallbackText(start) {
   return '';
 }
 
-module.exports = { ROOT, POINTER, STATE, OWNER, ownerOf, ownsRoot, KEEP, SKIP, apply, resolve, shouldMove, noteAttempt, move, cleanOld, measure, hasData, readPointer, readState, waitForExit, takeLock, MOVE_WAIT_MS, fallbackText, MAX_TRIES, RETRY_MS };
+module.exports = { ROOT, POINTER, STATE, OWNER, ownerOf, ownsRoot, tightenAcl, KEEP, SKIP, apply, resolve, shouldMove, noteAttempt, move, cleanOld, measure, hasData, readPointer, readState, waitForExit, takeLock, MOVE_WAIT_MS, fallbackText, MAX_TRIES, RETRY_MS };

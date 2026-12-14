@@ -47,16 +47,41 @@ function cleanVia(v) {
 }
 
 // 别名表（_chats.json）的 alias、seen 两张表各自合并，b 优先。返回要盖到合并结果上的键（两边不都是表就不返回）。
-// 读不了期间或搬家时 link 可能留下两跳链：压平成一跳
+// 读不了期间或搬家时 link 可能留下多跳链或 A<->B / 多元指针环：按 b 优先消环并压平成一跳
 function mergeMeta(a, b) {
   const out = {};
   const obj = (v) => v && typeof v === 'object' && !Array.isArray(v);
   if (obj(a.alias) && obj(b.alias)) {
-    const alias = { ...a.alias, ...b.alias };
+    const alias = {};
+    const reaches = (from, target) => {
+      let cur = from;
+      const seen = new Set();
+      while (typeof cur === 'string' && Object.hasOwn(alias, cur) && !seen.has(cur)) {
+        seen.add(cur);
+        cur = alias[cur];
+        if (cur === target) return true;
+      }
+      return false;
+    };
+    const add = (src) => {
+      for (const [k, to] of Object.entries(src)) {
+        if (Object.hasOwn(alias, k)) continue;
+        if (typeof to !== 'string' || !to || to === k) continue;
+        if (reaches(to, k)) continue;
+        alias[k] = to;
+      }
+    };
+    add(b.alias);
+    add(a.alias);
     for (const k of Object.keys(alias)) {
       let to = alias[k];
-      for (let i = 0; i < 4 && typeof alias[to] === 'string' && alias[to] !== to && alias[to] !== k; i += 1) to = alias[to];
-      alias[k] = to;
+      const seen = new Set([k]);
+      while (typeof alias[to] === 'string' && !seen.has(alias[to])) {
+        seen.add(to);
+        to = alias[to];
+      }
+      if (to === k) delete alias[k];
+      else alias[k] = to;
     }
     out.alias = alias;
   }
@@ -168,7 +193,7 @@ class TrStore {
     if (!CHAT_KEY.test(String(chat))) return chat;
     const e = this.meta(acc);
     const to = e && e.data.alias[chat];
-    return typeof to === 'string' && CHAT_KEY.test(to) ? to : chat;
+    return typeof to === 'string' && CHAT_KEY.test(to) && to !== chat ? to : chat;
   }
 
   // 同一个对话的所有 hash：正式的排第一
@@ -191,7 +216,8 @@ class TrStore {
     if (!this.hasFile(acc, a) && this.hasFile(acc, b)) [a, b] = [b, a];
     const e = this.meta(acc);
     if (!e) return false;
-    for (const [k, to] of Object.entries(e.data.alias)) if (to === b) e.data.alias[k] = a;
+    for (const [k, to] of Object.entries(e.data.alias)) if (to === b && k !== a) e.data.alias[k] = a;
+    if (e.data.alias[a] === b) delete e.data.alias[a];
     e.data.alias[b] = a;
     this.touch(e);
     return true;
@@ -482,4 +508,4 @@ function migrate(from, to) {
   return n;
 }
 
-module.exports = { TrStore, TR_MAX, VIEW_MAX, textKey, cleanVia, pickDir, migrate, dirInfo };
+module.exports = { TrStore, TR_MAX, VIEW_MAX, textKey, cleanVia, mergeMeta, pickDir, migrate, dirInfo };

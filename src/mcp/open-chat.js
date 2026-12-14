@@ -27,6 +27,7 @@ const REASONS = {
   problem: '这个账号的页面有问题（例如代理连不上），先在 WAswitch 里处理好再试。',
   no_chat: '页面已经跳到这个号码，但 40 秒内没看到对话打开。可能这个号码没有注册 WhatsApp（页面上会有提示），或者网络慢还在加载。请用户看一下 WAswitch 窗口。',
   gone: '这个账号在打开过程中被删除或重新加载了。',
+  locked: 'WAswitch 聊天已锁定。',
 };
 
 // hooks（main.js 提供）：

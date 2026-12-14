@@ -30,14 +30,18 @@ class ChatGate {
     this.now = now;
     this.onChange = onChange;
     this.allows = new Map(); // `${session}|${account}|${kind}|${preview}` -> { session, client, accountId, accountName, kind, preview, until }
-    this.lastRead = new Map(); // `${kind}|${accountId}` -> 时间
-    this.denials = new Map(); // `${session}|${account}` -> 最近一次拒绝时间
-    this.denyHistory = new Map(); // session -> 最近的拒绝时间列表
-    this.blockedUntil = new Map(); // session -> 不再弹框直到
+    this.lastRead = new Map(); // `${kind}|${accountId}` -> 时间（放行即预占）
+    this.inFlight = new Set(); // `${kind}|${accountId}` -> 正在读取中（单账号读互斥）
+    this.denials = new Map(); // accountId -> 最近一次拒绝时间（全局，不随换会话重置）
+    this.denyHistory = new Map(); // 'global' -> 最近的拒绝时间列表
+    this.blockedUntil = new Map(); // 'global' -> 不再弹框直到
     this.log = []; // { at, client, account, count, preview, kind }
   }
 
   key(session, accountId, preview, kind = 'list') { return `${session}|${accountId}|${kind}|${preview ? 1 : 0}`; }
+
+  release(accountId, kind = 'list') { this.inFlight.delete(`${kind}|${accountId}`); }
+  releaseMany(accounts, kind = 'list') { for (const a of accounts) this.inFlight.delete(`${kind}|${a.id}`); }
 
   activeAllows() {
     const t = this.now();
@@ -54,40 +58,49 @@ class ChatGate {
   }
   clearSession(session) {
     for (const [k, a] of this.allows) if (a.session === session) this.allows.delete(k);
-    for (const k of this.denials.keys()) if (k.startsWith(`${session}|`)) this.denials.delete(k);
-    this.denyHistory.delete(session);
-    this.blockedUntil.delete(session);
     this.onChange();
   }
   // 预览开关从关变开：之前“不含预览”的允许不能升级成含预览，全部清掉最省事也最稳妥
   previewTurnedOn() { this.clearAll(); }
 
-  // 返回 null 表示可以读，否则返回给 AI 的说明
+  // 返回 null 表示可以读（同时预占限速时间戳与读互斥），否则返回给 AI 的说明
   async check({ session, client, account, preview, timeoutMs, kind = 'list', chat = '', limit = 0 }) {
+    const rateKey = `${kind}|${account.id}`;
     const t = this.now();
-    const last = this.lastRead.get(`${kind}|${account.id}`);
+    if (this.inFlight.has(rateKey)) return '这个账号正在读取中，请稍后再试。';
+    const last = this.lastRead.get(rateKey);
     if (last && t - last < RATE_MS) return `同一账号每 5 秒最多读一次，请 ${Math.ceil((RATE_MS - (t - last)) / 1000)} 秒后再试。`;
     const key = this.key(session, account.id, preview, kind);
     const allow = this.allows.get(key);
-    if (allow && allow.until > t) return null;
-
-    // 拒绝后的冷却，不弹框
-    const blocked = this.blockedUntil.get(session);
-    if (blocked && blocked > t) return `用户在 10 分钟内拒绝了 ${DENY_LIMIT} 次，这个连接 ${Math.ceil((blocked - t) / 60000)} 分钟内不会再请求确认。`;
-    const denied = this.denials.get(`${session}|${account.id}`);
-    if (denied && t - denied < DENY_COOLDOWN_MS) return `用户刚拒绝过，请 ${Math.ceil((DENY_COOLDOWN_MS - (t - denied)) / 1000)} 秒后再试。`;
-
-    const answer = await this.hooks.confirmRead({ client, account: account.name, includePreview: preview, timeoutMs, kind, chat, limit });
-    if (answer === 'busy') return '已经有一个确认框在等用户处理，请稍后再试。';
-    // 拿不到会话 id 时，所有这类调用会共用一个允许，所以只当“允许这一次”
-    if (answer === 'ten' && session === 'unknown') return null;
-    if (answer === 'ten') {
-      this.allows.set(key, { session, client, accountId: account.id, accountName: account.name, kind, preview, until: this.now() + ALLOW_MS });
-      this.onChange();
+    if (allow && allow.until > t) {
+      this.lastRead.set(rateKey, t);
+      this.inFlight.add(rateKey);
       return null;
     }
-    if (answer === 'once') return null;
-    this.recordDenial(session, account.id);
+
+    // 拒绝后的冷却（全局，不随换会话重置），不弹框
+    const blocked = this.blockedUntil.get('global');
+    if (blocked && blocked > t) return `用户在 10 分钟内拒绝了 ${DENY_LIMIT} 次，${Math.ceil((blocked - t) / 60000)} 分钟内不会再请求确认。`;
+    const denied = this.denials.get(String(account.id));
+    if (denied && t - denied < DENY_COOLDOWN_MS) return `用户刚拒绝过，请 ${Math.ceil((DENY_COOLDOWN_MS - (t - denied)) / 1000)} 秒后再试。`;
+
+    const answer = await this.hooks.confirmRead({ client, account: account.name, accountId: account.id, includePreview: preview, timeoutMs, kind, chat, limit });
+    if (answer === 'busy') return '已经有一个确认框在等用户处理，请稍后再试。';
+    if (answer === 'ten' || answer === 'once') {
+      const t2 = this.now();
+      if (this.inFlight.has(rateKey)) return '这个账号正在读取中，请稍后再试。';
+      const last2 = this.lastRead.get(rateKey);
+      if (last2 && t2 - last2 < RATE_MS) return `同一账号每 5 秒最多读一次，请 ${Math.ceil((RATE_MS - (t2 - last2)) / 1000)} 秒后再试。`;
+      // 拿不到会话 id 时，所有这类调用会共用一个允许，所以只当“允许这一次”
+      if (answer === 'ten' && session !== 'unknown') {
+        this.allows.set(key, { session, client, accountId: account.id, accountName: account.name, kind, preview, until: t2 + ALLOW_MS });
+        this.onChange();
+      }
+      this.lastRead.set(rateKey, t2);
+      this.inFlight.add(rateKey);
+      return null;
+    }
+    this.recordDenial(account.id);
     return '用户没有允许（拒绝或 2 分钟内没有确认）。60 秒内不要再请求。';
   }
 
@@ -95,46 +108,61 @@ class ChatGate {
   // accounts: [{ id, name }]；ask: 传给 confirmRead 的其他内容（kind、query）。返回 null 表示可以读
   async checkMany({ session, client, accounts, preview, timeoutMs, ask = {} }) {
     const t = this.now();
+    if (accounts.some((a) => this.inFlight.has(`list|${a.id}`))) return '有账号正在读取中，请稍后再试。';
     const waits = accounts.map((a) => this.lastRead.get(`list|${a.id}`)).filter((x) => x && t - x < RATE_MS);
     if (waits.length) return `同一账号每 5 秒最多读一次，请 ${Math.ceil((RATE_MS - (t - Math.max(...waits))) / 1000)} 秒后再试。`;
     const need = accounts.filter((a) => {
       const allow = this.allows.get(this.key(session, a.id, preview));
       return !(allow && allow.until > t);
     });
-    if (!need.length) return null;
+    if (!need.length) {
+      for (const a of accounts) {
+        this.lastRead.set(`list|${a.id}`, t);
+        this.inFlight.add(`list|${a.id}`);
+      }
+      return null;
+    }
 
-    const blocked = this.blockedUntil.get(session);
-    if (blocked && blocked > t) return `用户在 10 分钟内拒绝了 ${DENY_LIMIT} 次，这个连接 ${Math.ceil((blocked - t) / 60000)} 分钟内不会再请求确认。`;
-    const denied = need.map((a) => this.denials.get(`${session}|${a.id}`)).filter((x) => x && t - x < DENY_COOLDOWN_MS);
+    const blocked = this.blockedUntil.get('global');
+    if (blocked && blocked > t) return `用户在 10 分钟内拒绝了 ${DENY_LIMIT} 次，${Math.ceil((blocked - t) / 60000)} 分钟内不会再请求确认。`;
+    const denied = need.map((a) => this.denials.get(String(a.id))).filter((x) => x && t - x < DENY_COOLDOWN_MS);
     if (denied.length) return `用户刚拒绝过，请 ${Math.ceil((DENY_COOLDOWN_MS - (t - Math.max(...denied))) / 1000)} 秒后再试。`;
 
     const answer = await this.hooks.confirmRead({
-      ...ask, client, account: need.map((a) => a.name).join('、'), accounts: need.map((a) => a.name), includePreview: preview, timeoutMs,
+      ...ask, client, account: need.map((a) => a.name).join('、'), accounts: need.map((a) => a.name), accountIds: need.map((a) => a.id), includePreview: preview, timeoutMs,
     });
     if (answer === 'busy') return '已经有一个确认框在等用户处理，请稍后再试。';
-    if (answer === 'ten' && session === 'unknown') return null;
-    if (answer === 'ten') {
-      const until = this.now() + ALLOW_MS;
-      for (const a of need) this.allows.set(this.key(session, a.id, preview), { session, client, accountId: a.id, accountName: a.name, kind: 'list', preview, until });
-      this.onChange();
+    if (answer === 'ten' || answer === 'once') {
+      const t2 = this.now();
+      if (accounts.some((a) => this.inFlight.has(`list|${a.id}`))) return '有账号正在读取中，请稍后再试。';
+      const waits2 = accounts.map((a) => this.lastRead.get(`list|${a.id}`)).filter((x) => x && t2 - x < RATE_MS);
+      if (waits2.length) return `同一账号每 5 秒最多读一次，请 ${Math.ceil((RATE_MS - (t2 - Math.max(...waits2))) / 1000)} 秒后再试。`;
+      if (answer === 'ten' && session !== 'unknown') {
+        const until = t2 + ALLOW_MS;
+        for (const a of need) this.allows.set(this.key(session, a.id, preview), { session, client, accountId: a.id, accountName: a.name, kind: 'list', preview, until });
+        this.onChange();
+      }
+      for (const a of accounts) {
+        this.lastRead.set(`list|${a.id}`, t2);
+        this.inFlight.add(`list|${a.id}`);
+      }
       return null;
     }
-    if (answer === 'once') return null;
     // 一个确认框拒绝只算一次（不然搜 3 个号被拒一次就直接锁 10 分钟），冷却对每个账号都生效
-    this.recordDenial(session, need[0].id);
-    for (const a of need.slice(1)) this.denials.set(`${session}|${a.id}`, this.now());
+    this.recordDenial(need[0].id);
+    for (const a of need.slice(1)) this.denials.set(String(a.id), this.now());
     return '用户没有允许（拒绝或 2 分钟内没有确认）。60 秒内不要再请求。';
   }
 
-  recordDenial(session, accountId) {
+  recordDenial(accountId) {
     const t = this.now();
-    this.denials.set(`${session}|${accountId}`, t);
-    const recent = (this.denyHistory.get(session) || []).filter((x) => t - x < DENY_WINDOW_MS);
+    this.denials.set(String(accountId), t);
+    const recent = (this.denyHistory.get('global') || []).filter((x) => t - x < DENY_WINDOW_MS);
     recent.push(t);
-    this.denyHistory.set(session, recent);
+    this.denyHistory.set('global', recent);
     if (recent.length >= DENY_LIMIT) {
-      this.blockedUntil.set(session, t + DENY_WINDOW_MS);
-      this.denyHistory.set(session, []);
+      this.blockedUntil.set('global', t + DENY_WINDOW_MS);
+      this.denyHistory.set('global', []);
     }
   }
 
@@ -194,7 +222,12 @@ function registerChatTools(server, hooks, { gate, previewAllowed, confirmTimeout
     const refused = await gate.check({ session, client, account, preview, timeoutMs: confirmTimeoutMs });
     if (refused) return fail(refused);
 
-    const r = await hooks.readChatList(id, { includePreview: preview });
+    let r;
+    try {
+      r = await hooks.readChatList(id, { includePreview: preview });
+    } finally {
+      gate.release(id, 'list');
+    }
     if (!r.ok) return fail(REASONS[r.reason] || REASONS.unrecognized);
     let chats = r.chats;
     if (unreadOnly) chats = chats.filter((c) => c.unread > 0);
