@@ -56,8 +56,9 @@ const FULLWIDTH_ASCII_COLON_RE = /(?<=[A-Za-z0-9._%+-:]|\])\uFF1A(?=[A-Za-z0-9/\
 const FULLWIDTH_KEY_COLON_RE = /(?<=\b(?:cookie|set-cookie|authorization|token|password|passwd|pwd|secret|key|api_?key|app_?key|client_?secret|private_?key|x[-_]api[-_]key|auth|sid|jwt|sig|signature))\uFF1A/gi;
 
 const URL_RE = /(?:https?|wss?|socks[45]?h?|ftp|file):\/\/[^\s"'<>，。；、）)\]]+/gi;
-const AUTH_HOST_RE = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+:[^\s@/:]+@(?:\[[^\]]+\]|[\p{L}\p{N}.-]+)(?::\d{1,5})?/gu;
-const EMAIL_RE = /(?<![\p{L}\p{N}._%+@-])[\p{L}\p{N}._%+-]*@[\p{L}\p{N}._%+@-]*/gu;
+const AUTH_HOST_RE = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+:[^\s@/:]+@(?:\[[0-9a-fA-F:.]{2,45}\]|[\p{L}\p{N}.-]+)(?::\d{1,5})?/gu;
+const EMAIL_RE = /(?<![\p{L}\p{N}._%+@-])[\p{L}\p{N}._%+-]+@(?:lid(?![\p{L}\p{N}.-])|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+)/gu;
+const BARE_HANDLE_RE = /(?<![\p{L}\p{N}._%+@-])@[\p{L}\p{N}._%+-]{4,}/gu;
 
 const BEARER_RE = /(?<![A-Za-z0-9_-])(?:authorization\s*[:=]\s*)?(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 const JWT_RE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_-])/g;
@@ -67,9 +68,10 @@ const NAMED_SECRET_RE = /(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A
 const HEX32_RE = /(?<![0-9a-fA-F])[0-9a-fA-F]{32,}(?![0-9a-fA-F])/g;
 const HIGH_ENTROPY_RE = /(?<![A-Za-z0-9_+/=-])[A-Za-z0-9_+/=-]{32,}(?![A-Za-z0-9_+/=-])/g;
 
-const PATH_ROOT_RE = /(?<![A-Za-z0-9_.-])(?:\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/])/g;
+const PATH_ROOT_RE = /(?<![A-Za-z0-9_.-])(?:file:\/\/(?:localhost)?(?:\/(?=[A-Za-z]:[\\/])|(?=\/(?:Users|home)\/)))?(?:\/(?:Users|home)\/|~\/|[A-Za-z]:[\\/])/gi;
 const PATH_HARD_STOP = new Set(['\r', '\n', '\t', '"', "'", '<', '>', '，', '。', '；', '、', '）', ')', ']', '：']);
-const FILE_EXT_RE = /\.[A-Za-z0-9]{2,5}$/;
+const FILE_EXT_RE = /\.[A-Za-z0-9]{1,10}(?:-(?:wal|shm|journal))?$/i;
+const WIN_DRIVE_ROOT_RE = /[A-Za-z]:[\\/]$/;
 
 const BRACKET_V6_RE = /\[[0-9a-fA-F:.]+\](?::\d{1,5})?/g;
 const V4_MAPPED_V6_RE = /(?<![A-Za-z0-9:])(?:[0-9a-fA-F]{0,4}:){2,6}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?::\d{1,5})?(?![A-Za-z0-9:])/g;
@@ -79,7 +81,7 @@ const HOST_PORT_RE = /(?<![A-Za-z0-9.-])(?:localhost|(?:[A-Za-z0-9-]{1,63}\.){1,
 const BARE_DOMAIN_RE = /(?<![A-Za-z0-9.-])(?:[A-Za-z0-9-]{1,63}\.){1,16}(?:com|net|org|io|cn|co|me|dev|app|xyz|top|cc|tv|info|biz|ru|de|uk|fr|jp|hk|tw|sg|us|eu|pro|vip|site|online|cloud|local|internal|lan|corp)(?![A-Za-z0-9.-])/gi;
 
 const INTL_PHONE_RE = /\+\d(?:[\s\-/.()_]{0,4}\d){6,14}(?!\d)/g;
-const PAREN_PHONE_RE = /\(\d{2,5}\)(?:[\s\-/.]{0,3}\d{1,6}){1,4}(?!\d)/g;
+const PAREN_PHONE_RE = /\(\d{2,5}\)[\s\-/.]{0,3}\d{1,12}(?:[\s\-/.]{1,3}\d{1,6}){0,3}(?!\d)/g;
 const SEP_PHONE_RE = /(?<!\d)(?:(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:[ T]\d{2}:\d{2}(?::\d{2})?)?|\d{1,6}(?:[\s\-/_]{1,3}(?:\(\d{1,4}\)[\s\-/_]{1,3})?\d{1,6}){1,6})(?!\d)/g;
 const DOT_PHONE_RE = /(?<!\d)\d{2,4}(?:\.\d{2,4}){2,4}(?!\d)/g;
 const LONG_DIGITS_RE = /\d{7,}/g;
@@ -152,7 +154,8 @@ function normalizeFullwidth(s) {
 }
 
 function isPathRootAt(s, pos) {
-  if (s.startsWith('/Users/', pos) || s.startsWith('/home/', pos) || s.startsWith('~/', pos)) return true;
+  const head = s.slice(pos, pos + 16).toLowerCase();
+  if (head.startsWith('/users/') || head.startsWith('/home/') || head.startsWith('~/') || head.startsWith('file://')) return true;
   if (pos + 2 < s.length && s[pos + 1] === ':' && (s[pos + 2] === '\\' || s[pos + 2] === '/')) {
     const c = s.charCodeAt(pos);
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
@@ -160,7 +163,7 @@ function isPathRootAt(s, pos) {
   return false;
 }
 
-// 严格 O(N) 线性路径脱敏：覆盖含空格用户名与标准目录（如 Zhang Wei / Application Support），不吞路径后正文，绝无正则回溯
+// 严格 O(N) 线性路径脱敏：覆盖含空格用户名与标准目录（含 file:// 前缀、大小写 /USERS/、Win 混斜杠及 sqlite/wal 扩展名），不吞路径后正文，绝无正则回溯
 function redactPaths(s) {
   if (!s.includes('/') && !s.includes('\\')) return s;
   PATH_ROOT_RE.lastIndex = 0;
@@ -176,7 +179,9 @@ function redactPaths(s) {
   while (match) {
     const start = match.index;
     const rootEnd = start + match[0].length;
+    const isWinDrive = WIN_DRIVE_ROOT_RE.test(match[0]);
     const sep = match[0].endsWith('\\') ? '\\' : '/';
+    const isSep = (c) => (isWinDrive ? (c === '\\' || c === '/') : c === sep);
     let cur = rootEnd;
 
     while (cur < n) {
@@ -186,7 +191,7 @@ function redactPaths(s) {
         cur += 1;
         continue;
       }
-      // 遇到空格：向后线性前瞻最多 64 字符、3 个空格，仅当后续仍有同分隔符目录段或带扩展名文件名时归入路径
+      // 遇到空格：向后线性前瞻最多 64 字符、3 个空格，仅当后续仍有目录分隔符或带扩展名文件名时归入路径
       let p = cur;
       let spaces = 0;
       let foundSep = -1;
@@ -205,13 +210,13 @@ function redactPaths(s) {
           tokStart = p;
           continue;
         }
-        if (c === sep) {
+        if (isSep(c)) {
           foundSep = p;
           break;
         }
         p += 1;
       }
-      if (foundSep < 0 && p === limit || (foundSep < 0 && p < n && PATH_HARD_STOP.has(s[p])) || (foundSep < 0 && p === n)) {
+      if ((foundSep < 0 && p === limit) || (foundSep < 0 && p < n && PATH_HARD_STOP.has(s[p])) || (foundSep < 0 && p === n)) {
         if (p > tokStart && FILE_EXT_RE.test(s.slice(tokStart, p))) foundExtEnd = p;
       }
       if (foundSep >= 0) {
@@ -260,7 +265,8 @@ function stripPii(raw) {
   s = s.replace(ZERO_WIDTH_RE, '');
   s = normalizeFullwidth(s);
 
-  // 1. URL / 代理协议串及无协议 user:pass@host(:port)
+  // 1. 先处理本机路径（含 file:// 含空格用户/盘符路径、大小写 /USERS/、Win 混斜杠），再处理一般 URL 与无协议 user:pass@host(:port)
+  s = redactPaths(s);
   if (s.includes('://')) s = s.replace(URL_RE, REDACTED);
   if (s.includes('@') && s.includes(':')) s = s.replace(AUTH_HOST_RE, REDACTED);
 
@@ -278,20 +284,19 @@ function stripPii(raw) {
     s = s.replace(HIGH_ENTROPY_RE, (m) => (isHighEntropySecret(m) ? REDACTED : m));
   }
 
-  // 3. Unicode 邮箱、WhatsApp JID 以及任何残留 @（连续 @ 合并防输出膨胀）
+  // 3. Unicode 邮箱、WhatsApp JID、长 @handle 以及任何残留 @（无回调零膨胀且输出零 @）
   if (s.includes('@')) {
-    s = s.replace(EMAIL_RE, REDACTED);
-    s = s.replace(/@+/g, REDACTED);
+    if (s.includes('.') || s.includes('lid')) s = s.replace(EMAIL_RE, REDACTED);
+    s = s.replace(BARE_HANDLE_RE, REDACTED);
+    if (s.includes('@@@@@')) s = s.replace(/@{5,}/g, REDACTED);
+    if (s.includes('@')) s = s.replace(/@+/g, '*');
   }
 
-  // 4. Windows / macOS / Linux 本机用户目录与本地文件路径（严格 O(N) 线性扫描，支持含空格用户名与目录）
-  s = redactPaths(s);
-
-  // 5. 方括号 IPv6 / IPv4-mapped IPv6 / 纯 IPv6（区分 HH:MM:SS）/ IPv4 / host:port / 裸域名
-  if (s.includes('[')) s = s.replace(BRACKET_V6_RE, REDACTED);
+  // 4. 方括号 IPv6 / IPv4-mapped IPv6 / 纯 IPv6（区分 HH:MM:SS）/ IPv4 / host:port / 裸域名
+  if (s.includes('[') && s.includes(']')) s = s.replace(BRACKET_V6_RE, REDACTED);
   if (s.includes(':')) {
     if (s.includes('.')) s = s.replace(V4_MAPPED_V6_RE, REDACTED);
-    s = s.replace(PURE_V6_RE, REDACTED);
+    if (s.includes('::') || /(?:[0-9a-fA-F]{1,4}:){3}/.test(s)) s = s.replace(PURE_V6_RE, REDACTED);
     if (s.includes('.') || s.includes('l') || s.includes('L')) s = s.replace(HOST_PORT_RE, REDACTED);
   }
   if (s.includes('.')) {

@@ -467,12 +467,19 @@ function extractDiagCopyHandler(src) {
     assert.strictEqual(eventKindLabel({ kind: 'down', detail: 'toString' }), '连不上');
     assert.strictEqual(eventKindLabel({ kind: 'down', detail: '__proto__' }), '连不上');
 
-    // B-3: 本机路径含空格用户名与标准目录完整脱敏，同时保留后续正文
+    // B-3 + R2 Important-1: 本机路径含空格用户名、file:// 前缀、混斜杠、sqlite/wal 扩展名与大写 /USERS/ 完整脱敏，同时保留后续正文
     const pathCases = [
       ['Mac 空格用户名', '打开 /Users/Zhang Wei/Desktop/报价单.pdf 失败，请重试', ['Zhang Wei', 'Zhang', 'Wei', 'Desktop', '报价单.pdf'], '失败，请重试'],
       ['Win 空格用户名', '保存 C:\\Users\\Zhang Wei\\Desktop\\报价单.pdf 失败，请重试', ['Zhang Wei', 'Zhang', 'Wei', 'Desktop', '报价单.pdf'], '失败，请重试'],
       ['Mac Application Support', '读取 /Users/张伟/Library/Application Support/WAswitch/team.json 出错', ['张伟', 'Library', 'Application Support', 'WAswitch', 'team.json'], '出错'],
       ['Linux 空格用户名', '拒绝 /home/zhang wei/secrets/id_rsa 权限', ['zhang wei', 'zhang', 'wei', 'secrets', 'id_rsa'], '权限'],
+      ['R2 Mac file:// 含空格路径', 'ERR file:///Users/Zhang Wei/Desktop/报价单.pdf load failed', ['file://', 'Zhang', 'Wei', 'Desktop', '报价单.pdf'], 'load failed'],
+      ['R2 Win file:// 含空格路径', 'ERR file:///C:/Users/Zhang Wei/Desktop/client quote 2026.pdf load failed', ['file://', 'C:', 'Zhang', 'Wei', 'client', 'quote', '2026.pdf'], 'load failed'],
+      ['R2 Win 混斜杠无扩展名', 'ENOENT C:\\Users\\Zhang Wei/Desktop/报价单', ['C:', 'Zhang', 'Wei', 'Desktop', '报价单'], 'ENOENT [路径已脱敏]'],
+      ['R2 sqlite 6+ 位扩展名', 'SQLITE_CANTOPEN: /Users/Zhang Wei/Library/Application Support/WAswitch/chat cache.sqlite unable to open', ['Zhang', 'Wei', 'Application Support', 'cache.sqlite'], 'unable to open'],
+      ['R2 db-wal 连字符扩展名', 'SQLITE_BUSY: /Users/Zhang Wei/WAswitch/chat cache.db-wal unable to open', ['Zhang', 'Wei', 'cache.db-wal'], 'unable to open'],
+      ['R2 db-shm 与 sqlite-journal', 'ERR /Users/Zhang Wei/chat cache.db-shm 和 /Users/Zhang Wei/chat cache.sqlite-journal failed', ['Zhang', 'Wei', 'cache.db-shm', 'cache.sqlite-journal'], 'failed'],
+      ['R2 大写 /USERS/ 路径', 'ENOENT /USERS/Zhang Wei/Desktop/报价单.pdf failed', ['USERS', 'Zhang', 'Wei', 'Desktop', '报价单.pdf'], 'failed'],
     ];
     for (const [label, raw, forb, keep] of pathCases) {
       const out = stripPii(raw);
@@ -480,6 +487,10 @@ function extractDiagCopyHandler(src) {
       assert.ok(out.includes('[路径已脱敏]'), `${label} 必须替换为 [路径已脱敏]：${out}`);
       assert.ok(out.includes(keep), `${label} 不得吞掉路径后的正常句子「${keep}」：${out}`);
     }
+    // 确认 http(s):// 含 /Users/ 仍整条脱敏为 [已脱敏] 不被误切成局部路径
+    const httpWithUsers = stripPii('GET https://admin:secret@proxy.example.com:8080/Users/Zhang/file.pdf ok');
+    assertZeroPii(httpWithUsers, ['admin', 'secret', 'proxy.example.com', '8080', 'Zhang', 'file.pdf']);
+    assert.ok(httpWithUsers.includes('[已脱敏]') && httpWithUsers.includes('ok'), `普通 URL 应整条脱敏并保留后续正文：${httpWithUsers}`);
 
     // I-1: 保留合法三段软件版本与内核版本，同时保持模板中文标点
     const verRep = buildDiagReport({
@@ -522,6 +533,9 @@ function extractDiagCopyHandler(src) {
       ['100KB eyJ+a', `eyJ${'a'.repeat(100000)}`],
       ['100KB 全角数字', '１２３４'.repeat(25000)],
       ['100KB 12- 重复+a', `${'12-'.repeat(33333)}a`],
+      ['100KB R2 a:b@[ 重复', 'a:b@['.repeat(20000)],
+      ['100KB R2 (12)长数字重复', '(12)1234567890123456789012345'.repeat(3448)],
+      ['100KB R2 file:///Users/ 空格段', `file:///Users/${'a '.repeat(50000)}`],
     ];
     for (const [label, input] of payloads) {
       const t0 = process.hrtime.bigint();
@@ -529,6 +543,7 @@ function extractDiagCopyHandler(src) {
       const ms = Number(process.hrtime.bigint() - t0) / 1e6;
       console.log(`  [ReDoS 100KB] ${label}: ${ms.toFixed(2)}ms (outLen=${out.length})`);
       assert.ok(ms < limitMs, `${label} 耗时 ${ms.toFixed(2)}ms 超过上限 ${limitMs}ms`);
+      assert.ok(!out.includes('@'), `${label} 输出不得残留 @`);
       assert.ok(out.length <= input.length + 64, `${label} 输出异常膨胀：${out.length}`);
     }
   });
