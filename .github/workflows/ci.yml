@@ -258,6 +258,8 @@ jobs:
         run: node scripts/check-security-683.js
       - name: 723 安全与状态边界回归自检（8 P0 + 10 核心 P1：ReDoS/串客/号码/锁屏 MCP/NTFS ACL/代理黑洞/隐私弹窗/MCP 限流与单飞/CRM 水位/下载/语音 OOM/CSV 时区/翻译页与弹窗队列）
         run: node scripts/check-security-723.js
+      - name: 翻译数字核对自检（零误报/必报矩阵、outcache 缓存重算与上下文隔离、翻译页签/AI 回复/气泡三条链路）
+        run: node scripts/check-number-check.js
 
   # 汇总：名字仍叫 checks，PR 上看到的检查名不变。三组都成功才算过，有一组失败、取消或没跑都算失败。
   checks:
