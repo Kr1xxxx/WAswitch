@@ -85,7 +85,7 @@ function setupMcp({ hooks, lockLocalPage, uiDir = __dirname, bridgeArgs, onStatu
   function openSettings() {
     if (win && !win.isDestroyed()) { win.show(); win.focus(); return; }
     win = new BrowserWindow({
-      width: 620, height: 680, minimizable: false, maximizable: false, title: 'MCP 接口设置',
+      width: 620, height: 680, minimizable: false, maximizable: false, title: 'AI 接口设置',
       webPreferences: { preload: path.join(uiDir, 'preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false },
     });
     win.setMenu(null);

@@ -2717,7 +2717,7 @@ function mcpUninstallRow() {
     h('button', { class: 'btn', onclick: () => window.wa.mcpUninstall() }, '卸载'));
 }
 function mcpPage(page, m) {
-  page.append(h('div', { class: 'col', style: { gap: '6px' } }, h('h1', null, 'AI 接口（MCP）'),
+  page.append(h('div', { class: 'col', style: { gap: '6px' } }, h('h1', null, 'AI 接口'),
     h('p', { class: 'lead' }, '让 Claude 这类 AI 助手连上 WAswitch。AI 不能自己发消息。')));
   if (!m || m.status === 'unavailable') {
     page.append(h('div', { class: 'note warn' }, '这个版本没带 MCP 的下载信息。更新到新版后就能下载。'));

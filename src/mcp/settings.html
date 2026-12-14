@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
-  <title>MCP 接口设置</title>
+  <title>AI 接口设置</title>
   <link rel="stylesheet" href="../colors/radix.css">
   <link rel="stylesheet" href="../fonts/fonts.css">
   <link rel="stylesheet" href="../tokens.css">
   <style>
     /* 和主界面同一套暖纸样式（字体、开关、圆角按钮、细滚动条） */
-    :root { --paper: var(--gold-2); --well: var(--gold-3); --text: var(--sand-12); --muted: var(--sand-11); --line: var(--gold-4); --field: var(--sand-7); --ok: var(--green-11); --danger: var(--red-11); }
+    :root { --paper: var(--gold-2); --well: var(--gold-3); --text: var(--sand-12); --muted: var(--sand-11); --line: var(--gold-4); --field: var(--sand-7); --focus: var(--blue-8); --ok: var(--green-11); --danger: var(--red-11); }
     /* 细线：高分屏 0.5px，普通屏 1px */
     :root { --hair: 1px; }
     @media (min-resolution: 2dppx) { :root { --hair: .5px; } }
@@ -19,14 +19,20 @@
     h2 { margin: 26px 0 8px; font-size: var(--fs-l); }
     p, li { line-height: 1.6; }
     .hint { color: var(--muted); font-size: var(--fs-s); }
-    .switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: var(--hair) solid var(--line); font-weight: var(--fw-strong); cursor: pointer; }
-    .switch.sub { font-weight: var(--fw-regular); }
-    .switch input { appearance: none; -webkit-appearance: none; flex: none; order: 2; width: 42px; height: 24px; margin: 0; border-radius: var(--r-full); background: var(--sand-7); position: relative; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
-    .switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: var(--r-full); background: var(--white); box-shadow: 0 1px 2px var(--sand-a6); transition: left var(--fx) var(--fx-ease); }
-    .switch input:checked { background: var(--green-9); }
-    .switch input:checked::after { left: 20px; }
+    /* 一个权限一行：开关名一句，下面最多一句后果（灰色小字）；开关和主界面 .switch 一样：38×22、圆钮 16、开着整条绿 */
+    .switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: var(--hair) solid var(--line); cursor: pointer; }
+    /* 权限区：线画在每行上面，中间夹着的「正在允许」「最近读取」列表和下一项也隔得开 */
+    #details .switch { border-bottom: 0; border-top: var(--hair) solid var(--line); }
+    .switch .txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .switch .name { font-weight: var(--fw-strong); }
+    .switch .desc { color: var(--muted); font-size: var(--fs-s); line-height: 1.55; }
+    .switch input { appearance: none; -webkit-appearance: none; flex: none; order: 2; position: relative; width: 38px; height: 22px; margin: 0; padding: 0; border-radius: var(--r-full); border: var(--hair) solid var(--field); background: var(--well); box-shadow: inset 0 1px 2px var(--sand-a3); cursor: pointer; transition: background-color var(--fx) var(--fx-ease), border-color var(--fx) var(--fx-ease); }
+    .switch input::after { content: ""; position: absolute; left: 2px; top: 50%; margin-top: -8px; width: 16px; height: 16px; border-radius: var(--r-full); background: var(--white); border: var(--hair) solid var(--sand-6); box-shadow: 0 1px 2px var(--sand-a3); transition: transform var(--fx) var(--fx-ease); }
+    .switch input:checked { background: var(--green-9); border-color: var(--green-9); }
+    .switch input:checked::after { transform: translateX(16px); }
     .switch input:disabled { opacity: .5; cursor: default; }
-    .switch input:focus-visible, button:focus-visible { outline: 2px solid var(--blue-8); outline-offset: 2px; }
+    .switch:has(input:disabled) { cursor: default; }
+    .switch input:focus-visible, button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     ul { margin: 4px 0; padding-left: 18px; font-size: var(--fs-m); }
     li button { height: var(--h-s); padding: 0 10px; margin-left: 6px; font-size: var(--fs-s); }
     #state { font-size: var(--fs-m); min-height: 20px; margin-top: 6px; }
@@ -71,10 +77,10 @@
   </style>
 </head>
 <body>
-  <h1>MCP 接口</h1>
+  <h1>AI 接口</h1>
   <p class="hint">开启后，本机的 AI 客户端（Claude Desktop、Claude Code 等）可以列出账号、看未读数、切换、添加、改名和删除账号。读对话列表、找对话和读聊天消息要另外打开第二层，起草回复、辅助工具（话术、翻译、客户时间）、客户资料（搜索、修改）也要另外打开。不能发送消息。只接受本机连接，需要 token。</p>
 
-  <label class="switch"><input id="enabled" type="checkbox"> 开启 MCP 接口</label>
+  <label class="switch"><input id="enabled" type="checkbox"><span class="txt"><span class="name">开启 AI 接口</span></span></label>
   <div id="state" role="status"></div>
 
   <div id="details" hidden>
@@ -92,10 +98,9 @@
       <div class="actions"><button data-copy="claudeDesktop">复制配置</button></div>
     </div>
 
-    <h2>第二层：读对话</h2>
-    <label class="switch"><input id="layer2" type="checkbox"> 允许 AI 读取对话列表、按名字或号码找对话、读聊天消息（每次都要你确认）</label>
-    <p class="hint">只读：不点开别的对话、不标已读、不保存到电脑。读到的内容会发给 AI 服务商。读消息一次最多 50 条；网页版账号只能读当前打开的那个对话，轻量版账号可以读任意对话。</p>
-    <label class="switch sub"><input id="preview" type="checkbox"> 同时允许读取每个对话的最后一条消息预览（截到 100 字）</label>
+    <h2>权限</h2>
+    <label class="switch"><input id="layer2" type="checkbox"><span class="txt"><span class="name">允许 AI 找对话、读对话列表和聊天消息</span><span class="desc">每次都要你确认，一次最多读 50 条，内容会发给 AI 服务商；只读，不标已读。<br>网页版账号只能读打开着的对话，轻量版账号能读任意对话。</span></span></label>
+    <label class="switch"><input id="preview" type="checkbox"><span class="txt"><span class="name">同时读每个对话最后一条消息的预览</span><span class="desc">截到 100 字。</span></span></label>
     <div id="allowsBox">
       <p class="hint"><b>正在允许：</b></p>
       <ul id="allows"></ul>
@@ -105,17 +110,13 @@
       <ul id="readLog"></ul>
     </div>
 
-    <h2>起草回复和打开对话</h2>
-    <label class="switch"><input id="drafts" type="checkbox"> 允许 AI 打开指定号码的对话，并把写好的回复放进聊天输入框（不发送）</label>
-    <p class="hint">发送永远由你自己按。一次只能起草一条，不能群发。你没在看那个对话、正在打字或输入框里有字时，会在窗口顶部问你。网页版打开对话会刷新一次这个号的页面。</p>
+    <label class="switch"><input id="drafts" type="checkbox"><span class="txt"><span class="name">允许 AI 按号码打开对话，把写好的回复放进输入框</span><span class="desc">AI 不能发送，要你自己按，一次一条；你没在看那个对话、正在打字或框里有字时，先在窗口顶部问你；网页版打开对话会刷新一次页面。</span></span></label>
     <div id="draftLogBox">
       <p class="hint"><b>最近起草和打开（只记字数和号码后 4 位，不记内容；只在内存里）：</b></p>
       <ul id="draftLog"></ul>
     </div>
 
-    <h2>搜索客户资料</h2>
-    <label class="switch"><input id="customers" type="checkbox"> 允许 AI 搜索客户名单（每次都要你确认）</label>
-    <p class="hint">按名字、手机号或标签搜，会读到电话、标签、备注和跟进时间，这些内容会发给 AI 服务商。只读，不改资料。</p>
+    <label class="switch"><input id="customers" type="checkbox"><span class="txt"><span class="name">允许 AI 搜索客户名单</span><span class="desc">每次都要你确认；会读到电话、标签、备注和跟进时间，并发给 AI 服务商；只读。</span></span></label>
     <div id="customerAllowsBox">
       <p class="hint"><b>正在允许：</b></p>
       <ul id="customerAllows"></ul>
@@ -124,12 +125,8 @@
       <p class="hint"><b>最近搜索（只在内存里，退出软件即清空）：</b></p>
       <ul id="customerLog"></ul>
     </div>
-    <h2>辅助工具：话术、翻译、客户时间</h2>
-    <label class="switch"><input id="helpers" type="checkbox"> 允许 AI 读话术库、用软件的翻译设置翻译文字、按号码查客户当地时间</label>
-    <p class="hint">不弹窗确认。话术内容会发给 AI 服务商；翻译走来财，用公司的翻译额度（每个连接每分钟最多 20 次），只翻 AI 给的文字，不读聊天；客户时间只按号码算，不读页面。都不会发送消息。</p>
-    <h2>修改客户资料</h2>
-    <label class="switch"><input id="customerEdit" type="checkbox"> 允许 AI 改客户的标签、备注、跟进时间，或新建客户</label>
-    <p class="hint">不会弹窗问你，每次改动都记在下面的「AI 操作记录」里，可以一键撤销。AI 不能删除客户。</p>
+    <label class="switch"><input id="helpers" type="checkbox"><span class="txt"><span class="name">允许 AI 读话术库、翻译文字、查客户当地时间</span><span class="desc">不弹窗确认；话术会发给 AI 服务商；翻译走来财，用公司额度，每个连接每分钟最多 20 次；都不读聊天、不发消息。</span></span></label>
+    <label class="switch"><input id="customerEdit" type="checkbox"><span class="txt"><span class="name">允许 AI 改客户的标签、备注、跟进时间和新建客户</span><span class="desc">不弹窗问你；每次改动记在「AI 操作记录」里，能撤销；不能删除客户。</span></span></label>
 
     <h2>已连接的客户端</h2>
     <table>
@@ -138,7 +135,7 @@
     </table>
     <p class="hint" id="noClients">暂无</p>
     <div class="actions"><button id="regenerate">断开全部并更换 token</button></div>
-    <p class="hint">更换 token 后（包括把 MCP 接口关掉再打开），Claude Code 需要用新命令重新添加；Claude Desktop 不用改。</p>
+    <p class="hint">更换 token 后（包括把 AI 接口关掉再打开），Claude Code 需要用新命令重新添加；Claude Desktop 不用改。</p>
   </div>
 
   <section id="aiLogBox" hidden>
