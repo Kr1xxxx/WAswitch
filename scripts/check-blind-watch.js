@@ -170,6 +170,24 @@ function parseMiniDom(html) {
         const all = this.querySelectorAll(selList);
         return all.length ? all[0] : null;
       },
+      remove() {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.childNodes.indexOf(this);
+        if (idx >= 0) this.parentElement.childNodes.splice(idx, 1);
+        this.parentElement = null;
+      },
+      cloneNode(deep = false) {
+        const copy = makeNode(this.nodeType === 3 ? '#text' : this.tagName.toLowerCase(), { ...this.attrs }, null);
+        copy.nodeValue = this.nodeValue;
+        if (deep) {
+          for (const ch of this.childNodes) {
+            const chCopy = ch.cloneNode(true);
+            chCopy.parentElement = copy.nodeType === 1 ? copy : null;
+            copy.childNodes.push(chCopy);
+          }
+        }
+        return copy;
+      },
     };
     return node;
   };
@@ -947,6 +965,68 @@ async function main() {
     assert.ok(logoutSrc.includes('blindWatch.resetAll()'), 'team:logout 必须调用 blindWatch.resetAll()');
     const upgBlock = refreshSrc.slice(refreshSrc.indexOf('if (upgNow && !upgradeWasLocked)'), refreshSrc.indexOf('if (upgNow !== upgradeWasLocked)'));
     assert.ok(upgBlock.includes('blindWatch.pauseAll()'), 'refresh() 进入 426 upgradeLocked 必须调用 blindWatch.pauseAll()');
+  });
+
+  await test('[R2-B1] 真实 LIST_CODE：纯 E2E 空收件箱返 empty；顶部已归档 + 下方 10 个无 role=row 或 2 个无 list-item-* 改版会话必须返 unrecognized', async () => {
+    // ① 清空收件箱后仅剩底部端到端加密提示（中/英）-> empty
+    const e2eEmptyZh = '<div id="side"><div id="pane-side"><span data-icon="lock-small"></span>你的个人消息受端到端加密保护</div></div>';
+    const rZh = await waPage.readChatList(makeDomWc(e2eEmptyZh));
+    assert.strictEqual(rZh.ok, false);
+    assert.strictEqual(rZh.reason, 'empty', `中文 E2E 空收件箱应返 empty，实际 ${JSON.stringify(rZh)}`);
+
+    const e2eEmptyEn = '<div id="side"><div id="pane-side"><p><span data-icon="lock-small"></span><span>Your personal messages are end-to-end encrypted</span></p></div></div>';
+    const rEn = await waPage.readChatList(makeDomWc(e2eEmptyEn));
+    assert.strictEqual(rEn.ok, false);
+    assert.strictEqual(rEn.reason, 'empty', `英文 E2E 空收件箱应返 empty，实际 ${JSON.stringify(rEn)}`);
+
+    // ② 顶部有「已归档」按钮 + 下方 10 个改版无 role="row" 会话行 -> unrecognized
+    const tenChats = Array.from({ length: 10 }, (_, i) => `<div class="chat-card"><span>Client ${i + 1}</span><span>Need 100 boxes</span></div>`).join('');
+    const archivedPlus10 = `<div id="side"><div id="pane-side"><button><span data-icon="archived"></span><span>已归档</span><span>3</span></button>${tenChats}</div></div>`;
+    const r10 = await waPage.readChatList(makeDomWc(archivedPlus10));
+    assert.strictEqual(r10.ok, false);
+    assert.strictEqual(r10.reason, 'unrecognized', `顶部已归档 + 10 个无 role=row 改版会话必须返 unrecognized，实际 ${JSON.stringify(r10)}`);
+
+    // ③ 顶部有「已归档」按钮 + 下方 2 个无 data-testid="list-item-*" 活跃改版行（含 role=row 与无 role=row 两种）-> unrecognized
+    const archivedPlus2Rows = '<div id="side"><div id="pane-side">'
+      + '<button><span data-icon="archived"></span><span>已归档</span><span>2</span></button>'
+      + '<div role="row"><div>Lena Weber</div><div>Quote for 0.07mm D curl</div></div>'
+      + '<div role="row"><div>Carlos Garcia</div><div>Shipped today</div></div>'
+      + '</div></div>';
+    const r2Rows = await waPage.readChatList(makeDomWc(archivedPlus2Rows));
+    assert.strictEqual(r2Rows.ok, false);
+    assert.strictEqual(r2Rows.reason, 'unrecognized', `顶部已归档 + 2 个无 list-item-* 改版 row 必须返 unrecognized，实际 ${JSON.stringify(r2Rows)}`);
+
+    const archivedPlus2Divs = '<div id="side"><div id="pane-side">'
+      + '<div><button><span data-icon="archived"></span><span>Archived</span><span>2</span></button>'
+      + '<div><span>Lena</span><span>Hi</span></div>'
+      + '<div><span>Max</span><span>OK</span></div></div>'
+      + '</div></div>';
+    const r2Divs = await waPage.readChatList(makeDomWc(archivedPlus2Divs));
+    assert.strictEqual(r2Divs.ok, false);
+    assert.strictEqual(r2Divs.reason, 'unrecognized', `顶部已归档 + 2 个短文本改版 div 必须返 unrecognized，实际 ${JSON.stringify(r2Divs)}`);
+  });
+
+  await test('[R2-N1] 真实 READ_CHAT_CODE：发出方撤回文案「你删除了此消息 / 你刪除了這則訊息」归 transitional', async () => {
+    const recallZh = '<div id="main"><header><span title="Lena">Lena</span></header><div role="row"><span>你删除了此消息</span></div><div role="row"><span>你刪除了這則訊息</span></div></div>';
+    const r = await waPage.readOpenChat(makeDomWc(recallZh));
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(r.why, 'transitional', `发出方撤回文案应返 transitional，实际 ${JSON.stringify(r)}`);
+  });
+
+  await test('[R2-N2] 真实 CHECK_DETAIL_CODE：84KB 重复「点击」页面无 ReDoS（耗时 < 5ms），正常「点击此处以在此处使用 WhatsApp」仍命中 use_here', async () => {
+    const okUseHere = await waPage.loginStateDetail(makeDomWc('<div><p>点击此处以在此处使用 WhatsApp</p></div>'));
+    assert.deepStrictEqual(okUseHere, { state: 'unknown', reason: 'use_here' }, '正常限距文案应准确命中 use_here');
+
+    const floodHtml = `<div>${'点击'.repeat(42000)}</div>`;
+    const wc = makeDomWc(floodHtml);
+    // 预热一次极短页面避免首次 vm 编译噪音
+    await waPage.loginStateDetail(makeDomWc('<div>warmup</div>'));
+    const t0 = performance.now();
+    const res = await waPage.loginStateDetail(wc);
+    const elapsedMs = performance.now() - t0;
+    assert.deepStrictEqual(res, { state: 'unknown', reason: 'unrecognized' });
+    assert.ok(elapsedMs < 5, `84KB 重复「点击」页面耗时 ${elapsedMs.toFixed(2)}ms 超过 5ms 红线（疑似 ReDoS 回溯）`);
+    console.log(`  [R2-N2 实测] 84KB 重复「点击」页面耗时：${elapsedMs.toFixed(2)}ms`);
   });
 
   if (failures > 0) {

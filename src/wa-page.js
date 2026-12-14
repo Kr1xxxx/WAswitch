@@ -97,7 +97,9 @@ const CHECK_DETAIL_CODE = `(() => {
   if (!text) return { state: 'unknown', reason: 'empty' };
   const btns = [...document.querySelectorAll('button, [role="button"]')];
   const useHereBtn = btns.some((el) => /^(use(?:\\s+whatsapp)?\\s+here|在此[处處]?使用|usar aqu[ií]|utiliser ici|hier verwenden|usa qui)$/i.test(String(el.textContent || '').replace(/\\s+/g, ' ').trim()));
-  if (useHereBtn || /whatsapp\\s+is\\s+open\\s+(?:in|on)\\s+another\\s+(?:window|computer|browser)|click\\s+["“]?use(?:\\s+whatsapp)?\\s+here["”]?|(?:已在|正在)另[一一个個台](?:个|個|台)?(?:电脑|電腦|计算机|計算機|窗口|視窗|浏览器|瀏覽器)|(?:点击|點按).*(?:在此[处處]?使用)/i.test(text)) {
+  const useHereText = /whatsapp\\s+is\\s+open\\s+(?:in|on)\\s+another\\s+(?:window|computer|browser)|click\\s+["“]?use(?:\\s+whatsapp)?\\s+here["”]?|(?:已在|正在)另[一一个個台](?:个|個|台)?(?:电脑|電腦|计算机|計算機|窗口|視窗|浏览器|瀏覽器)/i.test(text)
+    || (/在此[处處]?使用/.test(text) && /(?:点击|點按).{0,40}(?:在此[处處]?使用)/.test(text));
+  if (useHereBtn || useHereText) {
     return { state: 'unknown', reason: 'use_here' };
   }
   if (document.querySelector('#initial_startup, #startup, progress, [role="progressbar"], [data-testid*="startup" i], [data-testid*="sync" i]')) {
@@ -170,14 +172,62 @@ const LIST_CODE = (opts) => `((S, opts) => {
   const tabs = [...document.querySelectorAll(S.filterTab)];
   const selected = tabs.findIndex((t) => t.getAttribute('aria-selected') === 'true' || t.getAttribute('aria-pressed') === 'true');
   const filtered = searching || selected > 0;
-  const isEmptyOrArchivedPane = () => {
+  const isEmptyOrArchivedPane = (rowEls) => {
     const listItems = pane.querySelectorAll('[data-testid^="list-item-"]').length;
     if (listItems > 2) return false;
-    if (pane.querySelector('[data-icon*="archive" i], [data-testid*="archive" i], [data-testid*="empty" i]')) return true;
-    const raw = pane.innerText !== undefined ? pane.innerText : (pane.textContent || '');
-    const txt = String(raw || '').replace(/\\s+/g, ' ').trim();
+    const textOf = (el) => {
+      const raw = el.innerText !== undefined ? el.innerText : (el.textContent || '');
+      return String(raw || '').replace(/\\s+/g, ' ').trim();
+    };
+    const ARCHIVE_EXACT = /^(?:(?:已归档|已封存|archived|archivados|archivées|archiviert)\\s*\\d*|\\d+\\s*(?:已归档|已封存|archived|archivados|archivées|archiviert))$/i;
+    const EMPTY_PHRASES = /(?:暂无对话|暫無對話|没有对话|沒有對話|no chats|start a new chat|开始新对话|開始新對話)/gi;
+    const ARCHIVE_PHRASES = /(?:(?:已归档|已封存|archived|archivados|archivées|archiviert)\\s*\\d*|\\d+\\s*(?:已归档|已封存|archived|archivados|archivées|archiviert))/gi;
+    const E2E_PHRASES = /(?:你的个人消息受端到端加密保护|您的個人訊息受到端對端加密保護|您的个人消息均经过端到端加密|消息和通话均经过端到端加密|your personal messages are end-to-end encrypted|tus mensajes personales están cifrados de extremo a extremo|vos messages personnels sont chiffrés de bout en bout|deine persönlichen nachrichten sind ende-zu-ende-verschlüsselt|端到端加密|端對端加密|end-to-end encrypted|cifrados de extremo a extremo|chiffrés de bout en bout|ende-zu-ende-verschlüsselt)/gi;
+    const stripKnown = (s) => String(s || '')
+      .replace(E2E_PHRASES, ' ')
+      .replace(EMPTY_PHRASES, ' ')
+      .replace(ARCHIVE_PHRASES, ' ')
+      .replace(/[\\s.,。，!！?？]/g, '');
+    if (Array.isArray(rowEls) && rowEls.length) {
+      for (const r of rowEls) {
+        const rt = textOf(r);
+        if (!rt) continue;
+        const isArchiveRow = rt.length <= 60 && (!!r.querySelector('[data-icon*="archive" i], [data-testid*="archive" i]') || ARCHIVE_EXACT.test(rt)) && !stripKnown(rt);
+        const isEmptyRow = rt.length <= 120 && !!r.querySelector('[data-testid*="empty" i]') && !stripKnown(rt);
+        const isE2eRow = rt.length <= 160 && (!!r.querySelector('[data-icon="lock-small"]') || !stripKnown(rt)) && !stripKnown(rt);
+        if (!isArchiveRow && !isEmptyRow && !isE2eRow) return false;
+      }
+    }
+    const txt = textOf(pane);
     if (!txt) return true;
-    return txt.length < 300 && /已归档|已封存|archived|暂无对话|暫無對話|没有对话|no chats|start a new chat|开始新对话/i.test(txt);
+    if (txt.length >= 240) return false;
+    const clone = pane.cloneNode(true);
+    const dropTight = (el, maxLen, check) => {
+      if (!el || el === clone) return;
+      let target = null;
+      for (let cur = el; cur && cur !== clone; cur = cur.parentElement) {
+        const ct = textOf(cur);
+        if (ct.length > maxLen) break;
+        if (check(cur, ct)) target = cur;
+        else if (target) break;
+      }
+      if (target && target !== clone && textOf(target).length <= maxLen) target.remove();
+    };
+    for (const el of [...clone.querySelectorAll('[data-icon*="archive" i], [data-testid*="archive" i]')]) {
+      dropTight(el, 60, (_c, ct) => !ct || ARCHIVE_EXACT.test(ct) || !stripKnown(ct));
+    }
+    for (const el of [...clone.querySelectorAll('button, [role="button"], [role="row"], [role="listitem"]')]) {
+      const ct = textOf(el);
+      if (ct && ct.length <= 60 && ARCHIVE_EXACT.test(ct)) el.remove();
+    }
+    for (const el of [...clone.querySelectorAll('[data-testid*="empty" i]')]) {
+      dropTight(el, 120, (_c, ct) => !ct || !stripKnown(ct));
+    }
+    for (const el of [...clone.querySelectorAll('[data-icon="lock-small"]')]) {
+      dropTight(el, 160, (_c, ct) => !ct || !stripKnown(ct));
+    }
+    const rest = stripKnown(textOf(clone));
+    return rest === '';
   };
   let rows = [];
   for (const s of S.chatRow) { rows = [...pane.querySelectorAll(s)]; if (rows.length) break; }
@@ -185,7 +235,7 @@ const LIST_CODE = (opts) => `((S, opts) => {
     if (pane.querySelector('progress, [role="progressbar"], [data-testid*="loading" i], [data-testid*="sync" i]')) {
       return { ok: false, reason: 'loading', filtered };
     }
-    if (isEmptyOrArchivedPane()) return { ok: false, reason: 'empty', filtered };
+    if (isEmptyOrArchivedPane(rows)) return { ok: false, reason: 'empty', filtered };
     return { ok: false, reason: 'unrecognized', filtered };
   }
   const leafTexts = (row) => [...row.querySelectorAll('span, div')]
@@ -261,7 +311,7 @@ const LIST_CODE = (opts) => `((S, opts) => {
     chats.push(chat);
   }
   if (!chats.length) {
-    if (rows.length <= 2 && isEmptyOrArchivedPane()) return { ok: false, reason: 'empty', filtered };
+    if (rows.length <= 2 && isEmptyOrArchivedPane(rows)) return { ok: false, reason: 'empty', filtered };
     return { ok: false, reason: 'unrecognized', filtered };
   }
   const out = { ok: true, chats, filtered, unrecognized, total: rows.length };
@@ -510,7 +560,7 @@ const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
       || /^(loading messages|正在加载消息|正在載入訊息)/i.test(String(r.textContent || '').trim()));
     const MON = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
     const DATE_ROW = new RegExp('^(today|yesterday|今天|昨天|前天|heute|gestern|hoy|ayer|aujourd[\\'’]hui|hier|(?:星期|周)[一二三四五六日天]|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\\\\d{1,4}[\\\\/.-]\\\\d{1,2}[\\\\/.-]\\\\d{1,4}|(?:\\\\d{4}年)?\\\\d{1,2}月\\\\d{1,2}日|' + MON + '\\\\s+\\\\d{1,2}(?:,\\\\s*\\\\d{4})?|\\\\d{1,2}\\\\s+' + MON + '(?:\\\\s+\\\\d{4})?)$', 'i');
-    const SYSTEM_ROW = /end-to-end encrypted|waiting for this message|端到端加密|端對端加密|正在等待此消息|等待此消息|等待此訊息|cifrados de extremo a extremo|chiffrés de bout en bout|ende-zu-ende-verschlüsselt|商业账号|商業帳號|business account|cuenta de empresa|unternehmenskonto|compte professionnel|\\bmeta\\b|限时消息|限時訊息|disappearing messages|创建了|建立了|created group|security code|安全代码|安全碼|消息已删除|訊息已刪除|message was deleted|deleted this message|语音通话|视频通话|voice call|video call/i;
+    const SYSTEM_ROW = /end-to-end encrypted|waiting for this message|端到端加密|端對端加密|正在等待此消息|等待此消息|等待此訊息|cifrados de extremo a extremo|chiffrés de bout en bout|ende-zu-ende-verschlüsselt|商业账号|商業帳號|business account|cuenta de empresa|unternehmenskonto|compte professionnel|\\bmeta\\b|限时消息|限時訊息|disappearing messages|创建了|建立了|created group|security code|安全代码|安全碼|消息已删除|訊息已刪除|删除了(?:此|这条)消息|(?:已刪除|刪除了)(?:此|這則)訊息|message was deleted|deleted this message|语音通话|视频通话|voice call|video call/i;
     const isTransitionalRow = (r) => {
       const txt = String(r.textContent || '').replace(/\\s+/g, ' ').trim();
       if (!txt || DATE_ROW.test(txt)) return true;
