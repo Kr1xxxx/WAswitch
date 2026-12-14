@@ -2736,8 +2736,8 @@ function mcpPage(page, m) {
   } else {
     // ready（已下载）或 dev（从源码运行）
     rows.append(...[
-      setRow('开启 MCP', m.running ? `运行中：${m.url}` : '',
-        sw(m.enabled, '开启 MCP', (v) => window.wa.mcpEnable(v))),
+      setRow('开启 AI 接口', m.running ? `运行中：${m.url}` : '',
+        sw(m.enabled, '开启 AI 接口', (v) => window.wa.mcpEnable(v))),
       setRow('详细设置', '',
         h('button', { class: 'btn', onclick: () => window.wa.mcpOpen() }, '打开…')),
       m.status === 'dev' ? null : mcpUninstallRow(),
