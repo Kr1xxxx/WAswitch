@@ -86,7 +86,9 @@ function createNetWatch({
   onChange = () => {},
 } = {}) {
   const states = new Map(); // id -> { failures, firstFailAt, lastSuccessAt, seq }
-  const inFlight = new Map(); // id -> token
+  const inFlight = new Map(); // id -> token（含排队中与执行中，防同号重复入队）
+  const verifyQueue = []; // 后台 verifyProxy 串行队列，全局同时最多 1 个在途
+  let verifyRunning = false;
   let lastResumeAt = 0;
 
   const ensure = (id) => {
@@ -98,10 +100,69 @@ function createNetWatch({
     return st;
   };
 
+  const safeSnapshot = (id) => {
+    try { return getAccountSnapshot(id); } catch { return null; }
+  };
+
   const inResumeGrace = (t) => lastResumeAt > 0 && t - lastResumeAt < resumeGraceMs;
+
+  function drainVerifyQueue() {
+    if (verifyRunning) return;
+    while (verifyQueue.length > 0) {
+      const job = verifyQueue.shift();
+      if (inFlight.get(job.id) !== job.token) continue;
+      const cur = states.get(job.id);
+      if (!cur || cur !== job.st || cur.seq !== job.seqAtStart || inResumeGrace(now())) {
+        inFlight.delete(job.id);
+        continue;
+      }
+      const before = safeSnapshot(job.id);
+      if (!before || !before.exists || before.parked || !before.loggedIn || before.hasProblem || !before.hasProxy || before.proxyKey !== job.proxyKeyAtStart) {
+        inFlight.delete(job.id);
+        continue;
+      }
+      verifyRunning = true;
+      let checkPromise;
+      try {
+        checkPromise = Promise.resolve(verifyProxy(job.id, before));
+      } catch {
+        if (inFlight.get(job.id) === job.token) inFlight.delete(job.id);
+        verifyRunning = false;
+        continue;
+      }
+      checkPromise
+        .then((res) => {
+          if (inFlight.get(job.id) !== job.token) return;
+          const live = states.get(job.id);
+          if (!live || live !== job.st || live.seq !== job.seqAtStart) return;
+          if (inResumeGrace(now())) return;
+          if (res && res.ok) {
+            live.failures = 0;
+            live.firstFailAt = 0;
+            live.lastSuccessAt = now();
+            return;
+          }
+          const after = safeSnapshot(job.id);
+          if (!after || !after.exists || after.parked || !after.loggedIn || after.hasProblem || !after.hasProxy || after.proxyKey !== job.proxyKeyAtStart) {
+            return;
+          }
+          if (!netDown.has(job.id)) {
+            netDown.add(job.id);
+            try { onChange(job.id, true); } catch {}
+          }
+        }, () => {})
+        .finally(() => {
+          if (inFlight.get(job.id) === job.token) inFlight.delete(job.id);
+          verifyRunning = false;
+          drainVerifyQueue();
+        });
+      return;
+    }
+  }
 
   function noteResume() {
     lastResumeAt = now();
+    inFlight.clear();
     for (const st of states.values()) {
       st.failures = 0;
       st.firstFailAt = 0;
@@ -120,12 +181,18 @@ function createNetWatch({
     if (!id || !d) return false;
     const req = isTrackedRequest(d);
     if (!req) return false;
-    if (typeof d.statusCode === 'number' && (d.statusCode < 100 || d.statusCode >= 400)) return false;
+    if (d.fromCache === true) return false;
+    const code = d.statusCode;
+    const okStatus = req.type === 'webSocket'
+      ? code === 101
+      : (typeof code === 'number' && ((code >= 200 && code < 300) || code === 304));
+    if (!okStatus) return false;
     const st = ensure(id);
     st.failures = 0;
     st.firstFailAt = 0;
     st.lastSuccessAt = now();
     st.seq += 1;
+    inFlight.delete(id);
     if (netDown.has(id)) {
       netDown.delete(id);
       try { onChange(id, false); } catch {}
@@ -144,18 +211,19 @@ function createNetWatch({
       st.failures = 0;
       st.firstFailAt = 0;
       st.seq += 1;
+      inFlight.delete(id);
       return false;
     }
     const t = now();
     if (inResumeGrace(t)) return false;
-    const snap = getAccountSnapshot(id);
+    const snap = safeSnapshot(id);
     if (!snap || !snap.exists || snap.parked || snap.hasProblem || !snap.loggedIn) return false;
 
     if (st.failures === 0) st.firstFailAt = t;
     st.failures += 1;
     if (netDown.has(id)) return false;
 
-    const refAt = st.lastSuccessAt > 0 ? st.lastSuccessAt : st.firstFailAt;
+    const refAt = Math.max(st.lastSuccessAt, st.firstFailAt);
     if (st.failures < failThreshold || t - refAt < noSuccessMs) return false;
 
     if (!snap.hasProxy) {
@@ -167,40 +235,14 @@ function createNetWatch({
     if (inFlight.has(id)) return false;
     const token = {};
     inFlight.set(id, token);
-    const seqAtStart = st.seq;
-    const proxyKeyAtStart = snap.proxyKey;
-
-    let checkPromise;
-    try {
-      checkPromise = Promise.resolve(verifyProxy(id, snap));
-    } catch {
-      if (inFlight.get(id) === token) inFlight.delete(id);
-      return true;
-    }
-    checkPromise
-      .then((res) => {
-        if (inFlight.get(id) !== token) return;
-        const cur = states.get(id);
-        if (!cur || cur !== st || cur.seq !== seqAtStart) return;
-        if (inResumeGrace(now())) return;
-        if (res && res.ok) {
-          cur.failures = 0;
-          cur.firstFailAt = 0;
-          cur.lastSuccessAt = now();
-          return;
-        }
-        const after = getAccountSnapshot(id);
-        if (!after || !after.exists || after.parked || !after.loggedIn || after.hasProblem || !after.hasProxy || after.proxyKey !== proxyKeyAtStart) {
-          return;
-        }
-        if (!netDown.has(id)) {
-          netDown.add(id);
-          try { onChange(id, true); } catch {}
-        }
-      }, () => {})
-      .finally(() => {
-        if (inFlight.get(id) === token) inFlight.delete(id);
-      });
+    verifyQueue.push({
+      id,
+      token,
+      st,
+      seqAtStart: st.seq,
+      proxyKeyAtStart: snap.proxyKey,
+    });
+    drainVerifyQueue();
     return true;
   }
 
