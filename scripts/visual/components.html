@@ -90,6 +90,17 @@
     </div>
     <div class="pn-tools line"><input type="search" placeholder="搜索客户"><button class="pn-btn">新建</button></div>
     <div class="tr-form" style="display: flex"><textarea style="height: 56px" aria-label="备注" data-force="focus-visible">Prefers delivery on weekdays, Emma works from home on Fridays.</textarea></div>
+    <!-- 添加账号页的代理端口：一行一个，右边是状态；选中的那行加底色、字加粗；「重新检测」在列表下面 -->
+    <div class="ed-proxy-body" style="width: 468px">
+      <div class="presets">
+        <button class="preset" type="button"><span class="pname">直连</span></button>
+        <button class="preset on st-ok" type="button"><span class="pname">Clash 7891</span><span class="pst">能用</span></button>
+        <button class="preset st-used" type="button" data-force="hover"><span class="pname">Clash 7892</span><span class="pst">「Lukas」在用</span></button>
+        <button class="preset st-off" type="button"><span class="pname">Clash 7893</span><span class="pst">没开</span></button>
+        <button class="preset" type="button"><span class="pname">带密码的 http</span></button>
+      </div>
+      <button class="preset-refresh" type="button">重新检测</button>
+    </div>
   </section>
 
   <section data-shot="tags">
@@ -111,12 +122,6 @@
       <span class="avatar" style="background: var(--violet-9)">E<span class="dot bad">!</span></span>
       <span class="avatar" style="background: var(--orange-9)">S<span class="dot quiet">9+</span></span>
       <span class="avatar emoji"><img src="../../src/emoji/svg/avocado.svg" width="24" height="24" alt=""></span>
-    </div>
-    <div class="presets">
-      <button class="preset">7890</button>
-      <button class="preset on">7891</button>
-      <button class="preset st-ok">7892 <span class="pst">能用</span></button>
-      <button class="preset">7893 <span class="pst">没开</span></button>
     </div>
   </section>
 
@@ -324,7 +329,7 @@
     <h2>设置</h2>
     <div class="tr-warn" role="status">翻译还没开通，请找管理员</div>
     <div class="tr-svcs-wrap" style="height: 197px">
-      <div class="tr-head"><h2 class="ov-h2">翻译服务</h2><button class="btn sm">重新检查</button></div>
+      <div class="set-sec-head"><h2 class="sec-h">翻译服务</h2><button class="btn sm">重新检查</button></div>
       <div class="box tr-svcs">
         <div class="tr-svc"><b>智谱</b><span class="hint">默认</span><span class="tr-svc-st ok">正常</span><span class="tr-svc-ms">0.8 秒</span></div>
         <div class="tr-svc"><b>DeepL</b><span class="hint">纠错</span><span class="tr-svc-st bad">密钥不对</span><span class="tr-svc-ms"></span></div>
@@ -333,15 +338,23 @@
       </div>
     </div>
     <div class="qk-tiles">
-      <div class="qk-tile"><span class="qk-k">内存</span><b class="qk-v">1.2 GB</b><span class="qk-s">5 个账号</span></div>
+      <div class="qk-tile"><span class="qk-k">内存</span><b class="qk-v">0 MB</b><span class="qk-s">上限 3.0 GB</span><button type="button" class="qk-act morph" data-st="idle" disabled><span class="mb-idle">立即清理</span><span class="mb-busy"><span class="mb-spin"></span>清理中</span><span class="mb-ok"><i data-ico="check" data-size="14"></i>完成</span><span class="mb-err"><i data-ico="x" data-size="14"></i>失败</span></button></div>
       <div class="qk-tile"><span class="qk-k">翻译</span><b class="qk-v ok">可以用</b><span class="qk-s">来财 DeepSeek</span></div>
       <div class="qk-tile"><span class="qk-k">自检</span><b class="qk-v warn">1 个提醒</b><span class="qk-s">Marco 出口 IP 变了</span></div>
-      <div class="qk-tile"><span class="qk-k">版本</span><b class="qk-v bad">更新失败</b><button class="link-btn qk-act">重试</button></div>
+      <div class="qk-tile"><span class="qk-k">版本</span><b class="qk-v bad">更新失败</b><button class="qk-act">重试</button></div>
     </div>
     <div class="set-card">
       <div class="setrow"><div class="meta"><span class="title">自动翻译收到的消息</span><span class="desc">只翻客户发来的</span></div><button class="switch" role="switch" aria-checked="true" aria-label="开"></button></div>
       <div class="setrow solo"><div class="meta"><span class="title">界面语言</span></div><select><option>中文</option></select></div>
     </div>
+    <!-- 连接记录顶上的汇总：表头一行，四列同一套列宽；有掉线红字加粗，没有写灰色的 0；下面明细空着时只有一句灰字 -->
+    <div class="box net-sum" role="table" aria-label="各账号连接情况">
+      <div class="net-row net-head" role="row"><span role="columnheader">账号</span><span role="columnheader">最近用时</span><span role="columnheader">24 小时掉线</span><span role="columnheader">现在</span></div>
+      <div class="net-row" role="row"><span class="net-name" role="cell" title="Lukas"><img class="emo" src="../../src/emoji/svg/avocado.svg" width="16" height="16" alt="">Lukas</span><span class="net-soft" role="cell">412 ms</span><span class="net-drops bad" role="cell">2 次</span><span class="net-soft bad" role="cell">代理断开</span></div>
+      <div class="net-row" role="row"><span class="net-name" role="cell" title="Emma"><img class="emo" src="../../src/emoji/svg/bee.svg" width="16" height="16" alt="">Emma</span><span class="net-soft" role="cell">直连</span><span class="net-drops" role="cell">0</span><span class="net-soft" role="cell">正常</span></div>
+      <div class="net-row" role="row"><span class="net-name" role="cell" title="Sophie"><img class="emo" src="../../src/emoji/svg/apple.svg" width="16" height="16" alt="">Sophie</span><span class="net-soft" role="cell">没测过</span><span class="net-drops" role="cell">0</span><span class="net-soft" role="cell">正常</span></div>
+    </div>
+    <p class="empty-line">还没有记录。</p>
     <div class="line">
       <span class="tag">网页版</span>
       <span class="tag">时区：伦敦</span>
@@ -413,30 +426,37 @@
       </div>
     </div>
   </section>
+  <section data-shot="upgrade">
+    <h2>必须更新</h2>
+    <!-- 版本太旧必须更新：一句话写版本，下载中是进度条加百分比，下面一行说下载完怎样；只剩「退出登录」时靠左 -->
+    <div class="lock-card upgrade-card" role="dialog" aria-label="必须更新 WAswitch">
+      <h1>必须更新 WAswitch</h1>
+      <p class="lead upg-lead">现在是 1.0.40，要 1.0.42 以上才能继续用。</p>
+      <div class="upg-prog"><div class="upg-bar-row"><div class="progress" role="progressbar" aria-valuenow="45" aria-valuemin="0" aria-valuemax="100"><span style="width: 45%"></span></div><span class="pct">45%</span></div></div>
+      <div class="upg-status" role="status">下载完自动安装</div>
+      <div class="upg-acts"><button type="button" class="btn upg-logout">退出登录</button></div>
+    </div>
+  </section>
   <section data-shot="opennum">
     <h2>开聊</h2>
-    <!-- 一个框：认出国家的小标签、号码、名字、一排账号（选中、悬停、没有 emoji、名字太长）、绿色的「开聊」；框下沿的结果条 -->
+    <!-- 一个框（两列网格）：认出国家的小标签、号码、名字，「开聊」在号码和名字两行的右边；账号单独占下面一整行（选中、悬停、没有 emoji、名字太长）；框下沿的结果条 -->
     <div class="op" style="width: 560px">
-      <div class="op-box"><div class="op-line"><span class="op-cc">德国</span><input class="op-num" inputmode="tel" value="0151 2345 6789" placeholder="+49 151 2345678" aria-label="号码"></div><input class="op-name" value="" placeholder="名字，可不填" aria-label="名字">
-        <div class="op-bar"><div class="op-accs" role="radiogroup" aria-label="账号"><button type="button" class="op-acc on" role="radio" aria-checked="true" tabindex="0"><img class="emo" src="../../src/emoji/svg/avocado.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales DE</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1" data-force="hover"><img class="emo" src="../../src/emoji/svg/bee.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales FR</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><span class="sw" style="background: var(--orange-9)"></span><span class="op-acc-name">Sales UK</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><img class="emo" src="../../src/emoji/svg/apple.svg" width="18" height="18" alt=""><span class="op-acc-name">Lyon Beauty Supplies Export Team Europe</span></button></div><button type="button" class="btn primary">开聊</button></div></div><div class="op-see" role="status"><b>+49 1512 3456789</b><span class="op-see-opt">区号按 Sales DE 补的</span><span class="op-see-time"><i class="op-dot"></i>当地 14:20</span></div>
+      <div class="op-box"><div class="op-line"><span class="op-cc">德国</span><input class="op-num" inputmode="tel" value="0151 2345 6789" placeholder="+49 151 2345678" aria-label="号码"></div><input class="op-name" value="" placeholder="名字，可不填" aria-label="名字"><div class="op-accs" role="radiogroup" aria-label="账号"><button type="button" class="op-acc on" role="radio" aria-checked="true" tabindex="0"><img class="emo" src="../../src/emoji/svg/avocado.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales DE</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1" data-force="hover"><img class="emo" src="../../src/emoji/svg/bee.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales FR</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><span class="sw" style="background: var(--orange-9)"></span><span class="op-acc-name">Sales UK</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><img class="emo" src="../../src/emoji/svg/apple.svg" width="18" height="18" alt=""><span class="op-acc-name">Lyon Beauty Supplies Export Team Europe</span></button></div><button type="button" class="btn primary op-go">开聊</button></div><div class="op-see" role="status"><b>+49 1512 3456789</b><span class="op-see-opt">区号按 Sales DE 补的</span><span class="op-see-time"><i class="op-dot"></i>当地 14:20</span></div>
     </div>
     <!-- 空着：按钮不可点，没有结果条 -->
     <div class="op" style="width: 560px">
-      <div class="op-box"><div class="op-line"><input class="op-num" inputmode="tel" value="" placeholder="+49 151 2345678" aria-label="号码"></div><input class="op-name" value="" placeholder="名字，可不填" aria-label="名字">
-        <div class="op-bar"><div class="op-accs" role="radiogroup" aria-label="账号"><button type="button" class="op-acc on" role="radio" aria-checked="true" tabindex="0"><img class="emo" src="../../src/emoji/svg/avocado.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales DE</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1" data-force="hover"><img class="emo" src="../../src/emoji/svg/bee.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales FR</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><span class="sw" style="background: var(--orange-9)"></span><span class="op-acc-name">Sales UK</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><img class="emo" src="../../src/emoji/svg/apple.svg" width="18" height="18" alt=""><span class="op-acc-name">Lyon Beauty Supplies Export Team Europe</span></button></div><button type="button" class="btn primary" disabled>开聊</button></div></div>
+      <div class="op-box"><div class="op-line"><input class="op-num" inputmode="tel" value="" placeholder="+49 151 2345678" aria-label="号码"></div><input class="op-name" value="" placeholder="名字，可不填" aria-label="名字"><div class="op-accs" role="radiogroup" aria-label="账号"><button type="button" class="op-acc on" role="radio" aria-checked="true" tabindex="0"><img class="emo" src="../../src/emoji/svg/avocado.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales DE</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1" data-force="hover"><img class="emo" src="../../src/emoji/svg/bee.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales FR</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><span class="sw" style="background: var(--orange-9)"></span><span class="op-acc-name">Sales UK</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><img class="emo" src="../../src/emoji/svg/apple.svg" width="18" height="18" alt=""><span class="op-acc-name">Lyon Beauty Supplies Export Team Europe</span></button></div><button type="button" class="btn primary op-go" disabled>开聊</button></div>
     </div>
     <!-- 老客户：名字带出来，别的号的客户；对方那边不在 9 点到 21 点：琥珀色的点和字 -->
     <div class="op" style="width: 560px">
-      <div class="op-box"><div class="op-line"><span class="op-cc">美国</span><input class="op-num" inputmode="tel" value="+1 (212) 555-0147" placeholder="+49 151 2345678" aria-label="号码"></div><input class="op-name" value="Emma Johnson" placeholder="名字，可不填" aria-label="名字">
-        <div class="op-bar"><div class="op-accs" role="radiogroup" aria-label="账号"><button type="button" class="op-acc on" role="radio" aria-checked="true" tabindex="0"><img class="emo" src="../../src/emoji/svg/avocado.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales DE</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1" data-force="hover"><img class="emo" src="../../src/emoji/svg/bee.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales FR</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><span class="sw" style="background: var(--orange-9)"></span><span class="op-acc-name">Sales UK</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><img class="emo" src="../../src/emoji/svg/apple.svg" width="18" height="18" alt=""><span class="op-acc-name">Lyon Beauty Supplies Export Team Europe</span></button></div><button type="button" class="btn primary">开聊</button></div></div><div class="op-see" role="status"><b>+1 212-555-0147</b><span class="op-see-opt">Sales UK 的客户</span><span class="op-see-time late"><i class="op-dot"></i>当地 06:20</span></div>
+      <div class="op-box"><div class="op-line"><span class="op-cc">美国</span><input class="op-num" inputmode="tel" value="+1 (212) 555-0147" placeholder="+49 151 2345678" aria-label="号码"></div><input class="op-name" value="Emma Johnson" placeholder="名字，可不填" aria-label="名字"><div class="op-accs" role="radiogroup" aria-label="账号"><button type="button" class="op-acc on" role="radio" aria-checked="true" tabindex="0"><img class="emo" src="../../src/emoji/svg/avocado.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales DE</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1" data-force="hover"><img class="emo" src="../../src/emoji/svg/bee.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales FR</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><span class="sw" style="background: var(--orange-9)"></span><span class="op-acc-name">Sales UK</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><img class="emo" src="../../src/emoji/svg/apple.svg" width="18" height="18" alt=""><span class="op-acc-name">Lyon Beauty Supplies Export Team Europe</span></button></div><button type="button" class="btn primary op-go">开聊</button></div><div class="op-see" role="status"><b>+1 212-555-0147</b><span class="op-see-opt">Sales UK 的客户</span><span class="op-see-time late"><i class="op-dot"></i>当地 06:20</span></div>
     </div>
   </section>
   <section data-shot="opennum-more">
     <h2>开聊：提醒和历史</h2>
     <!-- 位数不对：整条琥珀色提醒 -->
     <div class="op" style="width: 560px">
-      <div class="op-box"><div class="op-line"><span class="op-cc">法国</span><input class="op-num" inputmode="tel" value="+33 6 12 34 56" placeholder="+49 151 2345678" aria-label="号码"></div><input class="op-name" value="" placeholder="名字，可不填" aria-label="名字">
-        <div class="op-bar"><div class="op-accs" role="radiogroup" aria-label="账号"><button type="button" class="op-acc on" role="radio" aria-checked="true" tabindex="0"><img class="emo" src="../../src/emoji/svg/avocado.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales DE</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1" data-force="hover"><img class="emo" src="../../src/emoji/svg/bee.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales FR</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><span class="sw" style="background: var(--orange-9)"></span><span class="op-acc-name">Sales UK</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><img class="emo" src="../../src/emoji/svg/apple.svg" width="18" height="18" alt=""><span class="op-acc-name">Lyon Beauty Supplies Export Team Europe</span></button></div><button type="button" class="btn primary">开聊</button></div></div><div class="op-see warn" role="status"><span>法国号码一般 9 位，现在 7 位</span></div>
+      <div class="op-box"><div class="op-line"><span class="op-cc">法国</span><input class="op-num" inputmode="tel" value="+33 6 12 34 56" placeholder="+49 151 2345678" aria-label="号码"></div><input class="op-name" value="" placeholder="名字，可不填" aria-label="名字"><div class="op-accs" role="radiogroup" aria-label="账号"><button type="button" class="op-acc on" role="radio" aria-checked="true" tabindex="0"><img class="emo" src="../../src/emoji/svg/avocado.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales DE</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1" data-force="hover"><img class="emo" src="../../src/emoji/svg/bee.svg" width="18" height="18" alt=""><span class="op-acc-name">Sales FR</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><span class="sw" style="background: var(--orange-9)"></span><span class="op-acc-name">Sales UK</span></button><button type="button" class="op-acc" role="radio" aria-checked="false" tabindex="-1"><img class="emo" src="../../src/emoji/svg/apple.svg" width="18" height="18" alt=""><span class="op-acc-name">Lyon Beauty Supplies Export Team Europe</span></button></div><button type="button" class="btn primary op-go">开聊</button></div><div class="op-see warn" role="status"><span>法国号码一般 9 位，现在 7 位</span></div>
     </div>
     <!-- 开聊历史：有名字的、只有号码的、悬停的一行、没有 emoji 的号 -->
     <div class="oh" style="width: 560px"><h2 class="oh-t">开聊历史</h2>
@@ -489,9 +509,14 @@
     <h2>计划日程</h2>
     <div style="width: 350px; display: flex; flex-direction: column; gap: 12px"><div data-crm="s1"></div><div data-crm="s0"></div><div data-crm="s3"></div><div data-crm="sn"></div></div>
   </section>
+  <!-- 改资料整张比一屏高：分两块。上半截的框不滚动、超出的藏起来，「取消」「保存」贴在露出部分的底边（和工作台里滚动时一样）；下半截靠底摆，露出备注冲突和最后的按钮 -->
   <section data-shot="crm-edit">
     <h2>改资料</h2>
-    <div data-crm="edit" style="width: 350px; display: flex; flex-direction: column"></div>
+    <div data-crm="edit" style="width: 350px; height: 520px; overflow: hidden; display: flex; flex-direction: column"></div>
+  </section>
+  <section data-shot="crm-edit-end">
+    <h2>改资料：下半截</h2>
+    <div data-crm="edit-end" style="width: 350px; height: 480px; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end"></div>
   </section>
   <section data-shot="crm-edit-contact">
     <h2>改资料：客户与联系方式</h2>

@@ -176,7 +176,7 @@ npx electron scripts/check-isolation.js
 
 开启后，本机的 AI 客户端（Claude Desktop、Claude Code 等）可以通过 [MCP](https://modelcontextprotocol.io) 管理 WAswitch 里的账号。
 
-MCP 不在安装包里。开启方法：设置 › AI 接口 → 点“下载”（约 0.7 MB，从来财下载，要先登录团队，按安装包里带的 sha512 校验）→ 下载后打开“开启 MCP”开关。点“详细设置…”（或托盘图标右键 →“AI 接口设置…”）会生成 Claude Code 的添加命令和 Claude Desktop 的配置，复制即可。
+MCP 不在安装包里。开启方法：设置 › AI 接口 → 点“下载”（约 0.7 MB，从来财下载，要先登录团队，按安装包里带的 sha512 校验）→ 下载后打开“开启 AI 接口”开关。点“详细设置…”（或托盘图标右键 →“AI 接口设置…”）会生成 Claude Code 的添加命令和 Claude Desktop 的配置，复制即可。
 
 - MCP 文件的版本跟着软件走：软件更新后，下载过的电脑会自动在后台下配套的新文件，开关状态不变。
 - 下载的文件放在软件数据目录的 `modules/mcp/` 下，每次加载前都再校验一次，对不上就删掉、不加载。
