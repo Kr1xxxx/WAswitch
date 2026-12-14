@@ -172,12 +172,14 @@ function dockDraftQueue(restart = true) {
   clearTimeout(dk.draftTimer);
   dk.draftTimer = setTimeout(dockDraftFlush, 300);
 }
+// 浏览态下给 dockFocused / dockTyped 用的安全底稿快照：绝不把未编辑的历史句当成上一对话原有草稿
+const dockBaseDraftOf = () => (dk.histIdx >= 0 ? { text: dk.histDraft, out: '', src: '', edited: false, fixed: false, warn: [], ai: false } : dockDraftOf());
 // 点进回复框（点 WhatsApp 换对话再点回来，焦点必然重新进来）：从这一刻起打的字算“这一阵”
-function dockFocused() { dk.typingBase = dockDraftOf(); dk.lastInput = 0; }
+function dockFocused() { dk.typingBase = dockBaseDraftOf(); dk.lastInput = 0; }
 // 回复框里打了字（input 事件里、改 dk 之前调）：记下这一阵打字之前的草稿，换对话时用
 function dockTyped() {
   const now = Date.now();
-  if (now - dk.lastInput > DRAFT_TYPING_MS) dk.typingBase = dockDraftOf();
+  if (now - dk.lastInput > DRAFT_TYPING_MS) dk.typingBase = dockBaseDraftOf();
   dk.lastInput = now;
 }
 // 点 WhatsApp 页面换对话时焦点会离开软件界面；焦点还在回复框里说明是换完对话才点进来打的字
@@ -521,7 +523,11 @@ function dockLangBar() {
       const next = ReplyLang.swap({ text: dk.text, src: lt.src, manual: lt.tgt || (manual ? st.target : ''), autoTarget: st.autoTarget || st.target });
       Object.assign(lt, { src: next.src, tgt: next.manual, swapped: true });
     }
-    if (dk.out.trim()) Object.assign(dk, { text: dk.out, out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', suggestWarn: [], warn: [], warnAck: false, forTitle: null });
+    if (dk.out.trim()) {
+      Object.assign(dk, { text: dk.out, out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', suggestWarn: [], warn: [], warnAck: false, forTitle: null });
+      dockHistExit();
+      dockDraftQueue();
+    }
     dockRender(true);
   } }, icon('arrow-right-left', 18));
   swapBtn.setAttribute('aria-pressed', String(lt.swapped));
@@ -888,9 +894,10 @@ function dockActsSync(root) {
 function dockCompose() {
   const st = dk.st;
   const input = h('textarea', { class: 'dk-in', maxlength: '4000', rows: '3', 'aria-label': '要回的话（中文翻成客户的语言，英文翻成中文）', 'aria-description': '回车翻译，Shift + 回车换行' }, dk.text);
-  input.addEventListener('input', () => { dockHistExit(); dockTyped(); dk.text = input.value; dockDraftQueue(); });
-  input.addEventListener('paste', dockHistExit);
-  input.addEventListener('cut', dockHistExit);
+  const dockHistLeaveForEdit = () => { dockTyped(); dockHistExit(); };
+  input.addEventListener('input', () => { dockHistLeaveForEdit(); dk.text = input.value; dockDraftQueue(); });
+  input.addEventListener('paste', dockHistLeaveForEdit);
+  input.addEventListener('cut', dockHistLeaveForEdit);
   input.addEventListener('focus', dockFocused);
   input.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return; // 输入法选字时的按键不算
@@ -909,6 +916,7 @@ function dockCompose() {
     h('button', { class: 'btn dk-insert', title: '放进当前聊天框（会占用剪贴板），不会发送，发送自己按', onclick: dockInsertKey }, '放进输入框'));
   out.addEventListener('input', () => {
     dockTyped();
+    dockHistExit();
     dk.out = out.value;
     if (typeof NumberCheck !== 'undefined' && (dk.src || dk.text)) {
       const keep = (dk.warn || []).filter((w) => typeof w === 'string' && !w.startsWith(DOCK_NUM_PREFIX));

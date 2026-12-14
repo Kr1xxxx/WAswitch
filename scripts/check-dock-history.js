@@ -94,8 +94,17 @@ function makeMiniDom() {
     dispatchEvent(ev) {
       for (const fn of this.listeners.get(ev.type) || []) fn(ev);
     }
-    focus() { doc.activeElement = this; }
+    focus() {
+      const changed = doc.activeElement !== this;
+      doc.activeElement = this;
+      if (changed) this.dispatchEvent({ type: 'focus', target: this });
+    }
     blur() { if (doc.activeElement === this) doc.activeElement = null; }
+    click() {
+      if (this.disabled) return;
+      if (typeof this.onclick === 'function') this.onclick({ currentTarget: this, preventDefault() {}, stopPropagation() {} });
+      this.dispatchEvent({ type: 'click', currentTarget: this, preventDefault() {}, stopPropagation() {} });
+    }
     setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
     getBoundingClientRect() { return { left: 0, top: 0, right: 320, bottom: 400, width: 320, height: 400 }; }
     _toNode(x) {
@@ -652,6 +661,110 @@ async function main() {
       env.getInput().dispatchEvent({ type: 'input' });
       await wait(360);
       env.draftStore.flush();
+    }
+
+    // 6b) [R2-B-1] 2 秒轮询快切窗口（dockTypingNow）内 focus -> ArrowUp -> input / paste 补充，不截断新客输入且不污染旧空对话 DraftStore
+    {
+      env.draftStore.clearAll();
+      env.pushDock({ accountId: 'a1', title: 'Lukas Becker', chatKey: CHAT_B, draft: null });
+      const bIn = env.getInput();
+      bIn.blur();
+      bIn.focus();
+      bIn.setSelectionRange(0, 0);
+      assert.strictEqual(env.pressKey('ArrowUp'), true);
+      const picked = env.getInput().value;
+      assert(picked.length > 0, 'expected non-empty history item');
+      // 模拟在浏览态直接打字补充（紧随 focus 之后）
+      const bInAfter = env.getInput();
+      bInAfter.value = `${picked} 补充细节`;
+      bInAfter.dispatchEvent({ type: 'input' });
+      // 2 秒内新对话 C 的 dock:state 到达
+      env.pushDock({ accountId: 'a1', title: 'Sophie Martin', chatKey: CHAT_C, draft: null });
+      await wait(360);
+      env.draftStore.flush();
+      assert.strictEqual(env.draftStore.get('a1', CHAT_B), null, 'R2-B-1: previous empty chat B must have null draft on disk');
+      assert.strictEqual(env.getInput().value, `${picked} 补充细节`, 'R2-B-1: new chat C input must keep full text without slicing history prefix');
+      const savedC = env.draftStore.get('a1', CHAT_C);
+      assert(savedC && savedC.text === `${picked} 补充细节`, 'R2-B-1: new chat C DraftStore must persist full text');
+
+      // 同理验证 paste 后紧跟 input 的快切窗口
+      env.draftStore.clearAll();
+      env.pushDock({ accountId: 'a1', title: 'Lukas Becker', chatKey: CHAT_B, draft: null });
+      const bIn2 = env.getInput();
+      bIn2.blur();
+      bIn2.focus();
+      bIn2.setSelectionRange(0, 0);
+      assert.strictEqual(env.pressKey('ArrowUp'), true);
+      const bIn2After = env.getInput();
+      bIn2After.dispatchEvent({ type: 'paste' });
+      bIn2After.value = `${picked} 粘贴后缀`;
+      bIn2After.dispatchEvent({ type: 'input' });
+      env.pushDock({ accountId: 'a1', title: 'Sophie Martin', chatKey: CHAT_C, draft: null });
+      await wait(360);
+      env.draftStore.flush();
+      assert.strictEqual(env.draftStore.get('a1', CHAT_B), null, 'R2-B-1 (paste): previous empty chat B must stay null on disk');
+      assert.strictEqual(env.getInput().value, `${picked} 粘贴后缀`, 'R2-B-1 (paste): new chat C must keep full text');
+
+      // 清理恢复到 CHAT_A
+      env.draftStore.clearAll();
+      env.pushDock({ accountId: 'a1', title: 'Emma Wilson', chatKey: CHAT_A, draft: null });
+    }
+
+    // 6c) [R2-I-1] 浏览态直接编辑 .dk-out 或点击 .dk-swap 必须退出浏览态并正常落盘，切页签/beforeunload 不误清
+    {
+      env.draftStore.clearAll();
+      env.pushDock({ accountId: 'a1', title: 'Emma Wilson', chatKey: CHAT_A, draft: null });
+      const inp = env.getInput();
+      inp.blur();
+      inp.focus();
+      inp.setSelectionRange(0, 0);
+      assert.strictEqual(env.pressKey('ArrowUp'), true);
+      const browsed = env.getInput().value;
+      assert.strictEqual(env.dk.histIdx, 0);
+
+      // 直接在下方 .dk-out 手写译文
+      const outBox = env.getOut();
+      outBox.focus();
+      outBox.value = 'Manual translation from browse';
+      outBox.dispatchEvent({ type: 'input' });
+      assert.strictEqual(env.dk.histIdx, -1, 'R2-I-1: editing .dk-out in browse mode must exit browse mode');
+      await wait(360);
+      env.draftStore.flush();
+      const savedOut = env.draftStore.get('a1', CHAT_A);
+      assert(savedOut && savedOut.text === browsed && savedOut.out === 'Manual translation from browse', 'R2-I-1: edited .dk-out must persist both text and out to DraftStore');
+
+      // 切页签往返不丢 .dk-in 和 .dk-out
+      env.state.panelTab = 'ai';
+      env.renderPanel(true);
+      env.state.panelTab = 'translate';
+      env.renderPanel(true);
+      assert.strictEqual(env.getInput().value, browsed, 'R2-I-1: tab switch round-trip must preserve .dk-in');
+      assert.strictEqual(env.getOut().value, 'Manual translation from browse', 'R2-I-1: tab switch round-trip must preserve .dk-out');
+
+      // 浏览态下点 .dk-swap 换框（有译文时）：必须退出浏览态、落盘且 beforeunload 不丢文本
+      if (env.doc.activeElement) env.doc.activeElement.blur();
+      env.draftStore.clearAll();
+      env.pushDock({ accountId: 'a1', title: 'Lukas Becker', chatKey: CHAT_B, draft: null });
+      const inp2 = env.getInput();
+      inp2.blur();
+      inp2.focus();
+      inp2.setSelectionRange(0, 0);
+      assert.strictEqual(env.pressKey('ArrowUp'), true);
+      assert.strictEqual(env.dk.histIdx, 0);
+      env.dk.out = 'Swapped text to keep';
+      const swapBtn = env.panel.querySelector('.dk-swap');
+      assert(swapBtn, 'missing .dk-swap button');
+      swapBtn.click();
+      assert.strictEqual(env.dk.histIdx, -1, 'R2-I-1: .dk-swap in browse mode must exit browse mode');
+      assert.strictEqual(env.dk.text, 'Swapped text to keep', 'R2-I-1: .dk-swap must move out into text');
+      env.triggerBeforeUnload();
+      env.draftStore.flush();
+      const savedSwap = env.draftStore.get('a1', CHAT_B);
+      assert(savedSwap && savedSwap.text === 'Swapped text to keep', 'R2-I-1: swapped text must persist across beforeunload');
+
+      // 清理恢复到 CHAT_A
+      env.draftStore.clearAll();
+      env.pushDock({ accountId: 'a1', title: 'Emma Wilson', chatKey: CHAT_A, draft: null });
     }
 
     // 7) 翻历史时不残留上一条译文与旧数字黄条，按钮态同步复位
