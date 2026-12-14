@@ -17,6 +17,7 @@ const dk = {
   edited: false, // 译文手动改过
   fixed: false, // 译文是纠错后的
   suggest: '', // 手动改过之后再纠错：结果只当建议
+  suggestWarn: [], // 纠错建议附带的提醒（采纳时同步刷新 dk.warn）
   forTitle: null, // 译文是给哪个对话翻的
   warn: [],
   warnAck: false, // 有提醒时第一次点「放进输入框」先出提醒，第二次点才放入
@@ -102,7 +103,7 @@ function dockLoadDraft(d, title) {
   d = d || {};
   Object.assign(dk, {
     text: d.text || '', out: d.out || '', plain: false, src: d.src || '', edited: !!d.edited, fixed: !!d.fixed, warn: Array.isArray(d.warn) ? d.warn : [], warnAck: false, ai: !!d.ai,
-    suggest: '', forTitle: d.out ? title : null, msg: '', bad: false,
+    suggest: '', suggestWarn: [], forTitle: d.out ? title : null, msg: '', bad: false,
   });
   dk.draftSent = JSON.stringify(dockDraftOf());
   dk.draftUsed = '';
@@ -152,7 +153,7 @@ function dockAdopt(st) {
     dk.draftUsed = '';
     // 新对话只拿这一阵打的字：接在上一个对话的原文后面打的，前面那段留给上一个对话
     if (bt && dk.text.startsWith(bt)) dk.text = dk.text.slice(bt.length).replace(/^\s+/, '');
-    if (dk.out === (base.out || '')) Object.assign(dk, { out: '', plain: false, src: '', edited: false, fixed: false, warn: [], warnAck: false, suggest: '', forTitle: null, ai: false });
+    if (dk.out === (base.out || '')) Object.assign(dk, { out: '', plain: false, src: '', edited: false, fixed: false, warn: [], warnAck: false, suggest: '', suggestWarn: [], forTitle: null, ai: false });
     dk.draftKey = key;
     dk.draftSent = '';
     dk.redraw = true;
@@ -180,7 +181,7 @@ function dockResetSession() {
 if (window.wa && window.wa.onDockClear) window.wa.onDockClear(dockResetSession);
 
 function dockReset() {
-  Object.assign(dk, { text: '', out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', forTitle: null, warn: [], warnAck: false, msg: '', bad: false, unread: 0, seenTitle: null, pill: false, info: null, ai: false });
+  Object.assign(dk, { text: '', out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', suggestWarn: [], forTitle: null, warn: [], warnAck: false, msg: '', bad: false, unread: 0, seenTitle: null, pill: false, info: null, ai: false });
   dk.seen.clear();
 }
 
@@ -302,7 +303,7 @@ async function dockTranslate(insert = false, fresh = false) {
   const { source, target, same } = dockLangs();
   // 对方写中文：原文就是要发的话，不调模型，不记译文
   if (same) {
-    Object.assign(dk, { out: dk.text, src: dk.text, plain: true, edited: false, fixed: false, suggest: '', warn: [], warnAck: false, forTitle: dk.st.title, ai: false });
+    Object.assign(dk, { out: dk.text, src: dk.text, plain: true, edited: false, fixed: false, suggest: '', suggestWarn: [], warn: [], warnAck: false, forTitle: dk.st.title, ai: false });
     if (!insert) return dockSay('对方写中文，不用翻');
     return dockInsert();
   }
@@ -336,8 +337,8 @@ async function dockRun(p) {
   dockWait(0);
   if (!dk.st || p.acc !== dk.st.accountId || p.key !== dk.draftKey) return dockRender(true); // 换号、换对话了：作废（再翻一次直接用记下的译文）
   if (r.error) return dockSay(r.error, true, r.detail);
-  if (p.req.fix && dk.edited) { dk.suggest = r.text; return dockSay(''); } // 改过的不直接覆盖，给用户选
-  dk.out = r.text; dk.src = p.req.text; dk.plain = false; dk.edited = false; dk.fixed = !!p.req.fix; dk.suggest = ''; dk.warn = r.warn || []; dk.warnAck = false; dk.forTitle = p.title;
+  if (p.req.fix && dk.edited) { dk.suggest = r.text; dk.suggestWarn = Array.isArray(r.warn) ? r.warn : []; return dockSay(''); } // 改过的不直接覆盖，给用户选
+  dk.out = r.text; dk.src = p.req.text; dk.plain = false; dk.edited = false; dk.fixed = !!p.req.fix; dk.suggest = ''; dk.suggestWarn = []; dk.warn = r.warn || []; dk.warnAck = false; dk.forTitle = p.title;
   if (!p.req.fix) dk.ai = false; // 自己翻的不是 AI 写的了；纠错是在 AI 写的上面改，空位可能还在
   if (!p.insert) return dockSay(r.cached ? '这句以前翻过，直接用了记下的译文（没再调模型）。要换一版点「重新翻译」' : '');
   if (dk.warn.length) { dk.warnAck = true; return dockSay(dockWarnSay(dk.warn), true); }
@@ -400,7 +401,7 @@ function dockLangBar() {
       const next = ReplyLang.swap({ text: dk.text, src: lt.src, manual: lt.tgt || (manual ? st.target : ''), autoTarget: st.autoTarget || st.target });
       Object.assign(lt, { src: next.src, tgt: next.manual, swapped: true });
     }
-    if (dk.out.trim()) Object.assign(dk, { text: dk.out, out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', warn: [], warnAck: false, forTitle: null });
+    if (dk.out.trim()) Object.assign(dk, { text: dk.out, out: '', plain: false, src: '', edited: false, fixed: false, suggest: '', suggestWarn: [], warn: [], warnAck: false, forTitle: null });
     dockRender(true);
   } }, icon('arrow-right-left', 18));
   swapBtn.setAttribute('aria-pressed', String(lt.swapped));
@@ -817,7 +818,17 @@ function dockCompose() {
           dk.out ? h('button', { class: 'dk-btn', disabled: dk.busy, title: 'AI 对照原文和聊天上下文校对下面的译文（改过的只给建议）', onclick: dockFix }, '纠错') : null,
           h('button', { class: 'dk-btn dk-go', disabled: dk.busy, title: dk.out ? '按现在的原文重新调模型翻一版，会替换下面的译文和记下的译文' : '翻译（这句以前翻过就直接用记下的）', onclick: () => dockTranslate(false, !!dk.out && dk.src === dk.text) }, dk.out ? '重新翻译' : '翻译'))),
     dockField(out, () => out.value, status),
-    dk.suggest ? dockSuggestBox(dk.suggest, () => { dk.out = dk.suggest; dk.suggest = ''; dk.edited = false; dk.fixed = true; dockRender(true); }, () => { dk.suggest = ''; dockRender(true); }) : null,
+    dk.suggest ? dockSuggestBox(dk.suggest, () => {
+      dk.out = dk.suggest;
+      let nextWarn = Array.isArray(dk.suggestWarn) ? dk.suggestWarn.slice() : [];
+      if (typeof NumberCheck !== 'undefined' && (dk.text || dk.src)) {
+        const keep = nextWarn.filter((w) => typeof w === 'string' && !w.startsWith(DOCK_NUM_PREFIX));
+        const langs = dk.st ? dockLangs(dk.text || dk.src) : { source: '', target: '' };
+        const nums = NumberCheck.numberWarn(dk.text || dk.src, dk.out, { sourceLang: langs.source, targetLang: langs.target });
+        nextWarn = nums.length ? keep.concat(nums) : keep;
+      }
+      dk.suggest = ''; dk.suggestWarn = []; dk.edited = false; dk.fixed = true; dk.warn = nextWarn; dk.warnAck = false; dockRender(true);
+    }, () => { dk.suggest = ''; dk.suggestWarn = []; dockRender(true); }) : null,
     warnBox,
     acts);
   dockActsSync(compose);

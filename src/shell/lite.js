@@ -363,7 +363,7 @@ function makeLitePage(id) {
   // 主进程发来这个号当前对话的译文（list 为空 = 拿掉）。内容没变不重画
   function setTr(list) {
     const next = new Map((Array.isArray(list) ? list : []).filter((e) => e && typeof e.id === 'string').map((e) => [e.id, e]));
-    const key = [...next.values()].map((e) => [e.id, e.k, e.t, e.b].join('\u0001')).join('\u0002');
+    const key = [...next.values()].map((e) => [e.id, e.k, e.t, e.b, e.w || ''].join('\u0001')).join('\u0002');
     // 内容没变也要往下走一次的情况：点过的按钮还灰着（马上失败的重试，译文和之前一样），要换回能点的
     if (key === trKey && !clicked.size) return;
     trs = next;
@@ -565,6 +565,8 @@ function liteSelCheck(id, box) {
   const r = sel.getRangeAt(0);
   const inside = (n) => !!n && box.contains(n.nodeType === 1 ? n : n.parentElement);
   if (!inside(r.startContainer) || !inside(r.endContainer)) return liteSelHide();
+  const inWarn = (n) => { const e = n && (n.nodeType === 1 ? n : n.parentElement); return !!(e && e.closest('.lite-tr-warn')); };
+  if (inWarn(r.startContainer) && inWarn(r.endContainer)) return liteSelHide();
   const text = liteSelText(r) || String(sel.toString() || '').trim();
   if (!text) return liteSelHide();
   const rects = [...r.getClientRects()].filter((x) => x.width > 0 && x.height > 0);

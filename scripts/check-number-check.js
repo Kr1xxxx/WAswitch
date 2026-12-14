@@ -103,6 +103,27 @@ function makeMiniDom() {
       this.parentNode = null;
       this.parentElement = null;
     }
+    insertBefore(child, ref) {
+      if (!ref) return this.appendChild(child);
+      const n = this._toNode(child);
+      if (n.parentNode) n.remove();
+      n.parentNode = this;
+      n.parentElement = this.nodeType === 1 ? this : null;
+      const ci = this.childNodes.indexOf(ref);
+      if (ci < 0) return this.appendChild(n);
+      this.childNodes.splice(ci, 0, n);
+      if (n.nodeType === 1) {
+        const ei = this.children.indexOf(ref);
+        if (ei < 0) this.children.push(n);
+        else this.children.splice(ei, 0, n);
+      }
+      return n;
+    }
+    replaceWith(...xs) {
+      if (!this.parentNode) return;
+      for (const x of xs) if (x != null && x !== false) this.parentNode.insertBefore(x, this);
+      this.remove();
+    }
     after(other) {
       if (!this.parentNode) return;
       const n = this._toNode(other);
@@ -130,30 +151,36 @@ function makeMiniDom() {
     }
     matches(sel) {
       return sel.split(',').map((s) => s.trim()).filter(Boolean).some((part) => {
-        if (part.startsWith('[') && part.endsWith(']')) {
-          const inner = part.slice(1, -1);
-          const eq = inner.indexOf('=');
-          if (eq < 0) return this.hasAttribute(inner);
-          const k = inner.slice(0, eq);
-          const val = inner.slice(eq + 1).replace(/^["']|["']$/g, '');
-          return this.getAttribute(k) === val;
-        }
-        if (part.startsWith('.')) return this.classList.contains(part.slice(1));
-        if (part.startsWith('#')) return this.getAttribute('id') === part.slice(1);
-        const m = /^([a-z0-9-]+)?((?:\.[a-z0-9_-]+)*)((?:\[[^\]]+\])*)$/i.exec(part);
-        if (!m) return false;
-        if (m[1] && this.tagName !== m[1].toUpperCase()) return false;
-        if (m[2]) {
-          for (const cls of m[2].split('.').filter(Boolean)) if (!this.classList.contains(cls)) return false;
-        }
-        if (m[3]) {
-          for (const am of m[3].matchAll(/\[([^\]=]+)(?:=["']?([^"'\]]+)["']?)?\]/g)) {
-            if (am[2] === undefined) { if (!this.hasAttribute(am[1])) return false; }
-            else if (this.getAttribute(am[1]) !== am[2]) return false;
+        const chain = part.split(/\s+/).filter(Boolean);
+        if (chain.length > 1) {
+          const last = chain[chain.length - 1];
+          if (!this._matchesSimple(last)) return false;
+          let cur = this.parentElement;
+          for (let i = chain.length - 2; i >= 0; i -= 1) {
+            while (cur && !cur._matchesSimple(chain[i])) cur = cur.parentElement;
+            if (!cur) return false;
+            cur = cur.parentElement;
           }
+          return true;
         }
-        return true;
+        return this._matchesSimple(part);
       });
+    }
+    _matchesSimple(part) {
+      if (part.startsWith('#')) return this.getAttribute('id') === part.slice(1);
+      const m = /^([a-z0-9-]+)?((?:\.[a-z0-9_-]+)*)((?:\[[^\]]+\])*)$/i.exec(part);
+      if (!m || (!m[1] && !m[2] && !m[3])) return false;
+      if (m[1] && this.tagName !== m[1].toUpperCase()) return false;
+      if (m[2]) {
+        for (const cls of m[2].split('.').filter(Boolean)) if (!this.classList.contains(cls)) return false;
+      }
+      if (m[3]) {
+        for (const am of m[3].matchAll(/\[([^\]=]+)(?:=["']?([^"'\]]+)["']?)?\]/g)) {
+          if (am[2] === undefined) { if (!this.hasAttribute(am[1])) return false; }
+          else if (this.getAttribute(am[1]) !== am[2]) return false;
+        }
+      }
+      return true;
     }
     closest(sel) {
       for (let p = this; p; p = p.parentElement) if (p.matches(sel)) return p;
@@ -186,6 +213,7 @@ function makeMiniDom() {
     getSelection: () => ({ isCollapsed: true, rangeCount: 0 }),
     createElement: (tag) => new MiniNode(1, tag),
     createElementNS: (_ns, tag) => new MiniNode(1, tag),
+    createRange: () => ({ setStart() {}, setEnd() {}, getClientRects: () => [] }),
     addEventListener() {},
     removeEventListener() {},
     querySelector(sel) {
@@ -274,6 +302,19 @@ function makeH(doc) {
     ['Send me 1 sample', '给我寄一个样品', { sourceLang: 'en', targetLang: 'zh' }],
     ['1', 'one', { sourceLang: 'en', targetLang: 'en' }],
     ['给我发1盒样品', 'Please send me one sample box', { sourceLang: 'zh', targetLang: 'en' }],
+    // [I-2] R1 4 类外贸/美睫/假发高频误报回归
+    ['Need 500, 12mm', '我们需要 500 盒 12mm', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Order 200, 18 inch', '订 200 顶 18 寸', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Price 25, 18 inch', '价格 25 美金，18 英寸', { sourceLang: 'en', targetLang: 'zh' }],
+    ['1, 12mm', '一盒 12mm', { sourceLang: 'en', targetLang: 'zh' }],
+    ['We need 10/12 mm lashes', '我们需要 10/12mm 睫毛', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Mix 8/10/12 mm', '混装 8/10/12mm', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Le total est 12 500 000 €', '总计 1250 万欧元', { sourceLang: 'fr', targetLang: 'zh' }],
+    ['Le total est 12 500 000', '总计 12,500,000', { sourceLang: 'fr', targetLang: 'zh' }],
+    ["C'est la courbe d'apprentissage", '这是学习曲线', { sourceLang: 'fr', targetLang: 'zh' }],
+    ['0.07 D 12mm', '0.07 D卷 12mm', { sourceLang: 'en', targetLang: 'zh' }],
+    ['0.07 D curl 12mm', '0.07mm D卷 12mm', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Need #613 wig', '需要 613 头套', { sourceLang: 'en', targetLang: 'zh' }],
   ];
   for (const [src, dst, opts] of okCases) {
     const res = NC.checkNumbers(src, dst, opts);
@@ -291,6 +332,10 @@ function makeH(doc) {
     ['Wir brauchen 1.500 Boxen für den Salon', '我们需要 1.5 盒给沙龙', { targetLang: '中文' }, ['1.500', '1.5']],
     ['3D fans 0.07mm D curl', '5D 开花 0.07mm C 卷', { sourceLang: 'en', targetLang: 'zh' }, ['3D']],
     ['Length 8-15mm', '长度 8-16mm', { sourceLang: 'en', targetLang: 'zh' }, ['15mm', '16mm']],
+    // [I-2] 真错数仍精准命中
+    ['0.07 D 12mm', '0.07 D卷 14mm', { sourceLang: 'en', targetLang: 'zh' }, ['12mm', '14mm']],
+    ['0.07 D 12mm', '0.07 CC卷 12mm', { sourceLang: 'en', targetLang: 'zh' }, ['D']],
+    ['Need #613 wig', 'Need #615 wig', { sourceLang: 'en', targetLang: 'en' }, ['#613', '#615']],
   ];
   for (const [src, dst, opts, wantParts] of badCases) {
     const res = NC.checkNumbers(src, dst, opts);
@@ -594,5 +639,287 @@ function makeH(doc) {
     assert.strictEqual(warnNodes[0].querySelector('img'), null, '严禁解析 HTML 标签');
   }
 
-  console.log('数字核对行为验收自检（零误报矩阵、必报矩阵、outcache 重算与隔离、三条 UI 链路）：全部通过');
+  // ===== 8. [B-1] 性能与 ReDoS 防护：2500~8000 字恶意输入严格 < 5ms =====
+  {
+    const { performance } = require('perf_hooks');
+    // 预热 V8 JIT（含多候选西语路径），避免首调编译毛刺影响微基准
+    for (let w = 0; w < 5; w += 1) {
+      NC.checkNumbers('Price $2.35 for 500 boxes', '价格 2.35 美金 500 盒', { sourceLang: 'en', targetLang: 'zh' });
+      NC.checkNumbers('1,500 1,500 1,500', '1500 1500 1500', { sourceLang: 'es', targetLang: 'zh' });
+    }
+    const perfCases = [
+      ['1-repeat-2500', '1'.repeat(2500), '1'.repeat(2500), { sourceLang: 'en', targetLang: 'zh' }],
+      ['C-slash-1250', 'C/'.repeat(1250), 'C/'.repeat(1250), { sourceLang: 'en', targetLang: 'zh' }],
+      ['C-slash-1250-curl', 'C/'.repeat(1250) + ' curl', 'C/'.repeat(1250) + ' curl', { sourceLang: 'en', targetLang: 'zh' }],
+      ['2-space-1250', '2 '.repeat(1250), '2 '.repeat(1250), { sourceLang: 'en', targetLang: 'zh' }],
+      ['es-1500-1333-same', '1,500 '.repeat(1333), '1500 '.repeat(1333), { sourceLang: 'es', targetLang: 'zh' }],
+      ['es-1500-1333-diff', '1,500 '.repeat(1333), '2,500 '.repeat(1333), { sourceLang: 'es', targetLang: 'zh' }],
+      ['at-spam-4000', 'a'.repeat(3990) + '@b.com', 'a'.repeat(3990) + '@b.com', { sourceLang: 'en', targetLang: 'zh' }],
+    ];
+    for (const [name, src, dst, opts] of perfCases) {
+      const times = [];
+      let res;
+      for (let k = 0; k < 3; k += 1) {
+        const t0 = performance.now();
+        res = NC.checkNumbers(src, dst, opts);
+        times.push(performance.now() - t0);
+      }
+      times.sort((a, b) => a - b);
+      const dt = times[1];
+      assert(dt < 5, `[B-1] ${name} 中位耗时 ${dt.toFixed(2)}ms 超过 5ms 红线 (${times.map((x) => x.toFixed(2)).join('/')})`);
+      if (name === 'es-1500-1333-same') assert.strictEqual(res.ok, true, '[B-1] es 1,500 x1333 <-> 1500 x1333 必须保持一致');
+      if (name === 'es-1500-1333-diff') assert.strictEqual(res.ok, false, '[B-1] es 1,500 x1333 <-> 2,500 x1333 必须检出差异');
+    }
+  }
+
+  // ===== 9. [B-2] AI 回复待填槽位填值不闪假阳性黄条、失焦同步清除且 .tr-warn user-select: none =====
+  {
+    const css = fs.readFileSync(path.join(ROOT, 'src/shell/shell.css'), 'utf8');
+    const arRule = /\.ar-card\s+\.tr-warn\s*\{([^}]*)\}/.exec(css);
+    assert(arRule && /user-select:\s*none/.test(arRule[1]) && !/user-select:\s*text/.test(arRule[1]), '[B-2] .ar-card .tr-warn 必须为 user-select: none');
+    const liteRule = /\.lite-tr\s+\.tr-warn\s*\{([^}]*)\}/.exec(css);
+    assert(liteRule && /user-select:\s*none/.test(liteRule[1]), '[I-1] .lite-tr .tr-warn 必须为 user-select: none');
+
+    const { doc } = makeMiniDom();
+    const h = makeH(doc);
+    const panel = doc.createElement('aside');
+    const arHost = doc.createElement('div');
+    arHost.className = 'ar-host';
+    panel.append(arHost);
+    doc.body.append(panel);
+
+    const sandbox = {
+      console, Date, Math, JSON, Set, Map, Array, Object, String, Number, Boolean, RegExp, Promise, Error,
+      setTimeout, clearTimeout, setInterval, clearInterval,
+      ResizeObserver: class { observe() {} disconnect() {} },
+      getComputedStyle: () => ({ fontSize: '12px' }),
+      document: doc,
+      window: { addEventListener() {}, wa: { onDockClear() {}, aiDraft() {}, trReplyCancel() {}, panelCopy: async () => true } },
+      NumberCheck: NC,
+      $panel: panel,
+      s: { panelOpen: true, panelTab: 'ai', locked: false, page: 'account', activeId: 'a1', accounts: [{ id: 'a1', name: 'Shop' }] },
+      pn: { msg: '', bad: false },
+      dk: {
+        st: {
+          accountId: 'a1', readable: 'ok', title: 'Emma', chatKey: 'aaaaaaaaaaaaaaaa',
+          target: '英语', targetSrc: 'default', autoTarget: '英语', canRemember: true,
+          aiReply: true, aiOver: false, aiCtx: { last: ['Price?'], incomingSig: 'sig-1' }, aiModels: [], aiPrefs: { msgs: 20, model: 'auto' },
+        },
+      },
+      dockManual: () => false,
+      dockFetch: async () => {},
+      h,
+      icon: () => doc.createElement('svg'),
+      kids: (...xs) => xs.flat().filter((x) => x != null && x !== false),
+      rawDetail: () => null,
+      refreshPanelHead() {},
+      showUndo() {},
+      panelInsert: async () => {},
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/shell/ai-reply.js'), 'utf8'), sandbox);
+
+    sandbox.arAdopt({
+      ...sandbox.dk.st,
+      aiDraft: {
+        turns: [
+          { who: 'me', kind: 'ask', text: '报价' },
+          { who: 'ai', kind: 'draft', reply: 'Production takes 【交期】 and price is 【价格】.', zh: '生产需要【交期】，单价是【价格】。', edited: false },
+        ],
+        ask: '',
+      },
+    });
+    sandbox.arRender(true);
+    const replyBox = arHost.querySelector('.ar-reply');
+    assert.strictEqual(arHost.querySelector('.ar-num-warn'), null, '[B-2] 初始待填卡不应有黄条');
+    // 点进【交期】槽位并输入 5 days：inGap 期间不得闪出误报黄条
+    sandbox.arGapPick(1, 0, replyBox);
+    replyBox.value = replyBox.value.replace('【交期】', '5 days');
+    replyBox.dispatchEvent({ type: 'input' });
+    assert.strictEqual(!!arHost.querySelector('.ar-num-warn'), false, '[B-2] 填写【交期】槽位期间（inGap）不得闪出假阳性黄条');
+    // 失焦触发 arGapEnd 同步 v.zh 后，仍无假阳性黄条（即使前面有旧黄条也必须清除）
+    const card = arHost.querySelector('.ar-card');
+    const staleWarn = h('div', { class: 'tr-warn ar-num-warn' }, '数字和原文不一样：5');
+    card.appendChild(staleWarn);
+    replyBox.dispatchEvent({ type: 'blur' });
+    assert.strictEqual(!!arHost.querySelector('.ar-num-warn'), false, '[B-2] arGapEnd 同步 v.zh 后必须刷新并清除残留黄条');
+  }
+
+  // ===== 10. [I-1] 气泡警告条 user-select: none + 选区仅落警告条不弹浮窗 + lite.js setTr 去重含 e.w =====
+  {
+    const waSrc = fs.readFileSync(path.join(ROOT, 'src/wa-page.js'), 'utf8');
+    const waPage = require('../src/wa-page');
+    const cssCode = waPage.PAINT_CODE([], { light: { fsS: '12px', fsM: '14px', rS: '6px', text: '#000', strong: '#000', line: '#000', bad: '#000', warn: '#000', warnBg: '#000', warnLine: '#000', btn: '#000', btnHover: '#000', focus: '#000' }, dark: {} });
+    assert(/\[data-wasw-tr\]\s+\[data-wasw-warn\][^}]*user-select:\s*none/.test(cssCode), '[I-1] TR_CSS 必须给 [data-wasw-warn] 设 user-select: none');
+
+    // 验证 SELECTION_CODE 在选区仅落入 [data-wasw-warn] 时返回 null（绝不回退 sel.toString()）
+    const { doc } = makeMiniDom();
+    const main = doc.createElement('div');
+    main.setAttribute('id', 'main');
+    const msg = doc.createElement('div');
+    msg.setAttribute('data-id', 'false_4915111111111@c.us_M1');
+    const trBlk = doc.createElement('div');
+    trBlk.setAttribute('data-wasw-tr', '');
+    trBlk.appendChild('每盒 2.53 美金');
+    const warnDiv = doc.createElement('div');
+    warnDiv.setAttribute('data-wasw-warn', '');
+    warnDiv.textContent = '数字和原文不一样：2.35，2.53';
+    trBlk.appendChild(warnDiv);
+    msg.appendChild(trBlk);
+    main.appendChild(msg);
+    doc.body.appendChild(main);
+
+    const warnTextNode = warnDiv.firstChild;
+    const fakeRange = {
+      commonAncestorContainer: warnDiv,
+      startContainer: warnTextNode,
+      startOffset: 0,
+      endContainer: warnTextNode,
+      endOffset: warnTextNode.data.length,
+      intersectsNode: (n) => n === warnTextNode || n === warnDiv,
+      getClientRects: () => [{ left: 10, top: 10, width: 80, height: 16 }],
+    };
+    const selCtx = {
+      document: {
+        ...doc,
+        getSelection: () => ({ isCollapsed: false, rangeCount: 1, getRangeAt: () => fakeRange, toString: () => warnTextNode.data }),
+        createTreeWalker: (root) => {
+          const nodes = [];
+          const walk = (n) => { for (const c of n.childNodes) { nodes.push(c); walk(c); } };
+          walk(root);
+          let idx = -1;
+          return { nextNode: () => (++idx < nodes.length ? nodes[idx] : null) };
+        },
+      },
+      NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1 },
+      innerWidth: 1200,
+      innerHeight: 800,
+      Set, Array, String,
+    };
+    vm.createContext(selCtx);
+    const selRes = vm.runInContext(waPage.SELECTION_CODE, selCtx);
+    assert.strictEqual(selRes, null, `[I-1] 选区仅落在 [data-wasw-warn] 时 SELECTION_CODE 必须返回 null，实际: ${JSON.stringify(selRes)}`);
+
+    // lite.js setTr 去重 key 必须包含 e.w
+    const liteSrc = fs.readFileSync(path.join(ROOT, 'src/shell/lite.js'), 'utf8');
+    const setTrFn = /function setTr\(list\)\s*\{[\s\S]*?\n  \}/.exec(liteSrc);
+    assert(setTrFn && /e\.w/.test(setTrFn[0]), '[I-1] lite.js setTr(list) 去重 key 必须包含 e.w');
+  }
+
+  // ===== 11. [I-3] 纠错建议采纳同步刷新 warn（dock.js + floatcore.js） =====
+  {
+    // 11a) dock.js：手动改过的译文点「纠错」返回含数字错误的建议 -> 点「采用」必须刷新 dk.warn 并重置 dk.warnAck
+    const { doc } = makeMiniDom();
+    const h = makeH(doc);
+    const panel = doc.createElement('aside');
+    const dkHost = doc.createElement('div');
+    dkHost.className = 'dk-host';
+    panel.append(dkHost);
+    doc.body.append(panel);
+
+    const inserted = [];
+    const sandbox = {
+      console, Date, Math, JSON, Set, Map, Array, Object, String, Number, Boolean, RegExp, Promise, Error,
+      setTimeout, clearTimeout, setInterval, clearInterval,
+      requestAnimationFrame: (fn) => fn(),
+      document: doc,
+      window: {
+        addEventListener() {},
+        wa: {
+          onTrWait() {}, onDock() {}, onDockClear() {},
+          trRun: async () => ({ text: 'Price is $2.53 per tray', warn: ['数字和原文不一样：2.35，2.53'] }),
+          panelCopy: async () => true,
+        },
+      },
+      NumberCheck: NC,
+      ReplyLang: require('../src/shell/reply-lang'),
+      TrInfo: require('../src/shell/tr-info'),
+      $panel: panel,
+      s: { panelOpen: true, panelTab: 'translate', locked: false, page: 'account', activeId: 'a1', accounts: [{ id: 'a1', name: 'Shop' }] },
+      pn: { msg: '', bad: false },
+      h,
+      icon: () => doc.createElement('svg'),
+      kids: (...xs) => xs.flat().filter((x) => x != null && x !== false),
+      fx: (_k, _v, el) => el, fxChanged: () => false, fxPlay: (el) => el, fxLast: new Map(),
+      rawDetail: () => null, refreshPanelHead() {}, arAdopt() {}, arVisible: () => false, arRender() {},
+      panelInsert: async (text) => { inserted.push(text); sandbox.pn.msg = '已放进输入框'; sandbox.pn.bad = false; },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/shell/dock.js'), 'utf8'), sandbox);
+    const dkObj = vm.runInContext('dk', sandbox);
+    sandbox.dockOnState({
+      seq: 1, accountId: 'a1', readable: 'ok', title: 'Emma', chatKey: 'aaaaaaaaaaaaaaaa',
+      inline: true, items: [], paused: '', auto: true, dailyCap: 500, hasProvider: true,
+      modes: { out: [{ id: 'o1', name: '标准' }], in: [{ id: 'i1', name: '收到' }] }, inModeId: 'i1',
+      langs: ['英语', '德语'], target: '英语', targetSrc: 'default', autoTarget: '英语', canRemember: true,
+    });
+    Object.assign(dkObj, { text: '每盒 2.35 美金', src: '每盒 2.35 美金', out: 'Price is $2.35', edited: true, warn: [], warnAck: true });
+    await sandbox.dockFix();
+    assert.strictEqual(dkObj.suggest, 'Price is $2.53 per tray');
+    const takeBtn = dkHost.querySelectorAll('.dk-suggest button').find((b) => b.textContent === '采用');
+    assert(takeBtn, '[I-3] 应渲染「采用」按钮');
+    takeBtn.click();
+    assert(dkObj.warn.some((w) => w.startsWith('数字和原文不一样：') && w.includes('2.53')), `[I-3] dock 采用纠错建议后必须刷新 dk.warn，实际: ${JSON.stringify(dkObj.warn)}`);
+    assert.strictEqual(dkObj.warnAck, false, '[I-3] dock 采用纠错建议后必须重置 dk.warnAck');
+    await sandbox.dockInsertKey();
+    assert.strictEqual(inserted.length, 0, '[I-3] 采用带数字错误建议后第一次点放入应先出提醒');
+
+    // 11b) floatcore.js：手动改过的收到消息纠错建议含数字错 -> suggestion(take=true) 必须保留/重算 item.warn
+    const { FloatCore, msgHash } = require('../src/floatcore');
+    const fc = new FloatCore({
+      translate: async (_text, o) => (o && o.fix
+        ? { text: '每盒 2.53 美金', warn: ['数字和原文不一样：2.35，2.53'] }
+        : { text: '每盒 2.35 美金', warn: [] }),
+    });
+    const mId = 'false_4915111111111@c.us_F1';
+    fc.ingest('a1', { title: 'Emma', msgs: [{ id: mId, out: false, text: 'Price is $2.35 per tray' }] }, { auto: true, dailyCap: 500 });
+    await new Promise((r) => setTimeout(r, 30));
+    const h1 = msgHash('a1', mId);
+    fc.edit('a1', h1, '每盒 2.35 美元');
+    fc.manual('a1', h1, true);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.strictEqual(fc.suggestion('a1', h1, true), true);
+    const itAfter = fc.viewOf('a1').items.find((x) => x.h === h1);
+    assert(itAfter && itAfter.warn.some((w) => w.startsWith('数字和原文不一样：') && w.includes('2.53')), `[I-3] floatcore 采用纠错建议后必须保留/重算 item.warn，实际: ${JSON.stringify(itAfter && itAfter.warn)}`);
+  }
+
+  // ===== 12. [N-1] floatcore 从磁盘 TrStore 恢复时对 !edited && text 自动重算 warn =====
+  {
+    const { FloatCore, hashOf, msgHash, inlineEntry } = require('../src/floatcore');
+    const { TrStore, textKey } = require('../src/trstore');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-num-restore-'));
+    try {
+      const store = new TrStore(dir);
+      const chat = '4915111111111@c.us';
+      const ck = hashOf('a1', `chat|${chat}`);
+      const mOldId = `false_${chat}_OLD1`;
+      const mCurId = `false_${chat}_CUR1`;
+      const hOld = msgHash('a1', mOldId);
+      const oldText = 'Price is $2.35 for 500 trays';
+      const curText = 'Total 12mm lashes';
+      // 模拟历史磁盘缓存（未编辑但数字有误）
+      store.putKey('a1', ck, textKey(oldText), { tr: '50 盒每盒 2.53 美金', text: oldText, edited: false });
+      store.putKey('a1', ck, textKey(curText), { tr: '共 15mm 睫毛', text: curText, edited: false });
+      store.putView('a1', ck, [{ h: hOld, k: textKey(oldText), t: '09:00' }]);
+
+      const fc = new FloatCore({ store, translate: async () => ({ text: '不应调模型', warn: [] }) });
+      fc.ingest('a1', { title: 'Emma', msgs: [{ id: mCurId, out: false, text: curText }] }, { auto: false, dailyCap: 500 });
+      const items = fc.viewOf('a1').items;
+      const curIt = items.find((x) => x.h === msgHash('a1', mCurId));
+      const oldIt = items.find((x) => x.h === hOld);
+      assert(curIt && curIt.warn.some((w) => w.startsWith('数字和原文不一样：') && w.includes('12mm')), `[N-1] ingest 命中磁盘缓存应重算 warn，实际: ${JSON.stringify(curIt)}`);
+      assert(oldIt && oldIt.warn.some((w) => w.startsWith('数字和原文不一样：') && w.includes('2.35')), `[N-1] restore 从磁盘恢复旧消息应重算 warn，实际: ${JSON.stringify(oldIt)}`);
+      // histItem 往上翻恢复也应重算 warn
+      const mHistId = `false_${chat}_HIST1`;
+      const histText = 'MOQ is 500 trays';
+      store.putKey('a1', ck, textKey(histText), { tr: '起订量 50 盒', text: histText, edited: false });
+      const histMap = fc.history('a1', [{ id: mHistId, out: false, text: histText }]);
+      const histIt = histMap.get(msgHash('a1', mHistId));
+      assert(histIt && inlineEntry(histIt).w && inlineEntry(histIt).w.includes('500'), `[N-1] histItem 从磁盘恢复应重算 warn，实际: ${JSON.stringify(histIt)}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  console.log('数字核对行为验收自检（零误报矩阵、必报矩阵、outcache 重算与隔离、三条 UI 链路、R1 六项回归）：全部通过');
 })().catch((e) => { console.error(e); process.exit(1); });

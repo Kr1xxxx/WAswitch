@@ -391,22 +391,50 @@ function arGapPick(turnIdx, gapIdx, box) {
   box.setSelectionRange(g.start, g.end);
 }
 
+function arSyncCardNumWarn(card, v) {
+  if (!card || !v) return;
+  const w = arNumWarn(v);
+  let el = card.querySelector('.ar-num-warn');
+  if (w) {
+    if (!el) {
+      el = h('div', { class: 'tr-warn ar-num-warn', role: 'status' }, w);
+      const acts = card.querySelector('.ar-acts');
+      if (acts) card.insertBefore(el, acts);
+      else card.appendChild(el);
+    } else {
+      el.textContent = w;
+    }
+  } else if (el) {
+    el.remove();
+  }
+}
+
 function arGapEnd() {
   const g = ar.gap;
   ar.gap = null;
   if (!g) return;
   const v = ar.turns[g.i];
   if (!v || v.kind !== 'draft') return;
-  const t = v.reply;
-  if (!t.startsWith(g.before) || !t.endsWith(g.after) || t.length < g.before.length + g.after.length) return;
-  const fill = t.slice(g.before.length, t.length - g.after.length).trim();
-  if (!fill || fill.includes('【') || fill === g.label) return;
-  const i = v.zh.indexOf(g.label);
-  if (i < 0) return;
-  v.zh = v.zh.slice(0, i) + fill + v.zh.slice(i + g.label.length);
   const card = $panel && $panel.querySelector(`.ar-card[data-turn-idx="${g.i}"]`);
+  const t = v.reply;
+  if (!t.startsWith(g.before) || !t.endsWith(g.after) || t.length < g.before.length + g.after.length) {
+    arSyncCardNumWarn(card, v);
+    return;
+  }
+  const fill = t.slice(g.before.length, t.length - g.after.length).trim();
+  if (!fill || fill.includes('【') || fill === g.label) {
+    arSyncCardNumWarn(card, v);
+    return;
+  }
+  const i = v.zh.indexOf(g.label);
+  if (i < 0) {
+    arSyncCardNumWarn(card, v);
+    return;
+  }
+  v.zh = v.zh.slice(0, i) + fill + v.zh.slice(i + g.label.length);
   const zh = card && card.querySelector('.ar-zh');
   if (zh) zh.replaceChildren(...arZhText(v.zh));
+  arSyncCardNumWarn(card, v);
   arSave();
 }
 
@@ -637,27 +665,11 @@ function arDraftCard(v, idx) {
   }, '复制');
 
   const acts = h('div', { class: 'ar-acts' }, put, regen, copy, gapNote);
-  let numWarnEl = null;
-  const syncNumWarn = (cardEl) => {
-    const w = arNumWarn(v);
-    if (w) {
-      if (!numWarnEl) {
-        numWarnEl = h('div', { class: 'tr-warn ar-num-warn', role: 'status' }, w);
-        if (cardEl) cardEl.insertBefore(numWarnEl, acts);
-      } else {
-        numWarnEl.textContent = w;
-      }
-    } else if (numWarnEl) {
-      numWarnEl.remove();
-      numWarnEl = null;
-    }
-  };
-  syncNumWarn(null);
-
+  const initWarn = arNumWarn(v);
   const card = h('div', { class: 'ar-card', 'data-turn-idx': String(idx) },
     edit,
     arShowZh(v) ? h('div', { class: 'ar-zh' }, arZhText(v.zh)) : null,
-    numWarnEl,
+    initWarn ? h('div', { class: 'tr-warn ar-num-warn', role: 'status' }, initWarn) : null,
     acts);
 
   box.addEventListener('input', () => {
@@ -665,9 +677,11 @@ function arDraftCard(v, idx) {
     arMirror(edit, v.reply);
     const g = ar.gap;
     const inGap = g && g.i === idx && v.reply.startsWith(g.before) && v.reply.endsWith(g.after) && v.reply.length >= g.before.length + g.after.length;
-    if (!inGap) v.edited = true;
+    if (!inGap) {
+      v.edited = true;
+      arSyncCardNumWarn(card, v);
+    }
     syncGapNote();
-    syncNumWarn(card);
     arSave();
   });
   box.addEventListener('blur', arGapEnd);
