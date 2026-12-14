@@ -6,7 +6,7 @@
 //   4. 卡片上方的小标题（快捷设置、通知、翻译、使用提示）都是同一个 .sec-h：12px、600、灰字，左边缩进 4px
 //   5. 通用页快捷键拆成两行；团队页、关于页的时间写「今天 16:48」这种，不带秒和斜杠；关于页不再写「当前版本」
 //   6. 快捷设置四格的操作是 26 高的小按钮，四个按钮底边对齐
-//   7. 连接记录顶上是一张四列的表（读屏能认出表头），第三列右对齐；账号名 40 字时别的列不换行、名字用省略号；明细、通知记录、待回复空着时是一句 .empty-line，不套白框
+//   7. 连接记录顶上是一张四列的表（读屏能认出表头），第三列右对齐；账号名 40 字时别的列不换行、名字用省略号，筛选下拉框不把「清空记录」挤出去；明细、通知记录、待回复空着时是一句 .empty-line，不套白框
 // 用真的 shell 页面 + 假的主进程（fixtures/trsettings-fake-preload.js）。用法：xvfb-run -a npx electron --no-sandbox scripts/check-settings-tips.js
 const path = require('path');
 const fs = require('fs');
@@ -135,6 +135,19 @@ app.whenReady().then(async () => {
     assert(zero.weight === '400' && two.weight === '600' && zero.color !== two.color, `掉线次数：0 常规灰、有掉线红字加粗（${JSON.stringify([zero, two])}）`);
     assert(net.cells[2][3].color === two.color && net.cells[1][3].color !== two.color, '有问题时「现在」红字，正常灰字');
     await shot('settings-net-900');
+    // 筛选那一行（账号名 40 字时）：「清空记录」完整露在右边、一行；页面不横向溢出（看 .page 往上每一层能横向滚的容器）
+    const filterRow = () => js(() => {
+      const sel = document.querySelector('.page select[aria-label="只看某个号"]');
+      const row = sel.parentElement;
+      const btn = [...row.querySelectorAll('button')].find((b) => b.textContent === '清空记录');
+      const rg = document.createRange(); rg.selectNodeContents(btn);
+      const over = [];
+      for (let e = row; e; e = e.parentElement) {
+        const ox = getComputedStyle(e).overflowX;
+        if ((ox === 'auto' || ox === 'scroll' || e === document.scrollingElement) && e.scrollWidth > e.clientWidth) over.push(`${e.tagName}.${e.className} ${e.scrollWidth}>${e.clientWidth}`);
+      }
+      return { selW: Math.round(sel.getBoundingClientRect().width), btnRight: btn.getBoundingClientRect().right, rowRight: row.getBoundingClientRect().right, btnLines: new Set([...rg.getClientRects()].filter((x) => x.width > 0).map((x) => Math.round(x.top))).size, over };
+    });
     // 账号名最长 40 字（编辑页 maxlength）：别的列不能被挤成一字一行，名字用省略号截断，完整名字放在 title 上
     const longName = '德国汉堡汽配批发客户'.repeat(4);
     assert.strictEqual(longName.length, 40);
@@ -158,6 +171,13 @@ app.whenReady().then(async () => {
       }));
       assert.strictEqual(L.cells[1][0].title, longName, `${tag} 长名字那一格的 title 是完整名字`);
       assert(L.cells.every((r) => r[1].w > 0), `${tag} 「最近用时」列有宽度：${JSON.stringify(L.cells.map((r) => r[1]))}`);
+      const F = await filterRow();
+      assert(F.btnRight <= F.rowRight + 0.5 && F.btnLines === 1 && F.over.length === 0, `${tag} 「清空记录」完整露在右边、一行，页面不横向溢出：${JSON.stringify(F)}`);
+      // 名字短时下拉框和改之前一样宽（改之前量的是 136px），不占满一行
+      await go('net', { accounts: accs }); await wait(300); await js(() => render(true)); await wait(200);
+      const S = await filterRow();
+      assert(S.selW === 136 && S.btnRight <= S.rowRight + 0.5 && S.over.length === 0, `${tag} 短名字时下拉框 136px 宽：${JSON.stringify(S)}`);
+      await go('net', { accounts: longAccs }); await wait(300); await js(() => render(true)); await wait(200);
       await shot(`settings-net-long-${wd}`);
     }
     await w.setContentSize(900, 600); await wait(300);
