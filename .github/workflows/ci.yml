@@ -51,6 +51,8 @@ jobs:
         run: npm run check:translate
       - name: 客户当地时间自检
         run: npm run check:customer-time
+      - name: 通讯录查表缓存部分命中、chat 优先早退与 notfound 指数退避自检（#45）
+        run: node scripts/check-peer-cache.js
       - name: 字号自检（最多四种，最小 12px）
         run: npm run check:font-sizes
       - name: 圆角和动效检查（6 / 10 / 14 / 圆形，250ms ease-out）
