@@ -163,7 +163,7 @@ function registerCustomerEditTools(server, hooks, { log, sessionInfo }) {
       '标签：tags 整体替换；add_tags / remove_tags 只加或只减，不能和 tags 一起用。最多 10 个，每个最多 20 字。',
       '备注：note 整体替换；append_note 在原备注后面另起一行追加，两个不能一起用。最多 500 字。',
       'follow_up_at：下次跟进时间，ISO 8601（例如 2026-11-03T10:00:00+01:00，不带时区按用户电脑的时区；只写日期按当天 9 点），到时间 WAswitch 会提醒用户；传空字符串清除。',
-      '不会弹窗问用户：每次修改都记进 MCP 接口设置里的「AI 操作记录」，用户可以一键撤销。不能删除客户。',
+      '不会弹窗问用户：每次修改都记进 AI 接口设置里的「AI 操作记录」，用户可以一键撤销。不能删除客户。',
       '返回里只有客户 id 和改了哪些字段，不返回客户的其他资料。',
     ].join(''),
     inputSchema: {
@@ -246,7 +246,7 @@ function registerCustomerEditTools(server, hooks, { log, sessionInfo }) {
       created: !cur,
       customer_id: saved.id,
       changed: realChanged,
-      next: '已保存。用户可以在 WAswitch 的 MCP 接口设置 → AI 操作记录里一键撤销。',
+      next: '已保存。用户可以在 WAswitch 的 AI 接口设置 → AI 操作记录里一键撤销。',
     });
   });
 }
