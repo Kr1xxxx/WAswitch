@@ -359,6 +359,19 @@ console.log('✓ 默认线升级为 800 / 2048 / 200，且设置里不再记工�
   console.log('✓ 开机自启：Windows 默认开、老设置打开一次、之后关掉保持关；Mac、Linux 默认关');
 }
 
+// 0a3. 带 --hidden 启动：平常缩在托盘；要登录、版本太旧或还没有账号时照样弹出窗口
+{
+  const { showAtBoot } = require('../src/boot-window');
+  assert.strictEqual(showAtBoot({ hiddenStart: true, page: 'account', upgradeLocked: false }), false, '平常开机自启缩在托盘');
+  assert.strictEqual(showAtBoot({ hiddenStart: true, page: 'login', upgradeLocked: false }), true, '要登录时弹出窗口');
+  assert.strictEqual(showAtBoot({ hiddenStart: true, page: 'welcome', upgradeLocked: false }), true, '还没有账号时弹出窗口');
+  assert.strictEqual(showAtBoot({ hiddenStart: true, page: 'account', upgradeLocked: true }), true, '版本太旧要更新时弹出窗口');
+  for (const page of ['account', 'login', 'welcome']) {
+    assert.strictEqual(showAtBoot({ hiddenStart: false, page, upgradeLocked: false }), true, `不带 --hidden 时总是弹出窗口（${page}）`);
+  }
+  console.log('✓ 开机自启时软件用不了（要登录、要更新、没有账号）会弹出窗口，平常缩在托盘');
+}
+
 // 0b. 启动参数合并：全平台禁用 SpareRendererForSitePerProcess，Windows 同时保留 CalculateNativeWinOcclusion
 {
   switches.clear();
