@@ -2443,7 +2443,7 @@ function netPage(page) {
           h('span', { class: `net-drops${drops ? ' bad' : ''}`, role: 'cell' }, drops ? `${drops} 次` : '0'),
           h('span', { class: a.problem ? 'net-soft bad' : 'net-soft', role: 'cell' }, a.problem ? a.problemShort : '正常'));
       })),
-    h('div', { class: 'hstack', style: { justifyContent: 'space-between' } }, filterSel,
+    h('div', { class: 'hstack net-filter', style: { justifyContent: 'space-between' } }, filterSel,
       netLogCache.length ? h('button', { class: 'btn', onclick: async () => { await window.wa.netLogClear(); loadNetLog(); } }, '清空记录') : null),
     rows.length
       ? h('div', { class: 'box ov-log' }, rows.map((e) => {
