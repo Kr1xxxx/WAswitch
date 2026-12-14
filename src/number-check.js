@@ -58,7 +58,9 @@
 
   // 全角数字与部分符号归一化（不转换中文逗号「，」，避免把「500，100」粘成千分位）
   function normalizeChars(input) {
-    return String(input || '').slice(0, MAX_LEN)
+    const s = String(input || '').slice(0, MAX_LEN);
+    if (!/[^\x00-\x7f]/.test(s)) return s;
+    return s
       .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
       .replace(/[％]/g, '%')
       .replace(/[＄]/g, '$')
@@ -143,10 +145,12 @@
       s = s.replace(/第\s*\d+\s*[个条步项批次排款号位种版轮次]/g, blank);
       s = s.replace(/(?<![\d.])\d{1,2}\s*号(?![\d])/g, blank);
     }
-    s = s.replace(/(?:^|\n)[ \t]*\d{1,2}[.)、][ \t]+/g, blank);
+    if (s.includes('.') || s.includes(')') || s.includes('、')) {
+      s = s.replace(/(?:^|\n)[ \t]*\d{1,2}[.)、][ \t]+/g, blank);
+    }
 
     // 5. 带分隔符手机号（7-15 位，已由 extraContacts 覆盖；跳过法/俄语空格千分位大数与后跟货币/单位的数量）
-    if (/[+\-() ]/.test(s)) {
+    if ((s.includes('+') || s.includes('(') || /\d\d/.test(s)) && /[+\-() ]/.test(s)) {
       s = s.replace(/(?<![\d.$€£¥￥])(?:\+\d[\d\s\-()]{6,18}\d|\(\d{2,4}\)\s*\d[\d\s\-]{4,14}\d|\d{2,4}[-\s]\d{3,4}[-\s]\d{3,4}(?:[-\s]\d{1,4})?)(?!\d)/g, (m, off, full) => {
         let digitCount = 0;
         let hasPhonePunct = false;
@@ -177,11 +181,13 @@
     }
 
     // 7. 连续 7-15 位手机号 & >=8 位纯数字订单号（前面不带货币且后面不带数量/单位）
-    s = s.replace(/(?<![\d.,$€£¥￥])\d{7,}(?![\d.,])/g, (m, off, full) => {
-      const after = full.slice(off + m.length, off + m.length + 16);
-      if (TRAILING_QTY_OR_UNIT.test(after)) return m;
-      return blank(m);
-    });
+    if (/\d{7}/.test(s)) {
+      s = s.replace(/(?<![\d.,$€£¥￥])\d{7,}(?![\d.,])/g, (m, off, full) => {
+        const after = full.slice(off + m.length, off + m.length + 16);
+        if (TRAILING_QTY_OR_UNIT.test(after)) return m;
+        return blank(m);
+      });
+    }
 
     return s;
   }
@@ -461,11 +467,46 @@
         continue;
       }
       const start = pos;
-      const end = scanNumberEnd(body, start, bodyLen, allowSpace);
-      pos = end;
-
-      const numStr = body.slice(start, end);
-      const baseVals = parseLocaleNumber(numStr, locale);
+      let p = start + 1;
+      let intVal = ch - 48;
+      while (p < bodyLen) {
+        const dc = body.charCodeAt(p);
+        if (dc < 48 || dc > 57) break;
+        intVal = intVal * 10 + (dc - 48);
+        p += 1;
+      }
+      const sep = p < bodyLen ? body.charCodeAt(p) : 0;
+      let end;
+      let numStr;
+      let baseVals;
+      if (sep !== 46 && sep !== 44 && sep !== 160 && sep !== 8239 && !(allowSpace && sep === 32)) {
+        // 纯整数直扫快路径：跳过 scanNumberEnd 与 parseLocaleNumber 5 次 indexOf
+        end = p;
+        pos = end;
+        numStr = body.slice(start, end);
+        const v = end - start <= 15 ? intVal : Number(numStr);
+        baseVals = Number.isFinite(v) ? [v] : null;
+      } else if (
+        (sep === 44 || sep === 46) && p - start <= 3 && ch !== 48 && p + 3 < bodyLen
+        && isDigitCode(body.charCodeAt(p + 1)) && isDigitCode(body.charCodeAt(p + 2)) && isDigitCode(body.charCodeAt(p + 3))
+        && (p + 4 >= bodyLen || (!isDigitCode(body.charCodeAt(p + 4)) && body.charCodeAt(p + 4) !== 46 && body.charCodeAt(p + 4) !== 44 && body.charCodeAt(p + 4) !== 160 && body.charCodeAt(p + 4) !== 8239))
+      ) {
+        // 单千分位/三位小数直扫快路径（如 1,500 / 1.500）
+        const right = (body.charCodeAt(p + 1) - 48) * 100 + (body.charCodeAt(p + 2) - 48) * 10 + (body.charCodeAt(p + 3) - 48);
+        const asThousand = intVal * 1000 + right;
+        end = p + 4;
+        pos = end;
+        numStr = body.slice(start, end);
+        if (sep === 44) baseVals = locale.mode === 'dot' ? [asThousand] : [intVal + right / 1000, asThousand];
+        else if (locale.mode === 'euro') baseVals = [asThousand];
+        else if (locale.mode === 'dot') baseVals = [intVal + right / 1000];
+        else baseVals = [intVal + right / 1000, asThousand];
+      } else {
+        end = scanNumberEnd(body, start, bodyLen, allowSpace);
+        pos = end;
+        numStr = body.slice(start, end);
+        baseVals = parseLocaleNumber(numStr, locale);
+      }
       if (!baseVals || !baseVals.length) continue;
 
       // 前置货币快筛：前一个非空字符是数字时直接跳过正则
@@ -604,7 +645,79 @@
     return unitsCompatible(a, b) && valsMatch(a.values, b.values);
   }
 
-  // O(n+m) 线性桶抵消 + 限量二分匹配（杜绝多候选大输入触发 O(N^3) 卡顿）
+  function exactSig(t) {
+    return t.kind === 'curl'
+      ? `c|${t.values[0]}`
+      : `n|${t.unit}|${t.values.length === 1 ? t.values[0] : `${t.values[0]},${t.values[1]}`}`;
+  }
+
+  function pickFromBucket(srcTok, dstTokens, dstByVal, matchedR, requireSameUnit) {
+    const vals = srcTok.values;
+    for (let k = 0; k < vals.length; k += 1) {
+      const entry = dstByVal.get(vals[k]);
+      if (!entry) continue;
+      const list = entry.list;
+      while (entry.head < list.length && matchedR[list[entry.head]]) entry.head += 1;
+      for (let p = entry.head; p < list.length; p += 1) {
+        const j = list[p];
+        if (matchedR[j]) continue;
+        const dstTok = dstTokens[j];
+        if (requireSameUnit ? dstTok.unit === srcTok.unit : unitsCompatible(srcTok, dstTok)) {
+          if (p === entry.head) entry.head += 1;
+          return j;
+        }
+      }
+    }
+    return -1;
+  }
+
+  function kuhnDfs(u, adj, matchR, matchL, seen) {
+    const edges = adj[u];
+    for (let k = 0; k < edges.length; k += 1) {
+      const v = edges[k];
+      if (seen[v]) continue;
+      seen[v] = 1;
+      if (matchR[v] === -1 || kuhnDfs(matchR[v], adj, matchR, matchL, seen)) {
+        matchR[v] = u;
+        matchL[u] = v;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function runKuhn(srcTokens, dstTokens, matchedL, matchedR) {
+    const n = srcTokens.length;
+    const m = dstTokens.length;
+    const remL = [];
+    const remR = [];
+    for (let i = 0; i < n; i += 1) if (!matchedL[i]) remL.push(i);
+    for (let j = 0; j < m; j += 1) if (!matchedR[j]) remR.push(j);
+    const rLen = remR.length;
+    const lLen = remL.length;
+    const adj = new Array(lLen);
+    for (let u = 0; u < lLen; u += 1) {
+      const srcTok = srcTokens[remL[u]];
+      const edges = [];
+      for (let r = 0; r < rLen; r += 1) {
+        if (tokensCompatible(srcTok, dstTokens[remR[r]])) edges.push(r);
+      }
+      adj[u] = edges;
+    }
+    const matchR = new Int32Array(rLen).fill(-1);
+    const matchL = new Int32Array(lLen).fill(-1);
+    for (let u = 0; u < lLen; u += 1) {
+      if (adj[u].length) kuhnDfs(u, adj, matchR, matchL, new Uint8Array(rLen));
+    }
+    for (let u = 0; u < lLen; u += 1) {
+      if (matchL[u] !== -1) {
+        matchedL[remL[u]] = 1;
+        matchedR[remR[matchL[u]]] = 1;
+      }
+    }
+  }
+
+  // O(n+m) 线性桶抵消 + 限量二分匹配（全零闭包，杜绝多候选大输入触发 O(N^3) 卡顿与 V8 闭包上下文退化）
   function matchTokens(srcTokens, dstTokens) {
     const n = srcTokens.length;
     const m = dstTokens.length;
@@ -617,7 +730,6 @@
     const dstPlain = new Map(); // number -> number[]
     const dstPlain2 = new Map(); // values[1] -> number[]（用于 1,500 等双候选裸数）
     const dstExact = new Map(); // string -> number[]
-    const exactSig = (t) => (t.kind === 'curl' ? `c|${t.values[0]}` : `n|${t.unit}|${t.values.length === 1 ? t.values[0] : `${t.values[0]},${t.values[1]}`}`);
     for (let j = 0; j < m; j += 1) {
       const t = dstTokens[j];
       if (t.kind === 'num' && t.unit === '' && t.values.length === 1) {
@@ -692,26 +804,6 @@
         }
       }
 
-      const pickFromBucket = (srcTok, requireSameUnit) => {
-        const vals = srcTok.values;
-        for (let k = 0; k < vals.length; k += 1) {
-          const entry = dstByVal.get(vals[k]);
-          if (!entry) continue;
-          const list = entry.list;
-          while (entry.head < list.length && matchedR[list[entry.head]]) entry.head += 1;
-          for (let p = entry.head; p < list.length; p += 1) {
-            const j = list[p];
-            if (matchedR[j]) continue;
-            const dstTok = dstTokens[j];
-            if (requireSameUnit ? dstTok.unit === srcTok.unit : unitsCompatible(srcTok, dstTok)) {
-              if (p === entry.head) entry.head += 1;
-              return j;
-            }
-          }
-        }
-        return -1;
-      };
-
       // 先处理单值 token，再处理多候选歧义 token，避免歧义 token 抢占精确单值的槽位
       for (let multi = 0; multi <= 1 && leftUnmatched > 0 && rightUnmatched > 0; multi += 1) {
         if (multi === 0 && !srcHasSingle) continue;
@@ -720,7 +812,7 @@
           for (let i = 0; i < n && rightUnmatched > 0; i += 1) {
             if (matchedL[i] || srcTokens[i].kind !== 'num') continue;
             if ((srcTokens[i].values.length > 1 ? 1 : 0) !== multi) continue;
-            const j = pickFromBucket(srcTokens[i], sameUnit === 1);
+            const j = pickFromBucket(srcTokens[i], dstTokens, dstByVal, matchedR, sameUnit === 1);
             if (j >= 0) {
               matchedL[i] = 1;
               matchedR[j] = 1;
@@ -743,40 +835,7 @@
         rightUnmatched = m;
       }
       if (leftUnmatched <= KUHN_CAP && rightUnmatched <= KUHN_CAP) {
-        const remL = [];
-        const remR = [];
-        for (let i = 0; i < n; i += 1) if (!matchedL[i]) remL.push(i);
-        for (let j = 0; j < m; j += 1) if (!matchedR[j]) remR.push(j);
-        const adj = remL.map((li) => {
-          const edges = [];
-          for (let r = 0; r < remR.length; r += 1) {
-            if (tokensCompatible(srcTokens[li], dstTokens[remR[r]])) edges.push(r);
-          }
-          return edges;
-        });
-        const matchR = new Int32Array(remR.length).fill(-1);
-        const matchL = new Int32Array(remL.length).fill(-1);
-        function dfs(u, seen) {
-          for (const v of adj[u]) {
-            if (seen[v]) continue;
-            seen[v] = 1;
-            if (matchR[v] === -1 || dfs(matchR[v], seen)) {
-              matchR[v] = u;
-              matchL[u] = v;
-              return true;
-            }
-          }
-          return false;
-        }
-        for (let u = 0; u < remL.length; u += 1) {
-          if (adj[u].length) dfs(u, new Uint8Array(remR.length));
-        }
-        for (let u = 0; u < remL.length; u += 1) {
-          if (matchL[u] !== -1) {
-            matchedL[remL[u]] = 1;
-            matchedR[remR[matchL[u]]] = 1;
-          }
-        }
+        runKuhn(srcTokens, dstTokens, matchedL, matchedR);
       }
     }
 
