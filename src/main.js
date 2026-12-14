@@ -1651,6 +1651,8 @@ function refresh() {
     mcpModule?.closeSettings();
     undoSlot.clear();
     focusActive();
+    // 版本太旧、必须更新：缩在托盘里（开机自启）谁也看不到，弹出窗口
+    if (win && (!win.isVisible() || win.isMinimized())) notifier.showWindow();
   }
   if (upgNow !== upgradeWasLocked) {
     paymentNotify?.sync();
@@ -3281,6 +3283,8 @@ async function checkLoginLock() {
     page = 'login';
     refresh();
     notifier.refresh();
+    // 缩在托盘里（开机自启）时账号已经全停了，不弹出来谁也不知道要登录
+    if (win && (!win.isVisible() || win.isMinimized())) notifier.showWindow();
     return;
   }
   console.log('已登录：启动账号');
@@ -3528,8 +3532,8 @@ app.whenReady().then(async () => {
   // 锁着（必须登录而没登录）：visibleAccounts() 是空的，下面一个号都不启动，只显示登录页
   page = loginLocked() || promptLogin() ? 'login' : visibleAccounts().length ? 'account' : 'welcome';
   refresh();
-  // 带 --hidden 启动时一般缩在托盘；要登录、版本太旧或还没有账号时照样弹出窗口（见 boot-window.js）
-  if (showAtBoot({ hiddenStart: shouldStartHidden(), page, upgradeLocked: upgradeLocked() })) win.show();
+  // 带 --hidden 启动时一般缩在托盘；要登录或还没有账号时照样弹出窗口（见 boot-window.js）
+  if (showAtBoot({ hiddenStart: shouldStartHidden(), page })) win.show();
   if (dataStart.fallback) setTimeout(() => notifier.notifyApp('D 盘打不开', datadir.fallbackText(dataStart)), 5000);
   else if (dataStart.shared) setTimeout(() => notifier.notifyApp('账号数据已分开', datadir.fallbackText(dataStart)), 5000);
 
