@@ -154,7 +154,8 @@ const ANSWER = { 1: '你好，1 号还有货吗？', 2: '太好了，2 号有自
     const shellC = await cdp(shellT.webSocketDebuggerUrl);
     const pageC = await cdp(pageT.webSocketDebuggerUrl);
     const waitFor = async (fn, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await fn()) return Date.now() - t0; await sleep(50); } return -1; };
-    const trOf = (id) => pageC.evaluate(`(() => { const m = document.querySelector('[data-id$="_${id}"]'); const n = m && m.querySelector('[data-wasw-tr]'); return n ? n.textContent : null; })()`);
+    const trOf = (id) => pageC.evaluate(`(() => { const m = document.querySelector('[data-id$="_${id}"]'); const n = m && m.querySelector('[data-wasw-tr]'); if (!n) return null; return [...n.childNodes].filter((c) => !(c.nodeType === 1 && c.hasAttribute('data-wasw-warn'))).map((c) => c.textContent).join(''); })()`);
+    const warnOf = (id) => pageC.evaluate(`(() => { const m = document.querySelector('[data-id$="_${id}"]'); const w = m && m.querySelector('[data-wasw-tr] [data-wasw-warn]'); return w ? w.textContent : null; })()`);
     const shot = async (name, c = pageC) => {
       if (!process.env.SHOT_DIR) return;
       const r = await c.send('Page.captureScreenshot', { format: 'png' });
@@ -545,6 +546,9 @@ const ANSWER = { 1: '你好，1 号还有货吗？', 2: '太好了，2 号有自
     })()`);
     const t4 = await waitFor(async () => (await trOf('IN4')) === ANSWER[1], 10000);
     check(t4 >= 0, `工作台关着，新来的消息下面也放了译文（${t4} 毫秒）`);
+    const w4 = await warnOf('IN4');
+    check(typeof w4 === 'string' && w4.includes('数字和原文不一样：') && w4.includes('24 Zoll'), `译文漏掉 24 Zoll 时气泡内显示数字提醒（${w4}）`);
+    check((await warnOf('IN1')) === null && (await warnOf('IN2')) === null, '序号 1 号 / 2 号零误报');
     const read = await shellC.evaluate("window.wa.panelToggle(true)");
     void read;
 
