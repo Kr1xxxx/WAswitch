@@ -98,7 +98,9 @@ app.whenReady().then(async () => {
   // 没有新版本、新版本在上传、检查失败：三种一眼分得开（shen 2026-11-06：「这次检查没成功」有歧义）
   await state(base(upd({ status: 'none', version: '', current: '1.0.7', lastResult: '已是最新版本' }), 'settings'));
   a = await about();
-  assert(a.text.includes('已是最新版本') && a.text.includes('当前版本 1.0.7') && a.btns.join() === '检查并更新', `关于页没有新版本：${a.text}`);
+  // 第二轮第 22 条：页头已经写了「版本 X」，这里不再写「当前版本」；标题说了已是最新，上次检查后面不再重复
+  assert(a.text.includes('已是最新版本') && !a.text.includes('当前版本') && a.btns.join() === '检查并更新', `关于页没有新版本：${a.text}`);
+  assert((a.text.match(/已是最新/g) || []).length === 1, `已是最新只写一次：${a.text}`);
   await state(base(upd({ status: 'none', pending: true, version: '1.0.8', lastResult: '新版本 1.0.8 正在上传，稍后自动再查' }), 'settings'));
   a = await about();
   assert(a.text.includes('新版本 1.0.8 正在上传') && !a.text.includes('已是最新'), `关于页新版本在上传：${a.text}`);

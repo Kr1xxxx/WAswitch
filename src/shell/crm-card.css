@@ -139,11 +139,18 @@
 .lc-contact-title { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; min-height: 28px; }
 .lc-contact-title strong { font-weight: var(--fw-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .lc-main { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--r-s); background: var(--lai-main-bg); color: var(--lai-main-fg); font-size: var(--fs-s); font-weight: var(--fw-strong); flex: none; }
-.lc-cfields { margin: 0; display: grid; grid-template-columns: 16px minmax(58px, auto) minmax(0, 1fr); column-gap: 6px; row-gap: 6px; align-items: start; }
-.lc-cfield { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: start; }
-.lc-cfield > span:first-child { display: flex; align-items: center; height: 20px; color: var(--lai-text-2); }
+/* 联系方式：图标 16px + 值占满；名称只给读屏和悬停提示（2026-12-14）。
+   中间一列只有社交账号行的平台名用，别的行的值从第二列一直占到最后，左边和平台名对齐 */
+.lc-cfields { margin: 0; display: grid; grid-template-columns: 16px auto minmax(0, 1fr); column-gap: 8px; row-gap: 6px; align-items: start; }
+.lc-cfield { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; row-gap: 2px; align-items: start; }
+.lc-cfield > span:first-child, .lc-cfield > .lc-cicon { display: flex; align-items: center; height: 20px; color: var(--lai-text-2); }
 .lc-cfield dt { color: var(--lai-dt); white-space: nowrap; }
-.lc-cfield dd { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.lc-cfield dd { grid-column: 2 / -1; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.lc-cfield-social dd { grid-column: 3; }
+/* 没有图标的行：名称小字写在值上面 */
+.lc-cfield-text dt { grid-column: 2 / -1; font-size: var(--fs-s); line-height: 18px; }
+/* 只给读屏读的字 */
+.lc-vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .lc-copyrow { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .lc-copyrow > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lc-cfield .lc-copyrow > span { flex: 1 1 auto; }
@@ -249,8 +256,12 @@
 /* 表单外框：只用来一起变成只读 */
 .lc-fs { margin: 0; padding: 0; border: 0; min-width: 0; }
 .lc-fs .lc-group + .lc-group { margin-top: 12px; }
-.lc-creating .lc-acts { margin-top: 16px; }
-.lc-formerr { margin-top: 12px; }
+.lc-creating .lc-fs .lc-acts { margin-top: 16px; }
+/* 编辑、新建表单底部的按钮条：贴着卡片底，滚动时停在滚动区底部，一直看得到（2026-12-14）。
+   左右和下面撑到卡片边，底下两个角和卡片同心；上面一条细线，盖住的字段在线下面 */
+.lc-form-acts { position: sticky; bottom: 0; z-index: 1; display: flex; flex-direction: column; gap: 8px; margin: 16px -16px -16px; padding: 12px 16px 16px; border-top: var(--hair) solid var(--lai-border); border-radius: 0 0 var(--r-l) var(--r-l); background: var(--lai-surface); }
+/* 用 Tab 走到被按钮条挡住的字段时，滚到按钮条上面 */
+.cc-scroll:has(.lc-form-acts) { scroll-padding-bottom: 72px; }
 .lc-gap { display: inline-block; width: 8px; }
 .lc-primary .lc-num { font-size: inherit; color: inherit; }
 .lc-exists { margin-top: 12px; }

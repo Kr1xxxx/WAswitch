@@ -648,7 +648,8 @@ function dockIncoming() {
   list.addEventListener('scroll', dockInfoSoon, { passive: true });
   if (!dk.editing) fxLast.delete('dk-edit'); // 下次点“编辑”还放淡入
   const add = (...x) => list.append(...kids(x));
-  const hint = (t, bad) => h('p', { class: `hint dk-hint${bad ? ' bad' : ''}` }, t);
+  // 列表区空着时的一句话：和别的页面的空状态一个写法（.empty-line），和上面客户名那一行左对齐
+  const hint = (t, bad) => h('p', { class: `empty-line dk-hint${bad ? ' bad' : ''}` }, t);
   if (st.readable === 'qr') add(hint('扫码登录后可用。'));
   else if (st.readable === 'nochat') add(hint('先在左边点开一个聊天。'));
   else if (st.readable === 'loading') add(hint('正在读当前对话…'));

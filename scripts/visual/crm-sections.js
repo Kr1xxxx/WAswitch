@@ -45,18 +45,18 @@
     if (name === 's1') at(name).querySelector('.lc-sched-act').click();
     only(at(name), '.lc-schedule');
   }
-  // 编辑表单：付款方式是列表外的老写法；客户备注冲突
-  {
+  // 编辑表单：付款方式是列表外的老写法；客户备注冲突。整张比一屏高，画两份：edit 只露上半截（「取消」「保存」贴在露出部分的底边），edit-end 露下半截
+  for (const name of ['edit', 'edit-end']) {
     const s = F.state({ can: { save: true, create: true, editable: ['country', 'payment_email', 'payment_method', 'tags', 'next_follow', 'note'] } });
     s.customers[0].payment_method = 'T/T 银行转账';
     s.customers[0].next_follow = F.day(10);
     const conflict = F.customer({ version: 4, payment_method: 'T/T 银行转账', next_follow: F.day(10), note: '在柏林开两家美发店，已确认 12 月中第一单，40 顶自然黑。' });
-    mount(at('edit'), s, false, { save: () => Promise.resolve({ conflicts: ['note'], customer: conflict }) });
-    at('edit').querySelector('.lc-edit').click();
-    const ta = at('edit').querySelector('.lc-ta');
+    mount(at(name), s, false, { save: () => Promise.resolve({ conflicts: ['note'], customer: conflict }) });
+    at(name).querySelector('.lc-edit').click();
+    const ta = at(name).querySelector('.lc-ta');
     ta.value = '在柏林开两家美发店，主要要 13x4 蕾丝头套。每次 30 到 50 顶，走 DHL，周五回复慢。';
     ta.dispatchEvent(new Event('input', { bubbles: true }));
-    at('edit').querySelector('.lc-save').click();
+    at(name).querySelector('.lc-save').click();
   }
   // 编辑表单的「客户与联系方式」：当前号码只读、再加一个
   {

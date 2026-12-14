@@ -325,7 +325,7 @@ class McpController {
     const entry = { transport: null, server: null, chatTool: null, searchTool: null, messageTool: null, draftTool: null, openTool: null, customerTool: null, helperTools: [], customerEditTool: null, connectedAt: Date.now(), lastSeen: Date.now(), calls: 0 };
     const server = new this.sdk.McpServer(
       { name: 'waswitch', version: this.version },
-      { instructions: '管理 WAswitch 里的多个 WhatsApp 账号。账号管理随时可用；用户在设置里打开第二层后，可以用 list_chats 读对话列表、用 search_chats 按名字或号码跨账号找对话、用 read_messages 读某个对话最近的消息（每次要用户确认）；打开“起草回复和打开对话”后，可以用 open_chat 打开和某个号码的对话、用 draft_reply 把一条回复放进输入框，由用户自己按发送；打开“辅助工具”后，可以读话术（list_quick_replies）、用软件的翻译设置翻译文字（translate_text）、按号码查客户当地时间（get_customer_time）；打开“修改客户资料”后，可以用 update_customer 改客户的标签、备注、跟进时间或新建客户，每次修改用户都能撤销；打开“客户资料”后，可以用 search_customers 按名字、号码或标签搜客户名单（每次要用户确认）。不能发送消息，也不能群发。' },
+      { instructions: '管理 WAswitch 里的多个 WhatsApp 账号。账号管理随时可用；用户在设置里打开“允许 AI 找对话、读对话列表和聊天消息”后，可以用 list_chats 读对话列表、用 search_chats 按名字或号码跨账号找对话、用 read_messages 读某个对话最近的消息（每次要用户确认）；打开“允许 AI 按号码打开对话，把写好的回复放进输入框”后，可以用 open_chat 打开和某个号码的对话、用 draft_reply 把一条回复放进输入框，由用户自己按发送；打开“允许 AI 读话术库、翻译文字、查客户当地时间”后，可以读话术（list_quick_replies）、用软件的翻译设置翻译文字（translate_text）、按号码查客户当地时间（get_customer_time）；打开“允许 AI 改客户的标签、备注、跟进时间和新建客户”后，可以用 update_customer 改客户的标签、备注、跟进时间或新建客户，每次修改用户都能撤销；打开“允许 AI 搜索客户名单”后，可以用 search_customers 按名字、号码或标签搜客户名单（每次要用户确认）。不能发送消息，也不能群发。' },
     );
     this.sdk.registerAccountTools(server, this.hooks, { confirmTimeoutMs: CONFIRM_TIMEOUT_MS });
     const readOpts = {
