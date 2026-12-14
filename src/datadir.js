@@ -406,7 +406,7 @@ function takeLock(app, argv, active, { ms = MOVE_WAIT_MS, wait = sleep } = {}) {
   if (moveArg) waitForExit(Number(moveArg.split('=')[1]) || 0, ms, wait);
   const isPrimary = app.requestSingleInstanceLock();
   if (!isPrimary) {
-    if (moveArg) app.relaunch({ args: [...argv.slice(1).filter((a) => !a.startsWith('--move-data') && a !== '--hidden'), '--hidden'] });
+    if (moveArg) app.relaunch({ args: [...argv.slice(1).filter((a) => !a.startsWith('--move-data') && !a.startsWith('--crashed-at=') && a !== '--hidden'), '--hidden'] });
     app.exit(0);
   }
   return { isPrimary, movingData: !!(moveArg && isPrimary) };
