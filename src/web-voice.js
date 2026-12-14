@@ -5,6 +5,7 @@
 // （新版页面只给消息自己的编号时，先在客户发来的消息编号里找出整条编号，只比编号），读完马上关，
 // WhatsApp 要升级数据库时马上让开。音频、钥匙、密文只在内存里，用完清零。号码、编号、钥匙不进日志。
 const crypto = require('crypto');
+const { runIsolated, TIMEOUTS } = require('./wa-page');
 
 const ISOLATED_WORLD = 1001;
 const DB = 'model-storage';
@@ -183,10 +184,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // 读一次这条语音的下载信息。wc：这个号的页面
 async function readMedia(wc, dataId) {
   if (!wc || wc.isDestroyed() || wc.isLoading()) return { why: 'loading', seconds: 0, info: {} };
-  try {
-    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: READ_CODE(dataId) }]);
-    return r && typeof r === 'object' ? { why: String(r.why || ''), seconds: Number(r.seconds) || 0, key: r.key || null, info: r.info || {} } : { why: 'bad', seconds: 0, info: {} };
-  } catch { return { why: 'script_error', seconds: 0, info: {} }; }
+  const res = await runIsolated(wc, READ_CODE(dataId), { timeout: TIMEOUTS.media, caller: 'readMedia' });
+  if (!res.ok) return { why: res.timeout ? 'timeout' : 'script_error', seconds: 0, info: {} };
+  const r = res.value;
+  return r && typeof r === 'object' ? { why: String(r.why || ''), seconds: Number(r.seconds) || 0, key: r.key || null, info: r.info || {} } : { why: 'bad', seconds: 0, info: {} };
 }
 
 // 拿一条语音的音频。opts: { wait?: [ms…], sleep?, maxSeconds?: 超过就不下载（自动转时用）, accId }

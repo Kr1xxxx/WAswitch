@@ -6,7 +6,39 @@
 // 唯一的例外（shen 2026-10-30 选的）：设置里「译文显示在消息下面」时，paintTranslations 在客户消息的气泡里、原文下面
 // 加一块译文（带 data-wasw-tr，只用 textContent），换成「右侧工作台」就全部拿掉。别的地方仍然只读。
 
+const { withTimeout } = require('./unreplied');
+
 const ISOLATED_WORLD = 1001; // 固定的隔离环境编号，和页面自己的脚本互不可见
+const TIMEOUTS = Object.freeze({ short: 5000, lookup: 20000, media: 30000 });
+const ISOLATED_TIMEOUT = Symbol('isolated-timeout');
+let isolatedObserver = null;
+
+function setIsolatedObserver(obs) {
+  isolatedObserver = obs && typeof obs === 'object' ? obs : null;
+}
+
+// 统一隔离世界调用：先检 isDestroyed，复用 unreplied.js 的 withTimeout（会清理定时器），
+// 并把超时/成功汇报给卡死判定器（不把脚本抛错当卡死超时）。
+async function runIsolated(wc, code, { timeout = TIMEOUTS.short, caller = '' } = {}) {
+  if (!wc || wc.isDestroyed()) return { ok: false, destroyed: true };
+  const p = Promise.resolve()
+    .then(() => wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code }]))
+    .then((value) => ({ ok: true, value }), (error) => ({ ok: false, error }));
+  const res = await withTimeout(p, timeout, ISOLATED_TIMEOUT);
+  if (res === ISOLATED_TIMEOUT) {
+    if (!wc.isDestroyed()) {
+      try { isolatedObserver?.onTimeout?.(wc, caller); } catch {}
+    }
+    return { ok: false, timeout: true };
+  }
+  if (res && res.ok) {
+    if (!wc.isDestroyed()) {
+      try { isolatedObserver?.onSuccess?.(wc, caller); } catch {}
+    }
+    return res;
+  }
+  return { ok: false, error: res && res.error };
+}
 
 const SELECTORS = {
   // 登录后才有的左侧对话列表
@@ -63,13 +95,10 @@ const CHECK_CODE = `(() => {
 })()`;
 
 async function loginState(wc) {
-  if (wc.isDestroyed() || wc.isLoading()) return 'unknown';
-  try {
-    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: CHECK_CODE }]);
-    return ['logged_in', 'needs_qr'].includes(r) ? r : 'unknown';
-  } catch {
-    return 'unknown';
-  }
+  if (!wc || wc.isDestroyed() || wc.isLoading()) return 'unknown';
+  const res = await runIsolated(wc, CHECK_CODE, { timeout: TIMEOUTS.short, caller: 'loginState' });
+  if (!res.ok) return 'unknown';
+  return ['logged_in', 'needs_qr'].includes(res.value) ? res.value : 'unknown';
 }
 
 // 页面上有没有画出东西：'shown' | 'empty' | 'unknown'（还在加载、页面没回话）。
@@ -86,7 +115,7 @@ const SHOWN_CODE = `(() => {
 })()`;
 
 async function pageShown(wc, { timeout = 3000 } = {}) {
-  if (wc.isDestroyed() || wc.isLoading()) return 'unknown';
+  if (!wc || wc.isDestroyed() || wc.isLoading()) return 'unknown';
   // 主框架的请求被掐断时页面停在空地址上，这时在页面里跑脚本会一直等不到回音
   if (!/^https:\/\/web\.whatsapp\.com\//.test(wc.getURL())) return 'empty';
   let timer;
@@ -207,13 +236,10 @@ const LIST_CODE = (opts) => `((S, opts) => {
 // reply：每个对话多带 out（最后一条是自己发的）、age（最后一条至少过了几分钟，认不出是 null）、sender（预览前面有群里的发送人）和 last（预览文字），
 // 结果多带 atTop 和 icons，给「待回复」用
 async function readChatList(wc, { includePreview = false, reply = false } = {}) {
-  if (wc.isDestroyed() || wc.isLoading()) return { ok: false, reason: 'loading' };
-  try {
-    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: LIST_CODE({ includePreview: !!includePreview, reply: !!reply }) }]);
-    return r && typeof r === 'object' ? r : { ok: false, reason: 'unrecognized' };
-  } catch {
-    return { ok: false, reason: 'unrecognized' };
-  }
+  if (!wc || wc.isDestroyed() || wc.isLoading()) return { ok: false, reason: 'loading' };
+  const res = await runIsolated(wc, LIST_CODE({ includePreview: !!includePreview, reply: !!reply }), { timeout: TIMEOUTS.short, caller: 'readChatList' });
+  if (!res.ok) return { ok: false, reason: 'unrecognized' };
+  return res.value && typeof res.value === 'object' ? res.value : { ok: false, reason: 'unrecognized' };
 }
 
 // 从 data-pre-plain-text（形如 "[10:31, 2026/10/24] 名字: "）里只取出时间，名字不出隔离环境。
@@ -531,19 +557,18 @@ const cleanRead = (r, n) => ({ ok: true, title: typeof r.title === 'string' ? r.
 // max：最多读几条（默认 20，最多 50；CRM 采集读 50 条）。只读页面上已经显示出来的消息，不滚动。
 // vis：另外带回屏幕上看得到的消息（只在默认的 20 条时有，译文显示在消息下面用）
 async function readOpenChat(wc, { max = MAX_MSGS, vis = false } = {}) {
-  if (wc.isDestroyed() || wc.isLoading()) return { ok: false, why: 'loading' };
+  if (!wc || wc.isDestroyed() || wc.isLoading()) return { ok: false, why: 'loading' };
   const n = Number.isInteger(max) ? Math.min(Math.max(max, 1), MAX_MSGS_LIMIT) : MAX_MSGS;
   const withVis = vis === true && n === MAX_MSGS;
-  try {
-    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: withVis ? READ_CHAT_VIS_CODE : n === MAX_MSGS ? READ_CHAT_CODE : n === MAX_MSGS_LIMIT ? READ_CHAT_MAX_CODE : readChatCode(n) }]);
-    if (!r || typeof r !== 'object' || !r.ok || !Array.isArray(r.msgs)) {
-      const title = r && typeof r.title === 'string' ? r.title.slice(0, 100) : '';
-      return { ok: false, why: (r && r.why) || 'bad', ...(title ? { title } : {}) };
-    }
-    return { ...cleanRead(r, n), ...(withVis ? { vis: cleanMsgs(r.vis, MAX_VIS) } : {}) };
-  } catch {
-    return { ok: false, why: 'error' };
+  const code = withVis ? READ_CHAT_VIS_CODE : n === MAX_MSGS ? READ_CHAT_CODE : n === MAX_MSGS_LIMIT ? READ_CHAT_MAX_CODE : readChatCode(n);
+  const res = await runIsolated(wc, code, { timeout: TIMEOUTS.short, caller: 'readOpenChat' });
+  if (!res.ok) return { ok: false, why: res.timeout ? 'timeout' : 'error' };
+  const r = res.value;
+  if (!r || typeof r !== 'object' || !r.ok || !Array.isArray(r.msgs)) {
+    const title = r && typeof r.title === 'string' ? r.title.slice(0, 100) : '';
+    return { ok: false, why: (r && r.why) || 'bad', ...(title ? { title } : {}) };
   }
+  return { ...cleanRead(r, n), ...(withVis ? { vis: cleanMsgs(r.vis, MAX_VIS) } : {}) };
 }
 
 // CRM 采集：网页号只读打开着的那个对话（main.js 的 crmReadWeb，15 秒或 60 秒一次）。发完一条马上切到别的对话，
@@ -628,21 +653,19 @@ async function takeChatSnaps(wc) {
   const none = { reads: [], done: () => {} };
   if (!wc || wc.isDestroyed() || wc.isLoading()) return none;
   const seen = snapSeen.get(wc) || { epoch: '', v: 0 };
-  try {
-    const got = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: crmSnapCode(seen.epoch, seen.v) }]);
-    if (!got || typeof got !== 'object' || typeof got.epoch !== 'string' || !Array.isArray(got.snaps)) return none;
-    const list = got.snaps.filter((r) => r && typeof r === 'object' && r.ok && Array.isArray(r.msgs) && Number.isSafeInteger(r.v)).slice(-SNAP_MAX);
-    const top = list.reduce((m, r) => Math.max(m, r.v), got.epoch === seen.epoch ? seen.v : 0);
-    return {
-      reads: list.map((r) => cleanRead(r, MAX_MSGS_LIMIT)),
-      done: () => {
-        const cur = snapSeen.get(wc);
-        if (!cur || cur.epoch !== got.epoch || cur.v < top) snapSeen.set(wc, { epoch: got.epoch, v: top });
-      },
-    };
-  } catch {
-    return none;
-  }
+  const res = await runIsolated(wc, crmSnapCode(seen.epoch, seen.v), { timeout: TIMEOUTS.short, caller: 'takeChatSnaps' });
+  if (!res.ok) return none;
+  const got = res.value;
+  if (!got || typeof got !== 'object' || typeof got.epoch !== 'string' || !Array.isArray(got.snaps)) return none;
+  const list = got.snaps.filter((r) => r && typeof r === 'object' && r.ok && Array.isArray(r.msgs) && Number.isSafeInteger(r.v)).slice(-SNAP_MAX);
+  const top = list.reduce((m, r) => Math.max(m, r.v), got.epoch === seen.epoch ? seen.v : 0);
+  return {
+    reads: list.map((r) => cleanRead(r, MAX_MSGS_LIMIT)),
+    done: () => {
+      const cur = snapSeen.get(wc);
+      if (!cur || cur.epoch !== got.epoch || cur.v < top) snapSeen.set(wc, { epoch: got.epoch, v: top });
+    },
+  };
 }
 
 // 等当前对话有变化（新消息、改了的消息、换了对话）：隔离环境里用 MutationObserver 只看着 #main，不改页面。
@@ -698,11 +721,11 @@ const WAIT_CHAT_CODE = (ms) => `(() => {
 const STOP_WATCH_CODE = `(() => { const w = window.__wsChatWatch; if (w) { w.inner.disconnect(); w.outer.disconnect(); if (w.main) w.main.removeEventListener('scroll', w.onScroll, true); clearTimeout(w.st); w.main = null; } return 1; })()`;
 async function stopChatWatch(wc) {
   if (!wc || wc.isDestroyed()) return;
-  try { await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: STOP_WATCH_CODE }]); } catch {}
+  await runIsolated(wc, STOP_WATCH_CODE, { timeout: TIMEOUTS.short, caller: 'stopChatWatch' });
 }
 
 async function waitChatChange(wc, ms = 2000) {
-  if (wc.isDestroyed() || wc.isLoading()) return false;
+  if (!wc || wc.isDestroyed() || wc.isLoading()) return false;
   let timer;
   try {
     // 页面在后台时计时器会被放慢：主进程这边也计时，最多多等 500 毫秒
@@ -1028,19 +1051,17 @@ const HASH = /^[0-9a-f]{16}$/;
 async function paintTranslations(wc, list, look) {
   const none = { clicks: [], edit: null };
   if (!wc || wc.isDestroyed() || wc.isLoading()) return none;
-  try {
-    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: PAINT_CODE(Array.isArray(list) ? list.slice(0, 100) : [], look || {}) }]);
-    if (!r || typeof r !== 'object') return none;
-    const clicks = Array.isArray(r.clicks) ? r.clicks.filter((h) => typeof h === 'string' && HASH.test(h)) : [];
-    const e = r.edit;
-    const num = (v) => (Number.isFinite(v) ? v : 0);
-    const edit = e && typeof e === 'object' && typeof e.h === 'string' && HASH.test(e.h) && e.rect && typeof e.rect === 'object'
-      ? { h: e.h, rect: { x: num(e.rect.x), y: num(e.rect.y), w: num(e.rect.w), h: num(e.rect.h) }, top: num(e.top) }
-      : null;
-    return { clicks, edit };
-  } catch {
-    return none;
-  }
+  const res = await runIsolated(wc, PAINT_CODE(Array.isArray(list) ? list.slice(0, 100) : [], look || {}), { timeout: TIMEOUTS.short, caller: 'paintTranslations' });
+  if (!res.ok) return none;
+  const r = res.value;
+  if (!r || typeof r !== 'object') return none;
+  const clicks = Array.isArray(r.clicks) ? r.clicks.filter((h) => typeof h === 'string' && HASH.test(h)) : [];
+  const e = r.edit;
+  const num = (v) => (Number.isFinite(v) ? v : 0);
+  const edit = e && typeof e === 'object' && typeof e.h === 'string' && HASH.test(e.h) && e.rect && typeof e.rect === 'object'
+    ? { h: e.h, rect: { x: num(e.rect.x), y: num(e.rect.y), w: num(e.rect.w), h: num(e.rect.h) }, top: num(e.top) }
+    : null;
+  return { clicks, edit };
 }
 
 // 顶栏“客户当地时间”和客户资料卡用：当前打开的对话是谁。
@@ -1182,29 +1203,27 @@ const READ_PEER_CODE = `(() => {
 })()`;
 
 async function readChatPeer(wc) {
-  if (wc.isDestroyed() || wc.isLoading()) return null;
-  try {
-    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: READ_PEER_CODE }]);
-    if (!r || typeof r !== 'object') return null;
-    const msgIds = Array.isArray(r.msgIds)
-      ? r.msgIds.filter((x) => typeof x === 'string' && /^[0-9A-Za-z_-]{12,64}$/.test(x)).slice(-8)
-      : [];
-    const pair = r.pair && typeof r.pair === 'object'
-      && typeof r.pair.pn === 'string' && /^[1-9]\d{7,14}$/.test(r.pair.pn)
-      && typeof r.pair.lid === 'string' && /^\d{5,25}@lid$/.test(r.pair.lid)
-      ? { pn: r.pair.pn, lid: r.pair.lid }
-      : null;
-    const drawerPhone = typeof r.drawerPhone === 'string' && /^[1-9]\d{7,14}$/.test(r.drawerPhone) ? r.drawerPhone : '';
-    return {
-      title: typeof r.title === 'string' ? r.title.slice(0, 100) : '',
-      chat: typeof r.chat === 'string' ? r.chat.slice(0, 100) : '',
-      msgIds,
-      pair,
-      drawerPhone,
-    };
-  } catch {
-    return null;
-  }
+  if (!wc || wc.isDestroyed() || wc.isLoading()) return null;
+  const res = await runIsolated(wc, READ_PEER_CODE, { timeout: TIMEOUTS.short, caller: 'readChatPeer' });
+  if (!res.ok) return null;
+  const r = res.value;
+  if (!r || typeof r !== 'object') return null;
+  const msgIds = Array.isArray(r.msgIds)
+    ? r.msgIds.filter((x) => typeof x === 'string' && /^[0-9A-Za-z_-]{12,64}$/.test(x)).slice(-8)
+    : [];
+  const pair = r.pair && typeof r.pair === 'object'
+    && typeof r.pair.pn === 'string' && /^[1-9]\d{7,14}$/.test(r.pair.pn)
+    && typeof r.pair.lid === 'string' && /^\d{5,25}@lid$/.test(r.pair.lid)
+    ? { pn: r.pair.pn, lid: r.pair.lid }
+    : null;
+  const drawerPhone = typeof r.drawerPhone === 'string' && /^[1-9]\d{7,14}$/.test(r.drawerPhone) ? r.drawerPhone : '';
+  return {
+    title: typeof r.title === 'string' ? r.title.slice(0, 100) : '',
+    chat: typeof r.chat === 'string' ? r.chat.slice(0, 100) : '',
+    msgIds,
+    pair,
+    drawerPhone,
+  };
 }
 
 // 新版 WhatsApp 的私聊编号常是隐私编号（123…@lid）或只有 32 位十六进制消息 ID，存了名字的联系人标题又是名字，顶栏和客户资料卡就认不出号码。
@@ -1601,7 +1620,7 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
 
 // 返回 { digits, chat, why, stores }；digits 是查到的号码（只有数字，含国家码），查不到是 ''
 async function lookupPeerPhone(wc, { chat = '', title = '', msgIds = [], pair = null, drawerPhone = '' } = {}) {
-  if (wc.isDestroyed() || wc.isLoading()) return { digits: '', chat: '', why: 'loading', stores: [] };
+  if (!wc || wc.isDestroyed() || wc.isLoading()) return { digits: '', chat: '', why: 'loading', stores: [] };
   const lidMatch = /^(\d{5,25})(?::\d+)?@lid$/.exec(String(chat || '').trim());
   const lid = lidMatch ? `${lidMatch[1]}@lid` : '';
   const safeMsgIds = Array.isArray(msgIds)
@@ -1613,21 +1632,21 @@ async function lookupPeerPhone(wc, { chat = '', title = '', msgIds = [], pair = 
     ? { pn: pair.pn, lid: pair.lid }
     : null;
   const safeDrawer = typeof drawerPhone === 'string' && /^[1-9]\d{7,14}$/.test(drawerPhone) ? drawerPhone : '';
-  try {
-    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{
-      code: LOOKUP_CODE(lid, String(title || '').slice(0, 100), safeMsgIds, safePair, safeDrawer),
-    }]);
-    const digits = r && typeof r.pn === 'string' && /^\d{7,15}$/.test(r.pn) ? r.pn : '';
-    const resolvedChat = r && typeof r.chat === 'string' ? r.chat.slice(0, 100) : '';
-    const stores = r && Array.isArray(r.stores) ? r.stores.filter((s) => typeof s === 'string').map((s) => s.slice(0, 40)) : [];
-    const why = r && typeof r.why === 'string' ? r.why.slice(0, 60) : 'bad';
-    const candDigits = r && typeof r.candPn === 'string' && /^[1-9]\d{7,14}$/.test(r.candPn) ? r.candPn : '';
-    const candChat = r && typeof r.candChat === 'string' && r.candChat && !/@(?:g\.us|broadcast|newsletter)$/.test(r.candChat) ? r.candChat.slice(0, 100) : '';
-    const candidate = why === 'title_mismatch' && !digits && candDigits && candChat ? { digits: candDigits, chat: candChat } : null;
-    return { digits, chat: resolvedChat, why, stores, ...(candidate ? { candidate } : {}) };
-  } catch {
-    return { digits: '', chat: '', why: 'error', stores: [] };
-  }
+  const res = await runIsolated(
+    wc,
+    LOOKUP_CODE(lid, String(title || '').slice(0, 100), safeMsgIds, safePair, safeDrawer),
+    { timeout: TIMEOUTS.lookup, caller: 'lookupPeerPhone' },
+  );
+  if (!res.ok) return { digits: '', chat: '', why: res.timeout ? 'timeout' : 'error', stores: [] };
+  const r = res.value;
+  const digits = r && typeof r.pn === 'string' && /^\d{7,15}$/.test(r.pn) ? r.pn : '';
+  const resolvedChat = r && typeof r.chat === 'string' ? r.chat.slice(0, 100) : '';
+  const stores = r && Array.isArray(r.stores) ? r.stores.filter((s) => typeof s === 'string').map((s) => s.slice(0, 40)) : [];
+  const why = r && typeof r.why === 'string' ? r.why.slice(0, 60) : 'bad';
+  const candDigits = r && typeof r.candPn === 'string' && /^[1-9]\d{7,14}$/.test(r.candPn) ? r.candPn : '';
+  const candChat = r && typeof r.candChat === 'string' && r.candChat && !/@(?:g\.us|broadcast|newsletter)$/.test(r.candChat) ? r.candChat.slice(0, 100) : '';
+  const candidate = why === 'title_mismatch' && !digits && candDigits && candChat ? { digits: candDigits, chat: candChat } : null;
+  return { digits, chat: resolvedChat, why, stores, ...(candidate ? { candidate } : {}) };
 }
 
 // 自己的手机号：WhatsApp Web 登录后把本机账号的 id（如 "8613800000000:12@c.us"）存在 localStorage 里。
@@ -1650,12 +1669,9 @@ function parseWid(raw) {
 }
 
 async function readOwnNumber(wc) {
-  if (wc.isDestroyed() || wc.isLoading()) return '';
-  try {
-    return parseWid(await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: OWN_NUMBER_CODE }]));
-  } catch {
-    return '';
-  }
+  if (!wc || wc.isDestroyed() || wc.isLoading()) return '';
+  const res = await runIsolated(wc, OWN_NUMBER_CODE, { timeout: TIMEOUTS.short, caller: 'readOwnNumber' });
+  return res.ok ? parseWid(res.value) : '';
 }
 
 // 「放进输入框」前把光标放进对话下方的输入框（用户点过消息、在搜索框里时焦点不在那里）。
@@ -1694,13 +1710,9 @@ const FOCUS_COMPOSE_CODE = `(async () => {
 })()`;
 
 async function focusCompose(wc) {
-  if (wc.isDestroyed() || wc.isLoading()) return 'unknown';
-  try {
-    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: FOCUS_COMPOSE_CODE }]);
-    return ['compose', 'none', 'other'].includes(r) ? r : 'unknown';
-  } catch {
-    return 'unknown';
-  }
+  if (!wc || wc.isDestroyed() || wc.isLoading()) return 'unknown';
+  const res = await runIsolated(wc, FOCUS_COMPOSE_CODE, { timeout: TIMEOUTS.short, caller: 'focusCompose' });
+  return res.ok && ['compose', 'none', 'other'].includes(res.value) ? res.value : 'unknown';
 }
 
 // MCP 起草回复用：输入框的状态。只读，不移动焦点、不改页面。
@@ -1722,14 +1734,12 @@ const COMPOSE_CODE = (probe) => `(() => {
 })()`;
 
 async function composeState(wc, probe = '') {
-  if (wc.isDestroyed() || wc.isLoading()) return null;
-  try {
-    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: COMPOSE_CODE(probe) }]);
-    if (!r || typeof r !== 'object') return null;
-    return { chat: typeof r.chat === 'string' ? r.chat.slice(0, 100) : '', focus: r.focus === 'compose' ? 'compose' : 'other', box: r.box === true, empty: r.empty === true, has: r.has === true, len: Number.isFinite(r.len) ? r.len : 0 };
-  } catch {
-    return null;
-  }
+  if (!wc || wc.isDestroyed() || wc.isLoading()) return null;
+  const res = await runIsolated(wc, COMPOSE_CODE(probe), { timeout: TIMEOUTS.short, caller: 'composeState' });
+  if (!res.ok) return null;
+  const r = res.value;
+  if (!r || typeof r !== 'object') return null;
+  return { chat: typeof r.chat === 'string' ? r.chat.slice(0, 100) : '', focus: r.focus === 'compose' ? 'compose' : 'other', box: r.box === true, empty: r.empty === true, has: r.has === true, len: Number.isFinite(r.len) ? r.len : 0 };
 }
 
 // 选中文字一键翻译：读当前选中的文字和它在页面上的位置。只读 getSelection()，不改选区、不改页面、不留监听。
@@ -1755,16 +1765,14 @@ const SELECTION_CODE = `(() => {
 })()`;
 
 async function readSelection(wc) {
-  if (wc.isDestroyed() || wc.isLoading()) return null;
-  try {
-    const r = await wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code: SELECTION_CODE }]);
-    if (!r || typeof r !== 'object' || typeof r.text !== 'string' || !r.text.trim()) return null;
-    const n = (v) => (Number.isFinite(v) ? v : 0);
-    return { text: r.text.slice(0, 4000), src: typeof r.src === 'string' ? r.src.slice(0, 4000) : '', copyOnly: r.copyOnly === true, x: n(r.x), y: n(r.y), w: n(r.w), h: n(r.h), top: n(r.top), vw: n(r.vw), vh: n(r.vh) };
-  } catch {
-    return null;
-  }
+  if (!wc || wc.isDestroyed() || wc.isLoading()) return null;
+  const res = await runIsolated(wc, SELECTION_CODE, { timeout: TIMEOUTS.short, caller: 'readSelection' });
+  if (!res.ok) return null;
+  const r = res.value;
+  if (!r || typeof r !== 'object' || typeof r.text !== 'string' || !r.text.trim()) return null;
+  const n = (v) => (Number.isFinite(v) ? v : 0);
+  return { text: r.text.slice(0, 4000), src: typeof r.src === 'string' ? r.src.slice(0, 4000) : '', copyOnly: r.copyOnly === true, x: n(r.x), y: n(r.y), w: n(r.w), h: n(r.h), top: n(r.top), vw: n(r.vw), vh: n(r.vh) };
 }
 
-module.exports = { PENCIL_D, takeChatSnaps, MAX_MSGS_LIMIT, SELECTORS, loginState, pageShown, readChatList, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
+module.exports = { PENCIL_D, TIMEOUTS, runIsolated, setIsolatedObserver, takeChatSnaps, MAX_MSGS_LIMIT, SELECTORS, loginState, pageShown, readChatList, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
 
