@@ -430,7 +430,19 @@ const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
     const m = /^(?:true|false)_([^_]+@(?:c\\.us|s\\.whatsapp\\.net|g\\.us|lid))_/.exec(el.getAttribute('data-id') || '');
     if (m) topIds.add(m[1]);
   }
-  if (topIds.size > 1) return { ok: false, why: 'mixed' };
+  // 例外：正好两个编号，一个是手机号的、一个是隐私编号（老客户的私聊常这样）。先照常读，带回 pair，
+  // 主进程（readOpenChat）去 WhatsApp 本地数据核对是同一个人才放行，核对不了一律按 mixed 处理
+  let pair = null;
+  if (topIds.size === 2) {
+    const ids = [...topIds];
+    const PN = /^([1-9]\\d{7,14})(?::\\d+)?@(?:c\\.us|s\\.whatsapp\\.net)$/;
+    const LID = /^(\\d{5,25})(?::\\d+)?@lid$/;
+    const p0 = PN.exec(ids[0]); const l1 = LID.exec(ids[1]);
+    const p1 = PN.exec(ids[1]); const l0 = LID.exec(ids[0]);
+    if (p0 && l1) pair = { pn: p0[1], lid: l1[1] + '@lid' };
+    else if (p1 && l0) pair = { pn: p1[1], lid: l0[1] + '@lid' };
+  }
+  if (topIds.size > 1 && !pair) return { ok: false, why: 'mixed' };
   const chat = topIds.size === 1 ? [...topIds][0] : '';
   const t = first(main, S.title);
   const title = t ? String(t.getAttribute('title') || textWithEmoji(t) || '').trim().slice(0, 100) : '';
@@ -545,6 +557,8 @@ const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
   // 像不像群：编号是群的，或者认得出是收到的消息里有两个以上不同的发送人名字（新版编号里没有对话编号时用）
   const senders = new Set(top.filter((e) => e.out === false && !e.guess && e.name).map((e) => e.name));
   const group = /@g\.us$/.test(chat) || senders.size > 1;
+  // 两个编号又像群：不认
+  if (pair && group) return { ok: false, why: 'mixed' };
   // 能不能断定是和标题那个人的单聊：收到的消息只有标题这个人发的（或者还没有收到的）。
   // 有一个发送人不是标题，就可能是群（群里只有一个人说过话），不能按标题去找联系人的号码；
   // 有认不准收发的消息（guess）也不算，那些消息里可能就有群里别人发的
@@ -654,8 +668,8 @@ const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
     vsize += m.text.length;
     vis.push(m);
   }
-  return { ok: true, title, chat, group, oneToOne, msgs, bottom, vis };` : `
-  return { ok: true, title, chat, group, oneToOne, msgs, bottom };`}
+  return { ok: true, title, chat, group, oneToOne, msgs, bottom, pair, vis };` : `
+  return { ok: true, title, chat, group, oneToOne, msgs, bottom, pair };`}
 })()`;
 const READ_CHAT_CODE = readChatCode(MAX_MSGS);
 const READ_CHAT_VIS_CODE = readChatCode(MAX_MSGS, true);
@@ -680,9 +694,80 @@ const cleanMsgs = (list, n) => (Array.isArray(list) ? list : []).filter((m) => m
 const cleanRead = (r, n) => ({ ok: true, title: typeof r.title === 'string' ? r.title.slice(0, 100) : '', chat: typeof r.chat === 'string' ? r.chat.slice(0, 100) : '', group: r.group === true, oneToOne: r.oneToOne === true,
   msgs: cleanMsgs(r.msgs, n), bottom: typeof r.bottom === 'boolean' ? r.bottom : null });
 
+// 一个私聊里同时有手机号编号（@c.us）和隐私编号（@lid）：页面带回 pair（{ pn, lid }），这里核对是不是同一个人。
+// 只认 lookupPeerPhone 走 lid:pair 查到的、而且号码一样的；别的结果（不一样、查不到、没有库、超时、出错）都当成认不出，
+// 照旧按 mixed 拒绝（切对话过渡时页面上可能同时有两个人的消息，不能串）。消息编号一律不改（来财按编号去重）。
+// 核对结果按「页面|号码|隐私编号」记一会儿：是同一个人 10 分钟，不是 60 秒，超时出错 15 秒，最多 300 条；
+// 同一对正在查时只查一次。读对话最多等 PAIR_WAIT_MS，没查完这次按 mixed，查完的结果留给下一次读
+const PAIR_TTL = Object.freeze({ yes: 10 * 60 * 1000, no: 60 * 1000, err: 15 * 1000 });
+const PAIR_MAX = 300;
+const PAIR_WAIT_MS = 1500;
+const pairCache = new Map(); // key -> { v: 'yes' | 'no' | 'err', until }
+const pairFlight = new Map(); // key -> Promise<'yes' | 'no' | 'err'>
+const wcKeys = new WeakMap();
+let wcSeq = 0;
+const wcKey = (wc) => {
+  if (Number.isInteger(wc.id)) return `id${wc.id}`;
+  let k = wcKeys.get(wc);
+  if (!k) { wcSeq += 1; k = `w${wcSeq}`; wcKeys.set(wc, k); }
+  return k;
+};
+const cleanPair = (p) => (p && typeof p === 'object'
+  && typeof p.pn === 'string' && /^[1-9]\d{7,14}$/.test(p.pn)
+  && typeof p.lid === 'string' && /^\d{5,25}@lid$/.test(p.lid) ? { pn: p.pn, lid: p.lid } : null);
+// 消息编号里的对方只能是这一对里的（手机号的设备后缀、@s.whatsapp.net 也算），没有前缀的编号不算。
+// 最后几条可能只有其中一种（更早的在页面上、没读进来）
+const pairMsgsOk = (msgs, pair) => msgs.every((m) => {
+  const x = /^(?:true|false)_([^_]+)_/.exec(m.id);
+  if (!x) return false;
+  const pn = /^([1-9]\d{7,14})(?::\d+)?@(?:c\.us|s\.whatsapp\.net)$/.exec(x[1]);
+  const lid = /^(\d{5,25})(?::\d+)?@lid$/.exec(x[1]);
+  return (!!pn && pn[1] === pair.pn) || (!!lid && `${lid[1]}@lid` === pair.lid);
+});
+const pairVerdict = (r, pair) => {
+  if (r && r.why === 'lid:pair' && r.digits === pair.pn) return 'yes';
+  const why = r && typeof r.why === 'string' ? r.why : '';
+  if (!why || why === 'timeout' || why === 'loading' || why === 'bad' || why.startsWith('error')) return 'err';
+  return 'no';
+};
+// 返回 'yes'（核对过是同一个人）、'no'、'err'（超时、出错），等不到 waitMs 返回 'pending'（查还在跑，查完记进缓存）
+async function pairState(wc, pair, title, waitMs = PAIR_WAIT_MS) {
+  const key = `${wcKey(wc)}|${pair.pn}|${pair.lid}`;
+  const hit = pairCache.get(key);
+  if (hit) {
+    if (hit.until > Date.now()) return hit.v;
+    pairCache.delete(key);
+  }
+  let p = pairFlight.get(key);
+  if (!p) {
+    p = (async () => {
+      let r = null;
+      try { r = await lookupPeerPhone(wc, { pair, title }); } catch { r = null; }
+      const v = pairVerdict(r, pair);
+      pairCache.delete(key);
+      pairCache.set(key, { v, until: Date.now() + PAIR_TTL[v] });
+      while (pairCache.size > PAIR_MAX) pairCache.delete(pairCache.keys().next().value);
+      return v;
+    })().finally(() => pairFlight.delete(key));
+    pairFlight.set(key, p);
+  }
+  let timer = null;
+  const late = new Promise((ok) => { timer = setTimeout(() => ok('pending'), Math.max(0, Number(waitMs) || 0)); });
+  try { return await Promise.race([p, late]); } finally { clearTimeout(timer); }
+}
+// 页面读到的一份（readOpenChat 或 takeChatSnaps 的）带 pair 时：核对过是同一个人返回 'yes' 和放行的结果
+// （chat 换成手机号的对话编号，带上 pair，消息编号不动），否则返回核对结果（'no' / 'err' / 'pending'）
+async function checkPairRead(wc, raw, base, waitMs) {
+  const pair = cleanPair(raw.pair);
+  if (!pair || base.chat || base.group || !pairMsgsOk([...base.msgs, ...(base.vis || [])], pair)) return { v: 'no' };
+  const v = await pairState(wc, pair, base.title, waitMs);
+  return v === 'yes' ? { v, read: { ...base, chat: `${pair.pn}@c.us`, pair } } : { v };
+}
+
 // max：最多读几条（默认 20，最多 50；CRM 采集读 50 条）。只读页面上已经显示出来的消息，不滚动。
 // vis：另外带回屏幕上看得到的消息（只在默认的 20 条时有，译文显示在消息下面用）
-async function readOpenChat(wc, { max = MAX_MSGS, vis = false } = {}) {
+// pairWaitMs：手机号和隐私编号混在一起时最多等核对多久（见 pairState）
+async function readOpenChat(wc, { max = MAX_MSGS, vis = false, pairWaitMs = PAIR_WAIT_MS } = {}) {
   if (!wc || wc.isDestroyed() || wc.isLoading()) return { ok: false, why: 'loading' };
   const n = Number.isInteger(max) ? Math.min(Math.max(max, 1), MAX_MSGS_LIMIT) : MAX_MSGS;
   const withVis = vis === true && n === MAX_MSGS;
@@ -698,6 +783,10 @@ async function readOpenChat(wc, { max = MAX_MSGS, vis = false } = {}) {
       out = { ok: false, why: (r && r.why) || 'bad', ...(title ? { title } : {}) };
     } else {
       out = { ...cleanRead(r, n), ...(withVis ? { vis: cleanMsgs(r.vis, MAX_VIS) } : {}) };
+      if (r.pair != null) {
+        const got = await checkPairRead(wc, r, out, pairWaitMs);
+        out = got.read || { ok: false, why: 'mixed' };
+      }
     }
   }
   if (!wc.isDestroyed()) {
@@ -784,7 +873,9 @@ const crmSnapCode = (epoch, since) => `(() => {
 const snapSeen = new WeakMap();
 // 取 crmSnapCode 存下的、还没确认过的几份（第一次调用时开始看着），格式和 readOpenChat 读到的一样。
 // 返回 { reads, done }：收进队列以后调 done()，下次就不再给这几份；没调 done（超时、出错）下次照样给。读不了 reads 是 []
-async function takeChatSnaps(wc) {
+// 带 pair 的几份（手机号和隐私编号混在一起）同样要核对过才给：核对过不是同一个人（或认不出）的丢掉并确认；
+// 还在查、超时出错的，这次一份都不给也不确认，下次再取。pairWaitMs 见 readOpenChat
+async function takeChatSnaps(wc, { pairWaitMs = PAIR_WAIT_MS } = {}) {
   const none = { reads: [], done: () => {} };
   if (!wc || wc.isDestroyed() || wc.isLoading()) return none;
   const seen = snapSeen.get(wc) || { epoch: '', v: 0 };
@@ -794,8 +885,14 @@ async function takeChatSnaps(wc) {
   if (!got || typeof got !== 'object' || typeof got.epoch !== 'string' || !Array.isArray(got.snaps)) return none;
   const list = got.snaps.filter((r) => r && typeof r === 'object' && r.ok && Array.isArray(r.msgs) && Number.isSafeInteger(r.v)).slice(-SNAP_MAX);
   const top = list.reduce((m, r) => Math.max(m, r.v), got.epoch === seen.epoch ? seen.v : 0);
+  const checked = await Promise.all(list.map(async (r) => {
+    const base = cleanRead(r, MAX_MSGS_LIMIT);
+    if (r.pair == null) return { v: 'plain', read: base };
+    return checkPairRead(wc, r, base, pairWaitMs);
+  }));
+  if (checked.some((x) => x.v === 'err' || x.v === 'pending')) return none;
   return {
-    reads: list.map((r) => cleanRead(r, MAX_MSGS_LIMIT)),
+    reads: checked.filter((x) => x.read).map((x) => x.read),
     done: () => {
       const cur = snapSeen.get(wc);
       if (!cur || cur.epoch !== got.epoch || cur.v < top) snapSeen.set(wc, { epoch: got.epoch, v: top });

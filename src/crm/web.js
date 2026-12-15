@@ -29,10 +29,14 @@ const PHONE_JID = /^(\d{6,20})(?::\d+)?@(?:c\.us|s\.whatsapp\.net)$/;
 const phoneOfChat = (chat) => { const m = PHONE_JID.exec(String(chat || '')); return m ? m[1] : ''; };
 
 // 编号里没有号码时，这条消息是谁的：只用主进程给的、和这个对话对得上的号码。
-// peer：{ chat, title, digits, group }（readOpenChat 读到的对话编号和标题 + 查到的号码）。
+// peer：{ chat, title, digits, group, pair }（readOpenChat 读到的对话编号和标题 + 查到的号码）。
+// pair：readOpenChat 核对过是同一个人的 { pn, lid }（同一个私聊里手机号编号和隐私编号混在一起）：这个隐私编号的消息算到这个号码下。
 // 返回号码、'' (单聊但查不到号码) 或 null（群、或者对不上这个对话）
 function peerOf(jid, name, peer) {
   if (jid.endsWith('@lid')) {
+    const pair = peer && peer.pair;
+    const lid = /^(\d{5,25})(?::\d+)?@lid$/.exec(jid);
+    if (pair && lid && pair.lid === `${lid[1]}@lid` && /^[1-9]\d{7,14}$/.test(String(pair.pn || '')) && peer.chat === `${pair.pn}@c.us`) return pair.pn;
     if (!peer || peer.chat !== jid) return '';
     return /^\d{7,15}$/.test(String(peer.digits || '')) ? peer.digits : '';
   }
@@ -104,7 +108,7 @@ const RAW_MSG_ID = /^[0-9A-Za-z_-]{12,64}$/;
 // peerNumber(peer)：编号里没有号码时查这个对话的号码（主进程给 peer-clock.js 的 webPeerNumber）；
 // still()：查完号码后再问一次还要不要收（采集关了就不收）。返回 { n: 进队列的条数, got }
 async function collectRead({ accId, r, reader, queue, now = Date.now, peerNumber = async () => '', still = () => true }) {
-  const peer = { chat: r.chat, title: r.title, group: r.group, digits: '' };
+  const peer = { chat: r.chat, title: r.title, group: r.group, digits: '', ...(r.pair ? { pair: r.pair } : {}) };
   if (r.msgs.length && !r.group && !phoneOfChat(r.chat)) {
     const msgIds = [];
     for (const m of r.msgs) {

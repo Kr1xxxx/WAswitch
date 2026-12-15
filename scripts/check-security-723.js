@@ -137,7 +137,9 @@ test('P0-2: wa-page 混合顶层 JID 返回 mixed，floatcore 不盲目 link，t
     const store = new TrStore(dir);
     let linked = 0;
     const origLink = store.link.bind(store);
-    store.link = (...args) => { linked += 1; return origLink(...args); };
+    // real：真把两个不同的对话认成一个的次数（同一个对话自己 link 自己不算）
+    let real = 0;
+    store.link = (...args) => { linked += 1; const ok = origLink(...args); if (ok) real += 1; return ok; };
     const fc = new FloatCore({
       store,
       translate: async () => ({ text: 'ok' }),
@@ -149,6 +151,21 @@ test('P0-2: wa-page 混合顶层 JID 返回 mixed，floatcore 不盲目 link，t
       { id: 'true_987654321000@lid_MSG2', out: true, text: 'Hi' },
     ]);
     assert.equal(linked, 0, '严禁仅因 chats.length === 2 盲目触发 store.link');
+    // 带核对过的 pair（readOpenChat 放行的样子）：两个编号认成一个对话，只 link 一次
+    const pair = { pn: '4915111111111', lid: '987654321000@lid' };
+    const pairMsgs = [
+      { id: 'false_4915111111111@c.us_MSG1', out: false, text: 'Hello' },
+      { id: 'true_987654321000@lid_MSG2', out: true, text: 'Hi' },
+    ];
+    fc.learnAlias('acc1', { ...st, items: new Map() }, pairMsgs, false, '', '', pair);
+    assert.equal(real, 1, '核对过的 pair：两个编号认成一个对话');
+    // pair 对不上（别的隐私编号）、多出第三个编号、经 ingest 时对话编号不是 pair 的号码：都不 link
+    fc.learnAlias('acc1', { ...st, items: new Map() }, pairMsgs, false, '', '', { pn: pair.pn, lid: '111111111111@lid' });
+    fc.learnAlias('acc1', { ...st, items: new Map() }, [...pairMsgs, { id: 'false_4915122222222@c.us_MSG3', out: false, text: 'Yo' }], false, '', '', pair);
+    fc.ingest('acc2', { title: 'Lena', chat: '', pair, msgs: pairMsgs, bottom: true }, {});
+    assert.equal(real, 1, 'pair 对不上或没放行：不 link');
+    fc.ingest('acc3', { title: 'Lena', chat: '4915111111111@c.us', pair, msgs: pairMsgs, bottom: true }, {});
+    assert.equal(real, 2, 'ingest 带放行的 pair：link');
 
     // 3) trstore mergeMeta: 消解 A<->B 二元环及三元环 A->B->C->A
     const dirA = path.join(dir, 'from');
@@ -177,6 +194,137 @@ test('P0-2: wa-page 混合顶层 JID 返回 mixed，floatcore 不盲目 link，t
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// =========================================================================
+// P0-2b: 同一个私聊里手机号编号 + 隐私编号：只有 lid:pair 核对过才放行（readOpenChat、takeChatSnaps 同一道关）
+// =========================================================================
+test('P0-2b: 手机号 + 隐私编号混存只在核对是同一个人后放行，编号不改，核对结果有缓存、有等待上限', async () => {
+  const { readOpenChat, takeChatSnaps } = require('../src/wa-page');
+  const PN_ID = 'false_4915111111111@c.us_AAA111';
+  const LID_ID = 'true_987654321000@lid_BBB222';
+  const makeEl = (dataId) => ({
+    parentElement: null,
+    getAttribute: (k) => (k === 'data-id' ? dataId : null),
+    closest: () => null,
+    matches: () => false,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ left: 10, right: 200, top: 10, bottom: 40, width: 190, height: 30 }),
+    childNodes: [],
+  });
+  // lookup(pair)：页面里查 WhatsApp 本地数据（LOOKUP_CODE）的结果；snaps：页面存下的几份（crmSnapCode）
+  const page = (ids, lookup, snaps = null) => {
+    const nodes = ids.map(makeEl);
+    const fakeMain = {
+      querySelector: () => null,
+      querySelectorAll: (sel) => (sel.includes('data-id') ? nodes : []),
+      getBoundingClientRect: () => ({ left: 0, right: 600, top: 0, bottom: 800, width: 600, height: 800 }),
+    };
+    const seen = { lookups: 0, codes: [] };
+    const wc = {
+      isDestroyed: () => false,
+      isLoading: () => false,
+      executeJavaScriptInIsolatedWorld: async (_w, [{ code }]) => {
+        seen.codes.push(code);
+        if (code.includes('window.__wsCrmSnap')) return snaps;
+        const m = /const PAIR = (.*);/.exec(code);
+        if (m) { seen.lookups += 1; return lookup(JSON.parse(m[1])); }
+        return vm.runInNewContext(code, {
+          document: {
+            querySelector: (s) => (s === '#main' ? fakeMain : null),
+            documentElement: { getAttribute: () => '' },
+            body: { getAttribute: () => '' },
+          },
+          getComputedStyle: () => ({ overflowY: 'visible' }),
+        });
+      },
+    };
+    return { wc, seen };
+  };
+  const same = (p) => ({ pn: p.pn, chat: `${p.pn}@c.us`, why: 'lid:pair', stores: [] });
+  const other = () => ({ pn: '', chat: '', why: 'mismatch', stores: [] });
+
+  // 1) 核对是同一个人：放行，对话编号是手机号的，两条消息都在、编号不改；再读一次不再查
+  const a = page([PN_ID, LID_ID], same);
+  const ok = await readOpenChat(a.wc);
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.equal(ok.chat, '4915111111111@c.us');
+  assert.deepEqual(ok.pair, { pn: '4915111111111', lid: '987654321000@lid' });
+  assert.deepEqual(Array.from(ok.msgs, (m) => m.id), [PN_ID, LID_ID], '消息编号原样');
+  assert.equal(a.seen.lookups, 1);
+  const again = await readOpenChat(a.wc, { max: 50 });
+  assert.equal(again.ok, true);
+  assert.equal(a.seen.lookups, 1, '核对结果记着，第二次读不再查');
+
+  // 2) 隐私编号其实是另一个号码：mixed；结果记着，每 2 秒读一次也不会一直查
+  const b = page([PN_ID, LID_ID], other);
+  for (let i = 0; i < 3; i += 1) {
+    const r = await readOpenChat(b.wc);
+    assert.deepEqual(r, { ok: false, why: 'mixed' }, JSON.stringify(r));
+  }
+  assert.equal(b.seen.lookups, 1, '核对不过的也记着，不反复查');
+
+  // 3) 没法核对的组合：两个手机号、手机号 + 群、三个编号、两个隐私编号 —— 一律 mixed，也不去查
+  for (const ids of [
+    [PN_ID, 'false_4915122222222@c.us_CCC333'],
+    [PN_ID, 'false_120363012345678901@g.us_DDD444_4915111111111@c.us'],
+    [PN_ID, LID_ID, 'false_4915122222222@c.us_CCC333'],
+    [LID_ID, 'false_111111111111@lid_EEE555'],
+  ]) {
+    const c = page(ids, same);
+    assert.deepEqual(await readOpenChat(c.wc), { ok: false, why: 'mixed' }, ids.join(' + '));
+    assert.equal(c.seen.lookups, 0, `${ids.join(' + ')} 不去查`);
+  }
+
+  // 4) 查一直不回：这次在等待上限内按 mixed 返回；查回来以后下一次读放行，整个过程只查一次
+  let answer;
+  const d = page([PN_ID, LID_ID], () => new Promise((ok2) => { answer = ok2; }));
+  const first = await readOpenChat(d.wc, { pairWaitMs: 0 });
+  assert.deepEqual(first, { ok: false, why: 'mixed' }, '等不到核对：这次 mixed');
+  const second = await readOpenChat(d.wc, { pairWaitMs: 0 });
+  assert.deepEqual(second, { ok: false, why: 'mixed' });
+  assert.equal(d.seen.lookups, 1, '还在查：不再起第二次');
+  answer(same({ pn: '4915111111111' }));
+  const later = await readOpenChat(d.wc);
+  assert.equal(later.ok, true, JSON.stringify(later));
+  assert.equal(later.chat, '4915111111111@c.us');
+  assert.equal(d.seen.lookups, 1);
+
+  // 5) 页面没有 WhatsApp 本地数据（noidb）也走真实的 LOOKUP_CODE：认不出就是 mixed（见 P0-2 第 1 部分）
+
+  // 6) 切走前存下的几份（takeChatSnaps）同一道关：放行的带 chat 和 pair，核对不过的丢掉并确认，还在查的一份都不给也不确认
+  const snapOf = (v, ids, pair) => ({ ok: true, v, title: 'Lena', chat: pair ? '' : 'x', group: false, oneToOne: true, bottom: true,
+    msgs: ids.map((id) => ({ id, out: id.startsWith('true_'), text: 'hi', t: null })), ...(pair ? { pair } : {}) });
+  const P1 = { pn: '4915111111111', lid: '987654321000@lid' };
+  const P2 = { pn: '4915133333333', lid: '555555555555@lid' };
+  const snaps = { epoch: 'e1', snaps: [
+    snapOf(1, ['false_4915144444444@c.us_PLAIN1'], null),
+    snapOf(2, [PN_ID, LID_ID], P1),
+    snapOf(3, ['false_4915133333333@c.us_X1', 'true_555555555555@lid_X2'], P2),
+    snapOf(4, ['false_4915144444444@c.us_Y1', 'true_987654321000@lid_Y2'], P1), // 消息编号和 pair 对不上
+  ] };
+  snaps.snaps[0].chat = '4915144444444@c.us';
+  const e = page([], (p) => (p.pn === P1.pn ? same(p) : other()), snaps);
+  const took = await takeChatSnaps(e.wc);
+  assert.deepEqual(Array.from(took.reads, (r) => [r.chat, r.pair || null, Array.from(r.msgs, (m) => m.id)]), [
+    ['4915144444444@c.us', null, ['false_4915144444444@c.us_PLAIN1']],
+    ['4915111111111@c.us', P1, [PN_ID, LID_ID]],
+  ], '放行的带手机号对话编号，核对不过的、编号对不上的丢掉');
+  took.done();
+  await takeChatSnaps(e.wc);
+  assert.ok(e.seen.codes.at(-1).includes('"e1" ? 4'), '确认到最新一份（丢掉的也确认了）');
+
+  let answer2;
+  const f = page([], () => new Promise((ok2) => { answer2 = ok2; }), { epoch: 'e2', snaps: [snapOf(1, ['false_4915144444444@c.us_PLAIN1'], null), snapOf(2, [PN_ID, LID_ID], P1)] });
+  const pend = await takeChatSnaps(f.wc, { pairWaitMs: 0 });
+  assert.equal(pend.reads.length, 0, '还在查：这次一份都不给');
+  pend.done();
+  answer2(same(P1));
+  const after = await takeChatSnaps(f.wc);
+  assert.ok(f.seen.codes.at(-1).includes('"" ? 0'), '上次没确认：从头取');
+  assert.equal(after.reads.length, 2);
+  assert.equal(after.reads[1].chat, '4915111111111@c.us');
 });
 
 // =========================================================================
