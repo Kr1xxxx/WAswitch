@@ -28,46 +28,86 @@ function walkJs(dir, out = []) {
   return out;
 }
 
-// 假时钟：wait(ms) 推进虚拟时间并在微任务后恢复，支持在测试中精确断言超时与耗时
+// 假时钟：wait(ms) 返回可取消的定时器 Promise；若调用方在微任务内取消，则不推进虚拟时间
 function makeClock(start = 1_000_000) {
   let t = start;
+  const timers = [];
+  let pumping = false;
+  const pump = () => {
+    if (pumping) return;
+    pumping = true;
+    setImmediate(() => {
+      pumping = false;
+      while (timers.length) {
+        timers.sort((a, b) => a.at - b.at);
+        const next = timers.shift();
+        if (next.canceled) continue;
+        t = Math.max(t, next.at);
+        next.resolve();
+        // 让出给刚触发的微任务链，以便 .finally(() => cancel()) 立即取消已完成的超时器
+        if (timers.length) pump();
+        return;
+      }
+    });
+  };
   return {
     now: () => t,
     advance: (ms) => { t += ms; },
     wait: (ms) => {
-      t += Math.max(0, ms);
-      return Promise.resolve();
+      const entry = { at: t + Math.max(0, ms), canceled: false, resolve: null };
+      const p = new Promise((resolve) => { entry.resolve = resolve; });
+      p.cancel = () => { entry.canceled = true; };
+      timers.push(entry);
+      pump();
+      return p;
     },
   };
 }
 
-// 可控步进时钟：允许并发测试（如 U9）在第一次调用停在 wait 时插入第二次调用
+// 可控步进时钟：按到期时间有序触发，支持 cancel()，供并发测试（如 U9）精确插队
 function makeGateClock(start = 1_000_000) {
   let t = start;
   const waiters = [];
   return {
     now: () => t,
-    wait: (ms) => new Promise((resolve) => {
-      waiters.push({ ms: Math.max(0, ms), resolve });
-    }),
-    stepOne: () => {
-      const w = waiters.shift();
-      if (!w) return false;
-      t += w.ms;
-      w.resolve();
-      return true;
+    wait: (ms) => {
+      const entry = { at: t + Math.max(0, ms), canceled: false, resolve: null };
+      const p = new Promise((resolve) => { entry.resolve = resolve; });
+      p.cancel = () => { entry.canceled = true; };
+      waiters.push(entry);
+      return p;
+    },
+    stepOne: async () => {
+      for (let k = 0; k < 5; k += 1) await Promise.resolve();
+      while (waiters.length) {
+        waiters.sort((a, b) => a.at - b.at);
+        const w = waiters.shift();
+        if (w.canceled) continue;
+        t = Math.max(t, w.at);
+        w.resolve();
+        for (let k = 0; k < 5; k += 1) await Promise.resolve();
+        return true;
+      }
+      return false;
     },
     flushAll: async () => {
       for (let i = 0; i < 200; i += 1) {
-        await Promise.resolve();
-        if (!waiters.length) break;
-        const w = waiters.shift();
-        t += w.ms;
-        w.resolve();
-        await Promise.resolve();
+        const stepped = await (async () => {
+          for (let k = 0; k < 5; k += 1) await Promise.resolve();
+          while (waiters.length) {
+            waiters.sort((a, b) => a.at - b.at);
+            const w = waiters.shift();
+            if (w.canceled) continue;
+            t = Math.max(t, w.at);
+            w.resolve();
+            for (let k = 0; k < 5; k += 1) await Promise.resolve();
+            return true;
+          }
+          return false;
+        })();
+        if (!stepped) break;
       }
     },
-    pending: () => waiters.length,
   };
 }
 
@@ -299,7 +339,7 @@ const runPromise = (async () => {
     });
     const p1 = h.opener.open('w1', 'Sophie Martin');
     // 推进到第一次进入验真循环并读过一次 peer
-    for (let i = 0; i < 4; i += 1) { await Promise.resolve(); clock.stepOne(); await Promise.resolve(); }
+    for (let i = 0; i < 10 && verifyCallsForFirst < 1; i += 1) await clock.stepOne();
     assert.strictEqual(verifyCallsForFirst, 1, 'U9: 第一次已进入验真并读了 1 次');
     activeTarget = 'second';
     const p2 = h.opener.open('w1', 'Hans Becker');
@@ -506,21 +546,21 @@ const runPromise = (async () => {
     const code = waPage.QUICK_ROW_CODE({ key: 'name:x' });
     assert(typeof code === 'string' && code.length > 100, 'U20: QUICK_ROW_CODE 应返回脚本字符串');
     const forbidden = [
-      '.click(',
-      'dispatchEvent',
-      'scrollTo',
-      'scrollIntoView',
-      'scrollTop =',
-      '.focus(',
-      '.value =',
-      'textContent =',
-      'innerHTML',
-      'setAttribute',
-      'remove(',
-      'executeJavaScript(',
+      ['.click(', /\.click\s*\(/],
+      ['dispatchEvent', /\bdispatchEvent\b/],
+      ['scrollTo', /\bscrollTo\b/],
+      ['scrollIntoView', /\bscrollIntoView\b/],
+      ['scrollTop =', /\bscrollTop\s*=/],
+      ['.focus(', /\.focus\s*\(/],
+      ['.value =', /\.value\s*=/],
+      ['textContent =', /\btextContent\s*=/],
+      ['innerHTML', /\binnerHTML\b/],
+      ['setAttribute', /\bsetAttribute\b/],
+      ['remove(', /\bremove\s*\(/],
+      ['executeJavaScript(', /\bexecuteJavaScript\s*\(/],
     ];
-    for (const word of forbidden) {
-      assert(!code.includes(word), `U20: QUICK_ROW_CODE 严禁包含禁用词 ${JSON.stringify(word)}`);
+    for (const [label, re] of forbidden) {
+      assert(!re.test(code), `U20: QUICK_ROW_CODE 严禁包含禁用词 ${JSON.stringify(label)}`);
     }
   }
 

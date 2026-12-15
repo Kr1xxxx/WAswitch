@@ -6,6 +6,7 @@ const profile = process.env.WASWITCH_TEST_PROFILE;
 if (!profile || !fs.existsSync(profile)) throw new Error('Missing isolated test profile');
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
+if (process.env.WASWITCH_TEST_DSF) app.commandLine.appendSwitch('force-device-scale-factor', String(process.env.WASWITCH_TEST_DSF));
 app.disableHardwareAcceleration();
 app.disableHardwareAcceleration = () => {}; // Fixture scripts repeat this; it was applied before readiness.
 const originalExit = app.exit.bind(app);

@@ -1,7 +1,8 @@
 // 「待回复」：所有号里客户说了话、我们超过 30 分钟还没回的对话（shen 2026-11-18 选的第 2 项）。
 //
 // 网页号：每分钟在隔离环境里只读一次左侧对话列表（wa-page.js 的 readChatList，reply 选项），
-//   看每个对话最后一条前面有没有发送状态的勾（有就是我们发的）和列表上的时间。不点击、不滚动、不注入。
+//   看每个对话最后一条前面有没有发送状态的勾（有就是我们发的）和列表上的时间。扫描本身不点击、不滚动、不注入。
+//   用户亲手点「待回复」里的网页号客户时（shen 2026-12-15 事项 757 C5 授权），先由 quick-open.js 尝试首屏唯一同名轻点秒切，不重载页面；不满足或失败则无损回退旧的 send?phone= 跳转路径。
 //   列表只画出最上面十几个对话，所以记下来的对话要存住：看到它最后一条变成我们发的才去掉（回复后对话会排到最上面，一定看得到）。
 //   只看到一次「客户发的」不算，要连着两次（对方正在输入时预览会暂时换成「正在输入…」，没有勾）。
 //   列表画出来的对话已经往前排到比某个记下的对话还早，它却不在里面（存成联系人改了名字、归档、删了、换了号）：去掉。
@@ -643,30 +644,53 @@ function digitsOfTitle(name) {
 }
 const normTitle = (t) => String(t || '').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
+// 「待回复」秒切用的对话 key：号码样子的标题按数字比，其余按 cleanKey + normTitle 比（和 todoKey/normTitle 去方向符号的规则一致）。
+// 这个函数会原样放进页面的隔离环境（wa-page.js 的 QUICK_ROW_CODE），不能引用外面的变量。
+function quickKeyOf(name) {
+  const BIDI = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+  const clean = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+  const bare = clean.replace(BIDI, '').trim();
+  if (/^\+?[\d\s().-]{7,24}$/.test(bare)) {
+    const d = bare.replace(/\D/g, '');
+    if (/^\d{7,15}$/.test(d)) return 'tel:' + d;
+  }
+  const n = bare.replace(/\s+/g, ' ').trim().toLowerCase();
+  return n ? 'name:' + n : '';
+}
+
 // 点了「待回复」里的一个对话：切到那个号并打开这个对话。
 // 轻量号：直接选中这个对话。
-// 网页号：已经开着就只切过去；否则用 WhatsApp 自己的 send?phone= 链接打开（和 MCP 的打开对话同一条路，不点击、不注入），
+// 网页号：已经开着就只切过去；否则若未带 force 且注入了 quickOpen（shen 2026-12-15 事项 757 C5 授权），
+//   先尝试首屏唯一同名私聊轻点秒切（不重载页面，成功返回 { result: 'opened', via: 'click' }；被打断直接收手不回退）；
+//   不满足或失败时无损回退 WhatsApp 自己的 send?phone= 链接打开（和 MCP 的打开对话同一条路），
 //   号码从名字认（没存联系人的号），认不出就只读查 WhatsApp 本地的联系人（wa-page.js 的 lookupPeerPhone）。
-//   打开要刷新这个号的页面：输入框里有没发的字时先回 not_empty，界面问过用户再带 force 来。查不到号码就只切到那个号。
+//   跳转打开要刷新这个号的页面：输入框里有没发的字时先回 not_empty，界面问过用户再带 force 来。查不到号码就只切到那个号。
 // deps（main.js 提供）：store()、findAcc(id)、isLite(acc)、locked()、webContents(id) -> wc | null、
 //   waPage: { readChatPeer, lookupPeerPhone, composeState }、activate(id)（切过去并拿到前台）、liteOpen(id, jid)、
-//   openNumber(id, digits) -> chat-open.js 的 openForUser 的结果
-// 返回 { result: 'opened' | 'already' | 'switched' | 'not_empty' | 'gone' | 'busy' | 'failed' }
+//   openNumber(id, digits) -> chat-open.js 的 openForUser 的结果、quickOpen?(ctx) -> { result: 'opened' | 'fallback' | 'abort', why? }
+// 返回 { result: 'opened' | 'already' | 'switched' | 'not_empty' | 'gone' | 'busy' | 'failed', via?: 'click' }
 function createUnrepliedOpener(deps) {
   async function open(accountId, key, force = false) {
     const acc = deps.findAcc(accountId);
     const member = typeof deps.member === 'function' ? deps.member() : undefined;
     const e = acc ? deps.store().entry(accountId, key, member) : null;
     if (!acc || !e || deps.locked()) return { result: 'gone' };
+    let activated = false;
+    const act = async () => { if (!activated) { activated = true; await deps.activate(accountId); } };
     if (deps.isLite(acc)) {
-      await deps.activate(accountId);
+      await act();
       deps.liteOpen(accountId, e.jid || key);
       return { result: 'opened' };
     }
     const wc = deps.webContents(accountId);
-    if (!wc) { await deps.activate(accountId); return { result: 'switched' }; }
+    if (!wc) { await act(); return { result: 'switched' }; }
     const peer = await deps.waPage.readChatPeer(wc);
-    if (peer && peer.title && normTitle(peer.title) === normTitle(e.name)) { await deps.activate(accountId); return { result: 'already' }; }
+    if (peer && peer.title && normTitle(peer.title) === normTitle(e.name)) { await act(); return { result: 'already' }; }
+    if (!force && typeof deps.quickOpen === 'function') {
+      const q = await deps.quickOpen({ accountId, wc, name: e.name, digits: e.digits || digitsOfTitle(e.name), before: peer, activate: act });
+      if (q && q.result === 'opened') return { result: 'opened', via: 'click' };
+      if (q && q.result === 'abort') return { result: q.why === 'locked' ? 'gone' : 'busy' };
+    }
     let digits = e.digits || digitsOfTitle(e.name);
     if (!digits) {
       const r = await deps.waPage.lookupPeerPhone(wc, { title: e.name });
@@ -675,12 +699,12 @@ function createUnrepliedOpener(deps) {
         if (deps.store().setDigits(accountId, key, digits) && typeof deps.onDigits === 'function') deps.onDigits();
       }
     }
-    if (!digits) { await deps.activate(accountId); return { result: 'switched' }; }
+    if (!digits) { await act(); return { result: 'switched' }; }
     if (!force) {
       const st = await deps.waPage.composeState(wc, '');
       if (st && st.box && !st.empty) return { result: 'not_empty' };
     }
-    await deps.activate(accountId);
+    await act();
     const r = await deps.openNumber(accountId, digits);
     const result = r && ['opened', 'already', 'busy'].includes(r.result) ? r.result : 'failed';
     return { result };
@@ -1011,6 +1035,7 @@ module.exports = {
   isPeerNight,
   withTimeout,
   digitsOfTitle,
+  quickKeyOf,
   todoKey,
   THRESHOLD_MS,
   MAX_AGE_MS,
