@@ -466,6 +466,13 @@
   const SOFT_UNIT_CJK = new Set([...'毫厘公英寸克千盎美欧人元块€£¥￥'].map((c) => c.charCodeAt(0)));
   const isSoftUnitEdge = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 36 || c === 37 || c === 34 || SOFT_UNIT_CJK.has(c);
   const ORDINAL_SUFFIX = /^(?:st|nd|rd|th)(?![A-Za-z])/i;
+  // 序数后缀要和数字对得上（1st 2nd 3rd 11th 12th 13th 21st…），100st、500St.（德语 Stück）不算序数
+  function ordinalSuffixOf(n) {
+    const t = n % 100;
+    if (t >= 11 && t <= 13) return 'th';
+    const d = n % 10;
+    return d === 1 ? 'st' : d === 2 ? 'nd' : d === 3 ? 'rd' : 'th';
+  }
   const isCnNumCode = (c) => CN_DIGIT.has(c) || CN_UNIT.has(c);
 
   // 解析一段连续中文数字；解析不了或超过 99,999,999 返回 null
@@ -604,7 +611,7 @@
         // 英文序数 15th / 2nd / 3rd：当软数字（15th 对「15日」「15号」「十五」都可能），不当硬数字报
         if (end - start <= 3 && (sep === 115 || sep === 110 || sep === 114 || sep === 116 || sep === 83 || sep === 78 || sep === 82 || sep === 84)) {
           const om = ORDINAL_SUFFIX.exec(body.slice(end, end + 3));
-          if (om) {
+          if (om && om[0].toLowerCase() === ordinalSuffixOf(v)) {
             pos = end + om[0].length;
             hardEnd = pos;
             addSoft(soft, '', v);
@@ -644,6 +651,8 @@
           const bc = body.charCodeAt(bp);
           if (bc < 48 || bc > 57) {
             prefixCur = parsePrefixCurrency(body.slice(Math.max(0, start - 8), start));
+            // 前一个数字已把这个货币当作后置货币吃掉（100 USD 90 EUR 里的 USD），不再算本数字的前置货币
+            if (prefixCur.unit && start - prefixCur.text.length < hardEnd) prefixCur = NO_PREFIX;
           }
         }
       }
@@ -662,6 +671,15 @@
             after = body.slice(end, end + 24);
             scale = parseScale(after);
             suffix = parseSuffixUnit(after.slice(scale.len), numStr);
+            if (CURRENCY_UNITS.has(suffix.unit)) {
+              // 货币其实属于下一个数字时不当后置货币：本数字已有不同的前置货币（$5 ¥35、USD 100 RMB 700），
+              // 或货币前有空格、后面紧跟数字（MOQ 100 $5）
+              const rest = after.slice(scale.len);
+              const r0 = rest.charCodeAt(0);
+              const nextCh = rest.charCodeAt(suffix.len);
+              if ((prefixCur.unit && suffix.unit !== prefixCur.unit)
+                || ((r0 === 32 || r0 === 9) && nextCh >= 48 && nextCh <= 57)) suffix = NO_SUFFIX;
+            }
           }
         }
       }
@@ -790,6 +808,11 @@
     for (let k = 0; k < vals.length; k += 1) {
       const entry = dstByVal.get(vals[k]);
       if (!entry) continue;
+      // 已匹配只增不减：某个源单位扫过整桶都不兼容，本轮之后同单位源数字直接跳过，避免 $5×N 对 €5×N 时 O(N^2)
+      // （源数字带可选单位 altUnits 时兼容性不只看 unit，不记）
+      const memoKey = requireSameUnit ? 'failSame' : 'failAny';
+      const memo = srcTok.altUnits ? null : (entry[memoKey] || (entry[memoKey] = new Set()));
+      if (memo && memo.has(srcTok.unit)) continue;
       const list = entry.list;
       while (entry.head < list.length && matchedR[list[entry.head]]) entry.head += 1;
       for (let p = entry.head; p < list.length; p += 1) {
@@ -801,6 +824,7 @@
           return j;
         }
       }
+      if (memo) memo.add(srcTok.unit);
     }
     return -1;
   }

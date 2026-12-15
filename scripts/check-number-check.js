@@ -366,6 +366,21 @@ function makeH(doc) {
     ['3000 人民币', '￥3000', { sourceLang: 'zh', targetLang: 'en' }],
     ['报价 5', '$5', { sourceLang: 'zh', targetLang: 'en' }],
     ['$5', '报价 5', { sourceLang: 'en', targetLang: 'zh' }],
+    // [审计 7 复审] 并排写的两种货币各归各的数字，不能把下一个数字的货币当成上一个的后置货币
+    ...[
+      ['$5 ¥35', '5美元 35元'],
+      ['USD 100 RMB 700', '100美元 700人民币'],
+      ['FOB USD 2.35 RMB 17', 'FOB 2.35美元 17元'],
+      ['$100 €90 £80', '100美元 90欧元 80英镑'],
+      ['100 USD 90 EUR', '100美元 90欧元'],
+      ['5€ 10 $', '5欧元 10美元'],
+    ].flatMap(([en, zh]) => [
+      [en, zh, { sourceLang: 'en', targetLang: 'zh' }],
+      [zh, en, { sourceLang: 'zh', targetLang: 'en' }],
+    ]),
+    // 序数后缀要和数字对得上，100st / 500St.（Stück）仍是普通数字
+    ['100st', '100 件', { sourceLang: 'de', targetLang: 'zh' }],
+    ['the 11th and the 21st', '11日和21日', { sourceLang: 'en', targetLang: 'zh' }],
   ];
   for (const [src, dst, opts] of okCases) {
     const res = NC.checkNumbers(src, dst, opts);
@@ -405,6 +420,9 @@ function makeH(doc) {
     ['$12.5', '12.5欧元', { sourceLang: 'en', targetLang: 'zh' }, ['$12.5', '12.5欧元']],
     ['总价 3000 元', 'Total 3000 USD', { sourceLang: 'zh', targetLang: 'en' }, ['3000 元', '3000 USD']],
     ['€5', '£5', { sourceLang: 'en', targetLang: 'en' }, ['€5', '£5']],
+    ['MOQ 100 $5', '起订量100，单价5欧元', { sourceLang: 'en', targetLang: 'zh' }, ['$5', '5欧元']],
+    ['100st', '200 件', { sourceLang: 'de', targetLang: 'zh' }, ['100', '200']],
+    ['500St.', '50 件', { sourceLang: 'de', targetLang: 'zh' }, ['500', '50']],
   ];
   for (const [src, dst, opts, wantParts] of badCases) {
     const res = NC.checkNumbers(src, dst, opts);
@@ -427,6 +445,17 @@ function makeH(doc) {
   assert.strictEqual(
     NC.checkNumbers('€5', '£5', { sourceLang: 'en', targetLang: 'en' }).message,
     '数字和原文不一样：€5，£5'
+  );
+  // 每个金额只带一种货币（USD 100 EUR 92 不能变成「USD 100 EUR」）
+  for (const [text, lang] of [['USD 100 EUR 92', 'en'], ['$5 ¥35', 'en'], ['FOB USD 2.35 RMB 17', 'en'], ['100 USD 90 EUR', 'en'], ['MOQ 100 $5', 'en']]) {
+    for (const t of NC.extractNumbers(text, lang)) {
+      const names = t.raw.match(/US\$|\$|€|£|¥|￥|USD|EUR|GBP|RMB|CNY|美元|欧元|英镑|人民币|元/gi) || [];
+      assert(names.length <= 1, `金额应只带一种货币: "${text}" -> ${JSON.stringify(t.raw)}`);
+    }
+  }
+  assert.deepStrictEqual(
+    NC.extractNumbers('USD 100 EUR 92', 'en').map((t) => [t.raw, t.unit]),
+    [['USD 100', 'usd'], ['EUR 92', 'eur']]
   );
   // 软数字只抵消一次：两个 2 对一个「两」仍报一个 2
   assert.deepStrictEqual(
@@ -743,6 +772,9 @@ function makeH(doc) {
       ['cn-space-1250', '一 '.repeat(1250), '两 '.repeat(1250), { sourceLang: 'zh', targetLang: 'zh' }],
       ['cn-run-8000', '一'.repeat(8000), 'Price $2.35', { sourceLang: 'zh', targetLang: 'en' }],
       ['ordinal-800', '15th '.repeat(800), '15日 '.repeat(800), { sourceLang: 'en', targetLang: 'zh' }],
+      // [审计 7 复审] 同值不同币种 / 不同规格单位：桶内整桶不兼容时不能每个源数字重扫一遍（O(N^2)）
+      ['usd-eur-1333', '$5 '.repeat(1333), '€5 '.repeat(1333), { sourceLang: 'en', targetLang: 'en' }],
+      ['mm-cm-1333', '5mm '.repeat(1333), '5cm '.repeat(1333), { sourceLang: 'en', targetLang: 'en' }],
     ];
     const maxMs = process.env.CI ? 20 : 5;
     const medianMs = (src, dst, opts) => {
@@ -762,6 +794,7 @@ function makeH(doc) {
       assert(dt < maxMs, `[B-1] ${name} 中位耗时 ${dt.toFixed(2)}ms 超过 ${maxMs}ms 红线 (${times.map((x) => x.toFixed(2)).join('/')})`);
       if (name === 'es-1500-1333-same') assert.strictEqual(res.ok, true, '[B-1] es 1,500 x1333 <-> 1500 x1333 必须保持一致');
       if (name === 'es-1500-1333-diff') assert.strictEqual(res.ok, false, '[B-1] es 1,500 x1333 <-> 2,500 x1333 必须检出差异');
+      if (name === 'usd-eur-1333' || name === 'mm-cm-1333') assert.strictEqual(res.ok, false, `[审计 7] ${name} 必须检出差异`);
       if (name === 'cn-soft-1000' || name === 'ordinal-800') assert.strictEqual(res.ok, true, `[审计 3] ${name} 软数字应全部抵消`);
     }
     for (const [name, s1, d1, s4, d4, opts] of [
