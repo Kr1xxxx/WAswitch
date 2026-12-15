@@ -1,5 +1,6 @@
 // 自检：WAswitch #29 三处出错自愈（主进程无人重启、shellView 崩溃重载与状态全量重推、team persist 防停摆）
 // 运行：node scripts/check-self-heal.js
+const { execFileSync } = require('child_process');
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
@@ -1023,6 +1024,11 @@ function makeFakeSafeStorage() {
     });
     assert.strictEqual(sent.length, 1, 'quitting === false 时应正常发出自愈通知');
     assert.strictEqual(sent[0].body, '刚才出错，已自动重启');
+  });
+
+  // ===== 8. P0 销毁态主窗安全、confirmDialogOpen 归零与 fatal 防重入自检 =====
+  await test('8. check-window-destroy-safety 全项通过', () => {
+    execFileSync(process.execPath, [path.join(__dirname, 'check-window-destroy-safety.js')], { stdio: 'inherit' });
   });
 
   if (failures) {
