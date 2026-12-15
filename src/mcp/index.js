@@ -93,7 +93,7 @@ function setupMcp({ hooks, lockLocalPage, uiDir = __dirname, bridgeArgs, onStatu
     const edit = editActions(win.webContents);
     win.webContents.on('context-menu', (_e, p) => {
       const items = editMenuTemplate(p, edit);
-      if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+      if (items.length && win && !win.isDestroyed()) Menu.buildFromTemplate(items).popup({ window: win });
     });
     win.loadFile(path.join(uiDir, 'settings.html'));
     win.on('closed', () => { win = null; });

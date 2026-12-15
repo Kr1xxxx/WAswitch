@@ -65,7 +65,7 @@ const { CrmUploader } = require('./crm/upload');
 const { canEncrypt } = require('./secure-storage');
 const { problemCode } = require('./problem-codes');
 const { setupEditorIpc } = require('./editor-ipc');
-const { createDownloads } = require('./downloads');
+const { createDownloads, createSavedTokenStore, createDownloadSaveActions } = require('./downloads');
 const { createHangGuard } = require('./hang-guard');
 const { newAccountId } = require('./account-id');
 const { setupCheckIpc } = require('./check-ipc');
@@ -201,7 +201,9 @@ const NARROW_SIDE = 1200;
 const NARROW_PANEL = 1000;
 const narrowOpen = { side: false, panel: false };
 let lastNarrow = { side: false, panel: false };
-function winWidth() { return win && !win.isDestroyed() ? win.getContentBounds().width : Infinity; }
+const winAlive = () => !!(win && !(typeof win.isDestroyed === 'function' && win.isDestroyed()));
+const winShown = () => winAlive() && win.isVisible() && !win.isMinimized();
+function winWidth() { return winAlive() ? win.getContentBounds().width : Infinity; }
 const narrowSide = () => winWidth() < NARROW_SIDE;
 const narrowPanel = () => winWidth() < NARROW_PANEL;
 // 窗口宽窄变了：变宽后忘掉窄窗口里手动点开的，下次变窄照样自动收起
@@ -584,7 +586,7 @@ function cleanupPartitions() {
 
 // ---------- 状态 ----------
 
-let win, shellView, cacheTrimmer;
+let win, shellView, cacheTrimmer, boundsTracker;
 const views = new Map(); // id -> WebContentsView
 const problems = new Map(); // id -> { title, text, retrying, config }
 const retries = new Map(); // id -> { attempt, timer }
@@ -722,7 +724,7 @@ const memoryManager = new memory.MemoryManager(settings, {
     const each = Math.round(pids.reduce((sum, pid) => sum + (byPid.get(pid) || 0), 0) / lite.length);
     return lite.map((a) => [a.id, each]);
   },
-  isBackground: (id) => id !== activeId || page !== 'account' || !win || !win.isVisible() || win.isMinimized(),
+  isBackground: (id) => id !== activeId || page !== 'account' || !winShown(),
   unreadOf: (id) => notifier.unread.get(id) || 0,
   skip: (id) => problems.has(id) || isParkedId(id) || downloads.isDownloading(id) || crmReading.has(id), // 出错、停用、正在下载或正在采集的账号不刷新
   beforeRecycle: (id) => withTimeout(crmReadWeb(id), 8000, null), // 回收刷新前先刷一次采集快照，防冲掉刚发未入队消息
@@ -770,6 +772,10 @@ const notifier = new Notifier({
   // 勿扰选时长只在 Mac 上有，Windows 托盘还是原来的勾选项
   ...(macDnd ? { dndMenu: () => dndMenuItem({ settings, set: setDndFor }) } : { setDnd: (on) => setSetting('popupDnd', on === true) }),
   isActive: (id) => id === activeId && page === 'account',
+  isLocked: () => uiPrivacyLocked(),
+  getPage: () => page,
+  getActiveId: () => activeId,
+  canActivate: (acc) => !!acc && !isParked(acc) && !problems.has(acc.id) && loginStates.get(acc.id) !== 'needs_qr',
   onNew: (e) => addNotifLog(e),
   // 弹过哪一条（只存指纹，不存消息内容）：软件重启后同一条不再弹
   loadPopped: () => { try { return JSON.parse(fs.readFileSync(poppedFile(), 'utf8')); } catch { return null; } },
@@ -1233,7 +1239,7 @@ const mcpHooks = guardMcp({
   // 返回 'deny' | 'once' | 'ten' | 'busy'。timeoutMs 内没人点算拒绝
   // kind：'list' 读对话列表 | 'search' 找对话（search_chats）| 'messages' 读某个对话的聊天消息（read_messages，弹窗写明会读到消息内容）
   confirmRead: async ({ kind, query, client, account, accountId, accountIds, includePreview, timeoutMs, chat, limit }) => {
-    if (uiPrivacyLocked()) return 'deny';
+    if (uiPrivacyLocked() || !winAlive()) return 'deny';
     if (activeConfirm) return 'busy';
     const ids = new Set();
     if (accountId) ids.add(String(accountId));
@@ -1243,6 +1249,7 @@ const mcpHooks = guardMcp({
     const timer = setTimeout(() => abort.abort(), timeoutMs);
     notifier.showWindow();
     try {
+      if (!winAlive()) return 'deny';
       const { response } = await dialog.showMessageBox(win, {
         signal: abort.signal,
         type: 'question',
@@ -1303,13 +1310,14 @@ const mcpHooks = guardMcp({
   listCustomers: () => (customerStore ? panelData().customers : []),
   // 返回 'deny' | 'once' | 'ten' | 'busy'。timeoutMs 内没人点算拒绝
   confirmCustomers: async ({ client, query, timeoutMs }) => {
-    if (uiPrivacyLocked()) return 'deny';
+    if (uiPrivacyLocked() || !winAlive()) return 'deny';
     if (activeConfirm) return 'busy';
     const abort = new AbortController();
     activeConfirm = { abort, accountIds: null };
     const timer = setTimeout(() => abort.abort(), timeoutMs);
     notifier.showWindow();
     try {
+      if (!winAlive()) return 'deny';
       const { response } = await dialog.showMessageBox(win, {
         signal: abort.signal,
         type: 'question',
@@ -1360,7 +1368,7 @@ const draftPlacer = createDraftPlacer({
   findAcc: (id) => findAcc(id),
   isLite,
   autoBlock: (id) => {
-    if (!win || !win.isVisible() || win.isMinimized()) return 'hidden';
+    if (!winShown()) return 'hidden';
     if (locked) return 'locked';
     if (id !== activeId || page !== 'account') return 'not_shown';
     if (problems.has(id)) return 'problem';
@@ -1700,12 +1708,14 @@ function setLocked(on) {
     abortConfirm();
     mcp?.controller.clearAuth();
     undoSlot.clear();
+    clearDownloadToast();
     mcpModule?.closeSettings();
     if (typeof blindWatch !== 'undefined') blindWatch.pauseAll();
   }
   paymentNotify?.onLockChanged(on);
   crmIpc?.onLock(on);
   popup.refresh(); // 锁上后弹窗马上遮住客户名字和内容
+  notifier.refresh(); // 锁屏态托盘不泄露未读绿点
   // 先把键盘焦点从账号页面挪走，锁住后打字不会进到聊天里
   if (on && shellView && !shellView.webContents.isDestroyed()) shellView.webContents.focus();
   layout();
@@ -1714,7 +1724,7 @@ function setLocked(on) {
     focusActive();
     // 解锁后正在看的轻量号聊天马上标已读（锁着时不标）
     const jid = liteOpen.get(activeId);
-    if (jid && page === 'account' && isLite(findAcc(activeId)) && win && win.isFocused()) liteHost.read(activeId, jid);
+    if (jid && page === 'account' && isLite(findAcc(activeId)) && winAlive() && win.isFocused()) liteHost.read(activeId, jid);
   }
 }
 // 空闲时间：窗口在前台时用系统空闲时间（键盘和鼠标都算，包括在 WhatsApp 页面里滚动、点击）；
@@ -1725,7 +1735,7 @@ function idleSeconds() {
   const sys = powerMonitor.getSystemIdleTime();
   // 刚启动时不按系统空闲时间算（开机自启、电脑放了很久再打开软件，不会一打开就锁）
   const sysSinceReady = Math.min(sys, Math.floor((Date.now() - appReadyAt) / 1000));
-  if (win && win.isVisible() && !win.isMinimized() && win.isFocused()) { unfocusedSince = 0; return sysSinceReady; }
+  if (winShown() && win.isFocused()) { unfocusedSince = 0; return sysSinceReady; }
   if (!unfocusedSince) unfocusedSince = Date.now();
   return Math.max(sysSinceReady, (Date.now() - unfocusedSince) / 1000);
 }
@@ -1800,10 +1810,10 @@ function checkFollowUps() {
 // 后台降级：所有非当前可见网页号开启后台节流（省内存省电），当前可见网页号恢复前台不节流。
 // 离开账号页时保持页面尺寸不变，切回时不重排；后台收消息推送和未读红点不受影响。
 const throttled = new WeakMap(); // 账号页面 -> 现在是否允许后台节流（页面重建后重新设）
-const viewVisible = (id) => !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && viewShown(id);
+const viewVisible = (id) => winShown() && viewShown(id);
 let lastViewBounds = null;
 function layout() {
-  if (!win) return;
+  if (!winAlive() || !shellView) return;
   const { width, height } = win.getContentBounds();
   shellView.setBounds({ x: 0, y: 0, width, height });
   const side = sideWidth();
@@ -1818,7 +1828,7 @@ function layout() {
     height: Math.max(0, height - GAP * 2 - top - VIEW_INSET * 2),
   } : lastViewBounds;
   if (onAccount) lastViewBounds = bounds;
-  const winHidden = !win.isVisible() || win.isMinimized();
+  const winHidden = !winShown();
   for (const [id, view] of views) {
     const current = onAccount && id === activeId;
     view.setBounds(bounds);
@@ -1967,7 +1977,7 @@ function checkOffline() {
   offlineLastTick = now;
   const { due, changed } = offlineWatch.update(offlineIds());
   // 正开着窗口看着这个号：问题页就在眼前，不用再弹
-  const looking = (id) => !!win && id === activeId && page === 'account' && win.isVisible() && win.isFocused();
+  const looking = (id) => !!win && !(typeof win.isDestroyed === 'function' && win.isDestroyed()) && id === activeId && page === 'account' && win.isVisible() && win.isFocused();
   const pop = due.map(findAcc).filter((acc) => acc && !looking(acc.id));
   for (const acc of pop) console.warn(`账号 ${acc.id} 断线满 2 分钟，已提醒`);
   if (pop.length) {
@@ -2099,10 +2109,11 @@ function refresh() {
     selTr?.hide();
     mcpModule?.closeSettings();
     undoSlot.clear();
+    clearDownloadToast();
     if (typeof blindWatch !== 'undefined') blindWatch.pauseAll();
     focusActive();
     // 版本太旧、必须更新：缩在托盘里（开机自启）谁也看不到，弹出窗口
-    if (win && (!win.isVisible() || win.isMinimized())) notifier.showWindow();
+    if (winAlive() && !winShown()) notifier.showWindow();
   }
   if (upgNow !== upgradeWasLocked) {
     popup.refresh();
@@ -2187,6 +2198,7 @@ function parkAccount(acc) {
   resetLiteBackfill(acc.id);
   mcp?.controller.gate.clearAccount(acc.id);
   notifier.forget(acc.id);
+  clearDownloadToast();
   memoryManager.forget(acc.id);
   if (page === 'editor' && editorId === acc.id) page = 'account';
   if (aiRequest && aiRequest.id === acc.id) setAiRequest(null);
@@ -2476,7 +2488,11 @@ async function checkLogin(acc) {
       if (typeof blindWatch !== 'undefined') blindWatch.onLoginResult(acc.id, detail);
       return hadNetDown;
     }
-    if (state === 'needs_qr') mcp?.controller.gate.clearAccount(acc.id);
+    if (state === 'needs_qr') {
+      mcp?.controller.gate.clearAccount(acc.id);
+      if (typeof notifier.update === 'function') notifier.update(acc, 0, { isActive: false });
+      if (typeof rememberUnread === 'function') rememberUnread(acc.id, 0);
+    }
     if (state === 'needs_qr' && before === 'logged_in') team?.recordEvent(acc, 'dropped');
     if (state === 'logged_in' && before === 'needs_qr') team?.recordEvent(acc, 'recovered');
     if (state === 'needs_qr' && before === 'logged_in') {
@@ -2523,7 +2539,7 @@ function armQrWatch() {
 }
 async function qrWatchTick() {
   const list = qrWatchList();
-  if (!list.length || !win || win.isDestroyed() || !win.isVisible() || win.isMinimized()) { qrWatchTimer = null; return; }
+  if (!list.length || !winShown()) { qrWatchTimer = null; return; }
   await checkLogins(list);
   qrWatchTimer = null;
   armQrWatch();
@@ -2689,23 +2705,85 @@ function setupPageMenu(wc, ses, id) {
       copyImage: () => wc.copyImageAt(p.x, p.y),
       translate: () => selTr.fromMenu(id, wc, p.selectionText, { x: p.x, y: p.y }),
     });
-    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+    if (items.length && winAlive()) Menu.buildFromTemplate(items).popup({ window: win });
   });
 }
 function setupEditMenu(wc, getWin) {
   const edit = editActions(wc);
   wc.on('context-menu', (_e, p) => {
     const items = editMenuTemplate(p, edit);
-    if (items.length) Menu.buildFromTemplate(items).popup({ window: getWin() });
+    const w = getWin();
+    if (items.length && w && !w.isDestroyed()) Menu.buildFromTemplate(items).popup({ window: w });
   });
 }
 
 // ---------- 下载：每个号存到自己的文件夹（位置固定，见 downloads.js） ----------
+const savedTokens = createSavedTokenStore({ max: 20 });
+
+function sendDownloadToast(payload) {
+  if (uiPrivacyLocked() || !winAlive() || !shellView || shellView.webContents.isDestroyed()) return;
+  if (payload && payload.accountId && !findAcc(payload.accountId)) return;
+  shellView.webContents.send('download:done', payload);
+}
+
 const downloads = createDownloads({
   downloadsPath: () => app.getPath('downloads'),
   getAccounts: () => accounts,
   findAcc: (id) => findAcc(id),
+  onStart: ({ downloadId, accountId, fileName, savePath }) => {
+    sendDownloadToast({ kind: 'start', downloadId, accountId, fileName, savePath });
+  },
+  onDone: ({ downloadId, accountId, fileName, savePath }) => {
+    sendDownloadToast({ kind: 'done', downloadId, accountId, fileName, savePath });
+  },
+  onFail: ({ downloadId, accountId, fileName, state }) => {
+    sendDownloadToast({ kind: 'fail', downloadId, accountId, fileName, state });
+  },
 });
+
+const downloadSaveActions = createDownloadSaveActions({
+  downloads,
+  savedTokens,
+  isLocked: () => uiPrivacyLocked(),
+  isWinAlive: () => winAlive(),
+  getWin: () => win,
+  findAcc: (id) => findAcc(id),
+  isParked: (acc) => isParked(acc),
+  getDefaultDir: (realSrc) => {
+    try {
+      const desktop = app.getPath('desktop');
+      if (typeof desktop === 'string' && desktop.trim()) return desktop;
+    } catch { /* 桌面路径不可用时回退系统下载目录 */ }
+    try {
+      const dlDir = app.getPath('downloads');
+      if (typeof dlDir === 'string' && dlDir.trim()) return dlDir;
+    } catch { /* 兜底源文件所在目录 */ }
+    return path.dirname(realSrc);
+  },
+  showSaveDialog: (w, opts) => dialog.showSaveDialog(w, opts),
+  showItemInFolder: (p) => shell.showItemInFolder(p),
+  onSaved: ({ accountId, fileName, savedToken }) => {
+    sendDownloadToast({ kind: 'saved', accountId, fileName, savedToken });
+  },
+});
+
+function clearDownloadToast() {
+  savedTokens.clear();
+  if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('download:done', null);
+}
+
+function openAccountDownloadFolder(acc) {
+  if (!acc || uiPrivacyLocked()) return { ok: false };
+  const dir = downloads.downloadDirOf(acc);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    if (fs.existsSync(dir)) {
+      shell.openPath(dir);
+      return { ok: true };
+    }
+  } catch { /* 无法创建或打开时静默返回 */ }
+  return { ok: false };
+}
 
 // 网页号卡死判定与页面进程崩溃重建限频（后台号也能触发，见 hang-guard.js）
 const wcAccount = new WeakMap(); // webContents -> account id
@@ -2760,11 +2838,11 @@ async function createView(acc, loadDelay = 0) {
   ses.setSpellCheckerEnabled(false);
   downloads.setup(acc, ses);
   const applied = await runProxyApplySerial(acc.id, async () => {
-    if (isParked(acc) || !findAcc(acc.id) || viewBuildSeq.get(acc.id) !== mySeq) return null;
+    if (isParked(acc) || !findAcc(acc.id) || !winAlive() || viewBuildSeq.get(acc.id) !== mySeq) return null;
     return proxy.apply(ses, acc.proxy);
   });
-  // 等代理的这一会儿号被停了（锁成登录页、被收回）、被删或已被更新的构建取代：不再建页面
-  if (!applied || isParked(acc) || !findAcc(acc.id) || viewBuildSeq.get(acc.id) !== mySeq) return;
+  // 等代理的这一会儿号被停了（锁成登录页、被收回）、被删、主窗口已销毁或已被更新的构建取代：不再建页面
+  if (!applied || isParked(acc) || !findAcc(acc.id) || !winAlive() || viewBuildSeq.get(acc.id) !== mySeq) return;
   // 拼写检查每个号单独开关，默认关。代理设好了才打开（打开时 Windows 可能会下载词典）
   proxyReady.set(acc.id, !applied.error);
   if (!applied.error) applySpellcheck(acc, ses);
@@ -2789,6 +2867,7 @@ async function createView(acc, loadDelay = 0) {
     viewBuildSeq.set(acc.id, mySeq);
     if (prevStart !== undefined) viewStarting.set(acc.id, prevStart);
   }
+  if (!winAlive()) { view.webContents.close(); return; }
   win.contentView.addChildView(view);
   views.set(acc.id, view);
   memory.syncBackgroundThrottling([[acc.id, view]], { isVisible: viewVisible, throttled });
@@ -2954,7 +3033,7 @@ function destroyView(id) {
   pendingLoad.delete(id);
   const view = views.get(id);
   if (!view) return;
-  win.contentView.removeChildView(view);
+  if (winAlive()) win.contentView.removeChildView(view);
   if (view.webContents.debugger.isAttached()) view.webContents.debugger.detach();
   view.webContents.close();
   views.delete(id);
@@ -3109,7 +3188,7 @@ const LITE_PROBLEMS = {
 
 // 用户正在看这个号的这个对话（窗口在前台）
 function userIsReading(id, jid) {
-  return !locked && !!win && id === activeId && page === 'account' && win.isVisible() && win.isFocused() && liteOpen.get(id) === jid && !problems.has(id);
+  return !locked && !!win && !(typeof win.isDestroyed === 'function' && win.isDestroyed()) && id === activeId && page === 'account' && win.isVisible() && win.isFocused() && liteOpen.get(id) === jid && !problems.has(id);
 }
 
 // 轻量号连上后：以前存的译文记录里没有原文的，按本机聊天缓存在后台慢慢补（见 trfill.js）。每次运行每个号补一次
@@ -3152,6 +3231,11 @@ function bindLiteEvents() {
     if (status === 'open') { loginStates.set(id, 'logged_in'); noteLoggedIn(id, 'logged_in'); if (me) liteMe.set(id, me); setDetectedPhone(acc, waPage.parseWid(me)); }
     if (['qr', 'qrExpired', 'loggedOut'].includes(status)) loginStates.set(id, 'needs_qr');
     if (['qr', 'qrExpired', 'loggedOut'].includes(status)) mcp?.controller.gate.clearAccount(id);
+    if (['qr', 'qrExpired', 'loggedOut', 'banned', 'authError'].includes(status)) {
+      liteUnreadChats.delete(id);
+      notifier.update(acc, 0, { isActive: false });
+      rememberUnread(id, 0);
+    }
     const make = LITE_PROBLEMS[status];
     if (make) problems.set(id, { kind: status, ...make(acc, { detail: typeof detail === 'string' ? detail.slice(0, 300) : '' }) });
     else if (status === 'open' || status === 'qr') problems.delete(id);
@@ -3261,7 +3345,7 @@ const focusGuard = createFocusGuard({
     for (const [id, v] of views) if (v.webContents === wc) return !viewShown(id);
     return false;
   },
-  windowFocused: () => !!win && !win.isDestroyed() && win.isFocused(),
+  windowFocused: () => winAlive() && win.isFocused(),
   focused: () => webContents.getFocusedWebContents(),
   fallback: () => focusActive(),
 });
@@ -3278,7 +3362,7 @@ function focusActive() {
 
 // 窗口在前台、30 秒内按过键，或者正在编辑账号（可能有没保存的修改），都算用户正在用
 function userBusy() {
-  if (!win || !win.isVisible() || win.isMinimized()) return false;
+  if (!winShown()) return false;
   if (page === 'editor') return true;
   return win.isFocused() && Date.now() - lastTypedAt < TYPING_MS;
 }
@@ -3302,7 +3386,7 @@ function aiAsk(req) {
   }
   runAiRequest(req, false);
   // 窗口在托盘里：添加页已经开好，但用户看不见，告诉 AI 让用户打开窗口
-  return req.kind === 'add' && win && (!win.isVisible() || win.isMinimized()) ? 'hidden' : 'done';
+  return req.kind === 'add' && winAlive() && !winShown() ? 'hidden' : 'done';
 }
 
 // byUser：用户在横幅里点了“切换”，可以把窗口拿到前台并给焦点。
@@ -3382,6 +3466,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
   if (timeoutMs) notifier.showWindow();
   let response;
   try {
+    if (!winAlive()) return 'cancelled';
     ({ response } = await dialog.showMessageBox(win, {
       signal: abort.signal,
       type: 'warning',
@@ -3420,6 +3505,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
   followup.forget(id);
   mcp?.controller.gate.clearAccount(id);
   notifier.forget(id);
+  clearDownloadToast();
   if (translator) translator.forgetAccount(id);
   if (trIpc.floatCore) trIpc.floatCore.forget(id);
   memoryManager.forget(id);
@@ -3564,6 +3650,7 @@ let editorDirty = false; // 编辑页有没有改过（界面告诉主进程）
 // 用户要离开编辑页时：有改动先问一句。返回 true 表示可以离开
 async function confirmLeaveEditor() {
   if (page !== 'editor' || !editorDirty) return true;
+  if (!winAlive()) return false;
   const { response } = await dialog.showMessageBox(win, {
     type: 'question',
     buttons: ['继续编辑', '放弃修改'],
@@ -3667,13 +3754,13 @@ function updateWorkReason() {
   if (accounts.some((a) => !isLite(a) && loginStates.get(a.id) === 'needs_qr' && Date.now() - (webLoadedAt.get(a.id) || 0) < QUIET_MS)) return '有网页版账号在等扫码';
   if (rebuilding.size) return '有页面在重建';
   if (liteHost && liteHost.busy()) return '有消息在发';
-  if (clearingCache || confirmDialogOpen) return '正在操作';
+  if (clearingCache || Boolean(activeConfirm)) return '正在操作';
   return null;
 }
 
 // 搬数据到 D 盘（maybeMoveData）的时机：窗口缩在托盘、没有未读、10 分钟内没有新消息、手上没事；不能时返回原因（只记日志用）
 function updateIdleReason() {
-  if (!win || (win.isVisible() && !win.isMinimized())) return '窗口开着';
+  if (!winAlive() || winShown()) return '窗口开着';
   if (win.isVisible()) return '窗口最小化但没缩到托盘';
   if (notifier.total() > 0) return '有未读';
   if (Date.now() - notifier.lastNewAt < QUIET_MS) return '10 分钟内有新消息';
@@ -3686,7 +3773,7 @@ function updateIdleReason() {
 // 用户在别的软件里打字时会被重启的窗口抢走焦点
 const AWAY_S = 5 * 60;
 function updateAwayReason() {
-  if (!win) return '窗口还没建好';
+  if (!winAlive()) return '窗口还没建好';
   if (win.isVisible() && powerMonitor.getSystemIdleTime() < AWAY_S) return '有人在用电脑';
   // 没在运行的号（停着、待填代理、读不出密钥）没有状态，不挡更新
   if (accounts.some((a) => isLite(a) && ['connecting', 'qr'].includes(liteStates.get(a.id)?.status))) return '有轻量账号在登录或扫码';
@@ -3703,8 +3790,8 @@ function updateBusyReason() {
   if (accounts.some((a) => !isLite(a) && loginStates.get(a.id) === 'needs_qr' && Date.now() - (webLoadedAt.get(a.id) || 0) < QUIET_MS)) return '有账号在扫码';
   if (pendingLoad.size || bootQueued.size || [...views.values()].some((v) => !v.webContents.isDestroyed() && v.webContents.isLoading())) return '有页面在加载';
   if (rebuilding.size) return '有页面在重建';
-  if (confirmDialogOpen || clearingCache) return '正在操作';
-  if (!win || !win.isVisible() || win.isMinimized()) return null;
+  if (Boolean(activeConfirm) || clearingCache) return '正在操作';
+  if (!winShown()) return null;
   if (page === 'editor') return '正在编辑账号';
   if (Date.now() - lastTypedAt < TYPING_MS) return '正在打字';
   return null;
@@ -3716,7 +3803,7 @@ function setupUpdater() {
     idleReason: updateAwayReason,
     busyReason: updateBusyReason,
     beforeInstall: async () => {
-      if (!win || !win.isVisible()) fs.writeFileSync(updateMarker(), String(Date.now()));
+      if (!winAlive() || !win.isVisible()) fs.writeFileSync(updateMarker(), String(Date.now()));
       quitting = true;
       // 和正常退出一样，先让轻量模式后台进程把凭据和聊天缓存写盘
       if (liteHost && liteHost.running() && !liteFlushed) {
@@ -3835,7 +3922,7 @@ function crmReconcile() {
 // 被内存回收刷新过的号没有打开的对话，读不到就跳过，等员工再点开
 const crmReadAt = new Map(); // 号 -> 上次开始读的时间
 const crmReading = new Set(); // 正在读的号：上一次没读完不再读
-const crmLookingId = () => (page === 'account' && !locked && win && win.isVisible() && !win.isMinimized() ? activeId : null);
+const crmLookingId = () => (page === 'account' && !locked && win && !(typeof win.isDestroyed === 'function' && win.isDestroyed()) && win.isVisible() && !win.isMinimized() ? activeId : null);
 async function crmReadWeb(id) {
   const acc = findAcc(id);
   if (!crmOn(acc) || isLite(acc) || problems.has(acc.id) || crmReading.has(acc.id)) return;
@@ -3924,6 +4011,7 @@ async function checkLoginLock() {
     abortConfirm();
     mcp?.controller.clearAuth();
     undoSlot.clear();
+    clearDownloadToast();
     mcpModule?.closeSettings();
     paymentNotify?.reset();
     crmIpc?.reset();
@@ -3934,7 +4022,7 @@ async function checkLoginLock() {
     refresh();
     notifier.refresh();
     // 缩在托盘里（开机自启）时账号已经全停了，不弹出来谁也不知道要登录
-    if (win && (!win.isVisible() || win.isMinimized())) notifier.showWindow();
+    if (winAlive() && !winShown()) notifier.showWindow();
     return;
   }
   console.log('已登录：启动账号');
@@ -3983,14 +4071,14 @@ function setupTeam() {
         clearMcpAiLogDisk();
         notifier.clearPopups();
         blindWatch.resetAll();
-        crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear();
+        crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
       },
       onTokenGone: () => {
         abortConfirm();
         mcp?.controller.clearAuth();
         notifier.clearPopups();
         blindWatch.resetAll();
-        crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear();
+        crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
       },
       onUpgradeRequired,
       onUpgradeCleared: () => updater?.clearForcedUpgrade(),
@@ -4056,17 +4144,25 @@ app.whenReady().then(async () => {
   session.defaultSession.setSpellCheckerEnabled(false);
 
   const mac = process.platform === 'darwin';
-  // 默认窗口按 1520×960 打开（右侧会话区够宽），屏幕放不下就按工作区 92% 缩小，居中
-  const wa = screen.getPrimaryDisplay().workAreaSize;
-  const winW = Math.max(900, Math.min(1520, Math.round(wa.width * 0.92)));
-  const winH = Math.max(600, Math.min(960, Math.round(wa.height * 0.92)));
+  // 恢复上次记住的窗口大小与位置；若标题栏不在可见屏幕工作区内则回落默认尺寸居中
+  const initialBounds = memory.resolveWindowBounds(settings.windowBounds, screen);
   win = new BaseWindow({
-    width: winW, height: winH, center: true, minWidth: 900, minHeight: 600, show: false,
+    width: initialBounds.width, height: initialBounds.height,
+    ...(initialBounds.center ? { center: true } : { x: initialBounds.x, y: initialBounds.y }),
+    minWidth: 900, minHeight: 600, show: false,
     title: 'WAswitch', backgroundColor: RADIX.SIDEBAR_BG,
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     // Mac 不进全屏：绿色按钮只做放大/还原，双击标题栏缩放也保留
     // acceptFirstMouse：软件不在前台时点页面，这一下也算数（不然第一下只用来激活窗口）
     ...(mac ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 16 }, fullscreenable: false, acceptFirstMouse: true } : {}),
+  });
+  const currentWin = win;
+  win.on('closed', () => { if (win === currentWin) win = null; });
+  // 带 --hidden 缩托盘启动且上次最大化时，绝不在启动阶段直接 maximize()，延迟到首次 show 时再执行
+  memory.attachDeferredMaximize(win, initialBounds.maximized);
+  boundsTracker = memory.createBoundsTracker({
+    win,
+    onSave: (b) => { settings.windowBounds = b; memory.saveSettings(settings); },
   });
   // 关着软件时限时的勿扰到期了：打开时就关掉（这时界面还没建好，只改设置）
   if (dnd.dndExpired(settings)) { Object.assign(settings, dnd.dndPatch(0)); memory.saveSettings(settings); }
@@ -4094,16 +4190,19 @@ app.whenReady().then(async () => {
   // Electron 这时不发 before-quit：数据在这里马上写盘，轻量模式后台进程也让它存好退出（和出错退出时一样，不等它）
   win.on('session-end', () => {
     quitting = true;
+    boundsTracker?.flush();
+    boundsTracker?.dispose();
     cacheTrimmer?.stop();
     paymentNotify?.stop();
     flushAll();
     try { liteHost?.shutdown().catch(() => {}); } catch { /* 后台进程可能已经不在了 */ }
   });
   win.on('close', (event) => {
+    boundsTracker?.flush();
     if (quitting) return;
     if (!settings.closeToTray) { quitting = true; app.quit(); return; }
     event.preventDefault();
-    win.hide();
+    if (winAlive()) win.hide();
     if (!hintShown && !mac) {
       hintShown = true;
       notifier.notifyApp('WAswitch 还在运行', '已缩到托盘，继续接收消息。右键托盘图标可以退出。');
@@ -4165,8 +4264,9 @@ app.whenReady().then(async () => {
   // 自检用（只在从源码运行时）：界面刚开始加载，主进程就卡住这么久
   const stallMs = app.isPackaged ? 0 : Number(process.env.WASWITCH_TEST_BOOT_STALL_MS) || 0;
   if (stallMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stallMs);
-  // 宽窄跨过 1200 / 1000 时侧栏和工作台要跟着收起展开，界面也要重画
-  win.on('resize', () => { if (syncNarrow()) refresh(); else layout(); });
+  // 宽窄跨过 1200 / 1000 时侧栏和工作台要跟着收起展开，界面也要重画；同步 1s 防抖记住窗口大小位置
+  win.on('resize', () => { boundsTracker?.schedule(); if (syncNarrow()) refresh(); else layout(); });
+  win.on('move', () => { boundsTracker?.schedule(); });
   syncNarrow(); // 记下打开时的宽窄
 
   liteHost = new LiteHost({ dataDir: app.getPath('userData') });
@@ -4239,7 +4339,7 @@ app.whenReady().then(async () => {
   watchNetwork();
 
   // 非阻塞错峰启动：先打开当前账号，后续账号按就绪信号（上限 15 秒）与错峰间隔后台推进，不阻塞后台守卫
-  const hiddenStart = process.argv.includes('--hidden') || !win.isVisible();
+  const hiddenStart = process.argv.includes('--hidden') || !winAlive() || !win.isVisible();
   const order = visibleAccounts().sort((a, b) => (b.id === activeId) - (a.id === activeId)); // 正在看的号先开
   const bootPromise = runBootQueue(order, {
     checkAbort: () => loginLocked(),
@@ -4563,6 +4663,7 @@ handleShell('panel:export', async ({ kind, format } = {}) => {
   const stamp = new Date().toISOString().slice(0, 10);
   const csvFilter = { name: 'CSV（Excel 可以打开）', extensions: ['csv'] };
   const jsonFilter = { name: 'JSON', extensions: ['json'] };
+  if (!winAlive()) return null;
   const r = await dialog.showSaveDialog(win, {
     title: STORE_LABEL[kind][1],
     defaultPath: path.join(app.getPath('documents'), `${STORE_LABEL[kind][0]}-${stamp}.${format === 'json' ? 'json' : 'csv'}`),
@@ -4577,7 +4678,7 @@ handleShell('panel:export', async ({ kind, format } = {}) => {
   return { count: rows.length, parked };
 });
 handleShell('panel:import', async ({ kind } = {}) => {
-  if (!STORE_LABEL[kind]) return null;
+  if (!STORE_LABEL[kind] || !winAlive()) return null;
   const r = await dialog.showOpenDialog(win, {
     title: STORE_LABEL[kind][2],
     properties: ['openFile'],
@@ -4649,7 +4750,7 @@ const selTr = createSelTranslate({
   lockLocalPage,
   canShow: (id) => {
     const acc = findAcc(id);
-    return !!acc && !isLite(acc) && id === activeId && page === 'account' && !locked && !upgradeLocked() && !problems.has(id) && !!win && win.isVisible() && !win.isMinimized();
+    return !!acc && !isLite(acc) && id === activeId && page === 'account' && !locked && !upgradeLocked() && !problems.has(id) && winShown();
   },
   viewOf: (id) => views.get(id) || null,
   readSelection: (wc) => waPage.readSelection(wc),
@@ -4694,6 +4795,7 @@ handleShell('team:logout', async () => {
   mcp?.controller.clearAuth();
   notifier.clearPopups();
   undoSlot.clear();
+  clearDownloadToast();
   mcpModule?.closeSettings();
   paymentNotify?.reset();
   blindWatch.resetAll();
@@ -4740,6 +4842,24 @@ onShell('popup:test', () => {
   popup.show({ key: 'sample', kind: 'sample', accId: acc ? acc.id : '', chat: 'Emma Schneider', text: 'Hallo! Ist der Liefertermin für Bestellung #4471 noch der 12.11.? Wir planen die Montage am 14.', count: 1 });
 });
 onShell('open-logs', () => { const dir = log.logDir(); if (dir) shell.openPath(dir); });
+handleShell('download:open', (data) => {
+  if (uiPrivacyLocked()) return { ok: false };
+  const { accountId, savePath } = data && typeof data === 'object' ? data : {};
+  const acc = findAcc(accountId);
+  if (!acc || isParked(acc)) return { ok: false };
+  if (typeof savePath === 'string' && downloads.isWithinDownloadDir(acc, savePath) && fs.existsSync(savePath)) {
+    try {
+      const realPath = fs.realpathSync(savePath);
+      if (downloads.isWithinDownloadDir(acc, realPath)) {
+        shell.showItemInFolder(realPath);
+        return { ok: true };
+      }
+    } catch { /* 路径失效时回退打开该账号下载目录 */ }
+  }
+  return openAccountDownloadFolder(acc);
+});
+handleShell('download:save-as', (data) => downloadSaveActions.saveAs(data));
+handleShell('download:open-saved', (data) => downloadSaveActions.openSaved(data));
 
 // 轻量模式聊天页
 onShell('draft:lite-filled', (n, r) => {
@@ -4831,8 +4951,8 @@ onShell('open-link', (url) => { if (isSafeLink(url)) shell.openExternal(url); })
 // 顶栏“⋯”旁边已经有常驻的刷新按钮，从顶栏打开时菜单里不再放“刷新”（shen 2026-10-27）；右键侧栏的号照旧有
 onShell('context', (id, from) => {
   const acc = findAcc(id);
-  if (!acc) return;
-  Menu.buildFromTemplate([
+  if (!acc || !winAlive()) return;
+  const accMenu = Menu.buildFromTemplate([
     { label: '编辑名称、颜色和代理…', click: () => openEditor(id) },
     ...(from === 'top' ? [] : [{ label: isLite(acc) ? '重新连接' : '刷新', click: () => (problems.has(id) || isLite(acc) || !views.has(id) ? retryNow(id) : views.get(id)?.webContents.reload()) }]),
     {
@@ -4856,6 +4976,7 @@ onShell('context', (id, from) => {
         { label: '还原到默认 90%', accelerator: 'CmdOrCtrl+0', registerAccelerator: false, enabled: (acc.zoom || DEFAULT_ZOOM) !== DEFAULT_ZOOM, click: () => stepZoom(id, 0) },
       ],
     },
+    { label: '打开下载文件夹', enabled: !uiPrivacyLocked(), click: () => openAccountDownloadFolder(acc) },
     // 内存数字从顶栏挪到这里（设计复查第 2 条），只看不点；轻量号是平均到每个号的近似值
     ...(memoryManager.usageMB.get(id) ? [{ label: `内存${isLite(acc) ? '约' : ''} ${memoryManager.usageMB.get(id)} MB`, enabled: false }] : []),
     { type: 'separator' },
@@ -4873,7 +4994,8 @@ onShell('context', (id, from) => {
     },
     { type: 'separator' },
     { label: isLite(acc) ? `删除「${acc.name}」并退出登录…` : `删除「${acc.name}」…`, click: () => removeAccount(id) },
-  ]).popup({ window: win });
+  ]);
+  if (winAlive()) accMenu.popup({ window: win });
 });
 
 // ---------- 分组 ----------
@@ -4924,6 +5046,7 @@ onShell('acc:move', ({ id, groupId, beforeId } = {}) => {
 // 侧栏 + 号：添加账号或分组。菜单在按钮下方弹出
 onShell('add:menu', ({ x, y } = {}) => {
   const at = Number.isFinite(x) && Number.isFinite(y) ? { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)) } : {};
+  if (!winAlive()) return;
   Menu.buildFromTemplate(addMenuTemplate({
     canGroup: groups.length < GROUP_MAX,
     addAccount: async () => { if (await confirmLeaveEditor()) openEditor(null); },
@@ -4939,7 +5062,7 @@ onShell('group:rename', ({ id, name } = {}) => {
 onShell('group:toggle', (id) => { const g = findGroup(id); if (g) setGroup(id, { collapsed: !g.collapsed }); });
 onShell('group:context', (id) => {
   const g = findGroup(id);
-  if (!g) return;
+  if (!g || !winAlive()) return;
   Menu.buildFromTemplate([
     { label: '改名', click: () => { editGroupId = id; refresh(); } },
     { label: g.collapsed ? '展开' : '折叠', click: () => setGroup(id, { collapsed: !g.collapsed }) },
@@ -4999,6 +5122,8 @@ function flushAll() {
 let liteFlushed = false;
 app.on('before-quit', (event) => {
   quitting = true;
+  boundsTracker?.flush();
+  boundsTracker?.dispose();
   cacheTrimmer?.stop();
   paymentNotify?.stop();
   popup.shutdown();
