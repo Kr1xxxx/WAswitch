@@ -11,6 +11,7 @@ const path = require('path');
 const DISK_CACHE_SIZE_BYTES = 100 * 1024 * 1024; // 100 MB
 const CACHE_TRIM_THRESHOLD_BYTES = 150 * 1024 * 1024; // 150 MB
 const CACHE_TRIM_DELAY_MS = 15 * 1000; // 15 秒
+const CACHE_TRIM_FALLBACK_MS = 3 * 60 * 1000; // 3 分钟兜底
 const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000; // 24 小时
 const CACHE_SUBDIRS = ['Cache', 'Code Cache'];
 const PARTITION_DIR_RE = /^wa-(\d+)$/;
@@ -83,12 +84,14 @@ class CacheTrimmer {
     this.log = typeof opts.log === 'function' ? opts.log : () => {};
 
     this.timer = null;
+    this.afterTimer = null;
+    this.afterPending = false;
     this.inflight = null;
     this.stopped = false;
   }
 
   schedule() {
-    if (this.stopped || this.timer || this.inflight) return false;
+    if (this.stopped || this.timer || this.afterTimer || this.afterPending || this.inflight) return false;
     this.timer = this.timers.setTimeout(() => {
       this.timer = null;
       if (this.stopped) return;
@@ -98,11 +101,38 @@ class CacheTrimmer {
     return true;
   }
 
+  runAfter(promise, fallbackMs = CACHE_TRIM_FALLBACK_MS) {
+    if (this.stopped || this.timer || this.afterTimer || this.afterPending || this.inflight) return false;
+    const waitMs = Number.isFinite(fallbackMs) && fallbackMs >= 0 ? fallbackMs : CACHE_TRIM_FALLBACK_MS;
+    this.afterPending = true;
+    let settled = false;
+    const trigger = () => {
+      if (settled) return;
+      settled = true;
+      this.afterPending = false;
+      if (this.afterTimer) {
+        this.timers.clearTimeout(this.afterTimer);
+        this.afterTimer = null;
+      }
+      if (this.stopped) return;
+      this.runOnce().catch(() => {});
+    };
+    this.afterTimer = this.timers.setTimeout(trigger, waitMs);
+    if (this.afterTimer && typeof this.afterTimer.unref === 'function') this.afterTimer.unref();
+    Promise.resolve(promise).then(trigger, trigger);
+    return true;
+  }
+
   stop() {
     this.stopped = true;
+    this.afterPending = false;
     if (this.timer) {
       this.timers.clearTimeout(this.timer);
       this.timer = null;
+    }
+    if (this.afterTimer) {
+      this.timers.clearTimeout(this.afterTimer);
+      this.afterTimer = null;
     }
   }
 
@@ -283,6 +313,7 @@ module.exports = {
   DISK_CACHE_SIZE_BYTES,
   CACHE_TRIM_THRESHOLD_BYTES,
   CACHE_TRIM_DELAY_MS,
+  CACHE_TRIM_FALLBACK_MS,
   ORPHAN_GRACE_MS,
   CACHE_SUBDIRS,
   PARTITION_DIR_RE,

@@ -830,6 +830,7 @@ function hideUndo() {
   undoWatch = null;
   if (undoBox) undoBox.remove();
   undoBox = null;
+  placeDownloadToast();
   const g = undoGone;
   undoGone = null;
   if (g) g();
@@ -892,12 +893,279 @@ function showUndo(text, where, onUndo, onGone) {
   undoWatch = () => { if (mo) mo.disconnect(); document.removeEventListener('scroll', again, true); cancelAnimationFrame(frame); };
   arm();
   undoCap = setTimeout(hideUndo, UNDO_MAX_MS);
+  placeDownloadToast();
 }
 window.wa.onUndoOffer((o) => {
   if (!o || !Number.isInteger(o.token)) return;
   showUndo(o.text, o.where, () => runUndo(o));
 });
-window.addEventListener('resize', placeUndo);
+
+// 下载完成提示条：复用 .undo 简洁样式，但完全独立于撤销槽（不覆盖 undoBox / undoTimer）
+const DL_TOAST_DONE_MS = 10000;
+const DL_TOAST_FAIL_MS = 5000;
+const DL_TOAST_RESUME_MIN_MS = 4000;
+const dlActiveMap = new Map(); // downloadId -> { downloadId, accountId, fileName, savePath }
+let dlToastBox = null;
+let dlToastTimer = null;
+let dlToastAccountId = '';
+let dlToastDownloadId = null;
+let dlToastHovered = false;
+let dlToastSaving = false;
+let dlToastDuration = 0;
+let dlToastRemaining = 0;
+let dlToastStartedAt = 0;
+let dlToastSeq = 0;
+let dlToastToken = '';
+function hideDownloadToast() {
+  clearTimeout(dlToastTimer);
+  dlToastTimer = null;
+  dlToastAccountId = '';
+  dlToastDownloadId = null;
+  dlToastHovered = false;
+  dlToastSaving = false;
+  dlToastDuration = 0;
+  dlToastRemaining = 0;
+  dlToastStartedAt = 0;
+  dlToastToken = '';
+  dlToastSeq += 1;
+  if (dlToastBox) dlToastBox.remove();
+  dlToastBox = null;
+}
+function clearAllDownloadToasts() {
+  dlActiveMap.clear();
+  hideDownloadToast();
+}
+function latestActiveDownload() {
+  let last = null;
+  for (const item of dlActiveMap.values()) last = item;
+  return last;
+}
+function pauseDownloadToastTimer() {
+  if (!dlToastTimer) return;
+  clearTimeout(dlToastTimer);
+  dlToastTimer = null;
+  dlToastRemaining = Math.max(0, dlToastRemaining - (Date.now() - dlToastStartedAt));
+}
+function resumeDownloadToastTimer() {
+  if (!dlToastBox || dlToastHovered || dlToastSaving || dlToastDuration <= 0) return;
+  if (dlToastRemaining <= 0) { hideDownloadToast(); return; }
+  clearTimeout(dlToastTimer);
+  dlToastStartedAt = Date.now();
+  dlToastTimer = setTimeout(hideDownloadToast, dlToastRemaining);
+}
+function armDownloadToastTimer(ms) {
+  clearTimeout(dlToastTimer);
+  dlToastTimer = null;
+  dlToastDuration = ms > 0 ? ms : 0;
+  dlToastRemaining = dlToastDuration;
+  if (dlToastDuration > 0 && !dlToastHovered && !dlToastSaving) {
+    dlToastStartedAt = Date.now();
+    dlToastTimer = setTimeout(hideDownloadToast, dlToastRemaining);
+  }
+}
+function ensureDownloadToastBox() {
+  if (dlToastBox) return dlToastBox;
+  dlToastBox = h('div', { class: 'undo dl-toast', role: 'status', 'data-toast': 'download' });
+  dlToastBox.addEventListener('mouseenter', () => {
+    dlToastHovered = true;
+    pauseDownloadToastTimer();
+  });
+  dlToastBox.addEventListener('mouseleave', () => {
+    dlToastHovered = false;
+    resumeDownloadToastTimer();
+  });
+  document.body.append(dlToastBox);
+  return dlToastBox;
+}
+function placeDownloadToast() {
+  if (!dlToastBox) return;
+  const panel = document.getElementById('panel');
+  const panelVisible = !!(panel && !panel.hidden && panel.getBoundingClientRect().width > 0);
+  // 账号页绝不从顶栏向下推入原生 WebContentsView 底下：右侧工作台可见时优先放工作台底部；
+  // 否则放顶栏，若顶栏正被 undoBox 占用则暂隐，等 hideUndo() 后自动显现
+  const where = s.page === 'account' && panelVisible ? 'panel' : 'body';
+  const { r, at, gap = 12 } = undoRect(where);
+  if (at === 'middle' && undoBox && undoBox.dataset.where !== 'panel' && undoBox.dataset.where !== 'tp-hist') {
+    dlToastBox.hidden = true;
+    return;
+  }
+  dlToastBox.hidden = false;
+  const w = Math.max(0, r.width - 16);
+  const sameAnchor = !!undoBox && (
+    where === 'panel'
+      ? undoBox.dataset.where === 'panel'
+      : (at === 'bottom' && undoBox.dataset.where !== 'panel' && undoBox.dataset.where !== 'tp-hist')
+  );
+  const stackOffset = sameAnchor ? 44 : 0;
+  Object.assign(dlToastBox.style, { left: `${r.left + r.width / 2}px`, maxWidth: `${w}px` });
+  if (at === 'middle') Object.assign(dlToastBox.style, { top: `${r.top + r.height / 2}px`, bottom: '', transform: 'translate(-50%, -50%)' });
+  else Object.assign(dlToastBox.style, { top: '', bottom: `${window.innerHeight - r.bottom + gap + stackOffset}px`, transform: 'translateX(-50%)' });
+}
+function showDownloadToast(d) {
+  if (!d) { clearAllDownloadToasts(); return; }
+  const kind = typeof d.kind === 'string' && d.kind ? d.kind : 'done';
+  const hasDlId = d.downloadId !== undefined && d.downloadId !== null;
+  const dlId = hasDlId ? d.downloadId : null;
+  const fileName = typeof d.fileName === 'string' ? d.fileName : '';
+
+  if (kind === 'start') {
+    if (!fileName) return;
+    if (hasDlId) {
+      dlActiveMap.delete(dlId);
+      dlActiveMap.set(dlId, { downloadId: dlId, accountId: d.accountId, fileName, savePath: d.savePath });
+    }
+    if (dlToastSaving) return;
+  } else if (kind === 'done') {
+    if (hasDlId) dlActiveMap.delete(dlId);
+    if (dlToastSaving) return;
+    if (!fileName) return;
+  } else if (kind === 'fail') {
+    if (hasDlId) dlActiveMap.delete(dlId);
+    if (dlToastSaving) return;
+    if (d.state === 'cancelled') {
+      const matchesCurrent = hasDlId ? (!!dlToastBox && dlToastDownloadId === dlId) : true;
+      if (!matchesCurrent) return;
+      const fallback = latestActiveDownload();
+      if (fallback) {
+        showDownloadToast({ kind: 'start', ...fallback });
+        return;
+      }
+      hideDownloadToast();
+      return;
+    }
+    if (!fileName) return;
+  } else if (kind !== 'missing' && kind !== 'error') {
+    if (!fileName) return;
+  }
+
+  if (kind === 'saved' && dlToastBox && dlToastToken && d.savedToken && dlToastToken === d.savedToken) return;
+
+  dlToastSeq += 1;
+  const seq = dlToastSeq;
+  dlToastSaving = false;
+  dlToastDownloadId = dlId;
+  dlToastToken = kind === 'saved' && typeof d.savedToken === 'string' ? d.savedToken : '';
+  if (typeof d.accountId === 'string') dlToastAccountId = d.accountId;
+
+  const closeBtn = h('button', {
+    class: 'dl-toast-close',
+    type: 'button',
+    'aria-label': '关闭',
+    onclick: () => hideDownloadToast(),
+  }, '×');
+
+  let text = '';
+  const acts = [];
+  let timeoutMs = 0;
+
+  if (kind === 'start') {
+    text = `正在下载 ${fileName}…`;
+    acts.push(closeBtn);
+    timeoutMs = 0;
+  } else if (kind === 'done') {
+    text = `已保存 ${fileName}`;
+    const openBtn = h('button', {
+      class: 'undo-btn',
+      type: 'button',
+      onclick: () => {
+        hideDownloadToast();
+        if (typeof window.wa.openDownloadFolder === 'function') {
+          window.wa.openDownloadFolder({ accountId: d.accountId, savePath: d.savePath }).catch(() => {});
+        }
+      },
+    }, '打开文件夹');
+    const saveBtn = h('button', {
+      class: 'undo-btn',
+      type: 'button',
+      onclick: () => {
+        if (dlToastSaving || typeof window.wa.saveDownloadAs !== 'function') return;
+        dlToastHovered = false;
+        dlToastSaving = true;
+        pauseDownloadToastTimer();
+        openBtn.disabled = true;
+        saveBtn.disabled = true;
+        window.wa.saveDownloadAs({ accountId: d.accountId, savePath: d.savePath }).then((r) => {
+          if (seq !== dlToastSeq) return;
+          dlToastSaving = false;
+          if (r && r.ok && r.savedToken) {
+            showDownloadToast({ kind: 'saved', downloadId: dlId, accountId: d.accountId, fileName: r.fileName || fileName, savedToken: r.savedToken });
+            return;
+          }
+          if (r && r.reason === 'missing') {
+            showDownloadToast({ kind: 'missing', downloadId: dlId, accountId: d.accountId });
+            return;
+          }
+          if (r && (r.reason === 'locked' || r.reason === 'account')) {
+            hideDownloadToast();
+            return;
+          }
+          if (r && (r.canceled || r.reason === 'busy')) {
+            openBtn.disabled = false;
+            saveBtn.disabled = false;
+            dlToastRemaining = Math.max(dlToastRemaining, DL_TOAST_RESUME_MIN_MS);
+            resumeDownloadToastTimer();
+            return;
+          }
+          showDownloadToast({ kind: 'error', downloadId: dlId, accountId: d.accountId });
+        }).catch(() => {
+          if (seq !== dlToastSeq) return;
+          dlToastSaving = false;
+          showDownloadToast({ kind: 'error', downloadId: dlId, accountId: d.accountId });
+        });
+      },
+    }, '另存为…');
+    acts.push(openBtn, saveBtn, closeBtn);
+    timeoutMs = DL_TOAST_DONE_MS;
+  } else if (kind === 'saved') {
+    text = `已另存 ${fileName}`;
+    const openSavedBtn = h('button', {
+      class: 'undo-btn',
+      type: 'button',
+      onclick: () => {
+        if (typeof window.wa.openSavedDownload === 'function' && d.savedToken) {
+          window.wa.openSavedDownload(d.savedToken).then((r) => {
+            if (seq !== dlToastSeq) return;
+            if (r && r.reason === 'missing') showDownloadToast({ kind: 'missing', downloadId: dlId, accountId: d.accountId });
+            else hideDownloadToast();
+          }).catch(() => {
+            if (seq === dlToastSeq) hideDownloadToast();
+          });
+        } else {
+          hideDownloadToast();
+        }
+      },
+    }, '打开文件夹');
+    acts.push(openSavedBtn, closeBtn);
+    timeoutMs = DL_TOAST_DONE_MS;
+  } else if (kind === 'fail') {
+    text = `下载未完成：${fileName}`;
+    acts.push(closeBtn);
+    timeoutMs = DL_TOAST_FAIL_MS;
+  } else if (kind === 'missing') {
+    text = '原文件已移走或删除';
+    acts.push(closeBtn);
+    timeoutMs = DL_TOAST_FAIL_MS;
+  } else if (kind === 'error') {
+    text = '另存失败，请换个位置再试';
+    acts.push(closeBtn);
+    timeoutMs = DL_TOAST_FAIL_MS;
+  } else {
+    return;
+  }
+
+  const box = ensureDownloadToastBox();
+  box.replaceChildren(h('span', { class: 'undo-text' }, text), h('div', { class: 'dl-toast-acts' }, ...acts));
+  placeDownloadToast();
+  armDownloadToastTimer(timeoutMs);
+}
+if (typeof window.wa.onDownloadDone === 'function') {
+  window.wa.onDownloadDone((d) => {
+    if (!d) { clearAllDownloadToasts(); return; }
+    if (s.locked || s.page === 'login' || isUpgradePage()) return;
+    showDownloadToast(d);
+  });
+}
+window.addEventListener('resize', () => { placeUndo(); placeDownloadToast(); });
 
 // ---------- 卡片里的页面 ----------
 
@@ -2436,6 +2704,41 @@ function setWhen(at) {
 let netLogCache = [];
 let netLogAt = 0;
 let netFilter = '';
+let diagCopied = false;
+let diagBusy = false;
+let diagTimer = null;
+let diagGen = 0;
+const isDiagLocked = () => !!(s && (s.locked || s.loginLocked || isUpgradePage()));
+function resetDiagCopy() {
+  if (!diagTimer && !diagCopied && !diagBusy) return;
+  diagGen += 1;
+  if (diagTimer) { clearTimeout(diagTimer); diagTimer = null; }
+  diagCopied = false;
+  diagBusy = false;
+}
+async function copyDiagInfo() {
+  if (diagBusy || isDiagLocked() || typeof window.wa?.diagCopy !== 'function') return;
+  const gen = ++diagGen;
+  diagBusy = true;
+  diagCopied = false;
+  if (diagTimer) { clearTimeout(diagTimer); diagTimer = null; }
+  render(true);
+  let res = null;
+  try { res = await window.wa.diagCopy(); } catch { res = null; }
+  if (gen !== diagGen) return;
+  diagBusy = false;
+  if (res && res.ok === true && !isDiagLocked() && s.page === 'settings' && settingsTab === 'net') {
+    diagCopied = true;
+    diagTimer = setTimeout(() => {
+      diagTimer = null;
+      diagCopied = false;
+      if (s.page === 'settings' && settingsTab === 'net') render(true);
+    }, 2000);
+  } else {
+    diagCopied = false;
+  }
+  if (s.page === 'settings' && settingsTab === 'net') render(true);
+}
 async function loadNetLog() {
   netLogAt = Date.now();
   try { netLogCache = await window.wa.netLog(); } catch { netLogCache = []; }
@@ -2481,7 +2784,8 @@ function netPage(page) {
           h('span', { class: `net-drops${drops ? ' bad' : ''}`, role: 'cell' }, drops ? `${drops} 次` : '0'),
           h('span', { class: a.problem ? 'net-soft bad' : 'net-soft', role: 'cell' }, a.problem ? a.problemShort : '正常'));
       })),
-    h('div', { class: 'hstack net-filter', style: { justifyContent: 'space-between' } }, filterSel,
+    h('div', { class: 'hstack net-filter' }, filterSel,
+      h('button', { class: 'btn', type: 'button', disabled: diagBusy || isDiagLocked(), onclick: copyDiagInfo }, diagCopied ? '已复制' : '复制诊断信息'),
       netLogCache.length ? h('button', { class: 'btn', onclick: async () => { await window.wa.netLogClear(); loadNetLog(); } }, '清空记录') : null),
     rows.length
       ? h('div', { class: 'box ov-log' }, rows.map((e) => {
@@ -3029,6 +3333,7 @@ function render(forceContent = false) {
   // 账号页上盖着 WhatsApp 页面（网页号、没出问题、没锁）：顶栏底线和工作台左线去掉（shell.css，main.js 的 VIEW_INSET）
   document.body.classList.toggle('wa-view', s.page === 'account' && !!acc && !acc.problem && acc.mode !== 'lite' && !s.locked && !isUpgradePage());
   if (s.page !== 'editor') liveColor = null;
+  if (s.page !== 'settings' || settingsTab !== 'net' || isDiagLocked()) resetDiagCopy();
   renderSide();
   renderAi();
   renderTop();
@@ -3036,6 +3341,15 @@ function render(forceContent = false) {
   renderPanel();
   if (s.locked || isUpgradePage() || s.loginLocked) hideUndo();
   else placeUndo(); // 换页、开关面板以后“撤销”跟着挪
+  if (s.locked || s.page === 'login' || isUpgradePage()) clearAllDownloadToasts();
+  else {
+    const aliveIds = new Set((s.accounts || []).map((a) => a.id));
+    for (const [dlId, info] of dlActiveMap) {
+      if (info.accountId && !aliveIds.has(info.accountId)) dlActiveMap.delete(dlId);
+    }
+    if (dlToastAccountId && !aliveIds.has(dlToastAccountId)) hideDownloadToast();
+    else placeDownloadToast();
+  }
   // 刚进 设置 › 翻译：重新读一次配置（面板或悬浮窗里可能拨过某个号的自动翻译）
   const onTr = s.page === 'settings' && (settingsTab === 'translate' || settingsTab === 'quick');
   if (fxChanged('tr-view', onTr, false) && onTr && tr.cfg) trLoad();

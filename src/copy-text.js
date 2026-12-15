@@ -6,9 +6,10 @@ const MAX_LEN = 4000;
 const norm = (s) => String(s).replace(/\r\n/g, '\n');
 
 function makeCopyText(clipboard, wait = (ms) => new Promise((r) => setTimeout(r, ms))) {
-  return async function copyText(text) {
+  return async function copyText(text, maxLen = MAX_LEN) {
     if (typeof text !== 'string' || !text) return false;
-    const want = text.slice(0, MAX_LEN);
+    const cap = Number.isInteger(maxLen) && maxLen > 0 ? maxLen : MAX_LEN;
+    const want = text.slice(0, cap);
     for (let i = 0; i <= RETRY_MS.length; i += 1) {
       if (i > 0) await wait(RETRY_MS[i - 1]);
       try {
