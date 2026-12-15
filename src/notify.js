@@ -26,6 +26,7 @@ const MAX_POPPED = 200; // 每个号最多记多少个客户“弹过哪一条�
 const HOLD_MS = 3 * 60 * 1000; // 重连（切网、页面重新加载）最后一次动静之后这么久内，未读数回到原来的数不算新消息
 
 const asset = (name) => path.join(__dirname, '..', 'assets', name);
+const winAlive = (w) => !!(w && !(typeof w.isDestroyed === 'function' && w.isDestroyed()));
 // 托盘菜单里账号名前面的 emoji（src/emoji/png，带 @2x 高分屏版本）
 const EMOJI = require('./emoji/list');
 const emojiIcons = new Map();
@@ -168,12 +169,12 @@ class Notifier {
   // 用户正看着这个号：WAswitch 在前台，正开着这个号
   looking(isActive) {
     const win = this.hooks.getWindow();
-    return !!(isActive && win && win.isVisible() && win.isFocused());
+    return !!(isActive && winAlive(win) && win.isVisible() && win.isFocused());
   }
 
   showWindow() {
     const win = this.hooks.getWindow();
-    if (!win) return;
+    if (!winAlive(win)) return;
     const mac = process.platform === 'darwin';
     // Mac：从弹窗（不抢焦点的小窗口）点“打开”时，软件本身不在前台，要先把软件叫到前台
     if (mac) app.focus({ steal: true });
@@ -189,17 +190,18 @@ class Notifier {
   // 300 ms 后窗口还没拿到焦点再给一次；顺便把键盘焦点交回当前账号页面。每次都往日志写一行，没成功时能查
   refocusWhenActive(win) {
     if (this.refocusing) this.refocusing();
+    if (!winAlive(win)) return;
     if (typeof app.isActive === 'function' && app.isActive() && win.isFocused() && this.hooks.focusActive) this.hooks.focusActive();
     const t0 = Date.now();
     const again = (why) => {
-      if (win.isDestroyed() || !win.isVisible()) return;
+      if (!winAlive(win) || !win.isVisible()) return;
       if (!win.isFocused()) win.focus();
       if (this.hooks.focusActive) this.hooks.focusActive();
-      console.log(`显示窗口 ${why} ${Date.now() - t0}ms 软件在前台=${app.isActive()} 窗口有焦点=${win.isFocused()}`);
+      console.log(`显示窗口 ${why} ${Date.now() - t0}ms 软件在前台=${app.isActive()} 窗口有焦点=${winAlive(win) ? win.isFocused() : '-'}`);
     };
     const onActive = () => again('软件到前台');
-    const retry = setTimeout(() => { if (!win.isDestroyed() && !win.isFocused()) again('重试'); }, 300);
-    const stop = setTimeout(() => { console.log(`显示窗口 1500ms 软件在前台=${app.isActive()} 窗口有焦点=${win.isDestroyed() ? '-' : win.isFocused()}`); done(); }, 1500);
+    const retry = setTimeout(() => { if (winAlive(win) && !win.isFocused()) again('重试'); }, 300);
+    const stop = setTimeout(() => { console.log(`显示窗口 1500ms 软件在前台=${app.isActive()} 窗口有焦点=${winAlive(win) ? win.isFocused() : '-'}`); done(); }, 1500);
     const done = () => {
       clearTimeout(retry); clearTimeout(stop);
       app.removeListener('did-become-active', onActive);
@@ -449,14 +451,15 @@ class Notifier {
   refresh() {
     const total = this.total();
     const win = this.hooks.getWindow();
+    const alive = winAlive(win);
 
     // macOS Dock 显示数字
     if (process.platform !== 'win32') app.setBadgeCount(total);
     // Windows 任务栏：图标右下角加红点
-    if (process.platform === 'win32' && win) {
+    if (process.platform === 'win32' && alive) {
       win.setOverlayIcon(total ? nativeImage.createFromPath(asset('badge.png')) : null, total ? `${total} 个未读对话` : '');
     }
-    if (win) win.setTitle(total ? `(${total}) WAswitch` : 'WAswitch');
+    if (alive) win.setTitle(total ? `(${total}) WAswitch` : 'WAswitch');
 
     if (!this.tray) return;
     const accounts = this.hooks.getAccounts();
