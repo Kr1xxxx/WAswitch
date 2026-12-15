@@ -275,6 +275,8 @@ jobs:
         run: node scripts/check-net-watch.js
       - name: 开机与解锁非阻塞错峰启动队列、缓存清点后置与冷启动耗时打点自检（#46）
         run: node scripts/check-boot-queue.js
+      - name: 设置 › 连接记录一键复制脱敏诊断信息自检（零 PII、20 条上限、三态锁屏拦截与界面接线，#31）
+        run: node scripts/check-diag-copy.js
 
   # 汇总：名字仍叫 checks，PR 上看到的检查名不变。三组都成功才算过，有一组失败、取消或没跑都算失败。
   # 同 checks-1：改跑在独立销毁的 Instabox Ubuntu 24.04 沙盒（instabox-medium），0 消耗 GitHub 额度。

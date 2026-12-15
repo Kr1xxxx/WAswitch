@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('wa', {
   setMuted: (id, muted) => ipcRenderer.send('mute', { id, muted }),
   netLog: () => ipcRenderer.invoke('netlog:get'),
   netLogClear: () => ipcRenderer.invoke('netlog:clear'),
+  diagCopy: () => ipcRenderer.invoke('diag:copy'),
   panelToggle: (on) => ipcRenderer.send('panel:toggle', typeof on === 'boolean' ? on : null),
   panelTab: (tab, opts) => ipcRenderer.send('panel:tab', tab, opts && opts.passive === true ? { passive: true } : null),
   panelData: () => ipcRenderer.invoke('panel:data'),
