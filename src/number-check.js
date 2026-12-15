@@ -21,7 +21,22 @@
     '英语', '中文', '日语', '韩语',
   ]);
   const SPEC_UNITS = new Set(['mm', 'cm', 'inch', 'd', '%', 'g', 'kg', 'oz', 'ml']);
-  const CURRENCY_UNITS = new Set(['usd', 'eur', 'gbp', 'cny']);
+  // 具体币种 + 两个「说不准是哪国」的写法：dollar（$、dollars）与 yuan（单独的「元」「块」）
+  const CURRENCY_UNITS = new Set(['usd', 'eur', 'gbp', 'cny', 'twd', 'hkd', 'aud', 'cad', 'sgd', 'brl', 'mxn', 'dollar', 'yuan']);
+  // dollar 可能是美元、台币、港币、澳元、加元、新币、墨西哥比索；yuan（元/块）可能是人民币、台币、港元、澳元、加元、新币，也是 dollar 的常见译法
+  const CURRENCY_LOOSE = new Map([
+    ['dollar', new Set(['usd', 'twd', 'hkd', 'aud', 'cad', 'sgd', 'mxn', 'yuan'])],
+    ['yuan', new Set(['cny', 'twd', 'hkd', 'aud', 'cad', 'sgd', 'dollar'])],
+  ]);
+  function currenciesCompatible(a, b) {
+    if (a === b) return true;
+    const la = CURRENCY_LOOSE.get(a);
+    if (la && la.has(b)) return true;
+    const lb = CURRENCY_LOOSE.get(b);
+    return !!(lb && lb.has(a));
+  }
+  // 与某个货币兼容的全部货币单位（含裸数字 ''），供软数字抵消取桶
+  const CURRENCY_PEERS = new Map([...CURRENCY_UNITS].map((c) => [c, [c, ''].concat([...CURRENCY_UNITS].filter((o) => o !== c && currenciesCompatible(c, o)))]));
 
   function getDetector() {
     if (typeof require === 'function' && typeof module !== 'undefined' && module.exports) {
@@ -72,8 +87,8 @@
   const blank = (m) => ' '.repeat(m.length);
 
   // 允许保留的「字母+数字」业务组合（货币前缀、规格单位、尺寸、范围、德语复合词如 5D-Wimpern）
-  const KEEP_PREFIX_CURRENCY = /^(?:USD|EUR|GBP|RMB|CNY|AUD|CAD|JPY|HKD|SGD|MXN|BRL|TRY|RUB)\d+(?:[.,]\d+)?$/i;
-  const KEEP_NUM_SUFFIX = /^\d+(?:[.,]\d+)?(?:mm|cm|m|inch|inches|zoll|d|k|g|kg|oz|ml|l|pcs|pc|box|boxes|tray|trays|pack|packs|set|sets|pair|pairs|bag|bags|ctn|ctns|usd|eur|gbp|rmb|cny|st|nd|rd|th)$/i;
+  const KEEP_PREFIX_CURRENCY = /^(?:USD|EUR|GBP|RMB|CNY|AUD|CAD|JPY|HKD|SGD|MXN|BRL|TRY|RUB|TWD|NTD)\d+(?:[.,]\d+)?$/i;
+  const KEEP_NUM_SUFFIX = /^\d+(?:[.,]\d+)?(?:mm|cm|m|inch|inches|zoll|d|k|g|kg|oz|ml|l|pcs|pc|box|boxes|tray|trays|pack|packs|set|sets|pair|pairs|bag|bags|ctn|ctns|usd|eur|gbp|rmb|cny|twd|ntd|hkd|aud|cad|sgd|brl|mxn|st|nd|rd|th)$/i;
   const KEEP_RANGE_SPEC = /^\d+(?:[.,]\d+)?-\d+(?:[.,]\d+)?(?:mm|cm|inch|inches|zoll|d|k|g|kg|oz|ml|pcs|pc)?$/i;
   const KEEP_DIM = /^\d+(?:[.,]\d+)?x\d+(?:[.,]\d+)?(?:mm|cm|inch|inches)?$/i;
   const KEEP_CURL_HYPHEN = /^(?:CC|DD|[JBCMDL])-curls?$/i;
@@ -236,18 +251,30 @@
 
   const NO_PREFIX = Object.freeze({ unit: '', text: '' });
   // parsePrefixCurrency 认得的前置货币写法
-  const PREFIX_CURRENCY_MARK = /^(?:\$|€|£|¥|￥|USD|EUR|GBP|RMB|CNY)$/i;
+  const PREFIX_CURRENCY_MARK = /^(?:\$|€|£|¥|￥|USD|EUR|GBP|RMB|CNY|TWD|NTD|HKD|AUD|CAD|SGD|BRL|MXN)$/i;
+  const CN_CURRENCY_WORDS = new Map([
+    ['美元', 'usd'], ['美金', 'usd'], ['欧元', 'eur'], ['英镑', 'gbp'], ['人民币', 'cny'],
+    ['新台币', 'twd'], ['台币', 'twd'], ['港币', 'hkd'], ['港元', 'hkd'], ['澳币', 'aud'], ['澳元', 'aud'],
+    ['加币', 'cad'], ['加元', 'cad'], ['新加坡元', 'sgd'], ['新币', 'sgd'], ['雷亚尔', 'brl'], ['墨西哥比索', 'mxn'],
+  ]);
+  const ISO_CURRENCY = new Map([
+    ['USD', 'usd'], ['EUR', 'eur'], ['GBP', 'gbp'], ['RMB', 'cny'], ['CNY', 'cny'], ['TWD', 'twd'], ['NTD', 'twd'],
+    ['HKD', 'hkd'], ['AUD', 'aud'], ['CAD', 'cad'], ['SGD', 'sgd'], ['BRL', 'brl'], ['MXN', 'mxn'],
+  ]);
+  const DOLLAR_PREFIX = new Map([
+    ['US$', 'usd'], ['NT$', 'twd'], ['HK$', 'hkd'], ['A$', 'aud'], ['AU$', 'aud'], ['C$', 'cad'], ['CA$', 'cad'],
+    ['S$', 'sgd'], ['R$', 'brl'], ['MX$', 'mxn'], ['$', 'dollar'],
+  ]);
 
   // 返回 { unit, text }：text 为原文里写的货币前缀（含与数字之间的空格），供提示文案原样展示
   function parsePrefixCurrency(before) {
-    const m = /(US\$|AU\$|CA\$|\$|€|£|¥|￥|\b(?:USD|EUR|GBP|RMB|CNY))\s*$/i.exec(before);
+    const m = /(\b(?:US|NT|HK|AU|A|CA|C|S|R|MX)\$|\$|€|£|¥|￥|\b(?:USD|EUR|GBP|RMB|CNY|TWD|NTD|HKD|AUD|CAD|SGD|BRL|MXN)|美元|美金|欧元|英镑|人民币|新台币|台币|港币|港元|澳币|澳元|加币|加元|新加坡元|新币|雷亚尔|墨西哥比索)\s*$/i.exec(before);
     if (!m) return NO_PREFIX;
     const tok = m[1].toUpperCase();
-    let unit = '';
-    if (tok === '$' || tok.endsWith('$') || tok === 'USD') unit = 'usd';
-    else if (tok === '€' || tok === 'EUR') unit = 'eur';
-    else if (tok === '£' || tok === 'GBP') unit = 'gbp';
-    else if (tok === '¥' || tok === '￥' || tok === 'RMB' || tok === 'CNY') unit = 'cny';
+    let unit = DOLLAR_PREFIX.get(tok) || ISO_CURRENCY.get(tok) || CN_CURRENCY_WORDS.get(m[1]) || '';
+    if (tok === '€') unit = 'eur';
+    else if (tok === '£') unit = 'gbp';
+    else if (tok === '¥' || tok === '￥') unit = 'cny';
     return unit ? { unit, text: m[0] } : NO_PREFIX;
   }
 
@@ -295,14 +322,15 @@
     }
 
     // 后置货币（含欧元/英镑/美元/人民币符号）
-    const curMatch = /^\s*(€|£|\$|¥|￥|usd\b|dollars?\b|美元|美金|eur\b|euros?\b|欧元|gbp\b|pounds?\b|英镑|rmb\b|cny\b|人民币|元|块)/i.exec(after);
+    const curMatch = /^\s*(€|£|\$|¥|￥|(?:usd|eur|gbp|rmb|cny|twd|ntd|hkd|aud|cad|sgd|brl|mxn)\b|dollars?\b|euros?\b|pounds?\b|美元|美金|欧元|英镑|人民币|新台币|台币|港币|港元|澳币|澳元|加币|加元|新加坡元|新币|雷亚尔|墨西哥比索|元|块)/i.exec(after);
     if (curMatch) {
       const c = curMatch[1].toLowerCase();
-      let unit = '';
-      if (c === '$' || c === 'usd' || c.startsWith('dollar') || c === '美元' || c === '美金') unit = 'usd';
-      else if (c === '€' || c === 'eur' || c.startsWith('euro') || c === '欧元') unit = 'eur';
-      else if (c === '£' || c === 'gbp' || c.startsWith('pound') || c === '英镑') unit = 'gbp';
-      else if (c === '¥' || c === '￥' || c === 'rmb' || c === 'cny' || c === '人民币' || c === '元' || c === '块') unit = 'cny';
+      let unit = ISO_CURRENCY.get(curMatch[1].toUpperCase()) || CN_CURRENCY_WORDS.get(curMatch[1]) || '';
+      if (c === '$' || c.startsWith('dollar')) unit = 'dollar';
+      else if (c === '€' || c.startsWith('euro')) unit = 'eur';
+      else if (c === '£' || c.startsWith('pound')) unit = 'gbp';
+      else if (c === '¥' || c === '￥') unit = 'cny';
+      else if (c === '元' || c === '块') unit = 'yuan';
       return { unit, text: '', len: curMatch[0].length };
     }
 
@@ -465,7 +493,7 @@
   // 紧挨着这些字的中文数字不算（亿、半、几：数值说不准）
   const isCnBlockCode = (c) => c === 0x4ebf || c === 0x5104 || c === 0x534a || c === 0x51e0 || c === 0x5e7e; // 亿 億 半 几 幾
   // 可能是货币或单位开头的字（含英文字母、货币符号、% 和中文单位首字）
-  const SOFT_UNIT_CJK = new Set([...'毫厘公英寸克千盎美欧人元块€£¥￥'].map((c) => c.charCodeAt(0)));
+  const SOFT_UNIT_CJK = new Set([...'毫厘公英寸克千盎美欧人元块€£¥￥新台港澳加雷墨币金镑尔索'].map((c) => c.charCodeAt(0)));
   const isSoftUnitEdge = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 36 || c === 37 || c === 34 || SOFT_UNIT_CJK.has(c);
   const ORDINAL_SUFFIX = /^(?:st|nd|rd|th)(?![A-Za-z])/i;
   // 序数后缀要和数字对得上（1st 2nd 3rd 11th 12th 13th 21st…），100st、500St.（德语 Stück）不算序数
@@ -679,9 +707,13 @@
               const rest = after.slice(scale.len);
               const r0 = rest.charCodeAt(0);
               const nextCh = rest.charCodeAt(suffix.len);
-              if ((prefixCur.unit && suffix.unit !== prefixCur.unit)
+              if ((prefixCur.unit && !currenciesCompatible(suffix.unit, prefixCur.unit))
                 || ((r0 === 32 || r0 === 9) && nextCh >= 48 && nextCh <= 57
                   && PREFIX_CURRENCY_MARK.test(rest.slice(0, suffix.len).trim()))) suffix = NO_SUFFIX;
+              // 前后都写了且兼容（港币500元、NT$500元）：取说得更具体的那个
+              else if (prefixCur.unit && CURRENCY_LOOSE.has(suffix.unit) && !CURRENCY_LOOSE.has(prefixCur.unit)) {
+                suffix = { unit: prefixCur.unit, text: suffix.text, len: suffix.len };
+              }
             }
           }
         }
@@ -782,8 +814,8 @@
 
   function unitsCompatible(a, b) {
     if (a.unit === b.unit) return true;
-    // 两边都是货币但币种不同（$5 对 £5、3000 元 对 3000 USD）一律不算一致
-    if (CURRENCY_UNITS.has(a.unit) && CURRENCY_UNITS.has(b.unit)) return false;
+    // 两边都是货币：只有两个确定且不同的币种才不一致（$5 对 £5、3000 元 对 3000 USD）；$ / 元 这类说不准的按 currenciesCompatible
+    if (CURRENCY_UNITS.has(a.unit) && CURRENCY_UNITS.has(b.unit)) return currenciesCompatible(a.unit, b.unit);
     if (a.altUnits && a.altUnits.includes(b.unit)) return true;
     if (b.altUnits && b.altUnits.includes(a.unit)) return true;
     if (a.altUnits && b.altUnits && a.altUnits.some((u) => b.altUnits.includes(u))) return true;
@@ -1013,7 +1045,7 @@
       if (matched[i]) continue;
       const t = hardTokens[i];
       if (t.kind !== 'num') continue;
-      let units = t.unit === '' ? UNITS_FOR_BARE : CURRENCY_UNITS.has(t.unit) ? [t.unit, ''] : [t.unit];
+      let units = t.unit === '' ? UNITS_FOR_BARE : CURRENCY_PEERS.get(t.unit) || [t.unit];
       if (t.altUnits) units = units.concat(t.altUnits);
       let hit = false;
       for (let u = 0; u < units.length && !hit; u += 1) {

@@ -381,6 +381,24 @@ function makeH(doc) {
     // 序数后缀要和数字对得上，100st / 500St.（Stück）仍是普通数字
     ['100st', '100 件', { sourceLang: 'de', targetLang: 'zh' }],
     ['3000 元2箱', '3000 RMB, 2 cartons', { sourceLang: 'zh', targetLang: 'en' }],
+    // [合并审计] NT$ / HK$ / A$ 等是各自的币种；$、dollars 与单独的「元」「块」说不准是哪国，不和对得上的币种报
+    ...[
+      ['NT$500', '新台币500元'],
+      ['NT$500', '500元'],
+      ['HK$500', '港币500元'],
+      ['A$500', '澳币500元'],
+      ['500 dollars', '500元'],
+      ['$5 per box', '5块一盒'],
+      ['C$5', '5加元'],
+      ['S$5', '5新加坡元'],
+      ['R$5', '5雷亚尔'],
+      ['MX$5', '5墨西哥比索'],
+      ['HKD 500', '500港元'],
+      ['TWD 500', '500台币'],
+    ].flatMap(([en, zh]) => [
+      [en, zh, { sourceLang: 'en', targetLang: 'zh' }],
+      [zh, en, { sourceLang: 'zh', targetLang: 'en' }],
+    ]),
     ['the 11th and the 21st', '11日和21日', { sourceLang: 'en', targetLang: 'zh' }],
   ];
   for (const [src, dst, opts] of okCases) {
@@ -422,6 +440,9 @@ function makeH(doc) {
     ['总价 3000 元', 'Total 3000 USD', { sourceLang: 'zh', targetLang: 'en' }, ['3000 元', '3000 USD']],
     ['€5', '£5', { sourceLang: 'en', targetLang: 'en' }, ['€5', '£5']],
     ['MOQ 100 $5', '起订量100，单价5欧元', { sourceLang: 'en', targetLang: 'zh' }, ['$5', '5欧元']],
+    ['NT$500', '500美元', { sourceLang: 'en', targetLang: 'zh' }, ['NT$500', '500美元']],
+    ['500美元', 'NT$500', { sourceLang: 'zh', targetLang: 'en' }, ['500美元', 'NT$500']],
+    ['R$5', '$5', { sourceLang: 'en', targetLang: 'en' }, ['R$5', '$5']],
     ['总价 3000 元2箱', 'Total 3000 USD 2 cartons', { sourceLang: 'zh', targetLang: 'en' }, ['3000 元', '3000 USD']],
     ['单价 5 美元1000 个起订', '€5 each, MOQ 1000', { sourceLang: 'zh', targetLang: 'en' }, ['5 美元', '€5']],
     ['100st', '200 件', { sourceLang: 'de', targetLang: 'zh' }, ['100', '200']],
