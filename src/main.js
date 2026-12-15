@@ -36,7 +36,7 @@ const waSound = require('./wa-sound');
 const { EventLog } = require('./eventlog');
 const records = require('./records');
 const { UndoSlot, shortName } = require('./undo');
-const { Unreplied, createUnrepliedOpener, withTimeout, todoKey } = require('./unreplied');
+const { Unreplied, createUnrepliedOpener, createManualFollowupController, withTimeout, todoKey } = require('./unreplied');
 const { Followup, chatOf } = require('./followup');
 const { customerHooks } = require('./customer-mcp');
 const { Translator, DEFAULT_MODES, retireModes, updateModes } = require('./translate');
@@ -74,7 +74,7 @@ const { createSelTranslate } = require('./sel-translate');
 const { createFocusGuard } = require('./focus-guard');
 const { setupPeerClock, webPeerNumber } = require('./peer-clock');
 const { setupCustomerIpc } = require('./crm/customer-ipc');
-const { zoneOfNumber } = require('./customer-time');
+const { zoneOfNumber, peerZone, customerPhone, fromChatId, fromText } = require('./customer-time');
 const { OfflineWatch, LITE_OFFLINE, WEB_OFFLINE, offlineMessage } = require('./offline-watch');
 const { createNetWatch, formatOfflineNotice, netDownDetail } = require('./net-watch');
 const { createBlindWatch } = require('./blind-watch');
@@ -1521,15 +1521,30 @@ async function scanUnreplied() {
   }
   unrepliedPushIfChanged();
 }
+const currentMember = () => (team && team.enrolled() ? String(team.state.email || team.state.deviceId || '').trim().toLowerCase() : '');
+const lastPeers = new Map();
+function rememberPeer(accId, info) {
+  if (!accId) return;
+  if (!info) { lastPeers.delete(accId); return; }
+  lastPeers.set(accId, {
+    chat: typeof info.chat === 'string' ? info.chat : '',
+    title: typeof info.title === 'string' ? info.title : '',
+    digits: typeof info.digits === 'string' ? info.digits : '',
+    why: typeof info.why === 'string' ? info.why : '',
+  });
+}
 function unrepliedPushIfChanged() {
-  const sig = JSON.stringify([unrepliedList().map((e) => [e.accountId, e.key, e.kind, e.what || '', e.last || '']), unrepliedDone().map((e) => [e.accountId, e.key, e.doneAt])]);
+  const sig = JSON.stringify([
+    unrepliedList().map((e) => [e.accountId, e.key, e.kind, e.what || '', e.last || '', e.manual ? 1 : 0, e.remindAt || 0]),
+    unrepliedDone().map((e) => [e.accountId, e.key, e.doneAt]),
+  ]);
   if (sig !== unrepliedSig) { unrepliedSig = sig; pushState(); }
 }
 function unrepliedList() {
-  return unrepliedStore().list(new Set(visibleAccounts().map((a) => a.id)));
+  return unrepliedStore().list(new Set(visibleAccounts().map((a) => a.id)), currentMember());
 }
 function unrepliedDone() {
-  return unrepliedStore().doneList(new Set(visibleAccounts().map((a) => a.id)));
+  return unrepliedStore().doneList(new Set(visibleAccounts().map((a) => a.id)), currentMember());
 }
 // ---- 来财能做什么（ai/status）：todo = 待跟进（见 followup.js），reply = 工作台的「AI 回复」（见 reply-ai.js）----
 // 问到了 30 分钟后再问，问不到（断网、超时）5 分钟后再问；换了团队登录马上重问。同一时间只问一次（怎么记见 cloud-caps.js）
@@ -1603,7 +1618,7 @@ function aiReplyQuota() {
   askCaps(key);
 }
 const followup = new Followup({
-  analyzed: (id, key) => unrepliedStore().analyzed(id, key),
+  analyzed: (id, key) => unrepliedStore().analyzed(id, key, currentMember()),
   supported: todoSupported,
   // 排在翻译后面：用户点的翻译、收到消息的自动翻译（正在翻的和排着的）都没有时才问。后台补翻不算，不然可能一直等
   idle: () => {
@@ -1614,7 +1629,7 @@ const followup = new Followup({
   send: (messages) => translator.todo(messages),
   onResult: (id, key, info, result, meta) => {
     if (!findAcc(id)) return;
-    unrepliedStore().setTodo(id, key, info, result, meta);
+    unrepliedStore().setTodo(id, key, info, result, meta, currentMember());
     unrepliedPushIfChanged();
   },
 });
@@ -1648,7 +1663,8 @@ const unrepliedOpener = createUnrepliedOpener({
   store: () => unrepliedStore(),
   findAcc: (id) => findAcc(id),
   isLite,
-  locked: () => locked,
+  locked: () => uiPrivacyLocked(),
+  member: () => currentMember(),
   webContents: (id) => {
     const view = views.get(id);
     return view && !view.webContents.isDestroyed() && !pendingLoad.has(id) && !problems.has(id) ? view.webContents : null;
@@ -1662,6 +1678,59 @@ const unrepliedOpener = createUnrepliedOpener({
   activate: async (id) => { notifier.showWindow(); await userActivate(id); },
   liteOpen: (id, jid) => { liteOpen.set(id, jid); syncLiteWatch(); pushState(); },
   openNumber: (id, digits) => chatOpener.openForUser({ accountId: id, phone: digits, force: true }),
+});
+const canResolveManual = (acc) => !uiPrivacyLocked()
+  && !!acc
+  && page === 'account'
+  && acc.id === activeId
+  && !problems.has(acc.id)
+  && loginStates.get(acc.id) === 'logged_in';
+async function resolveActiveChatForManual(acc) {
+  if (!canResolveManual(acc)) return null;
+  const customers = customerStore ? customerStore.list().filter((c) => !parkedCustomer(c)) : [];
+  if (isLite(acc)) {
+    if (!liteHost || liteStates.get(acc.id)?.status !== 'open') return null;
+    const jid = liteOpen.get(acc.id) || '';
+    if (!jid) return null;
+    const view = liteViews.get(acc.id);
+    const title = view && view.jid === jid && view.title ? String(view.title).trim() : '';
+    const name = title || jid;
+    const prev = lastPeers.get(acc.id);
+    const lookedUp = prev && prev.chat === jid ? (prev.digits || '') : '';
+    const zone = peerZone({ chat: jid, title: name, lookedUp, customerPhone: customerPhone(customers, acc.id, name) });
+    const idInfo = fromChatId(jid);
+    const digits = idInfo.group ? '' : (idInfo.digits || fromText(name) || lookedUp || '');
+    return { key: jid, name, digits, jid, zone };
+  }
+  const view = views.get(acc.id);
+  if (!view || pendingLoad.has(acc.id) || view.webContents.isDestroyed()) return null;
+  const wc = view.webContents;
+  if (!isWhatsAppUrl(wc.getURL())) return null;
+  const fresh = await withTimeout(waPage.readChatPeer(wc), 600, null);
+  const latestAcc = findAcc(acc.id);
+  if (!canResolveManual(latestAcc) || views.get(acc.id) !== view || pendingLoad.has(acc.id) || wc.isDestroyed() || !isWhatsAppUrl(wc.getURL())) return null;
+  if (!fresh || !fresh.title || !String(fresh.title).trim()) return null;
+  const title = String(fresh.title).trim();
+  const key = todoKey(title);
+  if (!key) return null;
+  const prev = lastPeers.get(acc.id);
+  const samePrev = !!(prev && todoKey(prev.title) === key && (!fresh.chat || !prev.chat || fresh.chat === prev.chat));
+  const chat = fresh.chat || (samePrev ? prev.chat : '') || '';
+  const lookedUp = samePrev ? (prev.digits || '') : '';
+  const zone = peerZone({ chat, title, lookedUp, customerPhone: customerPhone(customers, acc.id, title) });
+  const idInfo = fromChatId(chat);
+  const digits = idInfo.group ? '' : (idInfo.digits || fromText(title) || lookedUp || '');
+  return { key, name: key, digits, jid: '', zone };
+}
+const manualFollowup = createManualFollowupController({
+  store: () => unrepliedStore(),
+  locked: () => uiPrivacyLocked(),
+  findAcc: (id) => findAcc(id),
+  canPruneAccounts: () => accountsFileOk,
+  currentMember,
+  resolveChat: resolveActiveChatForManual,
+  flushNow: writeUnrepliedNow,
+  onChanged: unrepliedPushIfChanged,
 });
 
 const regionName = (() => {
@@ -1707,6 +1776,7 @@ function setLocked(on) {
   locked = on;
   if (on) {
     abortConfirm();
+    closeContextMenu();
     mcp?.controller.clearAuth();
     undoSlot.clear();
     clearDownloadToast();
@@ -2071,8 +2141,18 @@ function pushState() {
         teamNote: acc.teamNote || '',
       };
     }),
-    // 待回复：锁着时只给个数，不给名字
-    unreplied: (() => { const list = unrepliedList(); return { count: list.length, list: locked ? [] : list, done: locked ? [] : unrepliedDone() }; })(),
+    // 待回复：锁着时只给个数，不给名字；登录锁或强制更新锁期间不外泄（兼容独立沙箱调用 pushState）
+    unreplied: (() => {
+      const lgnLocked = loginLocked();
+      const upgLocked = typeof upgradeLocked === 'function' ? upgradeLocked() : !!(team && team.upgradeRequired && team.enrolled() && !lgnLocked);
+      const priv = typeof uiPrivacyLocked === 'function' ? uiPrivacyLocked() : !!(locked || lgnLocked || upgLocked);
+      const list = unrepliedList();
+      return {
+        count: priv ? (locked && !lgnLocked && !upgLocked ? list.length : 0) : list.length,
+        list: priv ? [] : list,
+        done: priv ? [] : unrepliedDone(),
+      };
+    })(),
     openHistory: page === 'opennum' && !locked ? recentOpens() : [], // 开聊页下面的开聊历史，只在这一页上算
     lite: liteStateForShell(),
     totalMB: memoryManager.totalMB(),
@@ -2106,6 +2186,7 @@ function refresh() {
   pushState();
   if (upgNow && !upgradeWasLocked) {
     abortConfirm();
+    closeContextMenu();
     mcp?.controller.clearAuth();
     selTr?.hide();
     mcpModule?.closeSettings();
@@ -2183,6 +2264,7 @@ const TEAM_PROXY_PROBLEM = {
 // 停掉并隐藏一个号（被后台收回、电脑被停用、或不允许私人号）。数据全部保留
 function parkAccount(acc) {
   abortConfirm(acc.id);
+  closeContextMenu();
   swAuthTracker.forgetAccount(acc.id);
   hangGuard.forget(acc.id);
   netWatch.forget(acc.id);
@@ -2196,6 +2278,8 @@ function parkAccount(acc) {
   liteViews.delete(acc.id);
   liteUnreadChats.delete(acc.id);
   liteOpen.delete(acc.id);
+  lastPeers.delete(acc.id);
+  manualFollowup.onParkAccount(acc.id);
   resetLiteBackfill(acc.id);
   mcp?.controller.gate.clearAccount(acc.id);
   notifier.forget(acc.id);
@@ -3501,8 +3585,9 @@ async function removeAccount(id, { timeoutMs } = {}) {
   liteViews.delete(id);
   liteUnreadChats.delete(id);
   liteOpen.delete(id);
+  lastPeers.delete(id);
   resetLiteBackfill(id);
-  unrepliedStore().drop(id);
+  manualFollowup.onRemoveAccount(id);
   followup.forget(id);
   mcp?.controller.gate.clearAccount(id);
   notifier.forget(id);
@@ -4010,6 +4095,7 @@ async function checkLoginLock() {
     console.warn('团队后台要求登录：所有账号停下，显示登录页');
     cancelBootByGen();
     abortConfirm();
+    closeContextMenu();
     mcp?.controller.clearAuth();
     undoSlot.clear();
     clearDownloadToast();
@@ -4068,23 +4154,30 @@ function setupTeam() {
       // 换了人登录：上一个人解不开的旧队列文件也删（还在的队列由 crmReconcile 按 keepQueue 删）；断开 MCP 会话并清空日志/授权、弹窗、客户卡、收款通知、AI 回复/草稿与撤销槽
       personChanged: () => {
         abortConfirm();
+        closeContextMenu();
         mcp?.controller.clearForPersonChange();
         clearMcpAiLogDisk();
         notifier.clearPopups();
         blindWatch.resetAll();
+        lastPeers.clear();
+        manualFollowup.onPersonChanged();
         crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
       },
       onTokenGone: () => {
         abortConfirm();
+        closeContextMenu();
         mcp?.controller.clearAuth();
         notifier.clearPopups();
         blindWatch.resetAll();
+        lastPeers.clear();
+        manualFollowup.onTokenGone();
         crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
       },
       onUpgradeRequired,
       onUpgradeCleared: () => updater?.clearForcedUpgrade(),
       refresh: () => {
         if (team && !team.upgradeRequired) updater?.clearForcedUpgrade();
+        manualFollowup.reconcile();
         // 第一次问到后台是“提示登录”：用户在账号页或欢迎页时换成登录页
         if (!loginLocked() && ['account', 'welcome'].includes(page) && promptLogin()) page = 'login';
         refresh();
@@ -4129,6 +4222,8 @@ function setupTeam() {
   setInterval(upload, CRM_UPLOAD_MS).unref?.();
   // 停着的号启动时就不运行（以最后一次同步的结果为准）
   for (const acc of accounts) if (acc.teamNeedsProxy && !isParked(acc)) problems.set(acc.id, { ...TEAM_PROXY_PROBLEM });
+  // 启动时收敛清理成员失配/退登/已停用或不存在账号的手动跟进磁盘残余
+  manualFollowup.reconcile();
 }
 
 const SHELL_STALL_MS = 10000; // 主进程两次计时之间隔了这么久，算卡住过
@@ -4456,22 +4551,40 @@ handleShell('notif:clear', () => {
 });
 // 待回复：点一个对话打开它；点圆圈（办完了）挪到「已完成」，那里点绿勾放回去（不再弹撤销）
 handleShell('unreplied:open', (data) => {
+  if (uiPrivacyLocked()) return { result: 'gone' };
   if (!data || typeof data.accountId !== 'string' || typeof data.key !== 'string') return { result: 'gone' };
   return unrepliedOpener.open(data.accountId, data.key, data.force === true);
 });
 handleShell('unreplied:dismiss', (data) => {
+  if (uiPrivacyLocked()) return false;
   if (!data || typeof data.accountId !== 'string' || typeof data.key !== 'string') return false;
+  if (!findAcc(data.accountId)) return false;
   const store = unrepliedStore();
-  if (!store.done(data.accountId, data.key)) return false;
+  if (!store.done(data.accountId, data.key, currentMember())) return false;
   unrepliedPushIfChanged();
   return true;
 });
 handleShell('unreplied:restore', (data) => {
+  if (uiPrivacyLocked()) return false;
   if (!data || typeof data.accountId !== 'string' || typeof data.key !== 'string') return false;
+  if (!findAcc(data.accountId)) return false;
   const kind = data.kind === 'reply' || data.kind === 'todo' ? data.kind : null;
-  if (!unrepliedStore().restore(data.accountId, data.key, kind)) return false;
+  if (!unrepliedStore().restore(data.accountId, data.key, kind, currentMember())) return false;
   unrepliedPushIfChanged();
   return true;
+});
+// 手动「稍后跟进」（#41）：锁屏态拒绝全部读写并返回 { ok: false }；由 handleShell 保证 e.sender === shellView.webContents
+handleShell('unreplied:manual-options', (data) => {
+  if (uiPrivacyLocked() || !data || typeof data.accountId !== 'string') return { ok: false };
+  return manualFollowup.options(data.accountId);
+});
+handleShell('unreplied:manual-set', (data) => {
+  if (uiPrivacyLocked() || !data || typeof data.accountId !== 'string' || typeof data.preset !== 'string') return { ok: false };
+  return manualFollowup.set(data.accountId, data.preset);
+});
+handleShell('unreplied:manual-cancel', (data) => {
+  if (uiPrivacyLocked() || !data || typeof data.accountId !== 'string' || typeof data.key !== 'string') return { ok: false };
+  return manualFollowup.cancel(data.accountId, data.key);
 });
 // ---- 撤销：删除、清空、解散分组以后，界面给几秒“撤销”（见 undo.js） ----
 // kind：撤销后界面要刷新哪一块；where：在哪里操作的（panel 右侧面板、side 侧栏、body 内容区），界面按它摆提示
@@ -4760,7 +4873,7 @@ const ctx = {
   crmServer: () => (team && team.enrolled() ? team.server : ''),
   testOrderBase: !app.isPackaged && process.env.WASWITCH_TEST_TEAM_SERVER ? process.env.WASWITCH_TEST_TEAM_SERVER : '',
   openExternal: (url) => shell.openExternal(url),
-  onPeer: (accId, info) => crmIpc?.onPeer(accId, info),
+  onPeer: (accId, info) => { rememberPeer(accId, info); crmIpc?.onPeer(accId, info); },
   crmMatched: (accId, hint) => (crmIpc ? crmIpc.matchedOf(accId, hint) : null),
   readChat: (accId, max) => readChatForExtract(accId, max),
   get editorPrefill() { return editorPrefill; },
@@ -4822,6 +4935,7 @@ handleShell('team:login', async ({ email, code } = {}) => {
   const r = await team.login({ email: typeof email === 'string' ? email : '', code: typeof code === 'string' ? code : '' });
   if (r && r.ok) {
     loginPrompted = true; loginAsked = false;
+    manualFollowup.onLogin();
     await checkLoginLock(); refresh(); trIpc.retryCloudErrors(); paymentNotify?.sync();
     const key = capsKey(); if (key && !capsFresh(key)) askCaps(key);
   }
@@ -4830,6 +4944,7 @@ handleShell('team:login', async ({ email, code } = {}) => {
 // 主动退出登录：停止采集，本机还没传的聊天留着（同一个人再登录接着传；换了人登录时 login() 清掉团队号，crmReconcile 再删）
 handleShell('team:logout', async () => {
   abortConfirm();
+  closeContextMenu();
   mcp?.controller.clearAuth();
   notifier.clearPopups();
   undoSlot.clear();
@@ -4837,6 +4952,8 @@ handleShell('team:logout', async () => {
   mcpModule?.closeSettings();
   paymentNotify?.reset();
   blindWatch.resetAll();
+  lastPeers.clear();
+  manualFollowup.onLogout();
   trIpc?.clearSessionDrafts();
   cloudCaps = { ...NO_CAPS };
   userPickedTab = false;
@@ -4987,53 +5104,87 @@ onShell('open-link', (url) => { if (isSafeLink(url)) shell.openExternal(url); })
 
 // 右键账号或点顶栏“⋯”：编辑 / 刷新 / 通知 / 删除
 // 顶栏“⋯”旁边已经有常驻的刷新按钮，从顶栏打开时菜单里不再放“刷新”（shen 2026-10-27）；右键侧栏的号照旧有
-onShell('context', (id, from) => {
-  const acc = findAcc(id);
-  if (!acc || !winAlive()) return;
-  const accMenu = Menu.buildFromTemplate([
-    { label: '编辑名称、颜色和代理…', click: () => openEditor(id) },
-    ...(from === 'top' ? [] : [{ label: isLite(acc) ? '重新连接' : '刷新', click: () => (problems.has(id) || isLite(acc) || !views.has(id) ? retryNow(id) : views.get(id)?.webContents.reload()) }]),
-    {
-      label: '不弹通知', type: 'checkbox', checked: acc.muted,
-      click: () => { acc.muted = !acc.muted; saveAccounts(); notifier.refresh(); pushState(); },
-    },
-    // 勿扰管所有号（和菜单栏图标、Dock 图标里的是同一个），只在 Mac 上有
-    ...(macDnd ? [dndMenuItem({ settings, set: setDndFor })] : []),
-    {
-      label: isLite(acc) ? '拼写检查（轻量模式不支持）'
-        : process.platform === 'darwin' ? '拼写检查（英文）'
-          : `拼写检查（英文，第一次会${acc.proxy ? '通过本号代理' : '直连'}下载词典）`, type: 'checkbox', checked: acc.spellcheck, enabled: !isLite(acc),
-      click: () => setSpellcheck(id, !acc.spellcheck),
-    },
-    {
-      label: isLite(acc) ? '缩放（轻量模式不支持）' : `缩放（${Math.round((acc.zoom || DEFAULT_ZOOM) * 100)}%）`,
-      enabled: !isLite(acc),
-      submenu: [
-        { label: '放大', accelerator: 'CmdOrCtrl+=', registerAccelerator: false, click: () => stepZoom(id, 1) },
-        { label: '缩小', accelerator: 'CmdOrCtrl+-', registerAccelerator: false, click: () => stepZoom(id, -1) },
-        { label: '还原到默认 90%', accelerator: 'CmdOrCtrl+0', registerAccelerator: false, enabled: (acc.zoom || DEFAULT_ZOOM) !== DEFAULT_ZOOM, click: () => stepZoom(id, 0) },
-      ],
-    },
-    { label: '打开下载文件夹', enabled: !uiPrivacyLocked(), click: () => openAccountDownloadFolder(acc) },
-    // 内存数字从顶栏挪到这里（设计复查第 2 条），只看不点；轻量号是平均到每个号的近似值
-    ...(memoryManager.usageMB.get(id) ? [{ label: `内存${isLite(acc) ? '约' : ''} ${memoryManager.usageMB.get(id)} MB`, enabled: false }] : []),
-    { type: 'separator' },
-    // 不用拖也能排：上移、下移、移到分组
-    { label: '上移', click: () => stepAccount(id, -1) },
-    { label: '下移', click: () => stepAccount(id, 1) },
-    {
-      label: '移到分组',
-      submenu: [
-        { label: '未分组', type: 'radio', checked: !groupOf(acc), click: () => moveAccount(id, '', null) },
-        ...groups.map((g) => ({ label: g.name, type: 'radio', checked: acc.groupId === g.id, click: () => moveAccount(id, g.id, null) })),
-        { type: 'separator' },
-        { label: '新建分组…', enabled: groups.length < GROUP_MAX, click: () => createGroup(id) },
-      ],
-    },
-    { type: 'separator' },
-    { label: isLite(acc) ? `删除「${acc.name}」并退出登录…` : `删除「${acc.name}」…`, click: () => removeAccount(id) },
-  ]);
-  if (winAlive()) accMenu.popup({ window: win });
+let activeContextMenu = null;
+function closeContextMenu() {
+  const m = activeContextMenu;
+  activeContextMenu = null;
+  if (!m) return;
+  try { m.closePopup(winAlive() ? win : undefined); } catch {}
+}
+onShell('context', async (id, from) => {
+  try {
+    if (uiPrivacyLocked()) return;
+    closeContextMenu();
+    const acc = findAcc(id);
+    if (!acc || !winAlive()) return;
+    let followItems = [];
+    if (from === 'top') {
+      const items = await manualFollowup.menuItems(id, {
+        onSet: (applied, chat) => {
+          const expectedMember = applied.member;
+          const prev = applied.prev;
+          offerUndo({ kind: 'state', where: 'body', text: `已设稍后跟进：${applied.option.label}` }, () => {
+            if (uiPrivacyLocked() || currentMember() !== expectedMember || !findAcc(id)) return;
+            if (prev) unrepliedStore().setManual(id, chat.key, { name: prev.name, digits: prev.digits, jid: prev.jid }, { remindAt: prev.remindAt, what: prev.what, member: prev.member || '' });
+            else unrepliedStore().cancelManual(id, chat.key, expectedMember);
+            unrepliedPushIfChanged();
+          });
+        },
+      });
+      if (uiPrivacyLocked() || !findAcc(id) || !winAlive()) return;
+      if (items.length) followItems = [...items, { type: 'separator' }];
+    }
+    const guardClick = (fn) => () => { if (uiPrivacyLocked() || !findAcc(id)) return; fn(); };
+    const menu = Menu.buildFromTemplate([
+      ...followItems,
+      { label: '编辑名称、颜色和代理…', click: guardClick(() => openEditor(id)) },
+      ...(from === 'top' ? [] : [{ label: isLite(acc) ? '重新连接' : '刷新', click: guardClick(() => (problems.has(id) || isLite(acc) || !views.has(id) ? retryNow(id) : views.get(id)?.webContents.reload())) }]),
+      {
+        label: '不弹通知', type: 'checkbox', checked: acc.muted,
+        click: guardClick(() => { acc.muted = !acc.muted; saveAccounts(); notifier.refresh(); pushState(); }),
+      },
+      // 勿扰管所有号（和菜单栏图标、Dock 图标里的是同一个），只在 Mac 上有
+      ...(macDnd ? [dndMenuItem({ settings, set: (ms) => { if (uiPrivacyLocked()) return; setDndFor(ms); } })] : []),
+      {
+        label: isLite(acc) ? '拼写检查（轻量模式不支持）'
+          : process.platform === 'darwin' ? '拼写检查（英文）'
+            : `拼写检查（英文，第一次会${acc.proxy ? '通过本号代理' : '直连'}下载词典）`, type: 'checkbox', checked: acc.spellcheck, enabled: !isLite(acc),
+        click: guardClick(() => setSpellcheck(id, !acc.spellcheck)),
+      },
+      {
+        label: isLite(acc) ? '缩放（轻量模式不支持）' : `缩放（${Math.round((acc.zoom || DEFAULT_ZOOM) * 100)}%）`,
+        enabled: !isLite(acc),
+        submenu: [
+          { label: '放大', accelerator: 'CmdOrCtrl+=', registerAccelerator: false, click: guardClick(() => stepZoom(id, 1)) },
+          { label: '缩小', accelerator: 'CmdOrCtrl+-', registerAccelerator: false, click: guardClick(() => stepZoom(id, -1)) },
+          { label: '还原到默认 90%', accelerator: 'CmdOrCtrl+0', registerAccelerator: false, enabled: (acc.zoom || DEFAULT_ZOOM) !== DEFAULT_ZOOM, click: guardClick(() => stepZoom(id, 0)) },
+        ],
+      },
+      { label: '打开下载文件夹', enabled: !uiPrivacyLocked(), click: guardClick(() => openAccountDownloadFolder(acc)) },
+      // 内存数字从顶栏挪到这里（设计复查第 2 条），只看不点；轻量号是平均到每个号的近似值
+      ...(memoryManager.usageMB.get(id) ? [{ label: `内存${isLite(acc) ? '约' : ''} ${memoryManager.usageMB.get(id)} MB`, enabled: false }] : []),
+      { type: 'separator' },
+      // 不用拖也能排：上移、下移、移到分组
+      { label: '上移', click: guardClick(() => stepAccount(id, -1)) },
+      { label: '下移', click: guardClick(() => stepAccount(id, 1)) },
+      {
+        label: '移到分组',
+        submenu: [
+          { label: '未分组', type: 'radio', checked: !groupOf(acc), click: guardClick(() => moveAccount(id, '', null)) },
+          ...groups.map((g) => ({ label: g.name, type: 'radio', checked: acc.groupId === g.id, click: guardClick(() => moveAccount(id, g.id, null)) })),
+          { type: 'separator' },
+          { label: '新建分组…', enabled: groups.length < GROUP_MAX, click: guardClick(() => createGroup(id)) },
+        ],
+      },
+      { type: 'separator' },
+      { label: isLite(acc) ? `删除「${acc.name}」并退出登录…` : `删除「${acc.name}」…`, click: guardClick(() => removeAccount(id)) },
+    ]);
+    if (!winAlive()) return;
+    activeContextMenu = menu;
+    menu.popup({ window: win, callback: () => { if (activeContextMenu === menu) activeContextMenu = null; } });
+  } catch (err) {
+    console.error(`界面操作 context 出错：${err && err.stack ? err.stack : err}`);
+  }
 });
 
 // ---------- 分组 ----------

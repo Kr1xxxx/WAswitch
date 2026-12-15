@@ -132,6 +132,8 @@ jobs:
         run: npm run check:font-weights
       - name: WhatsApp 改版读不到对话报警与上报 blind 自检（#30）
         run: node scripts/check-blind-watch.js
+      - name: 手动稍后跟进自检（4 种时间与客户深夜 DST 换算、防回复误删、覆盖去重、换人退登停号隔离、锁屏拦截与原子持久化，#41）
+        run: node scripts/check-manual-followup.js
       - run: sudo apt-get update && sudo apt-get install -y xvfb fonts-dejavu-core fonts-dejavu-mono
       - name: 卡片、翻译页按自己的大小排版（容器查询）
         run: xvfb-run -a npx electron --no-sandbox scripts/check-container-layout.js
