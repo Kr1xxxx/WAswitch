@@ -234,15 +234,21 @@
     return { text: s, tokens };
   }
 
+  const NO_PREFIX = Object.freeze({ unit: '', text: '' });
+  // parsePrefixCurrency 认得的前置货币写法
+  const PREFIX_CURRENCY_MARK = /^(?:\$|€|£|¥|￥|USD|EUR|GBP|RMB|CNY)$/i;
+
+  // 返回 { unit, text }：text 为原文里写的货币前缀（含与数字之间的空格），供提示文案原样展示
   function parsePrefixCurrency(before) {
     const m = /(US\$|AU\$|CA\$|\$|€|£|¥|￥|\b(?:USD|EUR|GBP|RMB|CNY))\s*$/i.exec(before);
-    if (!m) return '';
+    if (!m) return NO_PREFIX;
     const tok = m[1].toUpperCase();
-    if (tok === '$' || tok.endsWith('$') || tok === 'USD') return 'usd';
-    if (tok === '€' || tok === 'EUR') return 'eur';
-    if (tok === '£' || tok === 'GBP') return 'gbp';
-    if (tok === '¥' || tok === '￥' || tok === 'RMB' || tok === 'CNY') return 'cny';
-    return '';
+    let unit = '';
+    if (tok === '$' || tok.endsWith('$') || tok === 'USD') unit = 'usd';
+    else if (tok === '€' || tok === 'EUR') unit = 'eur';
+    else if (tok === '£' || tok === 'GBP') unit = 'gbp';
+    else if (tok === '¥' || tok === '￥' || tok === 'RMB' || tok === 'CNY') unit = 'cny';
+    return unit ? { unit, text: m[0] } : NO_PREFIX;
   }
 
   function parseScale(after) {
@@ -447,7 +453,102 @@
     return p;
   }
 
+  // 中文数字（软数字）：只用来抵消另一边多出来的同值阿拉伯数字，自己永远不报
+  const CN_DIGIT = new Map([
+    [0x96f6, 0], [0x3007, 0], // 零 〇
+    [0x4e00, 1], [0x4e8c, 2], [0x4e24, 2], [0x5169, 2], [0x4fe9, 2], // 一 二 两 兩 俩
+    [0x4e09, 3], [0x56db, 4], [0x4e94, 5], [0x516d, 6], [0x4e03, 7], [0x516b, 8], [0x4e5d, 9],
+  ]);
+  const CN_UNIT = new Map([[0x5341, 10], [0x767e, 100], [0x5343, 1000], [0x4e07, 10000], [0x842c, 10000]]); // 十 百 千 万 萬
+  const CN_RUN_MAX = 16;
+  const CN_MAX_VALUE = 99999999;
+  // 紧挨着这些字的中文数字不算（亿、半、几：数值说不准）
+  const isCnBlockCode = (c) => c === 0x4ebf || c === 0x5104 || c === 0x534a || c === 0x51e0 || c === 0x5e7e; // 亿 億 半 几 幾
+  // 可能是货币或单位开头的字（含英文字母、货币符号、% 和中文单位首字）
+  const SOFT_UNIT_CJK = new Set([...'毫厘公英寸克千盎美欧人元块€£¥￥'].map((c) => c.charCodeAt(0)));
+  const isSoftUnitEdge = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 36 || c === 37 || c === 34 || SOFT_UNIT_CJK.has(c);
+  const ORDINAL_SUFFIX = /^(?:st|nd|rd|th)(?![A-Za-z])/i;
+  // 序数后缀要和数字对得上（1st 2nd 3rd 11th 12th 13th 21st…），100st、500St.（德语 Stück）不算序数
+  function ordinalSuffixOf(n) {
+    const t = n % 100;
+    if (t >= 11 && t <= 13) return 'th';
+    const d = n % 10;
+    return d === 1 ? 'st' : d === 2 ? 'nd' : d === 3 ? 'rd' : 'th';
+  }
+  const isCnNumCode = (c) => CN_DIGIT.has(c) || CN_UNIT.has(c);
+
+  // 解析一段连续中文数字；解析不了或超过 99,999,999 返回 null
+  function parseCnNumeral(run, from, to) {
+    let allDigits = true;
+    for (let i = from; i < to; i += 1) {
+      if (!CN_DIGIT.has(run.charCodeAt(i))) { allDigits = false; break; }
+    }
+    if (allDigits) {
+      // 单字或逐位读法（二零二六 = 2026）
+      let v = 0;
+      for (let i = from; i < to; i += 1) v = v * 10 + CN_DIGIT.get(run.charCodeAt(i));
+      return v <= CN_MAX_VALUE ? v : null;
+    }
+    let total = 0;
+    let section = 0;
+    let secUnit = Infinity; // 本段（万以下）上一个用过的单位，单位必须递减
+    let lastUnit = 0; // 紧挨在末尾数字前的单位（用于 一千二 = 1200、两万五 = 25000）
+    let num = -1;
+    let sawZero = false;
+    let usedWan = false;
+    for (let i = from; i < to; i += 1) {
+      const c = run.charCodeAt(i);
+      if (CN_DIGIT.has(c)) {
+        const d = CN_DIGIT.get(c);
+        if (num !== -1) return null; // 三四百 这类两个数字连写，说不准
+        if (d === 0) { sawZero = true; lastUnit = 0; continue; }
+        num = d;
+        continue;
+      }
+      const u = CN_UNIT.get(c);
+      if (u === 10000) {
+        if (usedWan || (section === 0 && num === -1)) return null; // 万一、万万
+        section += num === -1 ? 0 : num;
+        total = section * 10000;
+        section = 0;
+        secUnit = Infinity;
+        num = -1;
+        usedWan = true;
+        lastUnit = 10000;
+        sawZero = false;
+        continue;
+      }
+      if (u >= secUnit) return null;
+      if (num === -1) {
+        if (u !== 10 || section !== 0 || sawZero) return null; // 只有段首的「十」可省「一」（十五）
+        num = 1;
+      }
+      section += num * u;
+      secUnit = u;
+      lastUnit = u;
+      num = -1;
+      sawZero = false;
+    }
+    if (num !== -1) {
+      if (!sawZero && lastUnit >= 100) section += num * (lastUnit / 10);
+      else section += num;
+    }
+    const v = total + section;
+    return v <= CN_MAX_VALUE ? v : null;
+  }
+
+  function addSoft(soft, unit, value) {
+    let byVal = soft.get(unit);
+    if (!byVal) { byVal = new Map(); soft.set(unit, byVal); }
+    byVal.set(value, (byVal.get(value) || 0) + 1);
+  }
+
   function extractNumbers(rawText, lang) {
+    return extractAll(rawText, lang).tokens;
+  }
+
+  // tokens：阿拉伯数字等硬数字（照旧比对）；soft：中文数字与英文序数（15th），只抵消不报（unit -> Map(value -> 个数)）
+  function extractAll(rawText, lang) {
     const norm = normalizeChars(rawText);
     const locale = resolveLocale(lang, norm);
     const masked = maskNoise(norm, locale);
@@ -459,10 +560,34 @@
     let hasSpecUnit = false;
     let hasSingleOne = false;
     let hasLeadZeroDec = false;
+    const soft = new Map();
+    let hardEnd = 0;
 
     for (let pos = 0; pos < bodyLen; ) {
       const ch = body.charCodeAt(pos);
       if (ch < 48 || ch > 57) {
+        if (ch >= 0x3007 && pos >= hardEnd && isCnNumCode(ch)) {
+          const runStart = pos;
+          let runEnd = pos + 1;
+          while (runEnd < bodyLen && isCnNumCode(body.charCodeAt(runEnd))) runEnd += 1;
+          pos = runEnd;
+          if (runEnd - runStart > CN_RUN_MAX) continue;
+          if (runStart > 0 && isCnBlockCode(body.charCodeAt(runStart - 1))) continue;
+          if (runEnd < bodyLen && isCnBlockCode(body.charCodeAt(runEnd))) continue;
+          const v = parseCnNumeral(body, runStart, runEnd);
+          if (v === null) continue;
+          // 单位快筛：前后紧邻（跳过空格）的字不可能是货币或单位开头时不跑正则
+          let bp = runStart - 1;
+          while (bp >= 0 && body.charCodeAt(bp) === 32) bp -= 1;
+          const pre = bp >= 0 && isSoftUnitEdge(body.charCodeAt(bp))
+            ? parsePrefixCurrency(body.slice(Math.max(0, runStart - 8), runStart)) : NO_PREFIX;
+          let ap = runEnd;
+          while (ap < bodyLen && body.charCodeAt(ap) === 32) ap += 1;
+          const suf = ap < bodyLen && isSoftUnitEdge(body.charCodeAt(ap))
+            ? parseSuffixUnit(body.slice(runEnd, runEnd + 24), '') : NO_SUFFIX;
+          addSoft(soft, suf.unit || pre.unit, v);
+          continue;
+        }
         pos += 1;
         continue;
       }
@@ -485,6 +610,16 @@
         pos = end;
         numStr = body.slice(start, end);
         const v = end - start <= 15 ? intVal : Number(numStr);
+        // 英文序数 15th / 2nd / 3rd：当软数字（15th 对「15日」「15号」「十五」都可能），不当硬数字报
+        if (end - start <= 3 && (sep === 115 || sep === 110 || sep === 114 || sep === 116 || sep === 83 || sep === 78 || sep === 82 || sep === 84)) {
+          const om = ORDINAL_SUFFIX.exec(body.slice(end, end + 3));
+          if (om && om[0].toLowerCase() === ordinalSuffixOf(v)) {
+            pos = end + om[0].length;
+            hardEnd = pos;
+            addSoft(soft, '', v);
+            continue;
+          }
+        }
         baseVals = Number.isFinite(v) ? [v] : null;
       } else if (
         (sep === 44 || sep === 46) && p - start <= 3 && ch !== 48 && p + 3 < bodyLen
@@ -510,7 +645,7 @@
       if (!baseVals || !baseVals.length) continue;
 
       // 前置货币快筛：前一个非空字符是数字时直接跳过正则
-      let prefixCur = '';
+      let prefixCur = NO_PREFIX;
       if (start > 0) {
         let bp = start - 1;
         while (bp >= 0 && body.charCodeAt(bp) === 32) bp -= 1;
@@ -518,6 +653,8 @@
           const bc = body.charCodeAt(bp);
           if (bc < 48 || bc > 57) {
             prefixCur = parsePrefixCurrency(body.slice(Math.max(0, start - 8), start));
+            // 前一个数字已把这个货币当作后置货币吃掉（100 USD 90 EUR 里的 USD），不再算本数字的前置货币
+            if (prefixCur.unit && start - prefixCur.text.length < hardEnd) prefixCur = NO_PREFIX;
           }
         }
       }
@@ -536,11 +673,21 @@
             after = body.slice(end, end + 24);
             scale = parseScale(after);
             suffix = parseSuffixUnit(after.slice(scale.len), numStr);
+            if (CURRENCY_UNITS.has(suffix.unit)) {
+              // 货币其实属于下一个数字时不当后置货币：本数字已有不同的前置货币（$5 ¥35、USD 100 RMB 700），
+              // 或货币前有空格、后面紧跟数字、且这种写法能当前置货币（MOQ 100 $5；「3000 元2箱」的元只能是后置，保留）
+              const rest = after.slice(scale.len);
+              const r0 = rest.charCodeAt(0);
+              const nextCh = rest.charCodeAt(suffix.len);
+              if ((prefixCur.unit && suffix.unit !== prefixCur.unit)
+                || ((r0 === 32 || r0 === 9) && nextCh >= 48 && nextCh <= 57
+                  && PREFIX_CURRENCY_MARK.test(rest.slice(0, suffix.len).trim()))) suffix = NO_SUFFIX;
+            }
           }
         }
       }
 
-      const unit = suffix.unit || prefixCur;
+      const unit = suffix.unit || prefixCur.unit;
       if (SPEC_UNITS.has(unit)) hasSpecUnit = true;
       const values = scale.mult === 1 ? baseVals : baseVals.map((v) => cleanFloat(v * scale.mult));
 
@@ -549,6 +696,11 @@
       if (scale.text) display = `${display}${scale.text}`;
       const rawUnit = SPEC_UNITS.has(unit) && suffix.text ? after.slice(scale.len, scale.len + suffix.len) : '';
       if (rawUnit) display = `${display}${rawUnit}`;
+      // 金额照原文带上货币（$12.5、12.5欧元、3000 USD），币种不对时提示里看得出来
+      if (CURRENCY_UNITS.has(unit)) {
+        const curAfter = CURRENCY_UNITS.has(suffix.unit) ? after.slice(scale.len, scale.len + suffix.len) : '';
+        display = `${prefixCur.text}${display}${curAfter}`.replace(/\s+/g, ' ').trim();
+      }
 
       if (unit === '' && values.length === 1 && values[0] === 1 && scale.len === 0 && numStr.length === 1) hasSingleOne = true;
       if (unit === '' && numStr.length >= 3 && numStr.length <= 4 && numStr.charCodeAt(0) === 48 && (numStr.charCodeAt(1) === 46 || numStr.charCodeAt(1) === 44)) hasLeadZeroDec = true;
@@ -566,6 +718,7 @@
         start,
         end: end + scale.len + suffix.len,
       });
+      hardEnd = end + scale.len + suffix.len;
     }
 
     // 真范围连词（- / ~ / to / 到 / 至 / bis）将右侧规格单位强绑定到左侧（如 8-15mm）；
@@ -615,7 +768,7 @@
     if (curlTokens.length) {
       for (let i = 0; i < curlTokens.length; i += 1) out.push(curlTokens[i]);
     }
-    return out;
+    return { tokens: out, soft };
   }
 
   function valsMatch(aVals, bVals) {
@@ -629,6 +782,8 @@
 
   function unitsCompatible(a, b) {
     if (a.unit === b.unit) return true;
+    // 两边都是货币但币种不同（$5 对 £5、3000 元 对 3000 USD）一律不算一致
+    if (CURRENCY_UNITS.has(a.unit) && CURRENCY_UNITS.has(b.unit)) return false;
     if (a.altUnits && a.altUnits.includes(b.unit)) return true;
     if (b.altUnits && b.altUnits.includes(a.unit)) return true;
     if (a.altUnits && b.altUnits && a.altUnits.some((u) => b.altUnits.includes(u))) return true;
@@ -656,6 +811,11 @@
     for (let k = 0; k < vals.length; k += 1) {
       const entry = dstByVal.get(vals[k]);
       if (!entry) continue;
+      // 已匹配只增不减：某个源单位扫过整桶都不兼容，本轮之后同单位源数字直接跳过，避免 $5×N 对 €5×N 时 O(N^2)
+      // （源数字带可选单位 altUnits 时兼容性不只看 unit，不记）
+      const memoKey = requireSameUnit ? 'failSame' : 'failAny';
+      const memo = srcTok.altUnits ? null : (entry[memoKey] || (entry[memoKey] = new Set()));
+      if (memo && memo.has(srcTok.unit)) continue;
       const list = entry.list;
       while (entry.head < list.length && matchedR[list[entry.head]]) entry.head += 1;
       for (let p = entry.head; p < list.length; p += 1) {
@@ -667,6 +827,7 @@
           return j;
         }
       }
+      if (memo) memo.add(srcTok.unit);
     }
     return -1;
   }
@@ -781,7 +942,7 @@
         rightUnmatched -= 1;
       }
     }
-    if (leftUnmatched === 0 && rightUnmatched === 0) return { missing: [], extra: [] };
+    if (leftUnmatched === 0 && rightUnmatched === 0) return { matchedL, matchedR };
 
     // 阶段 2：O(n+m) 按数值哈希桶匹配剩余兼容 token（先同单位、再跨货币/可选单位，覆盖 es 1,500 x1333 <-> 1500 x1333）
     if (leftUnmatched > 0 && rightUnmatched > 0) {
@@ -823,7 +984,7 @@
         }
       }
     }
-    if (leftUnmatched === 0 && rightUnmatched === 0) return { missing: [], extra: [] };
+    if (leftUnmatched === 0 && rightUnmatched === 0) return { matchedL, matchedR };
 
     // 阶段 3：阶段 1+2 未完全抵消时，常规短消息（n,m <= KUHN_CAP）清零重跑全量二分图增广路消除贪心锁定误报；
     // 超长输入（> KUHN_CAP）保持残余集限额，确保 2500~8000 字恶意输入仍 < 5ms
@@ -839,11 +1000,34 @@
       }
     }
 
-    const missing = [];
-    const extra = [];
-    for (let i = 0; i < n; i += 1) if (!matchedL[i]) missing.push(srcTokens[i].raw);
-    for (let j = 0; j < m; j += 1) if (!matchedR[j]) extra.push(dstTokens[j].raw);
-    return { missing, extra };
+    return { matchedL, matchedR };
+  }
+
+  const UNITS_FOR_BARE = Object.freeze([''].concat([...CURRENCY_UNITS]));
+
+  // 阶段 4：硬数字比完后，一边剩下的硬数字可被另一边同值、单位兼容、还没用过的软数字抵消（每个软数字只抵消一个）。
+  // soft 为 unit -> Map(value -> 个数)；候选单位只取与硬数字兼容的（同单位、可选规格单位、裸数字对货币）
+  function cancelWithSoft(hardTokens, matched, soft) {
+    if (!soft.size) return;
+    for (let i = 0; i < hardTokens.length; i += 1) {
+      if (matched[i]) continue;
+      const t = hardTokens[i];
+      if (t.kind !== 'num') continue;
+      let units = t.unit === '' ? UNITS_FOR_BARE : CURRENCY_UNITS.has(t.unit) ? [t.unit, ''] : [t.unit];
+      if (t.altUnits) units = units.concat(t.altUnits);
+      let hit = false;
+      for (let u = 0; u < units.length && !hit; u += 1) {
+        const byVal = soft.get(units[u]);
+        if (!byVal) continue;
+        for (let v = 0; v < t.values.length && !hit; v += 1) {
+          const c = byVal.get(t.values[v]);
+          if (!c) continue;
+          byVal.set(t.values[v], c - 1);
+          hit = true;
+        }
+      }
+      if (hit) matched[i] = 1;
+    }
   }
 
   function formatDiffMessage(missing, extra) {
@@ -864,10 +1048,18 @@
     const srcText = String(source || '');
     const dstText = String(target || '');
     if (!srcText.trim() || !dstText.trim()) return { ok: true, message: '', missing: [], extra: [] };
-    const srcTokens = extractNumbers(srcText, opts.sourceLang || opts.source || '');
-    const dstTokens = extractNumbers(dstText, opts.targetLang || opts.target || '');
+    const src = extractAll(srcText, opts.sourceLang || opts.source || '');
+    const dst = extractAll(dstText, opts.targetLang || opts.target || '');
+    const srcTokens = src.tokens;
+    const dstTokens = dst.tokens;
     if (!srcTokens.length && !dstTokens.length) return { ok: true, message: '', missing: [], extra: [] };
-    const { missing, extra } = matchTokens(srcTokens, dstTokens);
+    const { matchedL, matchedR } = matchTokens(srcTokens, dstTokens);
+    cancelWithSoft(srcTokens, matchedL, dst.soft);
+    cancelWithSoft(dstTokens, matchedR, src.soft);
+    const missing = [];
+    const extra = [];
+    for (let i = 0; i < srcTokens.length; i += 1) if (!matchedL[i]) missing.push(srcTokens[i].raw);
+    for (let j = 0; j < dstTokens.length; j += 1) if (!matchedR[j]) extra.push(dstTokens[j].raw);
     if (!missing.length && !extra.length) return { ok: true, message: '', missing: [], extra: [] };
     return { ok: false, message: formatDiffMessage(missing, extra), missing, extra };
   }
