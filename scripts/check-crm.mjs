@@ -459,6 +459,38 @@ await test('网页版每个对话读最后 50 条，@lid 和新版编号按对�
   assert.equal(off.n, 0, '采集关了不收');
 });
 
+await test('网页版同一个私聊里手机号编号和隐私编号混在一起：核对过（pair）两边都记到号码下，pair 对不上的隐私编号照旧跳过', async () => {
+  const t = parsePre('[11:00, 2026/10/24] x: ');
+  const q = new CrmQueue({ dir: tmp(), safeStorage: safe(), now: () => t.at - 3600000, timers: noTimers });
+  q.enable('m1');
+  const pair = { pn: '4915123456789', lid: '123456789012345@lid' };
+  const msgs = [
+    { id: 'false_4915123456789@c.us_3EB0M1', out: false, text: 'Old question', t },
+    { id: 'true_123456789012345@lid_3EB0M2', out: true, text: 'New answer', t },
+  ];
+  const r = { ok: true, title: 'Lena Weber', chat: '4915123456789@c.us', group: false, oneToOne: true, pair, msgs };
+  const asked = [];
+  const got = await collectRead({ accId: 'm1', r, reader: new WebReader(), queue: q, now: () => t.at + 60000, peerNumber: async (p) => { asked.push(p); return ''; } });
+  assert.equal(asked.length, 0, '对话编号是手机号的：不再查');
+  assert.equal(got.n, 2);
+  assert.deepEqual(q.load().get('m1').items.map((x) => [x.peer, x.out]), [['4915123456789', false], ['4915123456789', true]], '进了队列');
+  assert.deepEqual(got.got.items.map((x) => [x.mid, x.peer, x.out]), [
+    ['false_4915123456789@c.us_3EB0M1', '4915123456789', false],
+    ['true_123456789012345@lid_3EB0M2', '4915123456789', true],
+  ], '两边都记到号码下，消息编号不改');
+  // pair 是另一个隐私编号的：这条 @lid 消息没有号码
+  const q2 = new CrmQueue({ dir: tmp(), safeStorage: safe(), now: () => t.at - 3600000, timers: noTimers });
+  q2.enable('m2');
+  const other = await collectRead({ accId: 'm2', r: { ...r, pair: { pn: pair.pn, lid: '999999999999999@lid' } }, reader: new WebReader(), queue: q2, now: () => t.at + 60000 });
+  assert.equal(other.n, 1);
+  assert.equal(other.got.nonumber, 1, '隐私编号对不上：跳过计数');
+  assert.deepEqual(other.got.items.map((x) => [x.mid, x.peer]), [['false_4915123456789@c.us_3EB0M1', '4915123456789']]);
+  // 没有 pair：照旧跳过
+  assert.deepEqual(webItem(msgs[1], t.at - 1, t.at + 60000, 'Lena Weber', { chat: r.chat, title: r.title, digits: '' }), { skip: 'nonumber' });
+  // pair 和对话编号对不上（不是 readOpenChat 放行的样子）：不用
+  assert.deepEqual(webItem(msgs[1], t.at - 1, t.at + 60000, 'Lena Weber', { chat: '', title: r.title, digits: '', pair }), { skip: 'nonumber' });
+});
+
 await test('网页版后台号也读打开着的对话：正在看的 15 秒，别的号和窗口藏起来时 60 秒，切换时两边各读一次', async () => {
   assert.equal(READ_LOOKING_MS, 15000);
   assert.equal(READ_BG_MS, 60000);
