@@ -132,17 +132,48 @@ class Notifier {
     if (process.platform === 'win32') app.setAppUserModelId('com.waswitch.app');
     this.tray = new Tray(this.trayImage(false));
     this.trayState = 'plain';
-    this.tray.on('click', () => this.showWindow());
+    this.tray.on('click', () => this.handleTrayClick());
     this.refresh();
   }
 
+  // 托盘图标优先级：断线（offline）> 未读（unread）> 普通（plain）；锁屏态不泄露未读状态
+  resolveTrayKind({ unreadCount = 0, offlineCount = 0, locked = false } = {}) {
+    if (offlineCount > 0) return 'offline';
+    if (!locked && unreadCount > 0) return 'unread';
+    return 'plain';
+  }
+
   // Mac 菜单栏用黑白模板图（系统按深浅色自动变色），有未读或有号断线时换成带圆点的那张；
-  // Windows 托盘平时不变，有号断线时换成带红点的那张
-  trayImage(unread, offline = false) {
-    if (process.platform !== 'darwin') return nativeImage.createFromPath(asset(offline ? 'trayOffline.png' : 'tray.png'));
-    const img = nativeImage.createFromPath(asset(unread || offline ? 'trayUnreadTemplate.png' : 'trayTemplate.png'));
+  // Windows 托盘断线优先用红点（trayOffline.png），其次未读用绿点（trayUnread.png），平时用普通图标
+  trayImage(unread, offline = false, locked = false) {
+    const kind = this.resolveTrayKind({ unreadCount: unread ? 1 : 0, offlineCount: offline ? 1 : 0, locked });
+    if (process.platform !== 'darwin') {
+      const file = kind === 'offline' ? 'trayOffline.png' : kind === 'unread' ? 'trayUnread.png' : 'tray.png';
+      return nativeImage.createFromPath(asset(file));
+    }
+    const img = nativeImage.createFromPath(asset(kind === 'plain' ? 'trayTemplate.png' : 'trayUnreadTemplate.png'));
     img.setTemplateImage(true);
     return img;
+  }
+
+  // 点击托盘：先显示窗口；仅当原本隐藏、未锁屏、在账号页且当前号未读为 0 时自动切到未读最多的号
+  handleTrayClick() {
+    const win = this.hooks.getWindow();
+    const wasVisible = !!(win && !win.isDestroyed() && win.isVisible());
+    this.showWindow();
+    if (wasVisible) return;
+    if (this.hooks.isLocked && this.hooks.isLocked()) return;
+    if (!this.hooks.getPage || this.hooks.getPage() !== 'account') return;
+    const curId = this.hooks.getActiveId ? this.hooks.getActiveId() : null;
+    if (curId && (this.unread.get(curId) || 0) > 0) return;
+    let best = null;
+    let bestCount = 0;
+    for (const acc of this.hooks.getAccounts() || []) {
+      if (this.hooks.canActivate && !this.hooks.canActivate(acc)) continue;
+      const n = this.unread.get(acc.id) || 0;
+      if (n > bestCount) { bestCount = n; best = acc; }
+    }
+    if (best && best.id !== curId) this.hooks.activate(best.id);
   }
 
   total() {
@@ -466,11 +497,12 @@ class Notifier {
     // 断线满 2 分钟的号（offline-watch.js 判断）
     const isOffline = (id) => (this.hooks.isOffline ? this.hooks.isOffline(id) : false);
     const down = accounts.filter((a) => isOffline(a.id)).length;
-    // 托盘图标：Mac 有未读或断线时带圆点，Windows 有号断线时带红点
-    const state = `${total ? 'u' : ''}${down ? 'd' : ''}` || 'plain';
+    // 托盘图标优先级：断线 > 未读 > 普通；锁屏态不泄露未读状态
+    const locked = !!(this.hooks.isLocked && this.hooks.isLocked());
+    const state = this.resolveTrayKind({ unreadCount: total, offlineCount: down, locked });
     if (state !== this.trayState) {
       this.trayState = state;
-      this.tray.setImage(this.trayImage(!!total, !!down));
+      this.tray.setImage(this.trayImage(total > 0, down > 0, locked));
     }
     // Mac 菜单栏：图标旁边显示未读数，有号断线时加“断线”
     if (process.platform === 'darwin') {

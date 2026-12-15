@@ -586,7 +586,7 @@ function cleanupPartitions() {
 
 // ---------- 状态 ----------
 
-let win, shellView, cacheTrimmer;
+let win, shellView, cacheTrimmer, boundsTracker;
 const views = new Map(); // id -> WebContentsView
 const problems = new Map(); // id -> { title, text, retrying, config }
 const retries = new Map(); // id -> { attempt, timer }
@@ -772,6 +772,10 @@ const notifier = new Notifier({
   // 勿扰选时长只在 Mac 上有，Windows 托盘还是原来的勾选项
   ...(macDnd ? { dndMenu: () => dndMenuItem({ settings, set: setDndFor }) } : { setDnd: (on) => setSetting('popupDnd', on === true) }),
   isActive: (id) => id === activeId && page === 'account',
+  isLocked: () => uiPrivacyLocked(),
+  getPage: () => page,
+  getActiveId: () => activeId,
+  canActivate: (acc) => !!acc && !isParked(acc) && !problems.has(acc.id) && loginStates.get(acc.id) !== 'needs_qr',
   onNew: (e) => addNotifLog(e),
   // 弹过哪一条（只存指纹，不存消息内容）：软件重启后同一条不再弹
   loadPopped: () => { try { return JSON.parse(fs.readFileSync(poppedFile(), 'utf8')); } catch { return null; } },
@@ -1454,12 +1458,14 @@ function setLocked(on) {
     abortConfirm();
     mcp?.controller.clearAuth();
     undoSlot.clear();
+    clearDownloadToast();
     mcpModule?.closeSettings();
     if (typeof blindWatch !== 'undefined') blindWatch.pauseAll();
   }
   paymentNotify?.onLockChanged(on);
   crmIpc?.onLock(on);
   popup.refresh(); // 锁上后弹窗马上遮住客户名字和内容
+  notifier.refresh(); // 锁屏态托盘不泄露未读绿点
   // 先把键盘焦点从账号页面挪走，锁住后打字不会进到聊天里
   if (on && shellView && !shellView.webContents.isDestroyed()) shellView.webContents.focus();
   layout();
@@ -1853,6 +1859,7 @@ function refresh() {
     selTr?.hide();
     mcpModule?.closeSettings();
     undoSlot.clear();
+    clearDownloadToast();
     if (typeof blindWatch !== 'undefined') blindWatch.pauseAll();
     focusActive();
     // 版本太旧、必须更新：缩在托盘里（开机自启）谁也看不到，弹出窗口
@@ -1941,6 +1948,7 @@ function parkAccount(acc) {
   resetLiteBackfill(acc.id);
   mcp?.controller.gate.clearAccount(acc.id);
   notifier.forget(acc.id);
+  clearDownloadToast();
   memoryManager.forget(acc.id);
   if (page === 'editor' && editorId === acc.id) page = 'account';
   if (aiRequest && aiRequest.id === acc.id) setAiRequest(null);
@@ -2229,7 +2237,11 @@ async function checkLogin(acc) {
       if (typeof blindWatch !== 'undefined') blindWatch.onLoginResult(acc.id, detail);
       return hadNetDown;
     }
-    if (state === 'needs_qr') mcp?.controller.gate.clearAccount(acc.id);
+    if (state === 'needs_qr') {
+      mcp?.controller.gate.clearAccount(acc.id);
+      if (typeof notifier.update === 'function') notifier.update(acc, 0, { isActive: false });
+      if (typeof rememberUnread === 'function') rememberUnread(acc.id, 0);
+    }
     if (state === 'needs_qr' && before === 'logged_in') team?.recordEvent(acc, 'dropped');
     if (state === 'logged_in' && before === 'needs_qr') team?.recordEvent(acc, 'recovered');
     if (state === 'needs_qr' && before === 'logged_in') {
@@ -2459,7 +2471,29 @@ const downloads = createDownloads({
   downloadsPath: () => app.getPath('downloads'),
   getAccounts: () => accounts,
   findAcc: (id) => findAcc(id),
+  onDone: ({ accountId, fileName, savePath }) => {
+    if (uiPrivacyLocked()) return;
+    if (!shellView || shellView.webContents.isDestroyed()) return;
+    shellView.webContents.send('download:done', { accountId, fileName, savePath });
+  },
 });
+
+function clearDownloadToast() {
+  if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('download:done', null);
+}
+
+function openAccountDownloadFolder(acc) {
+  if (!acc || uiPrivacyLocked()) return { ok: false };
+  const dir = downloads.downloadDirOf(acc);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    if (fs.existsSync(dir)) {
+      shell.openPath(dir);
+      return { ok: true };
+    }
+  } catch { /* 无法创建或打开时静默返回 */ }
+  return { ok: false };
+}
 
 // 网页号卡死判定与页面进程崩溃重建限频（后台号也能触发，见 hang-guard.js）
 const wcAccount = new WeakMap(); // webContents -> account id
@@ -2868,6 +2902,11 @@ function bindLiteEvents() {
     if (status === 'open') { loginStates.set(id, 'logged_in'); noteLoggedIn(id, 'logged_in'); if (me) liteMe.set(id, me); setDetectedPhone(acc, waPage.parseWid(me)); }
     if (['qr', 'qrExpired', 'loggedOut'].includes(status)) loginStates.set(id, 'needs_qr');
     if (['qr', 'qrExpired', 'loggedOut'].includes(status)) mcp?.controller.gate.clearAccount(id);
+    if (['qr', 'qrExpired', 'loggedOut', 'banned', 'authError'].includes(status)) {
+      liteUnreadChats.delete(id);
+      notifier.update(acc, 0, { isActive: false });
+      rememberUnread(id, 0);
+    }
     const make = LITE_PROBLEMS[status];
     if (make) problems.set(id, { kind: status, ...make(acc, { detail: typeof detail === 'string' ? detail.slice(0, 300) : '' }) });
     else if (status === 'open' || status === 'qr') problems.delete(id);
@@ -3132,6 +3171,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
   followup.forget(id);
   mcp?.controller.gate.clearAccount(id);
   notifier.forget(id);
+  clearDownloadToast();
   if (translator) translator.forgetAccount(id);
   if (trIpc.floatCore) trIpc.floatCore.forget(id);
   memoryManager.forget(id);
@@ -3637,6 +3677,7 @@ async function checkLoginLock() {
     abortConfirm();
     mcp?.controller.clearAuth();
     undoSlot.clear();
+    clearDownloadToast();
     mcpModule?.closeSettings();
     paymentNotify?.reset();
     crmIpc?.reset();
@@ -3701,14 +3742,14 @@ function setupTeam() {
         clearMcpAiLogDisk();
         notifier.clearPopups();
         blindWatch.resetAll();
-        crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear();
+        crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
       },
       onTokenGone: () => {
         abortConfirm();
         mcp?.controller.clearAuth();
         notifier.clearPopups();
         blindWatch.resetAll();
-        crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear();
+        crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
       },
       onUpgradeRequired,
       onUpgradeCleared: () => updater?.clearForcedUpgrade(),
@@ -3773,12 +3814,12 @@ app.whenReady().then(async () => {
   session.defaultSession.setSpellCheckerEnabled(false);
 
   const mac = process.platform === 'darwin';
-  // 默认窗口按 1520×960 打开（右侧会话区够宽），屏幕放不下就按工作区 92% 缩小，居中
-  const wa = screen.getPrimaryDisplay().workAreaSize;
-  const winW = Math.max(900, Math.min(1520, Math.round(wa.width * 0.92)));
-  const winH = Math.max(600, Math.min(960, Math.round(wa.height * 0.92)));
+  // 恢复上次记住的窗口大小与位置；若标题栏不在可见屏幕工作区内则回落默认尺寸居中
+  const initialBounds = memory.resolveWindowBounds(settings.windowBounds, screen);
   win = new BaseWindow({
-    width: winW, height: winH, center: true, minWidth: 900, minHeight: 600, show: false,
+    width: initialBounds.width, height: initialBounds.height,
+    ...(initialBounds.center ? { center: true } : { x: initialBounds.x, y: initialBounds.y }),
+    minWidth: 900, minHeight: 600, show: false,
     title: 'WAswitch', backgroundColor: RADIX.SIDEBAR_BG,
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     // Mac 不进全屏：绿色按钮只做放大/还原，双击标题栏缩放也保留
@@ -3787,6 +3828,12 @@ app.whenReady().then(async () => {
   });
   const currentWin = win;
   win.on('closed', () => { if (win === currentWin) win = null; });
+  // 带 --hidden 缩托盘启动且上次最大化时，绝不在启动阶段直接 maximize()，延迟到首次 show 时再执行
+  memory.attachDeferredMaximize(win, initialBounds.maximized);
+  boundsTracker = memory.createBoundsTracker({
+    win,
+    onSave: (b) => { settings.windowBounds = b; memory.saveSettings(settings); },
+  });
   // 关着软件时限时的勿扰到期了：打开时就关掉（这时界面还没建好，只改设置）
   if (dnd.dndExpired(settings)) { Object.assign(settings, dnd.dndPatch(0)); memory.saveSettings(settings); }
   notifier.init();
@@ -3813,12 +3860,15 @@ app.whenReady().then(async () => {
   // Electron 这时不发 before-quit：数据在这里马上写盘，轻量模式后台进程也让它存好退出（和出错退出时一样，不等它）
   win.on('session-end', () => {
     quitting = true;
+    boundsTracker?.flush();
+    boundsTracker?.dispose();
     cacheTrimmer?.stop();
     paymentNotify?.stop();
     flushAll();
     try { liteHost?.shutdown().catch(() => {}); } catch { /* 后台进程可能已经不在了 */ }
   });
   win.on('close', (event) => {
+    boundsTracker?.flush();
     if (quitting) return;
     if (!settings.closeToTray) { quitting = true; app.quit(); return; }
     event.preventDefault();
@@ -3884,8 +3934,9 @@ app.whenReady().then(async () => {
   // 自检用（只在从源码运行时）：界面刚开始加载，主进程就卡住这么久
   const stallMs = app.isPackaged ? 0 : Number(process.env.WASWITCH_TEST_BOOT_STALL_MS) || 0;
   if (stallMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stallMs);
-  // 宽窄跨过 1200 / 1000 时侧栏和工作台要跟着收起展开，界面也要重画
-  win.on('resize', () => { if (syncNarrow()) refresh(); else layout(); });
+  // 宽窄跨过 1200 / 1000 时侧栏和工作台要跟着收起展开，界面也要重画；同步 1s 防抖记住窗口大小位置
+  win.on('resize', () => { boundsTracker?.schedule(); if (syncNarrow()) refresh(); else layout(); });
+  win.on('move', () => { boundsTracker?.schedule(); });
   syncNarrow(); // 记下打开时的宽窄
 
   liteHost = new LiteHost({ dataDir: app.getPath('userData') });
@@ -4405,6 +4456,7 @@ handleShell('team:logout', async () => {
   mcp?.controller.clearAuth();
   notifier.clearPopups();
   undoSlot.clear();
+  clearDownloadToast();
   mcpModule?.closeSettings();
   paymentNotify?.reset();
   blindWatch.resetAll();
@@ -4451,6 +4503,22 @@ onShell('popup:test', () => {
   popup.show({ key: 'sample', kind: 'sample', accId: acc ? acc.id : '', chat: 'Emma Schneider', text: 'Hallo! Ist der Liefertermin für Bestellung #4471 noch der 12.11.? Wir planen die Montage am 14.', count: 1 });
 });
 onShell('open-logs', () => { const dir = log.logDir(); if (dir) shell.openPath(dir); });
+handleShell('download:open', (data) => {
+  if (uiPrivacyLocked()) return { ok: false };
+  const { accountId, savePath } = data && typeof data === 'object' ? data : {};
+  const acc = findAcc(accountId);
+  if (!acc) return { ok: false };
+  if (typeof savePath === 'string' && downloads.isWithinDownloadDir(acc, savePath) && fs.existsSync(savePath)) {
+    try {
+      const realPath = fs.realpathSync(savePath);
+      if (downloads.isWithinDownloadDir(acc, realPath)) {
+        shell.showItemInFolder(realPath);
+        return { ok: true };
+      }
+    } catch { /* 路径失效时回退打开该账号下载目录 */ }
+  }
+  return openAccountDownloadFolder(acc);
+});
 
 // 轻量模式聊天页
 onShell('draft:lite-filled', (n, r) => {
@@ -4567,6 +4635,7 @@ onShell('context', (id, from) => {
         { label: '还原到默认 90%', accelerator: 'CmdOrCtrl+0', registerAccelerator: false, enabled: (acc.zoom || DEFAULT_ZOOM) !== DEFAULT_ZOOM, click: () => stepZoom(id, 0) },
       ],
     },
+    { label: '打开下载文件夹', enabled: !uiPrivacyLocked(), click: () => openAccountDownloadFolder(acc) },
     // 内存数字从顶栏挪到这里（设计复查第 2 条），只看不点；轻量号是平均到每个号的近似值
     ...(memoryManager.usageMB.get(id) ? [{ label: `内存${isLite(acc) ? '约' : ''} ${memoryManager.usageMB.get(id)} MB`, enabled: false }] : []),
     { type: 'separator' },
@@ -4712,6 +4781,8 @@ function flushAll() {
 let liteFlushed = false;
 app.on('before-quit', (event) => {
   quitting = true;
+  boundsTracker?.flush();
+  boundsTracker?.dispose();
   cacheTrimmer?.stop();
   paymentNotify?.stop();
   popup.shutdown();

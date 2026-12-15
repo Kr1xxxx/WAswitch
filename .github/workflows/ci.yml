@@ -37,6 +37,8 @@ jobs:
         run: npm run check:ime-enter
       - name: 三处出错自愈自检（主进程无人重启、shellView 崩溃重载、team persist 防停摆，#29）
         run: node scripts/check-self-heal.js
+      - name: Windows 托盘未读绿点、下载完成提示条与记住窗口大小位置自检（#34、#37、#38）
+        run: node scripts/check-tray-dl-bounds.js
       - run: sudo apt-get update && sudo apt-get install -y xvfb fonts-dejavu-core fonts-dejavu-mono
       - name: MCP 自检
         run: npm run check:mcp

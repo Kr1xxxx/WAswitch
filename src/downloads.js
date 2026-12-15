@@ -41,8 +41,8 @@ function safeFileName(name, fallback) {
   return stem ? stem + ext : fallback;
 }
 
-// downloadsPath()：系统“下载”文件夹；getAccounts()：全部账号；findAcc(id)：按编号找号
-function createDownloads({ downloadsPath, getAccounts, findAcc, warn = console.warn }) {
+// downloadsPath()：系统“下载”文件夹；getAccounts()：全部账号；findAcc(id)：按编号找号；onDone({ accountId, fileName, savePath })：完成通知
+function createDownloads({ downloadsPath, getAccounts, findAcc, onDone, warn = console.warn }) {
   function downloadDirOf(acc) {
     const list = getAccounts();
     const baseOf = (a) => safeName(a.name, `account-${safeName(a.id, 'x')}`);
@@ -81,6 +81,43 @@ function createDownloads({ downloadsPath, getAccounts, findAcc, warn = console.w
     }
     return null;
   }
+  function isWithinDownloadDir(acc, filePath) {
+    if (!acc || typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return false;
+    const baseDir = path.resolve(downloadDirOf(acc));
+    const target = path.resolve(filePath);
+    const isEscaped = (rel) => rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+    const rel = path.relative(baseDir, target);
+    if (!rel || isEscaped(rel)) return false;
+    try {
+      if (!fs.existsSync(baseDir)) return true;
+      const realBase = fs.realpathSync(baseDir);
+      // 检查目标本身是否为悬空符号链接
+      try {
+        const lst = fs.lstatSync(target);
+        if (lst.isSymbolicLink() && !fs.existsSync(target)) return false;
+      } catch (e) {
+        if (!e || e.code !== 'ENOENT') return false;
+      }
+      if (fs.existsSync(target)) {
+        const realTarget = fs.realpathSync(target);
+        const realRel = path.relative(realBase, realTarget);
+        if (!realRel || isEscaped(realRel)) return false;
+        return true;
+      }
+      // 目标尚不存在时，向上找到最近已存在祖先目录校验真实路径，防目录软链逃逸
+      let probe = path.dirname(target);
+      while (probe && probe !== path.dirname(probe) && !fs.existsSync(probe)) {
+        probe = path.dirname(probe);
+      }
+      if (!probe || !fs.existsSync(probe)) return false;
+      const realProbe = fs.realpathSync(probe);
+      const probeRel = path.relative(realBase, realProbe);
+      if (probeRel && isEscaped(probeRel)) return false;
+    } catch {
+      return false;
+    }
+    return true;
+  }
   const active = new Map(); // id -> 正在下载的文件数，下载中的账号不做内存回收
   const hooked = new WeakSet(); // 每个 session 只挂一次（视图重建时 session 不变）
   function setup(acc, ses) {
@@ -110,10 +147,16 @@ function createDownloads({ downloadsPath, getAccounts, findAcc, warn = console.w
       if (!target) return; // 不设路径：Electron 会弹系统的“另存为”对话框
       reserved.add(target);
       item.setSavePath(target);
-      item.once('done', () => reserved.delete(target));
+      item.once('done', (_ev, state) => {
+        reserved.delete(target);
+        const doneState = typeof item.getState === 'function' ? item.getState() : state;
+        if (doneState === 'completed' && typeof onDone === 'function') {
+          onDone({ accountId: id, fileName: path.basename(target), savePath: target });
+        }
+      });
     });
   }
-  return { setup, downloadDirOf, isDownloading: (id) => active.has(id) };
+  return { setup, downloadDirOf, isWithinDownloadDir, isDownloading: (id) => active.has(id) };
 }
 
 module.exports = { createDownloads, safeName, safeFileName, isDangerousFileName, DANGEROUS_EXTS };
