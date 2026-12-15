@@ -2,6 +2,7 @@
 // 位置：系统“下载”文件夹/WAswitch/<账号名>。两个号同名时，文件夹名后面加上账号编号。
 // 文件夹写不进去时，退回系统的“另存为”对话框。下载完不会自动打开文件。
 // 0.5.8 起去掉了“下载文件夹”选项：之前改过文件夹的号也回到这个默认位置。
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -41,8 +42,9 @@ function safeFileName(name, fallback) {
   return stem ? stem + ext : fallback;
 }
 
-// downloadsPath()：系统“下载”文件夹；getAccounts()：全部账号；findAcc(id)：按编号找号；onDone({ accountId, fileName, savePath })：完成通知
-function createDownloads({ downloadsPath, getAccounts, findAcc, onDone, warn = console.warn }) {
+// downloadsPath()：系统“下载”文件夹；getAccounts()：全部账号；findAcc(id)：按编号找号；
+// onStart({ accountId, fileName, savePath }) / onDone({ accountId, fileName, savePath }) / onFail({ accountId, fileName, state })
+function createDownloads({ downloadsPath, getAccounts, findAcc, onStart, onDone, onFail, warn = console.warn }) {
   function downloadDirOf(acc) {
     const list = getAccounts();
     const baseOf = (a) => safeName(a.name, `account-${safeName(a.id, 'x')}`);
@@ -81,11 +83,11 @@ function createDownloads({ downloadsPath, getAccounts, findAcc, onDone, warn = c
     }
     return null;
   }
+  const isEscaped = (rel) => rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
   function isWithinDownloadDir(acc, filePath) {
     if (!acc || typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return false;
     const baseDir = path.resolve(downloadDirOf(acc));
     const target = path.resolve(filePath);
-    const isEscaped = (rel) => rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
     const rel = path.relative(baseDir, target);
     if (!rel || isEscaped(rel)) return false;
     try {
@@ -118,6 +120,34 @@ function createDownloads({ downloadsPath, getAccounts, findAcc, onDone, warn = c
     }
     return true;
   }
+  function resolveSafeSourceFile(acc, filePath) {
+    if (!acc || typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) {
+      return { ok: false, reason: 'invalid' };
+    }
+    if (!isWithinDownloadDir(acc, filePath)) return { ok: false, reason: 'invalid' };
+    let realBase;
+    try {
+      realBase = fs.realpathSync(downloadDirOf(acc));
+    } catch (e) {
+      return { ok: false, reason: e && e.code === 'ENOENT' ? 'missing' : 'invalid' };
+    }
+    let realSrc;
+    try {
+      realSrc = fs.realpathSync(filePath);
+    } catch (e) {
+      return { ok: false, reason: e && e.code === 'ENOENT' ? 'missing' : 'invalid' };
+    }
+    const realRel = path.relative(realBase, realSrc);
+    if (!realRel || isEscaped(realRel)) return { ok: false, reason: 'invalid' };
+    let stat;
+    try {
+      stat = fs.statSync(realSrc);
+    } catch (e) {
+      return { ok: false, reason: e && e.code === 'ENOENT' ? 'missing' : 'invalid' };
+    }
+    if (!stat.isFile()) return { ok: false, reason: 'invalid' };
+    return { ok: true, realSrc, realBase, stat };
+  }
   const active = new Map(); // id -> 正在下载的文件数，下载中的账号不做内存回收
   const hooked = new WeakSet(); // 每个 session 只挂一次（视图重建时 session 不变）
   function setup(acc, ses) {
@@ -147,16 +177,172 @@ function createDownloads({ downloadsPath, getAccounts, findAcc, onDone, warn = c
       if (!target) return; // 不设路径：Electron 会弹系统的“另存为”对话框
       reserved.add(target);
       item.setSavePath(target);
+      const fileName = path.basename(target);
+      if (typeof onStart === 'function') {
+        onStart({ accountId: id, fileName, savePath: target });
+      }
       item.once('done', (_ev, state) => {
         reserved.delete(target);
         const doneState = typeof item.getState === 'function' ? item.getState() : state;
-        if (doneState === 'completed' && typeof onDone === 'function') {
-          onDone({ accountId: id, fileName: path.basename(target), savePath: target });
+        if (doneState === 'completed') {
+          if (typeof onDone === 'function') onDone({ accountId: id, fileName, savePath: target });
+        } else if (typeof onFail === 'function') {
+          const failState = doneState === 'cancelled' ? 'cancelled' : (doneState || 'interrupted');
+          onFail({ accountId: id, fileName, state: failState });
         }
       });
     });
   }
-  return { setup, downloadDirOf, isWithinDownloadDir, isDownloading: (id) => active.has(id) };
+  return { setup, downloadDirOf, isWithinDownloadDir, resolveSafeSourceFile, isDownloading: (id) => active.has(id) };
 }
 
-module.exports = { createDownloads, safeName, safeFileName, isDangerousFileName, DANGEROUS_EXTS };
+function createSavedTokenStore({ max = 20 } = {}) {
+  const limit = Math.max(1, Number(max) || 20);
+  const store = new Map();
+  function issue({ accountId, destPath }) {
+    const token = crypto.randomBytes(16).toString('hex');
+    if (store.size >= limit) {
+      const oldest = store.keys().next().value;
+      if (oldest !== undefined) store.delete(oldest);
+    }
+    store.set(token, { accountId: String(accountId), destPath: String(destPath) });
+    return token;
+  }
+  function get(token) {
+    if (typeof token !== 'string' || !token) return null;
+    return store.get(token) || null;
+  }
+  function clear() {
+    store.clear();
+  }
+  return { issue, get, clear, size: () => store.size };
+}
+
+function resolveComparablePath(filePath) {
+  const resolved = path.resolve(filePath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    try {
+      const realParent = fs.realpathSync(path.dirname(resolved));
+      return path.join(realParent, path.basename(resolved));
+    } catch {
+      return resolved;
+    }
+  }
+}
+
+function isSameFile(realSrc, srcStat, destPath) {
+  const comp = resolveComparablePath(destPath);
+  if (comp === realSrc) return true;
+  try {
+    const dstStat = fs.statSync(comp);
+    if (srcStat && dstStat && dstStat.dev === srcStat.dev && dstStat.ino === srcStat.ino && dstStat.ino !== 0) {
+      return true;
+    }
+  } catch { /* 目标尚未存在 */ }
+  return false;
+}
+
+function createDownloadSaveActions({
+  downloads,
+  savedTokens,
+  isLocked,
+  isWinAlive,
+  getWin,
+  findAcc,
+  isParked,
+  getDefaultDir,
+  showSaveDialog,
+  showItemInFolder,
+  onSaved,
+}) {
+  async function saveAs(data) {
+    if (isLocked()) return { ok: false, reason: 'locked' };
+    if (!isWinAlive()) return { ok: false, reason: 'unavailable' };
+    const { accountId, savePath } = data && typeof data === 'object' ? data : {};
+    const acc = findAcc(accountId);
+    if (!acc || isParked(acc)) return { ok: false, reason: 'account' };
+
+    const src = downloads.resolveSafeSourceFile(acc, savePath);
+    if (!src.ok) return src;
+
+    const defaultDir = getDefaultDir(src.realSrc);
+    let dialogRes;
+    try {
+      dialogRes = await showSaveDialog(getWin(), {
+        title: '另存为',
+        defaultPath: path.join(defaultDir, path.basename(src.realSrc)),
+      });
+    } catch {
+      return { ok: false, reason: 'error' };
+    }
+    if (!dialogRes || dialogRes.canceled || typeof dialogRes.filePath !== 'string' || !dialogRes.filePath.trim()) {
+      return { ok: false, canceled: true };
+    }
+
+    // 对话框返回后再次复核锁屏、账号与源文件状态
+    if (isLocked()) return { ok: false, reason: 'locked' };
+    const accNow = findAcc(accountId);
+    if (!accNow || isParked(accNow)) return { ok: false, reason: 'account' };
+    const srcNow = downloads.resolveSafeSourceFile(accNow, savePath);
+    if (!srcNow.ok) return srcNow;
+
+    const dest = path.resolve(dialogRes.filePath);
+    let finalDest;
+    if (isSameFile(srcNow.realSrc, srcNow.stat, dest)) {
+      finalDest = srcNow.realSrc;
+    } else {
+      try {
+        await fs.promises.copyFile(srcNow.realSrc, dest);
+        finalDest = resolveComparablePath(dest);
+      } catch (e) {
+        if (e && e.code === 'ENOENT' && !fs.existsSync(srcNow.realSrc)) {
+          return { ok: false, reason: 'missing' };
+        }
+        return { ok: false, reason: 'error' };
+      }
+    }
+
+    // 异步复制完成后再复核一次，避免复制大文件期间触发锁屏/停号后残留 token
+    if (isLocked()) return { ok: false, reason: 'locked' };
+    const accAfter = findAcc(accountId);
+    if (!accAfter || isParked(accAfter)) return { ok: false, reason: 'account' };
+
+    const savedToken = savedTokens.issue({ accountId: accAfter.id, destPath: finalDest });
+    const fileName = path.basename(finalDest);
+    if (typeof onSaved === 'function') {
+      onSaved({ accountId: accAfter.id, fileName, savedToken });
+    }
+    return { ok: true, fileName, savedToken };
+  }
+
+  function openSaved(data) {
+    if (isLocked()) return { ok: false, reason: 'locked' };
+    const savedToken = data && typeof data === 'object' ? data.savedToken : '';
+    const entry = savedTokens.get(savedToken);
+    if (!entry) return { ok: false, reason: 'invalid' };
+    const acc = findAcc(entry.accountId);
+    if (!acc || isParked(acc)) return { ok: false, reason: 'account' };
+    try {
+      const st = fs.statSync(entry.destPath);
+      if (!st.isFile()) return { ok: false, reason: 'missing' };
+    } catch {
+      return { ok: false, reason: 'missing' };
+    }
+    showItemInFolder(entry.destPath);
+    return { ok: true };
+  }
+
+  return { saveAs, openSaved };
+}
+
+module.exports = {
+  createDownloads,
+  createSavedTokenStore,
+  createDownloadSaveActions,
+  safeName,
+  safeFileName,
+  isDangerousFileName,
+  DANGEROUS_EXTS,
+};

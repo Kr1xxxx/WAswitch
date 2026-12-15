@@ -900,20 +900,68 @@ window.wa.onUndoOffer((o) => {
 });
 
 // 下载完成提示条：复用 .undo 简洁样式，但完全独立于撤销槽（不覆盖 undoBox / undoTimer）
-const DL_TOAST_SHOW_MS = 8000;
-const DL_TOAST_MAX_MS = 14000;
+const DL_TOAST_DONE_MS = 10000;
+const DL_TOAST_FAIL_MS = 5000;
 let dlToastBox = null;
 let dlToastTimer = null;
-let dlToastCap = null;
 let dlToastAccountId = '';
+let dlToastHovered = false;
+let dlToastSaving = false;
+let dlToastDuration = 0;
+let dlToastRemaining = 0;
+let dlToastStartedAt = 0;
+let dlToastSeq = 0;
+let dlToastToken = '';
 function hideDownloadToast() {
   clearTimeout(dlToastTimer);
-  clearTimeout(dlToastCap);
   dlToastTimer = null;
-  dlToastCap = null;
   dlToastAccountId = '';
+  dlToastHovered = false;
+  dlToastSaving = false;
+  dlToastDuration = 0;
+  dlToastRemaining = 0;
+  dlToastStartedAt = 0;
+  dlToastToken = '';
+  dlToastSeq += 1;
   if (dlToastBox) dlToastBox.remove();
   dlToastBox = null;
+}
+function pauseDownloadToastTimer() {
+  if (!dlToastTimer) return;
+  clearTimeout(dlToastTimer);
+  dlToastTimer = null;
+  dlToastRemaining = Math.max(0, dlToastRemaining - (Date.now() - dlToastStartedAt));
+}
+function resumeDownloadToastTimer() {
+  if (!dlToastBox || dlToastHovered || dlToastSaving || dlToastDuration <= 0) return;
+  if (dlToastRemaining <= 0) { hideDownloadToast(); return; }
+  clearTimeout(dlToastTimer);
+  dlToastStartedAt = Date.now();
+  dlToastTimer = setTimeout(hideDownloadToast, dlToastRemaining);
+}
+function armDownloadToastTimer(ms) {
+  clearTimeout(dlToastTimer);
+  dlToastTimer = null;
+  dlToastDuration = ms > 0 ? ms : 0;
+  dlToastRemaining = dlToastDuration;
+  if (dlToastDuration > 0 && !dlToastHovered && !dlToastSaving) {
+    dlToastStartedAt = Date.now();
+    dlToastTimer = setTimeout(hideDownloadToast, dlToastRemaining);
+  }
+}
+function ensureDownloadToastBox() {
+  if (dlToastBox) return dlToastBox;
+  dlToastBox = h('div', { class: 'undo dl-toast', role: 'status', 'data-toast': 'download' });
+  dlToastBox.addEventListener('mouseenter', () => {
+    dlToastHovered = true;
+    pauseDownloadToastTimer();
+  });
+  dlToastBox.addEventListener('mouseleave', () => {
+    dlToastHovered = false;
+    resumeDownloadToastTimer();
+  });
+  document.body.append(dlToastBox);
+  return dlToastBox;
 }
 function placeDownloadToast() {
   if (!dlToastBox) return;
@@ -940,27 +988,122 @@ function placeDownloadToast() {
   else Object.assign(dlToastBox.style, { top: '', bottom: `${window.innerHeight - r.bottom + gap + stackOffset}px`, transform: 'translateX(-50%)' });
 }
 function showDownloadToast(d) {
-  hideDownloadToast();
-  if (!d || typeof d.fileName !== 'string' || !d.fileName) return;
-  dlToastAccountId = typeof d.accountId === 'string' ? d.accountId : '';
-  const btn = h('button', {
-    class: 'undo-btn',
+  if (!d) { hideDownloadToast(); return; }
+  const kind = typeof d.kind === 'string' && d.kind ? d.kind : 'done';
+  if (kind === 'fail' && d.state === 'cancelled') { hideDownloadToast(); return; }
+  const fileName = typeof d.fileName === 'string' ? d.fileName : '';
+  if (kind !== 'missing' && !fileName) return;
+  if (kind === 'saved' && dlToastBox && dlToastToken && d.savedToken && dlToastToken === d.savedToken) return;
+
+  dlToastSeq += 1;
+  const seq = dlToastSeq;
+  dlToastSaving = false;
+  dlToastToken = kind === 'saved' && typeof d.savedToken === 'string' ? d.savedToken : '';
+  if (typeof d.accountId === 'string') dlToastAccountId = d.accountId;
+
+  const closeBtn = h('button', {
+    class: 'dl-toast-close',
     type: 'button',
-    onclick: () => {
-      hideDownloadToast();
-      if (typeof window.wa.openDownloadFolder === 'function') {
-        window.wa.openDownloadFolder({ accountId: d.accountId, savePath: d.savePath }).catch(() => {});
-      }
-    },
-  }, '打开文件夹');
-  dlToastBox = h('div', { class: 'undo', role: 'status', 'data-toast': 'download' }, h('span', { class: 'undo-text' }, `已下载 ${d.fileName}`), btn);
-  const arm = () => { clearTimeout(dlToastTimer); dlToastTimer = setTimeout(hideDownloadToast, DL_TOAST_SHOW_MS); };
-  dlToastBox.addEventListener('mouseenter', () => clearTimeout(dlToastTimer));
-  dlToastBox.addEventListener('mouseleave', arm);
-  document.body.append(dlToastBox);
+    'aria-label': '关闭',
+    onclick: () => hideDownloadToast(),
+  }, '×');
+
+  let text = '';
+  const acts = [];
+  let timeoutMs = 0;
+
+  if (kind === 'start') {
+    text = `正在下载 ${fileName}…`;
+    acts.push(closeBtn);
+    timeoutMs = 0;
+  } else if (kind === 'done') {
+    text = `已保存 ${fileName}`;
+    const openBtn = h('button', {
+      class: 'undo-btn',
+      type: 'button',
+      onclick: () => {
+        hideDownloadToast();
+        if (typeof window.wa.openDownloadFolder === 'function') {
+          window.wa.openDownloadFolder({ accountId: d.accountId, savePath: d.savePath }).catch(() => {});
+        }
+      },
+    }, '打开文件夹');
+    const saveBtn = h('button', {
+      class: 'undo-btn',
+      type: 'button',
+      onclick: () => {
+        if (dlToastSaving || typeof window.wa.saveDownloadAs !== 'function') return;
+        dlToastHovered = false;
+        dlToastSaving = true;
+        pauseDownloadToastTimer();
+        openBtn.disabled = true;
+        saveBtn.disabled = true;
+        window.wa.saveDownloadAs({ accountId: d.accountId, savePath: d.savePath }).then((r) => {
+          if (seq !== dlToastSeq) return;
+          dlToastSaving = false;
+          if (r && r.ok && r.savedToken) {
+            showDownloadToast({ kind: 'saved', accountId: d.accountId, fileName: r.fileName || fileName, savedToken: r.savedToken });
+            return;
+          }
+          if (r && r.reason === 'missing') {
+            showDownloadToast({ kind: 'missing', accountId: d.accountId });
+            return;
+          }
+          if (r && (r.reason === 'locked' || r.reason === 'account')) {
+            hideDownloadToast();
+            return;
+          }
+          openBtn.disabled = false;
+          saveBtn.disabled = false;
+          resumeDownloadToastTimer();
+        }).catch(() => {
+          if (seq !== dlToastSeq) return;
+          dlToastSaving = false;
+          openBtn.disabled = false;
+          saveBtn.disabled = false;
+          resumeDownloadToastTimer();
+        });
+      },
+    }, '另存为…');
+    acts.push(openBtn, saveBtn, closeBtn);
+    timeoutMs = DL_TOAST_DONE_MS;
+  } else if (kind === 'saved') {
+    text = `已另存 ${fileName}`;
+    const openSavedBtn = h('button', {
+      class: 'undo-btn',
+      type: 'button',
+      onclick: () => {
+        if (typeof window.wa.openSavedDownload === 'function' && d.savedToken) {
+          window.wa.openSavedDownload(d.savedToken).then((r) => {
+            if (seq !== dlToastSeq) return;
+            if (r && r.reason === 'missing') showDownloadToast({ kind: 'missing', accountId: d.accountId });
+            else hideDownloadToast();
+          }).catch(() => {
+            if (seq === dlToastSeq) hideDownloadToast();
+          });
+        } else {
+          hideDownloadToast();
+        }
+      },
+    }, '打开文件夹');
+    acts.push(openSavedBtn, closeBtn);
+    timeoutMs = DL_TOAST_DONE_MS;
+  } else if (kind === 'fail') {
+    text = `下载未完成：${fileName}`;
+    acts.push(closeBtn);
+    timeoutMs = DL_TOAST_FAIL_MS;
+  } else if (kind === 'missing') {
+    text = '原文件已移走或删除';
+    acts.push(closeBtn);
+    timeoutMs = DL_TOAST_FAIL_MS;
+  } else {
+    return;
+  }
+
+  const box = ensureDownloadToastBox();
+  box.replaceChildren(h('span', { class: 'undo-text' }, text), h('div', { class: 'dl-toast-acts' }, ...acts));
   placeDownloadToast();
-  arm();
-  dlToastCap = setTimeout(hideDownloadToast, DL_TOAST_MAX_MS);
+  armDownloadToastTimer(timeoutMs);
 }
 if (typeof window.wa.onDownloadDone === 'function') {
   window.wa.onDownloadDone((d) => {

@@ -65,7 +65,7 @@ const { CrmUploader } = require('./crm/upload');
 const { canEncrypt } = require('./secure-storage');
 const { problemCode } = require('./problem-codes');
 const { setupEditorIpc } = require('./editor-ipc');
-const { createDownloads } = require('./downloads');
+const { createDownloads, createSavedTokenStore, createDownloadSaveActions } = require('./downloads');
 const { createHangGuard } = require('./hang-guard');
 const { newAccountId } = require('./account-id');
 const { setupCheckIpc } = require('./check-ipc');
@@ -2462,18 +2462,58 @@ function setupEditMenu(wc, getWin) {
 }
 
 // ---------- 下载：每个号存到自己的文件夹（位置固定，见 downloads.js） ----------
+const winAlive = () => !!(win && !win.isDestroyed());
+const savedTokens = createSavedTokenStore({ max: 20 });
+
+function sendDownloadToast(payload) {
+  if (uiPrivacyLocked() || !winAlive() || !shellView || shellView.webContents.isDestroyed()) return;
+  if (payload && payload.accountId && !findAcc(payload.accountId)) return;
+  shellView.webContents.send('download:done', payload);
+}
+
 const downloads = createDownloads({
   downloadsPath: () => app.getPath('downloads'),
   getAccounts: () => accounts,
   findAcc: (id) => findAcc(id),
+  onStart: ({ accountId, fileName, savePath }) => {
+    sendDownloadToast({ kind: 'start', accountId, fileName, savePath });
+  },
   onDone: ({ accountId, fileName, savePath }) => {
-    if (uiPrivacyLocked()) return;
-    if (!shellView || shellView.webContents.isDestroyed()) return;
-    shellView.webContents.send('download:done', { accountId, fileName, savePath });
+    sendDownloadToast({ kind: 'done', accountId, fileName, savePath });
+  },
+  onFail: ({ accountId, fileName, state }) => {
+    sendDownloadToast({ kind: 'fail', accountId, fileName, state });
+  },
+});
+
+const downloadSaveActions = createDownloadSaveActions({
+  downloads,
+  savedTokens,
+  isLocked: () => uiPrivacyLocked(),
+  isWinAlive: () => winAlive(),
+  getWin: () => win,
+  findAcc: (id) => findAcc(id),
+  isParked: (acc) => isParked(acc),
+  getDefaultDir: (realSrc) => {
+    try {
+      const desktop = app.getPath('desktop');
+      if (typeof desktop === 'string' && desktop.trim()) return desktop;
+    } catch { /* 桌面路径不可用时回退系统下载目录 */ }
+    try {
+      const dlDir = app.getPath('downloads');
+      if (typeof dlDir === 'string' && dlDir.trim()) return dlDir;
+    } catch { /* 兜底源文件所在目录 */ }
+    return path.dirname(realSrc);
+  },
+  showSaveDialog: (w, opts) => dialog.showSaveDialog(w, opts),
+  showItemInFolder: (p) => shell.showItemInFolder(p),
+  onSaved: ({ accountId, fileName, savedToken }) => {
+    sendDownloadToast({ kind: 'saved', accountId, fileName, savedToken });
   },
 });
 
 function clearDownloadToast() {
+  savedTokens.clear();
   if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('download:done', null);
 }
 
@@ -4496,7 +4536,7 @@ handleShell('download:open', (data) => {
   if (uiPrivacyLocked()) return { ok: false };
   const { accountId, savePath } = data && typeof data === 'object' ? data : {};
   const acc = findAcc(accountId);
-  if (!acc) return { ok: false };
+  if (!acc || isParked(acc)) return { ok: false };
   if (typeof savePath === 'string' && downloads.isWithinDownloadDir(acc, savePath) && fs.existsSync(savePath)) {
     try {
       const realPath = fs.realpathSync(savePath);
@@ -4508,6 +4548,8 @@ handleShell('download:open', (data) => {
   }
   return openAccountDownloadFolder(acc);
 });
+handleShell('download:save-as', (data) => downloadSaveActions.saveAs(data));
+handleShell('download:open-saved', (data) => downloadSaveActions.openSaved(data));
 
 // 轻量模式聊天页
 onShell('draft:lite-filled', (n, r) => {
