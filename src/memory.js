@@ -38,6 +38,7 @@ const DEFAULTS = {
   popupDndUntil: 0, // 勿扰到什么时候（毫秒时间戳，菜单里选 1 / 3 / 8 / 24 小时），0 表示一直开着直到手动关
   popupLater: true, // 新消息卡片上有“稍后”按钮（10 分钟后没读再弹一次）
   popupGroups: true, // 群组有新消息时提醒（关闭后群聊不再弹窗和响提示音）
+  windowBounds: null, // 上次窗口大小与位置 { x, y, width, height, maximized }
 };
 const POPUP_SECONDS = [4, 6, 10, 0];
 const PANEL_TABS = ['customers', 'translate', 'ai']; // 2026-12-04 去掉了话术页：发来 'replies' 当不认得，不切页
@@ -59,6 +60,104 @@ const MANUAL_BACKGROUND_MS = 30 * 1000; // 手动清理时，刚切走 30 秒内
 const MANUAL_GAP_MS = 2500; // 手动清理时，账号之间隔一会儿再刷新，避免卡顿
 
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+
+const WIN_MIN_W = 900;
+const WIN_MIN_H = 600;
+const WIN_MAX_DIM = 10000;
+const WIN_MAX_COORD = 32768;
+const TITLE_VISIBLE_W = 120;
+const TITLE_VISIBLE_H = 40;
+
+function sanitizeWindowBounds(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const { x, y, width, height } = raw;
+  if (![x, y, width, height].every((v) => typeof v === 'number' && Number.isFinite(v))) return null;
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  const rw = Math.round(width);
+  const rh = Math.round(height);
+  if (rw < WIN_MIN_W || rw > WIN_MAX_DIM || rh < WIN_MIN_H || rh > WIN_MAX_DIM) return null;
+  if (Math.abs(rx) > WIN_MAX_COORD || Math.abs(ry) > WIN_MAX_COORD) return null;
+  return { x: rx, y: ry, width: rw, height: rh, maximized: raw.maximized === true };
+}
+
+// 恢复窗口大小与位置：用 screen.getDisplayMatching(rect) 校验标题栏至少 120×40px 落在可见 workArea 内，否则安全回落默认尺寸居中
+function resolveWindowBounds(saved, screenApi) {
+  const primary = screenApi && typeof screenApi.getPrimaryDisplay === 'function' ? screenApi.getPrimaryDisplay() : null;
+  const primaryWa = (primary && (primary.workArea || primary.workAreaSize)) || { width: 1440, height: 900 };
+  const defaultW = Math.max(WIN_MIN_W, Math.min(1520, Math.round((primaryWa.width || 1440) * 0.92)));
+  const defaultH = Math.max(WIN_MIN_H, Math.min(960, Math.round((primaryWa.height || 900) * 0.92)));
+  const fallback = { width: defaultW, height: defaultH, center: true, maximized: false };
+  const b = sanitizeWindowBounds(saved);
+  if (!b || !screenApi || typeof screenApi.getDisplayMatching !== 'function') return fallback;
+  let disp = null;
+  try {
+    disp = screenApi.getDisplayMatching({ x: b.x, y: b.y, width: b.width, height: b.height });
+  } catch {
+    return fallback;
+  }
+  const wa = disp && disp.workArea;
+  if (!wa || ![wa.x, wa.y, wa.width, wa.height].every((v) => typeof v === 'number' && Number.isFinite(v))) return fallback;
+  const width = Math.min(b.width, Math.max(WIN_MIN_W, Math.round(wa.width)));
+  const height = Math.min(b.height, Math.max(WIN_MIN_H, Math.round(wa.height)));
+  const overlapW = Math.min(b.x + width, wa.x + wa.width) - Math.max(b.x, wa.x);
+  const overlapH = Math.min(b.y + TITLE_VISIBLE_H, wa.y + wa.height) - Math.max(b.y, wa.y);
+  if (!(overlapW >= TITLE_VISIBLE_W && overlapH >= TITLE_VISIBLE_H)) return fallback;
+  return { x: b.x, y: b.y, width, height, center: false, maximized: b.maximized };
+}
+
+// 记住窗口大小与位置：resize/move 1s 防抖保存，close/before-quit 同步保存；隐藏、最小化或全屏态不采样，保护 --hidden 时的 maximized 状态
+function createBoundsTracker({ win, onSave, debounceMs = 1000 }) {
+  let timer = null;
+  let lastSaved = null;
+  let disposed = false;
+  const same = (a, b) => !!(a && b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height && a.maximized === b.maximized);
+  function capture() {
+    if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return null;
+    if (typeof win.isVisible === 'function' && !win.isVisible()) return null;
+    if (typeof win.isMinimized === 'function' && win.isMinimized()) return null;
+    if (typeof win.isFullScreen === 'function' && win.isFullScreen()) return null;
+    try {
+      const nb = typeof win.getNormalBounds === 'function' ? win.getNormalBounds() : win.getBounds();
+      const maximized = !!(typeof win.isMaximized === 'function' && win.isMaximized());
+      return sanitizeWindowBounds({ ...nb, maximized });
+    } catch {
+      return null;
+    }
+  }
+  function flush() {
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (disposed) return false;
+    const b = capture();
+    if (!b || same(b, lastSaved)) return false;
+    lastSaved = b;
+    onSave(b);
+    return true;
+  }
+  function schedule() {
+    if (disposed) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(flush, debounceMs);
+  }
+  function dispose() {
+    disposed = true;
+    if (timer) { clearTimeout(timer); timer = null; }
+  }
+  return { capture, schedule, flush, dispose };
+}
+
+// 防开机弹窗：上次最大化且可能 --hidden 缩托盘启动时，绝不在启动阶段直接 win.maximize()，延迟到首次 show 事件再最大化一次
+function attachDeferredMaximize(win, wantMaximize) {
+  if (!win || !wantMaximize) return false;
+  let pending = true;
+  win.once('show', () => {
+    if (!pending) return;
+    pending = false;
+    if (typeof win.isDestroyed === 'function' && win.isDestroyed()) return;
+    if (typeof win.maximize === 'function') win.maximize();
+  });
+  return true;
+}
 
 // 0 表示关闭；其他值取最接近的一档（老版本存的 500 会变成 600）
 function nearestRecycle(v) {
@@ -110,6 +209,7 @@ function loadSettings(platform = process.platform) {
       popupDndUntil: bool('popupDnd') && Number.isFinite(raw.popupDndUntil) && raw.popupDndUntil > 0 ? raw.popupDndUntil : 0,
       popupLater: bool('popupLater'),
       popupGroups: bool('popupGroups'),
+      windowBounds: sanitizeWindowBounds(raw.windowBounds),
       memDefaults: DEFAULTS.memDefaults,
     };
   } catch {
@@ -368,4 +468,5 @@ module.exports = {
   DEFAULTS, PANEL_TABS, POPUP_SECONDS, RECYCLE_CHOICES, CAP_CHOICES, GROWTH_MB,
   COMMON_DISABLED_FEATURES, WIN_DISABLED_FEATURES,
   MemoryManager, loadSettings, saveSettings, applyStartupSwitches, syncBackgroundThrottling, LOCK_CHOICES,
+  sanitizeWindowBounds, resolveWindowBounds, createBoundsTracker, attachDeferredMaximize,
 };

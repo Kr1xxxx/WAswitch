@@ -437,7 +437,7 @@ function setupPeerClock(ctx) {
   let readGen = 0; // 单调递增代次：切聊/切号 poke 时推进，丢弃迟到的旧 tick 回包
   async function tick() {
     if (busy) { pokePending = true; return; }
-    if (ctx.page !== 'account' || ctx.locked || !ctx.win || !ctx.win.isVisible() || ctx.win.isMinimized()) return;
+    if (ctx.page !== 'account' || ctx.locked || !ctx.win || (typeof ctx.win.isDestroyed === 'function' && ctx.win.isDestroyed()) || !ctx.win.isVisible() || ctx.win.isMinimized()) return;
     const acc = findAcc(ctx.activeId);
     if (!acc || problems.has(acc.id)) { pendingPhone = null; if (acc) resetNotFound(acc.id); else if (ctx.activeId) resetNotFound(ctx.activeId); return; }
     busy = true;

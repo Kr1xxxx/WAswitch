@@ -13,7 +13,7 @@ function setupEditorIpc(ctx) {
   const {
     handleShell, findAcc, isParked, isLite, visibleAccounts, nextName, nextColor, cleanNote, cleanPhone, applyPhone,
     COLORS, LITE_SCHEMES, newLiteKey, regionName, exitIps, exitChanges, recordExit, problems,
-    saveAccounts, startAccount, startLite, createView, destroyView, refresh, notifier,
+    saveAccounts, startAccount, startLite, createView, destroyView, dropBootQueued, refresh, notifier,
   } = ctx;
   // 新号的图标：随机挑一个别的号没用的
   const nextEmoji = () => EMOJI.pick(ctx.accounts.map((a) => a.emoji));
@@ -189,7 +189,7 @@ function setupEditorIpc(ctx) {
         saveAccounts();
         ctx.page = 'account';
         ctx.activeId = acc.id;
-        if (changed || teamFirstSave) { problems.delete(acc.id); startLite(acc); }
+        if (changed || teamFirstSave) { dropBootQueued?.(acc.id); problems.delete(acc.id); startLite(acc); }
         // 换了代理：上面已经和主号比过；改成直连的没比过，后台再比一次
         if (changed) { ctx.primaryClash.delete(acc.id); if (!parsed) ctx.comparePrimary(); }
         refresh();
@@ -210,9 +210,10 @@ function setupEditorIpc(ctx) {
         ctx.page = 'account';
         ctx.activeId = acc.id;
         if (changed || teamFirstSave) {
+          dropBootQueued?.(acc.id);
           destroyView(acc.id);
           problems.delete(acc.id);
-          await createView(acc);
+          await startAccount(acc);
         }
         refresh();
       }
