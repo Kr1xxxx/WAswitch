@@ -329,6 +329,43 @@ function makeH(doc) {
     ['Need #613 wig', '需要 613号色头套', { sourceLang: 'en', targetLang: 'zh' }],
     ['需要 613 号假发', 'Need #613 wig', { sourceLang: 'zh', targetLang: 'en' }],
     ['需要 613号色头套', 'Need 613 wig', { sourceLang: 'zh', targetLang: 'en' }],
+    // [审计 3] 中文数字与英文序数（软数字）：只抵消另一边同值同类的数字，自己不报
+    ['2 boxes', '两盒', { sourceLang: 'en', targetLang: 'zh' }],
+    ['两盒', '2 boxes', { sourceLang: 'zh', targetLang: 'en' }],
+    ['in 2 weeks', '两周内', { sourceLang: 'en', targetLang: 'zh' }],
+    ['buy 3 get 1 free', '买三送一', { sourceLang: 'en', targetLang: 'zh' }],
+    ['the 2nd batch', '第二批', { sourceLang: 'en', targetLang: 'zh' }],
+    ['第二批', 'the 2nd batch', { sourceLang: 'zh', targetLang: 'en' }],
+    ['ship by the 15th', '15号前发货', { sourceLang: 'en', targetLang: 'zh' }],
+    ['15号前发货', 'ship by the 15th', { sourceLang: 'zh', targetLang: 'en' }],
+    ['ship by the 15th', '15日前发货', { sourceLang: 'en', targetLang: 'zh' }],
+    ['15日前发货', 'ship by the 15th', { sourceLang: 'zh', targetLang: 'en' }],
+    ['3rd floor', '三楼', { sourceLang: 'en', targetLang: 'zh' }],
+    ['十分感谢', 'thanks a lot', { sourceLang: 'zh', targetLang: 'en' }],
+    ['2 boxes', '俩盒', { sourceLang: 'en', targetLang: 'zh' }],
+    ['15 boxes', '十五盒', { sourceLang: 'en', targetLang: 'zh' }],
+    ['20 pcs', '二十件', { sourceLang: 'en', targetLang: 'zh' }],
+    ['300 pcs', '三百件', { sourceLang: 'en', targetLang: 'zh' }],
+    ['1200 pcs', '一千二件', { sourceLang: 'en', targetLang: 'zh' }],
+    ['25000 pcs', '两万五件', { sourceLang: 'en', targetLang: 'zh' }],
+    ['2005 pcs', '两千零五件', { sourceLang: 'en', targetLang: 'zh' }],
+    ['model 2026', '二零二六款', { sourceLang: 'en', targetLang: 'zh' }],
+    ['12 trays', '十二盘', { sourceLang: 'en', targetLang: 'zh' }],
+    ['2mm', '两毫米', { sourceLang: 'en', targetLang: 'zh' }],
+    ['3000 RMB', '三千元', { sourceLang: 'en', targetLang: 'zh' }],
+    ['the 1st and 2nd', '第一和第二', { sourceLang: 'en', targetLang: 'zh' }],
+    // [审计 7] 同一币种不同写法一致；货币对裸数字照旧一致
+    ['3000 元', '3000 RMB', { sourceLang: 'zh', targetLang: 'en' }],
+    ['3000 RMB', '3000 元', { sourceLang: 'en', targetLang: 'zh' }],
+    ['3000 元', '¥3000', { sourceLang: 'zh', targetLang: 'en' }],
+    ['¥3000', '3000 元', { sourceLang: 'en', targetLang: 'zh' }],
+    ['3000 元', 'CNY 3000', { sourceLang: 'zh', targetLang: 'en' }],
+    ['CNY 3000', '3000 元', { sourceLang: 'en', targetLang: 'zh' }],
+    ['3000 块', '¥3000', { sourceLang: 'zh', targetLang: 'en' }],
+    ['¥3000', '3000 块', { sourceLang: 'en', targetLang: 'zh' }],
+    ['3000 人民币', '￥3000', { sourceLang: 'zh', targetLang: 'en' }],
+    ['报价 5', '$5', { sourceLang: 'zh', targetLang: 'en' }],
+    ['$5', '报价 5', { sourceLang: 'en', targetLang: 'zh' }],
   ];
   for (const [src, dst, opts] of okCases) {
     const res = NC.checkNumbers(src, dst, opts);
@@ -356,6 +393,18 @@ function makeH(doc) {
     ['需要 613 号假发', 'Need #615 wig', { sourceLang: 'zh', targetLang: 'en' }, ['613', '#615']],
     ['Need #613 wig', '需要 615 号假发', { sourceLang: 'en', targetLang: 'zh' }, ['#613', '615']],
     ['需要 613 号假发', '需要 615 号假发', { sourceLang: 'zh', targetLang: 'zh' }, ['613', '615']],
+    // [审计 3] 软数字不能掩盖真错数
+    ['2 boxes', '三盒', { sourceLang: 'en', targetLang: 'zh' }, ['2']],
+    ['两盒', '3 boxes', { sourceLang: 'zh', targetLang: 'en' }, ['3']],
+    ['the 15th', '25日', { sourceLang: 'en', targetLang: 'zh' }, ['25']],
+    ['2cm', '两毫米', { sourceLang: 'en', targetLang: 'zh' }, ['2cm']],
+    ['10 boxes', '十几盒', { sourceLang: 'en', targetLang: 'zh' }, ['10']],
+    ['5 boxes', '万一', { sourceLang: 'en', targetLang: 'zh' }, ['5']],
+    ['3000 USD', '三千元', { sourceLang: 'en', targetLang: 'zh' }, ['3000 USD']],
+    // [审计 7] 币种不同必报，提示里照原文带货币
+    ['$12.5', '12.5欧元', { sourceLang: 'en', targetLang: 'zh' }, ['$12.5', '12.5欧元']],
+    ['总价 3000 元', 'Total 3000 USD', { sourceLang: 'zh', targetLang: 'en' }, ['3000 元', '3000 USD']],
+    ['€5', '£5', { sourceLang: 'en', targetLang: 'en' }, ['€5', '£5']],
   ];
   for (const [src, dst, opts, wantParts] of badCases) {
     const res = NC.checkNumbers(src, dst, opts);
@@ -374,6 +423,15 @@ function makeH(doc) {
   assert.strictEqual(
     NC.checkNumbers('Und Nummer 1 in 24 Zoll?', '你好，1 号还有货吗？', { sourceLang: 'de', targetLang: 'zh' }).message,
     '数字和原文不一样：24 Zoll'
+  );
+  assert.strictEqual(
+    NC.checkNumbers('€5', '£5', { sourceLang: 'en', targetLang: 'en' }).message,
+    '数字和原文不一样：€5，£5'
+  );
+  // 软数字只抵消一次：两个 2 对一个「两」仍报一个 2
+  assert.deepStrictEqual(
+    NC.checkNumbers('2 boxes and 2 bags', '两盒', { sourceLang: 'en', targetLang: 'zh' }).missing,
+    ['2']
   );
 
   // ===== 4. translate.js + outcache.js 缓存命中重算 & PR #489 上下文隔离 =====
@@ -665,9 +723,12 @@ function makeH(doc) {
     // 预热 V8 JIT（达到 TurboFan 优化阈值，避免把首调编译开销计入微基准）
     const warmEsA = '1,500 '.repeat(120);
     const warmEsB = '1500 '.repeat(120);
+    const warmSoftA = '2 boxes by the 15th, 3000 RMB; '.repeat(120);
+    const warmSoftB = '两盒，一 15日前，三千元；'.repeat(120);
     for (let w = 0; w < 20; w += 1) {
       NC.checkNumbers('Price $2.35 for 500 boxes', '价格 2.35 美金 500 盒', { sourceLang: 'en', targetLang: 'zh' });
       NC.checkNumbers(warmEsA, warmEsB, { sourceLang: 'es', targetLang: 'zh' });
+      NC.checkNumbers(warmSoftA, warmSoftB, { sourceLang: 'en', targetLang: 'zh' });
     }
     const perfCases = [
       ['1-repeat-2500', '1'.repeat(2500), '1'.repeat(2500), { sourceLang: 'en', targetLang: 'zh' }],
@@ -677,6 +738,11 @@ function makeH(doc) {
       ['es-1500-1333-same', '1,500 '.repeat(1333), '1500 '.repeat(1333), { sourceLang: 'es', targetLang: 'zh' }],
       ['es-1500-1333-diff', '1,500 '.repeat(1333), '2,500 '.repeat(1333), { sourceLang: 'es', targetLang: 'zh' }],
       ['at-spam-4000', 'a'.repeat(3990) + '@b.com', 'a'.repeat(3990) + '@b.com', { sourceLang: 'en', targetLang: 'zh' }],
+      // [审计 3] 软数字：大量中文数字与序数抵消（与上面同量级：每边不超过约 1333 个数字）
+      ['cn-soft-1000', '2 boxes '.repeat(1000), '两盒，'.repeat(1000), { sourceLang: 'en', targetLang: 'zh' }],
+      ['cn-space-1250', '一 '.repeat(1250), '两 '.repeat(1250), { sourceLang: 'zh', targetLang: 'zh' }],
+      ['cn-run-8000', '一'.repeat(8000), 'Price $2.35', { sourceLang: 'zh', targetLang: 'en' }],
+      ['ordinal-800', '15th '.repeat(800), '15日 '.repeat(800), { sourceLang: 'en', targetLang: 'zh' }],
     ];
     const maxMs = process.env.CI ? 20 : 5;
     const medianMs = (src, dst, opts) => {
@@ -696,6 +762,7 @@ function makeH(doc) {
       assert(dt < maxMs, `[B-1] ${name} 中位耗时 ${dt.toFixed(2)}ms 超过 ${maxMs}ms 红线 (${times.map((x) => x.toFixed(2)).join('/')})`);
       if (name === 'es-1500-1333-same') assert.strictEqual(res.ok, true, '[B-1] es 1,500 x1333 <-> 1500 x1333 必须保持一致');
       if (name === 'es-1500-1333-diff') assert.strictEqual(res.ok, false, '[B-1] es 1,500 x1333 <-> 2,500 x1333 必须检出差异');
+      if (name === 'cn-soft-1000' || name === 'ordinal-800') assert.strictEqual(res.ok, true, `[审计 3] ${name} 软数字应全部抵消`);
     }
     for (const [name, s1, d1, s4, d4, opts] of [
       ['es-1500', '1,500 '.repeat(333), '1500 '.repeat(333), '1,500 '.repeat(1333), '1500 '.repeat(1333), { sourceLang: 'es', targetLang: 'zh' }],
