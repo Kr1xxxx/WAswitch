@@ -670,41 +670,78 @@ function quickKeyOf(name) {
 //   openNumber(id, digits) -> chat-open.js 的 openForUser 的结果、quickOpen?(ctx) -> { result: 'opened' | 'fallback' | 'abort', why? }
 // 返回 { result: 'opened' | 'already' | 'switched' | 'not_empty' | 'gone' | 'busy' | 'failed', via?: 'click' }
 function createUnrepliedOpener(deps) {
-  async function open(accountId, key, force = false) {
+  let openGen = 0;
+  async function open(accountId, key, force = false, opts = null) {
+    const my = ++openGen;
     const acc = deps.findAcc(accountId);
     const member = typeof deps.member === 'function' ? deps.member() : undefined;
     const e = acc ? deps.store().entry(accountId, key, member) : null;
     if (!acc || !e || deps.locked()) return { result: 'gone' };
     let activated = false;
+    const stale = () => {
+      if (deps.locked()) return { result: 'gone' };
+      if (my !== openGen) return { result: 'busy' };
+      if (activated && typeof deps.activeId === 'function' && deps.activeId() !== accountId) return { result: 'busy' };
+      return null;
+    };
     const act = async () => { if (!activated) { activated = true; await deps.activate(accountId); } };
     if (deps.isLite(acc)) {
       await act();
+      const s = stale();
+      if (s) return s;
       deps.liteOpen(accountId, e.jid || key);
       return { result: 'opened' };
     }
     const wc = deps.webContents(accountId);
-    if (!wc) { await act(); return { result: 'switched' }; }
+    if (!wc) {
+      await act();
+      const s = stale();
+      if (s) return s;
+      return { result: 'switched' };
+    }
     const peer = await deps.waPage.readChatPeer(wc);
-    if (peer && peer.title && normTitle(peer.title) === normTitle(e.name)) { await act(); return { result: 'already' }; }
+    { const s = stale(); if (s) return s; }
+    if (peer && peer.title && normTitle(peer.title) === normTitle(e.name)) {
+      await act();
+      const s = stale();
+      if (s) return s;
+      return { result: 'already' };
+    }
     if (!force && typeof deps.quickOpen === 'function') {
       const q = await deps.quickOpen({ accountId, wc, name: e.name, digits: e.digits || digitsOfTitle(e.name), before: peer, activate: act });
       if (q && q.result === 'opened') return { result: 'opened', via: 'click' };
       if (q && q.result === 'abort') return { result: q.why === 'locked' ? 'gone' : 'busy' };
+      const s = stale();
+      if (s) return s;
     }
     let digits = e.digits || digitsOfTitle(e.name);
     if (!digits) {
       const r = await deps.waPage.lookupPeerPhone(wc, { title: e.name });
+      const s = stale();
+      if (s) return s;
       digits = (r && r.digits) || '';
       if (digits && /^(?:lid:|msg:|drawer:)/.test(String((r && r.why) || '')) && typeof deps.store().setDigits === 'function') {
         if (deps.store().setDigits(accountId, key, digits) && typeof deps.onDigits === 'function') deps.onDigits();
       }
     }
-    if (!digits) { await act(); return { result: 'switched' }; }
+    if (!digits) {
+      await act();
+      const s = stale();
+      if (s) return s;
+      return { result: 'switched' };
+    }
     if (!force) {
       const st = await deps.waPage.composeState(wc, '');
-      if (st && st.box && !st.empty) return { result: 'not_empty' };
+      const s = stale();
+      if (s) return s;
+      if (st && st.box && !st.empty) {
+        const restore = opts && Object.prototype.hasOwnProperty.call(opts, 'restoreUnreplied') ? opts.restoreUnreplied : deps.restoreUnreplied;
+        if (activated && typeof restore === 'function') await restore();
+        return { result: 'not_empty' };
+      }
     }
     await act();
+    { const s = stale(); if (s) return s; }
     const r = await deps.openNumber(accountId, digits);
     const result = r && ['opened', 'already', 'busy'].includes(r.result) ? r.result : 'failed';
     return { result };

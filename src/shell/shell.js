@@ -1031,7 +1031,7 @@ const doneText = (at) => {
   if (diff <= 0) return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   return diff === 1 ? '昨天' : `${d.getMonth() + 1}月${d.getDate()}日`;
 };
-const ur = { ask: '', busy: '', sig: '', openDone: false, nodes: new Map(), clocks: [] };
+const ur = { ask: '', askFresh: false, busy: '', sig: '', openDone: false, nodes: new Map(), clocks: [] };
 const urId = (e) => `${e.accountId}\n${e.key}`;
 function urZhText(e) {
   if (!e || typeof e.zh !== 'string' || !e.zh.trim()) return '';
@@ -1086,13 +1086,18 @@ setInterval(() => {
   }
 }, 20000);
 async function urOpen(e, force = false) {
-  ur.busy = urId(e);
+  const id = urId(e);
+  ur.busy = id;
   ur.ask = '';
+  ur.askFresh = false;
   render(true);
   let r = null;
   try { r = await window.wa.unrepliedOpen(e.accountId, e.key, force); } catch { r = null; }
   ur.busy = '';
-  if (r && r.result === 'not_empty') ur.ask = urId(e);
+  if (r && r.result === 'not_empty') {
+    ur.ask = id;
+    ur.askFresh = !!(s && s.page !== 'unreplied');
+  }
   render(true);
 }
 // 一行：圆圈（已完成里是绿勾）、客户名、号、时间，第二行是客户最后一句（放在「收到的消息」气泡里）
@@ -3129,8 +3134,12 @@ function render(forceContent = false) {
   } else if (s.page === 'unreplied') {
     // 只有内容变了才重画（等了几小时每 10 分钟对一次），免得滚动位置被打回顶部；
     // 仅译文 zh 到来时原地补进 .ur-bub，不整页重画
-    // 每次进这一页「已完成」都是收起的
-    if (key !== shown) ur.openDone = false;
+    // 每次进这一页「已完成」都是收起的；普通切进/重进时清掉陈旧的 not_empty 确认条（当次恢复带 askFresh 保活）
+    if (key !== shown) {
+      ur.openDone = false;
+      if (ur.askFresh) ur.askFresh = false;
+      else ur.ask = '';
+    }
     const rawList = (s.unreplied && s.unreplied.list) || [];
     const listNoZh = rawList.map(({ zh, ...rest }) => rest);
     const sig = JSON.stringify([listNoZh, (s.unreplied && s.unreplied.done) || [], s.accounts.map((a) => [a.id, a.name, a.color, a.emoji]), ur.ask, ur.busy, ur.openDone, Math.floor(Date.now() / 600000)]);
@@ -3172,6 +3181,7 @@ function render(forceContent = false) {
   // 侧栏、设置页每来一次状态就整块重画（下载时每涨 1% 一次），新画出来的转圈会从 0 度重转，看着一抽一抽的。
   // 这次新建的转圈（还没画过，startTime 为空）都对到页面时钟的 0 点，重画后接着原来的角度转。
   for (const a of document.getAnimations()) if (a.animationName === 'spin' && a.startTime === null) a.startTime = 0;
+  if (s.page !== 'unreplied' && s.page !== 'account') ur.askFresh = false;
   shown = key;
 }
 

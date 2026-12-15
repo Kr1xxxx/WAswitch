@@ -24,7 +24,9 @@ function createQuickOpen(deps) {
   const now = deps.now || Date.now;
   const log = typeof deps.log === 'function' ? deps.log : () => {};
   const sendMouse = deps.sendMouse || ((wc, ev) => {
-    if (wc && !wc.isDestroyed()) wc.sendInputEvent(ev);
+    try {
+      if (wc && !wc.isDestroyed()) wc.sendInputEvent(ev);
+    } catch {}
   });
 
   const raceTimeout = (p, ms, fallbackVal) => {
@@ -148,9 +150,12 @@ function createQuickOpen(deps) {
       if (p) {
         const k = quickKeyOf(p.title);
         const isGroup = GROUP_JID_RE.test(p.chat || '');
-        const num = jidNumber(p.chat) || (p.pair && p.pair.pn) || '';
-        if (k === target && !isGroup && !(digits && num && num !== digits)) return { result: 'opened' };
-        if (k && k !== target && k !== beforeKey) {
+        const rawDrawer = typeof p.drawerPhone === 'string' ? p.drawerPhone.replace(/\D/g, '') : '';
+        const num = jidNumber(p.chat) || (p.pair && p.pair.pn) || (/^\d{7,15}$/.test(rawDrawer) ? rawDrawer : '');
+        const wrongSameName = k === target && (isGroup || !!(digits && num && num !== digits));
+        if (k === target && !wrongSameName) return { result: 'opened' };
+        const leftBefore = !before || !before.chat || !p.chat || p.chat !== before.chat;
+        if ((k && k !== target && k !== beforeKey) || (leftBefore && wrongSameName)) {
           strangers += 1;
           if (strangers >= 2) return fallback('wrong_chat', { clicked: true });
         } else {

@@ -1473,9 +1473,17 @@ const unrepliedQuickOpen = process.env.WASWITCH_NO_QUICK_OPEN === '1'
     readChatPeer: (wc) => waPage.readChatPeer(wc),
     viewBounds: (id) => (!win || win.isDestroyed() ? null : (views.get(id)?.getBounds() || null)),
     activeId: () => activeId,
-    viewShown: (id) => viewShown(id) && loginStates.get(id) === 'logged_in' && !pendingLoad.has(id) && !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized(),
+    viewShown: (id) => {
+      const wc = unrepliedWebContents(id);
+      return !!wc && !wc.isDestroyed() && isWhatsAppUrl(wc.getURL())
+        && viewShown(id) && loginStates.get(id) === 'logged_in' && !pendingLoad.has(id)
+        && !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized();
+    },
     locked: () => uiPrivacyLocked(),
-    webContents: unrepliedWebContents,
+    webContents: (id) => {
+      const wc = unrepliedWebContents(id);
+      return wc && !wc.isDestroyed() && isWhatsAppUrl(wc.getURL()) ? wc : null;
+    },
     now: Date.now,
     log: (id, code) => logUnreplied(id, code),
   });
@@ -1484,6 +1492,7 @@ const unrepliedOpener = createUnrepliedOpener({
   findAcc: (id) => findAcc(id),
   isLite,
   locked: () => uiPrivacyLocked(),
+  activeId: () => activeId,
   member: () => currentMember(),
   webContents: unrepliedWebContents,
   // 读页面都带超时：卡住的页面不能让这一行一直转着
@@ -1493,6 +1502,7 @@ const unrepliedOpener = createUnrepliedOpener({
     composeState: (wc, probe) => withTimeout(waPage.composeState(wc, probe), UNREPLIED_STEP_MS, null),
   },
   activate: async (id) => { notifier.showWindow(); await userActivate(id); },
+  restoreUnreplied: () => { if (!uiPrivacyLocked() && page === 'account') showPage('unreplied'); },
   liteOpen: (id, jid) => { liteOpen.set(id, jid); syncLiteWatch(); pushState(); },
   openNumber: (id, digits) => chatOpener.openForUser({ accountId: id, phone: digits, force: true }),
   quickOpen: unrepliedQuickOpen,
@@ -4256,10 +4266,18 @@ handleShell('notif:clear', () => {
   return true;
 });
 // 待回复：点一个对话打开它；点圆圈（办完了）挪到「已完成」，那里点绿勾放回去（不再弹撤销）
-handleShell('unreplied:open', (data) => {
+handleShell('unreplied:open', async (data) => {
   if (uiPrivacyLocked()) return { result: 'gone' };
   if (!data || typeof data.accountId !== 'string' || typeof data.key !== 'string') return { result: 'gone' };
-  return unrepliedOpener.open(data.accountId, data.key, data.force === true);
+  const wasUnreplied = page === 'unreplied';
+  const restoreUnreplied = wasUnreplied ? () => {
+    if (!uiPrivacyLocked() && page === 'account') showPage('unreplied');
+  } : null;
+  const r = await unrepliedOpener.open(data.accountId, data.key, data.force === true, { restoreUnreplied });
+  if (wasUnreplied && r && r.result === 'not_empty' && !uiPrivacyLocked() && page === 'account') {
+    showPage('unreplied');
+  }
+  return r;
 });
 handleShell('unreplied:dismiss', (data) => {
   if (uiPrivacyLocked()) return false;

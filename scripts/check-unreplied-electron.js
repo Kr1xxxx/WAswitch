@@ -360,22 +360,6 @@ window.wa = new Proxy({}, { get: (_t, k) => {
     assert.strictEqual(await js(() => !!document.querySelector('.ur-ask')), false, 'B-1: 切走再重进待回复页必须清空陈旧 ur.ask');
     // B-1 回归 2：秒切中途先切到 account，invoke 先回 not_empty 后到 state(unreplied) 时，当次 .ur-ask 仍必须保留显示
     await js(() => {
-      window.__next = { result: 'not_empty' };
-      const orig = window.wa.unrepliedOpen;
-      window.__restoreHook = orig;
-      document.querySelectorAll('.ur-open')[2].click();
-    });
-    await push({ page: 'account' });
-    await wait(100);
-    await push({ page: 'unreplied' });
-    await wait(150);
-    // 清理测试用的 .ur-ask（重进待回复页后确保无残留）
-    await js(() => { const b = [...document.querySelectorAll('.ur-ask .btn')].find((x) => x.textContent === '取消'); if (b) b.click(); });
-    await wait(80);
-    // 精确验证「切到 account 后收到 not_empty、再收到恢复 state(unreplied)」的竞态保活
-    await push({ page: 'unreplied' });
-    await wait(100);
-    await js(() => {
       window.__holdOpen = null;
       const prev = window.wa;
       window.wa = new Proxy(prev, {
