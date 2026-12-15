@@ -3,10 +3,13 @@
 //
 // 规则（经 shen 同意）：只在隔离环境（isolated world）里只读检查，不在页面自己的环境里运行脚本，
 // 不修改页面。掉线检测不读聊天内容；MCP 第二层只在用户确认后读对话列表（预览默认不读）和当前打开对话的消息（read_messages）。
-// 唯一的例外（shen 2026-10-30 选的）：设置里「译文显示在消息下面」时，paintTranslations 在客户消息的气泡里、原文下面
-// 加一块译文（带 data-wasw-tr，只用 textContent），换成「右侧工作台」就全部拿掉。别的地方仍然只读。
+// 两个例外：
+//   1. （shen 2026-10-30 选的）设置里「译文显示在消息下面」时，paintTranslations 在客户消息的气泡里、原文下面
+//      加一块译文（带 data-wasw-tr，只用 textContent），换成「右侧工作台」就全部拿掉。
+//   2. （shen 2026-12-15 事项 757 C5 授权）「待回复」里用户亲手点网页号客户时，findQuickRow 在隔离环境只读算出首屏唯一同名私聊行的位置，
+//      由主进程（src/quick-open.js）用原生鼠标点一次；页面脚本本身仍然只读。别的地方仍然只读。
 
-const { withTimeout } = require('./unreplied');
+const { withTimeout, quickKeyOf } = require('./unreplied');
 
 const ISOLATED_WORLD = 1001; // 固定的隔离环境编号，和页面自己的脚本互不可见
 const TIMEOUTS = Object.freeze({ short: 5000, lookup: 20000, media: 30000 });
@@ -160,6 +163,18 @@ async function pageShown(wc, { timeout = 3000 } = {}) {
   }
 }
 
+// LIST_CODE 与 QUICK_ROW_CODE 共用同一份搜索/筛选与群发送人判定，保持口径一致
+const FILTER_SNIPPET = `
+  const search = pick(S.searchBox);
+  const searching = !!(search && ((search.value || search.textContent || '').trim()));
+  const tabs = [...document.querySelectorAll(S.filterTab)];
+  const selected = tabs.findIndex((t) => t.getAttribute('aria-selected') === 'true' || t.getAttribute('aria-pressed') === 'true');
+  const filtered = searching || selected > 0;
+`;
+
+const SENDER_FN = `(texts, name, prev) => texts.some((t) => ((t === ':' || t === '：') && prev !== t)
+  || (t.length > 1 && t.length <= 60 && /[:：]$/.test(t) && t !== name && prev.startsWith(t) && prev.length > t.length))`;
+
 // 读左侧对话列表里当前已经显示出来的对话。只用 querySelector 读文字和属性：
 // 不点击、不滚动、不改 DOM、不触发任何事件。
 // 返回 { ok: true, chats, filtered } 或 { ok: false, reason }。
@@ -167,11 +182,7 @@ const LIST_CODE = (opts) => `((S, opts) => {
   const pick = (list) => { for (const s of list) { const el = document.querySelector(s); if (el) return el; } return null; };
   const pane = pick(S.chatPane);
   if (!pane) return { ok: false, reason: 'no_list' };
-  const search = pick(S.searchBox);
-  const searching = !!(search && ((search.value || search.textContent || '').trim()));
-  const tabs = [...document.querySelectorAll(S.filterTab)];
-  const selected = tabs.findIndex((t) => t.getAttribute('aria-selected') === 'true' || t.getAttribute('aria-pressed') === 'true');
-  const filtered = searching || selected > 0;
+${FILTER_SNIPPET}
   const isEmptyOrArchivedPane = (rowEls) => {
     const listItems = pane.querySelectorAll('[data-testid^="list-item-"]').length;
     if (listItems > 2) return false;
@@ -293,8 +304,8 @@ const LIST_CODE = (opts) => `((S, opts) => {
       // 群里别人发的最后一条，预览前面有「发送人: 」（发送人和冒号是单独的一段；中文界面可能是全角「：」）。头像是照片的群只能这样认出来
       // 排除整条预览本身就是单个冒号的情况，避免私聊误判
       const prev = titled.slice(1).find((t) => t !== name) || '';
-      chat.sender = texts.some((t) => ((t === ':' || t === '：') && prev !== t)
-        || (t.length > 1 && t.length <= 60 && /[:：]$/.test(t) && t !== name && prev.startsWith(t) && prev.length > t.length));
+      const hasSender = ${SENDER_FN};
+      chat.sender = hasSender(texts, name, prev);
       if (opts.reply) {
         // 待回复用：最后一条是不是自己发的（预览前面有发送状态的勾），和这条消息过了多少分钟（只算下限）
         const icons = [...row.querySelectorAll('[data-icon]')].map((el) => el.getAttribute('data-icon') || '');
@@ -339,6 +350,101 @@ async function readChatList(wc, { includePreview = false, reply = false } = {}) 
     try { isolatedObserver?.onChatList?.(wc, out); } catch {}
   }
   return out;
+}
+
+// 「待回复」网页号首屏唯一同名私聊行的纯只读定位脚本（shen 2026-12-15 事项 757 C5 授权）。
+// 只读布局与命中信息，返回仅含坐标与原因码，严禁带回任何名字、号码或聊天文字。
+const QUICK_ROW_CODE = ({ key = '' } = {}) => `((S, KEY) => {
+  if (document.visibilityState !== 'visible') return { ok: false, reason: 'hidden' };
+  const pick = (list) => { for (const s of list) { const el = document.querySelector(s); if (el) return el; } return null; };
+  const side = document.querySelector('#side');
+  const pane = pick(S.chatPane);
+  if (!side || !pane) return { ok: false, reason: 'no_list' };
+  for (const el of document.querySelectorAll('#initial_startup, #startup, progress, [role="progressbar"]')) {
+    const br = el.getBoundingClientRect();
+    if (br.width > 0 && br.height > 0) return { ok: false, reason: 'loading' };
+  }
+${FILTER_SNIPPET}
+  if (filtered) return { ok: false, reason: 'filtered' };
+  for (const el of document.querySelectorAll('[role="dialog"], [data-animate-modal-popup], [data-animate-modal-backdrop]')) {
+    const br = el.getBoundingClientRect();
+    if (br.width > 0 && br.height > 0) return { ok: false, reason: 'dialog' };
+  }
+  if ((pane.scrollTop || 0) > 4) return { ok: false, reason: 'not_top' };
+  let rows = [];
+  for (const s of S.chatRow) { rows = [...pane.querySelectorAll(s)]; if (rows.length) break; }
+  if (!rows.length) return { ok: false, reason: 'no_rows' };
+  const nums = rows.map((r) => /^list-item-(\\d+)$/.exec(r.getAttribute('data-testid') || '')).filter(Boolean);
+  if (nums.length && !nums.some((m) => m[1] === '0')) return { ok: false, reason: 'not_top' };
+  const quickKeyOf = ${quickKeyOf.toString()};
+  if (!KEY) return { ok: false, reason: 'none' };
+  const firstTitled = (row) => {
+    for (const el of row.querySelectorAll(S.titled)) {
+      const v = el.getAttribute('title') || '';
+      if (v) return { el, title: v };
+    }
+    return null;
+  };
+  const matches = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const ft = firstTitled(rows[i]);
+    if (ft && quickKeyOf(ft.title) === KEY) matches.push({ row: rows[i], titleEl: ft.el, name: ft.title, idx: i });
+  }
+  if (matches.length === 0) return { ok: false, reason: 'none' };
+  if (matches.length >= 2) return { ok: false, reason: 'dup' };
+  const hitMatch = matches[0];
+  const row = hitMatch.row;
+  if (row.querySelector(S.groupIcon)) return { ok: false, reason: 'group' };
+  const leafTexts = [...row.querySelectorAll('span, div')]
+    .filter((el) => el.children.length === 0)
+    .map((el) => (el.textContent || '').trim())
+    .filter(Boolean);
+  const titled = [...row.querySelectorAll(S.titled)].map((el) => el.getAttribute('title') || '').filter(Boolean);
+  const prev = titled.slice(1).find((t) => t !== hitMatch.name) || '';
+  const hasSender = ${SENDER_FN};
+  if (hasSender(leafTexts, hitMatch.name, prev)) return { ok: false, reason: 'group' };
+  const pr = pane.getBoundingClientRect();
+  const vis = {
+    left: Math.max(pr.left, 0),
+    top: Math.max(pr.top, 0),
+    right: Math.min(pr.right, innerWidth),
+    bottom: Math.min(pr.bottom, innerHeight),
+  };
+  if (vis.right <= vis.left || vis.bottom <= vis.top) return { ok: false, reason: 'offscreen' };
+  const r = row.getBoundingClientRect();
+  if (r.top < vis.top - 1 || r.bottom > vis.bottom + 1 || r.height < 24 || r.width < 120) {
+    return { ok: false, reason: 'offscreen' };
+  }
+  const t = hitMatch.titleEl.getBoundingClientRect();
+  if (!t || t.width < 8 || t.height <= 0) return { ok: false, reason: 'no_title' };
+  const x = t.left + Math.min(t.width / 2, 48);
+  const y = t.top + t.height / 2;
+  if (x < r.left || x > r.right || y < r.top || y > r.bottom || x < vis.left || x > vis.right || y < vis.top || y > vis.bottom) {
+    return { ok: false, reason: 'no_title' };
+  }
+  const hit = document.elementFromPoint(x, y);
+  if (!hit || !row.contains(hit) || !pane.contains(hit)) return { ok: false, reason: 'covered' };
+  const bad = hit.closest('button, a[href], input, textarea, [contenteditable="true"], [aria-haspopup], [data-icon*="down" i]');
+  if (bad && row.contains(bad)) return { ok: false, reason: 'covered' };
+  return { ok: true, x, y, iw: innerWidth, ih: innerHeight, top: r.top, h: r.height, idx: hitMatch.idx };
+})(${JSON.stringify(SELECTORS)}, ${JSON.stringify(String(key || ''))})`;
+
+async function findQuickRow(wc, { key = '', timeout = 800 } = {}) {
+  if (!wc || wc.isDestroyed()) return { ok: false, reason: 'destroyed' };
+  if (wc.isLoading()) return { ok: false, reason: 'loading' };
+  const k = String(key || '').slice(0, 120);
+  if (!k) return { ok: false, reason: 'none' };
+  const res = await runIsolated(wc, QUICK_ROW_CODE({ key: k }), { timeout, caller: 'findQuickRow' });
+  if (!res.ok) return { ok: false, reason: res.timeout ? 'timeout' : res.destroyed ? 'destroyed' : 'error' };
+  const v = res.value;
+  if (!v || typeof v !== 'object') return { ok: false, reason: 'error' };
+  if (v.ok === true) {
+    const nums = [v.x, v.y, v.iw, v.ih, v.top, v.h, v.idx];
+    if (!nums.every(Number.isFinite) || v.iw <= 0 || v.ih <= 0 || v.idx < 0) return { ok: false, reason: 'error' };
+    return { ok: true, x: v.x, y: v.y, iw: v.iw, ih: v.ih, top: v.top, h: v.h, idx: v.idx };
+  }
+  const reason = typeof v.reason === 'string' ? v.reason.slice(0, 32) : 'error';
+  return { ok: false, reason };
 }
 
 // 从 data-pre-plain-text（形如 "[10:31, 2026/10/24] 名字: "）里只取出时间，名字不出隔离环境。
@@ -2058,5 +2164,5 @@ async function readSelection(wc) {
   return { text: r.text.slice(0, 4000), src: typeof r.src === 'string' ? r.src.slice(0, 4000) : '', copyOnly: r.copyOnly === true, x: n(r.x), y: n(r.y), w: n(r.w), h: n(r.h), top: n(r.top), vw: n(r.vw), vh: n(r.vh) };
 }
 
-module.exports = { PENCIL_D, TIMEOUTS, runIsolated, setIsolatedObserver, takeChatSnaps, MAX_MSGS_LIMIT, SELECTORS, loginState, loginStateDetail, pageShown, readChatList, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
+module.exports = { PENCIL_D, TIMEOUTS, runIsolated, setIsolatedObserver, takeChatSnaps, MAX_MSGS_LIMIT, SELECTORS, loginState, loginStateDetail, pageShown, readChatList, findQuickRow, QUICK_ROW_CODE, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
 

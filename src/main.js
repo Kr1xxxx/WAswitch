@@ -37,6 +37,7 @@ const { EventLog } = require('./eventlog');
 const records = require('./records');
 const { UndoSlot, shortName } = require('./undo');
 const { Unreplied, createUnrepliedOpener, createManualFollowupController, withTimeout, todoKey } = require('./unreplied');
+const { createQuickOpen } = require('./quick-open');
 const { UnrepliedTr, zoneForEntry } = require('./unreplied-tr');
 const { Followup, chatOf } = require('./followup');
 const { customerHooks } = require('./customer-mcp');
@@ -1719,17 +1720,40 @@ async function readChatForExtract(accId, max = 40) {
   if (wc.isDestroyed() || wc.isLoading() || !isWhatsAppUrl(wc.getURL())) return null;
   return withTimeout(waPage.readOpenChat(wc, { max: Math.min(max || 40, waPage.MAX_MSGS_LIMIT) }), 5000, null);
 }
-// 点了「待回复」里的一个对话：切到那个号并打开这个对话（做法见 unreplied.js 的 createUnrepliedOpener）
+// 点了「待回复」里的一个对话：切到那个号并打开这个对话（做法见 unreplied.js 的 createUnrepliedOpener；网页号首屏秒切见 quick-open.js）
+const unrepliedWebContents = (id) => {
+  const view = views.get(id);
+  return view && !view.webContents.isDestroyed() && !pendingLoad.has(id) && !problems.has(id) ? view.webContents : null;
+};
+const unrepliedQuickOpen = process.env.WASWITCH_NO_QUICK_OPEN === '1'
+  ? null
+  : createQuickOpen({
+    scan: (wc, key) => waPage.findQuickRow(wc, { key }),
+    readChatPeer: (wc) => waPage.readChatPeer(wc),
+    viewBounds: (id) => (!win || win.isDestroyed() ? null : (views.get(id)?.getBounds() || null)),
+    activeId: () => activeId,
+    viewShown: (id) => {
+      const wc = unrepliedWebContents(id);
+      return !!wc && !wc.isDestroyed() && isWhatsAppUrl(wc.getURL())
+        && viewShown(id) && loginStates.get(id) === 'logged_in' && !pendingLoad.has(id)
+        && !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized();
+    },
+    locked: () => uiPrivacyLocked(),
+    webContents: (id) => {
+      const wc = unrepliedWebContents(id);
+      return wc && !wc.isDestroyed() && isWhatsAppUrl(wc.getURL()) ? wc : null;
+    },
+    now: Date.now,
+    log: (id, code) => logUnreplied(id, code),
+  });
 const unrepliedOpener = createUnrepliedOpener({
   store: () => unrepliedStore(),
   findAcc: (id) => findAcc(id),
   isLite,
   locked: () => uiPrivacyLocked(),
+  activeId: () => activeId,
   member: () => currentMember(),
-  webContents: (id) => {
-    const view = views.get(id);
-    return view && !view.webContents.isDestroyed() && !pendingLoad.has(id) && !problems.has(id) ? view.webContents : null;
-  },
+  webContents: unrepliedWebContents,
   // 读页面都带超时：卡住的页面不能让这一行一直转着
   waPage: {
     readChatPeer: (wc) => withTimeout(waPage.readChatPeer(wc), UNREPLIED_STEP_MS, null),
@@ -1737,8 +1761,10 @@ const unrepliedOpener = createUnrepliedOpener({
     composeState: (wc, probe) => withTimeout(waPage.composeState(wc, probe), UNREPLIED_STEP_MS, null),
   },
   activate: async (id) => { notifier.showWindow(); await userActivate(id); },
+  restoreUnreplied: () => { if (!uiPrivacyLocked() && page === 'account') showPage('unreplied'); },
   liteOpen: (id, jid) => { liteOpen.set(id, jid); syncLiteWatch(); pushState(); },
   openNumber: (id, digits) => chatOpener.openForUser({ accountId: id, phone: digits, force: true }),
+  quickOpen: unrepliedQuickOpen,
   onDigits: () => unrepliedPushIfChanged(),
 });
 const canResolveManual = (acc) => !uiPrivacyLocked()
@@ -4640,10 +4666,18 @@ handleShell('notif:clear', () => {
   return true;
 });
 // 待回复：点一个对话打开它；点圆圈（办完了）挪到「已完成」，那里点绿勾放回去（不再弹撤销）
-handleShell('unreplied:open', (data) => {
+handleShell('unreplied:open', async (data) => {
   if (uiPrivacyLocked()) return { result: 'gone' };
   if (!data || typeof data.accountId !== 'string' || typeof data.key !== 'string') return { result: 'gone' };
-  return unrepliedOpener.open(data.accountId, data.key, data.force === true);
+  const wasUnreplied = page === 'unreplied';
+  const restoreUnreplied = wasUnreplied ? () => {
+    if (!uiPrivacyLocked() && page === 'account') showPage('unreplied');
+  } : null;
+  const r = await unrepliedOpener.open(data.accountId, data.key, data.force === true, { restoreUnreplied });
+  if (wasUnreplied && r && r.result === 'not_empty' && !uiPrivacyLocked() && page === 'account') {
+    showPage('unreplied');
+  }
+  return r;
 });
 handleShell('unreplied:dismiss', (data) => {
   if (uiPrivacyLocked()) return false;

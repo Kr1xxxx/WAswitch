@@ -11,11 +11,16 @@
 const path = require('path');
 const fs = require('fs');
 const assert = require('assert');
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, BaseWindow, WebContentsView } = require('electron');
 const waPage = require('../src/wa-page');
-const { Unreplied, createUnrepliedOpener, todoKey } = require('../src/unreplied');
+const { Unreplied, createUnrepliedOpener, todoKey, quickKeyOf } = require('../src/unreplied');
 const { Followup, chatOf } = require('../src/followup');
 const { createChatOpener } = require('../src/chat-open');
+const { createQuickOpen } = require('../src/quick-open');
+
+if (process.env.WASWITCH_TEST_DSF === '2') {
+  app.commandLine.appendSwitch('force-device-scale-factor', '2');
+}
 
 app.disableHardwareAcceleration();
 app.on('window-all-closed', () => {});
@@ -344,6 +349,45 @@ window.wa = new Proxy({}, { get: (_t, k) => {
     await wait(100);
     assert.deepStrictEqual((await js(() => window.__calls)).pop(), ['open', 'a1', 'Sophie Martin', true], '仍然打开带 force');
     assert.strictEqual(await js(() => !!document.querySelector('.ur-ask')), false, '打开后提问收起');
+    // B-1 回归 1：触发 .ur-ask 后切走再重进待回复页，陈旧确认条必须清空
+    await js(() => { window.__next = { result: 'not_empty' }; document.querySelectorAll('.ur-open')[2].click(); });
+    await wait(150);
+    assert.strictEqual(await js(() => !!document.querySelector('.ur-ask')), true, 'B-1: 触发 not_empty 后应显示 .ur-ask');
+    await push({ page: 'account' });
+    await wait(100);
+    await push({ page: 'unreplied' });
+    await wait(150);
+    assert.strictEqual(await js(() => !!document.querySelector('.ur-ask')), false, 'B-1: 切走再重进待回复页必须清空陈旧 ur.ask');
+    // B-1 回归 2：秒切中途先切到 account，invoke 先回 not_empty 后到 state(unreplied) 时，当次 .ur-ask 仍必须保留显示
+    await js(() => {
+      window.__holdOpen = null;
+      const prev = window.wa;
+      window.wa = new Proxy(prev, {
+        get(t, k) {
+          if (k === 'unrepliedOpen') {
+            return (a, key, force) => new Promise((resolve) => {
+              window.__calls.push(['open', a, key, force]);
+              window.__holdOpen = () => resolve({ result: 'not_empty' });
+            });
+          }
+          return t[k];
+        },
+      });
+      window.__prevWa = prev;
+      document.querySelectorAll('.ur-open')[2].click();
+    });
+    await push({ page: 'account' });
+    await wait(80);
+    await js(() => { window.__holdOpen(); window.wa = window.__prevWa; });
+    await wait(80);
+    await push({ page: 'unreplied' });
+    await wait(150);
+    assert.strictEqual(await js(() => !!document.querySelector('.ur-ask')), true, 'B-1: invoke 先于 state(unreplied) 返回时，当次 .ur-ask 必须保留显示');
+    await push({ page: 'account' });
+    await wait(80);
+    await push({ page: 'unreplied' });
+    await wait(150);
+    assert.strictEqual(await js(() => !!document.querySelector('.ur-ask')), false, 'B-1: 再次切走重进后陈旧 .ur-ask 必须清空');
     // 点圆圈：办完
     assert.strictEqual(await js(() => document.querySelectorAll('.ur-done')[0].getAttribute('aria-label')), '完成「Emma Wilson」');
     await js(() => document.querySelectorAll('.ur-done')[0].click());
@@ -558,6 +602,364 @@ window.wa = new Proxy({}, { get: (_t, k) => {
       clock: document.querySelectorAll('.ur-clock').length,
     }));
     assert.deepStrictEqual(privCheck, { zh: 0, clock: 0 }, `隐私锁态不得渲染任何译文或时钟：${JSON.stringify(privCheck)}`);
+
+    // ---- 6) C5 #36：首屏唯一同名轻点秒切（BaseWindow + WebContentsView，E1–E15） ----
+    {
+      const bw = new BaseWindow({ show: true, width: 1000, height: 700, useContentSize: true });
+      const view = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true } });
+      bw.contentView.addChildView(view);
+      const qwc = view.webContents;
+      let inputEvents = 0;
+      const origSendInput = qwc.sendInputEvent.bind(qwc);
+      qwc.sendInputEvent = (ev) => { inputEvents += 1; return origSendInput(ev); };
+      const syncBounds = () => {
+        const cb = bw.getContentBounds();
+        view.setBounds({ x: 0, y: 0, width: cb.width, height: cb.height });
+      };
+      syncBounds();
+
+      const fixtureBase = `file://${path.join(__dirname, 'fixtures', 'wa-chatlist-real.html')}`;
+      let pageNonce = 0;
+      const CHAT_MAP = {
+        'Sophie Martin': '33611111111@c.us',
+        'Lukas Weber': '4915199999999@c.us',
+        '‪+44 7700 900123‬': '447700900123@c.us',
+        'Marie Dubois': '33622222222@c.us',
+        'Emma Wilson': '447700111111@c.us',
+        'Carlos García': '34600000001@c.us',
+      };
+
+      const preparePage = async ({ hookClick = true, zoom = 1, width = 1000, height = 700 } = {}) => {
+        inputEvents = 0;
+        bw.setContentSize(width, height);
+        view.setVisible(true);
+        syncBounds();
+        await qwc.loadURL(`${fixtureBase}?n=${++pageNonce}#${hash}`);
+        await qwc.executeJavaScript('window.__idb');
+        qwc.setZoomFactor(zoom);
+        await qwc.executeJavaScript(`(() => {
+          const st = document.createElement('style');
+          st.textContent = [
+            'html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; font-family: sans-serif; }',
+            '#app, .two { display: flex; width: 100%; height: 100%; }',
+            '#side { width: 360px; height: 100%; display: flex; flex-direction: column; flex: none; position: relative; border-right: 1px solid #ddd; }',
+            '.xsearch { height: 40px; padding: 6px 8px; box-sizing: border-box; flex: none; }',
+            '.xsearch [contenteditable] { height: 28px; border: 1px solid #ccc; }',
+            '[role="tablist"] { height: 32px; display: flex; gap: 6px; padding: 2px 8px; box-sizing: border-box; flex: none; }',
+            '#pane-side { flex: 1; overflow-y: auto; position: relative; }',
+            '#pane-side [role="grid"] { position: relative; height: 640px; }',
+            '#pane-side [role="row"] { position: absolute; left: 0; right: 0; top: 0; height: 72px; box-sizing: border-box; padding: 10px 12px; background: #fff; }',
+            '#pane-side [data-testid="cell-frame-container"] { display: flex; align-items: center; gap: 10px; height: 100%; }',
+            '#pane-side [data-testid="cell-frame-title"] span[title] { display: inline-block; min-width: 80px; line-height: 22px; font-size: 15px; }',
+            '#main { flex: 1; display: flex; flex-direction: column; padding: 12px; }',
+          ].join('\\n');
+          document.head.appendChild(st);
+          const empty = document.querySelector('.xempty');
+          if (empty) empty.remove();
+          const main = document.createElement('div');
+          main.id = 'main';
+          main.innerHTML = '<header><div><span dir="auto" title="Initial Chat">Initial Chat</span></div></header>'
+            + '<div role="application"><div role="row"><div tabindex="-1" data-id="false_1111111111@c.us_3EB001"><span class="selectable-text">Hi</span></div></div></div>'
+            + '<footer><div contenteditable="true" role="textbox" data-testid="conversation-compose-box-input"><p><br></p></div></footer>';
+          document.querySelector('.two').appendChild(main);
+          window.__quickClicks = [];
+          const MAP = ${JSON.stringify(CHAT_MAP)};
+          const hook = ${JSON.stringify(hookClick)};
+          for (const type of ['mousedown', 'mouseup', 'click']) {
+            document.addEventListener(type, (ev) => {
+              const row = ev.target && ev.target.closest ? ev.target.closest('#pane-side [role="row"]') : null;
+              window.__quickClicks.push({ type, isTrusted: ev.isTrusted, testid: row ? row.getAttribute('data-testid') : null });
+              if (hook && type === 'mousedown' && row) {
+                const sp = row.querySelector('span[title]');
+                const title = sp ? sp.getAttribute('title') : '';
+                const jid = MAP[title] || '';
+                const hdr = document.querySelector('#main header span[title]');
+                if (hdr && title) { hdr.setAttribute('title', title); hdr.textContent = title; }
+                const msg = document.querySelector('#main [data-id]');
+                if (msg && jid) msg.setAttribute('data-id', 'false_' + jid + '_3EB0Q1');
+              }
+            }, true);
+          }
+        })()`);
+        await wait(100);
+        await qwc.executeJavaScript('Object.assign(window.__events, { clicks: 0, scrolls: 0, mutations: 0, focus: 0 })');
+      };
+
+      const makeOpenerForQuick = ({ beforeSecondScan, viewShownOverride } = {}) => {
+        const qStore = new Unreplied({ now: () => Date.now() });
+        const since = Date.now() - 3 * 3600_000;
+        qStore.acc('w1').set('Sophie Martin', { name: 'Sophie Martin', digits: '33611111111', since, hits: 2, sig: '10:00', unread: 1, dismissed: false });
+        qStore.acc('w1').set('‪+44 7700 900123‬', { name: '‪+44 7700 900123‬', digits: '447700900123', since, hits: 2, sig: '09:00', unread: 2, dismissed: false });
+        qStore.acc('w1').set('+447700900123', { name: '+447700900123', digits: '447700900123', since, hits: 2, sig: '09:00', unread: 2, dismissed: false });
+
+        const navigatedUrls = [];
+        const quickLogs = [];
+        const qAcc = { id: 'w1', mode: 'web' };
+        const qChatOpener = createChatOpener({
+          findAcc: (id) => (id === 'w1' ? qAcc : null),
+          isLite: () => false,
+          userBusy: () => false,
+          problem: () => false,
+          activate: () => {},
+          activateForUser: async () => {},
+          webContents: () => (qwc.isDestroyed() ? null : qwc),
+          waPage,
+          navigate: (_id, url) => {
+            navigatedUrls.push(url);
+            const m = /phone=(\d+)/.exec(url);
+            const digits = m ? m[1] : '33611111111';
+            const title = digits === '447700900123' ? '‪+44 7700 900123‬' : 'Sophie Martin';
+            qwc.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(OPEN_CHAT(title, digits))}`);
+            return true;
+          },
+          liteChats: () => [],
+          liteOpen: () => {},
+          request: () => null,
+          setRequest: () => {},
+          clearRequest: () => {},
+          wait,
+        });
+
+        const quickOpen = createQuickOpen({
+          scan: (w, key) => waPage.findQuickRow(w, { key }),
+          readChatPeer: (w) => waPage.readChatPeer(w),
+          viewBounds: () => view.getBounds(),
+          activeId: () => 'w1',
+          viewShown: (id) => (viewShownOverride ? viewShownOverride(id) : (id === 'w1' && bw.isVisible() && !bw.isMinimized())),
+          locked: () => false,
+          webContents: () => (qwc.isDestroyed() ? null : qwc),
+          log: (id, code) => { quickLogs.push([id, code]); },
+          ...(beforeSecondScan ? { beforeSecondScan } : {}),
+        });
+
+        const qOpener = createUnrepliedOpener({
+          store: () => qStore,
+          findAcc: (id) => (id === 'w1' ? qAcc : null),
+          isLite: () => false,
+          locked: () => false,
+          webContents: () => (qwc.isDestroyed() || qwc.isLoading() ? null : qwc),
+          waPage,
+          activate: async () => {},
+          liteOpen: () => {},
+          openNumber: (id, digits) => qChatOpener.openForUser({ accountId: id, phone: digits, force: true }),
+          quickOpen,
+        });
+        return { qOpener, navigatedUrls, quickLogs };
+      };
+
+      // E13: 只调 findQuickRow，页面 clicks/scrolls/mutations/focus 全为 0
+      await preparePage();
+      const scanOnly = await waPage.findQuickRow(qwc, { key: quickKeyOf('Sophie Martin') });
+      assert(scanOnly.ok && scanOnly.idx === 0, `E13: findQuickRow 应定位首行 ${JSON.stringify(scanOnly)}`);
+      assert.deepStrictEqual(
+        await qwc.executeJavaScript('window.__events'),
+        { clicks: 0, scrolls: 0, mutations: 0, focus: 0 },
+        'E13: 只调 findQuickRow 时页面零事件零改动',
+      );
+
+      // E1 (+ E3 DSF=2): 真 findQuickRow + 真 sendInputEvent，目标 Sophie Martin
+      await preparePage();
+      if (process.env.WASWITCH_TEST_DSF === '2') {
+        assert.strictEqual(await qwc.executeJavaScript('window.devicePixelRatio'), 2, 'E3: DSF=2 进程 devicePixelRatio 应为 2');
+      }
+      {
+        const { qOpener, navigatedUrls } = makeOpenerForQuick();
+        const rE1 = await qOpener.open('w1', 'Sophie Martin');
+        assert.deepStrictEqual(rE1, { result: 'opened', via: 'click' }, `E1: 应秒切成功 ${JSON.stringify(rE1)}`);
+        assert.strictEqual(inputEvents, 3, 'E1: 恰好 1 组原生鼠标事件（move/down/up）');
+        assert.strictEqual(navigatedUrls.length, 0, 'E1: 不得走整页重载跳转');
+        const peerE1 = await waPage.readChatPeer(qwc);
+        assert.strictEqual(peerE1.title, 'Sophie Martin', 'E1: 顶栏应变成目标');
+        const clicksE1 = await qwc.executeJavaScript('window.__quickClicks');
+        const downs = clicksE1.filter((e) => e.type === 'mousedown');
+        const ups = clicksE1.filter((e) => e.type === 'mouseup');
+        const clks = clicksE1.filter((e) => e.type === 'click');
+        assert(downs.length === 1 && ups.length === 1 && clks.length === 1, `E1: 应恰好 1 次 down/up/click ${JSON.stringify(clicksE1)}`);
+        assert(clicksE1.every((e) => e.isTrusted === true && e.testid === 'list-item-0'), `E1: 全部 isTrusted 且命中 list-item-0 ${JSON.stringify(clicksE1)}`);
+        assert.strictEqual(await qwc.executeJavaScript('window.__events.scrolls'), 0, 'E1: 零滚动');
+      }
+
+      // E2: setZoomFactor 0.8 / 1 / 1.25 / 1.5 各跑一次，目标换成第 3 行（list-item-2）
+      for (const zf of [0.8, 1, 1.25, 1.5]) {
+        await preparePage({ zoom: zf });
+        const { qOpener, navigatedUrls, quickLogs } = makeOpenerForQuick();
+        const rE2 = await qOpener.open('w1', '‪+44 7700 900123‬');
+        assert.deepStrictEqual(rE2, { result: 'opened', via: 'click' }, `E2(zoom=${zf}): 应秒切成功 ${JSON.stringify(rE2)} logs=${JSON.stringify(quickLogs)}`);
+        assert.strictEqual(navigatedUrls.length, 0, `E2(zoom=${zf}): 不走跳转`);
+        const clicksE2 = await qwc.executeJavaScript('window.__quickClicks');
+        assert(clicksE2.some((e) => e.type === 'mousedown' && e.isTrusted && e.testid === 'list-item-2'), `E2(zoom=${zf}): 应命中 list-item-2 ${JSON.stringify(clicksE2)}`);
+      }
+
+      // E4: 复制一行改成同名 → 0 次点击，走 send?phone= 跳转
+      await preparePage();
+      await qwc.executeJavaScript(`(() => {
+        const src = document.querySelector('[data-testid="list-item-0"]');
+        const dup = src.cloneNode(true);
+        dup.setAttribute('data-testid', 'list-item-8');
+        dup.style.transform = 'translateY(576px)';
+        src.parentNode.appendChild(dup);
+      })()`);
+      {
+        const { qOpener, navigatedUrls } = makeOpenerForQuick();
+        const rE4 = await qOpener.open('w1', 'Sophie Martin');
+        assert.deepStrictEqual(rE4, { result: 'opened' }, `E4: 同名冲突应回退跳转打开 ${JSON.stringify(rE4)}`);
+        assert.strictEqual(inputEvents, 0, 'E4: 同名冲突 0 次点击');
+        assert.strictEqual(navigatedUrls.length, 1, 'E4: 应有 1 条 send?phone= 跳转');
+      }
+
+      // E5: 加 role="dialog" 全屏遮罩 → 0 次点击，回退
+      await preparePage();
+      await qwc.executeJavaScript(`(() => {
+        const d = document.createElement('div');
+        d.setAttribute('role', 'dialog');
+        d.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.3);z-index:999;';
+        document.body.appendChild(d);
+      })()`);
+      {
+        const scanE5 = await waPage.findQuickRow(qwc, { key: quickKeyOf('Sophie Martin') });
+        assert.deepStrictEqual(scanE5, { ok: false, reason: 'dialog' }, 'E5: 应判 dialog');
+        const { qOpener, navigatedUrls } = makeOpenerForQuick();
+        const rE5 = await qOpener.open('w1', 'Sophie Martin');
+        assert.deepStrictEqual(rE5, { result: 'opened' }, 'E5: 应回退打开');
+        assert.strictEqual(inputEvents, 0, 'E5: dialog 0 次点击');
+        assert.strictEqual(navigatedUrls.length, 1, 'E5: 回退走跳转');
+      }
+
+      // E6: 无 role 的绝对定位 div 只盖住目标行 → covered，0 次点击
+      await preparePage();
+      await qwc.executeJavaScript(`(() => {
+        const cover = document.createElement('div');
+        cover.style.cssText = 'position:fixed;left:0;top:60px;width:360px;height:100px;background:rgba(255,0,0,0.2);z-index:999;';
+        document.body.appendChild(cover);
+      })()`);
+      {
+        const scanE6 = await waPage.findQuickRow(qwc, { key: quickKeyOf('Sophie Martin') });
+        assert.deepStrictEqual(scanE6, { ok: false, reason: 'covered' }, 'E6: 应判 covered');
+        const { qOpener, navigatedUrls } = makeOpenerForQuick();
+        await qOpener.open('w1', 'Sophie Martin');
+        assert.strictEqual(inputEvents, 0, 'E6: covered 0 次点击');
+        assert.strictEqual(navigatedUrls.length, 1, 'E6: covered 回退走跳转');
+      }
+
+      // E7: 搜索框填字 → filtered，0 次点击
+      await preparePage();
+      await qwc.executeJavaScript(`document.querySelector('#side [contenteditable="true"]').textContent = 'Sophie'`);
+      {
+        const scanE7 = await waPage.findQuickRow(qwc, { key: quickKeyOf('Sophie Martin') });
+        assert.deepStrictEqual(scanE7, { ok: false, reason: 'filtered' }, 'E7: 应判 filtered');
+        const { qOpener, navigatedUrls } = makeOpenerForQuick();
+        await qOpener.open('w1', 'Sophie Martin');
+        assert.strictEqual(inputEvents, 0, 'E7: filtered 0 次点击');
+        assert.strictEqual(navigatedUrls.length, 1, 'E7: filtered 回退走跳转');
+      }
+
+      // E8: #pane-side 滚到 200 → not_top，0 次点击
+      await preparePage({ height: 300 });
+      await qwc.executeJavaScript(`(() => { const p = document.getElementById('pane-side'); p.scrollTop = 200; return p.scrollTop; })()`);
+      {
+        const scanE8 = await waPage.findQuickRow(qwc, { key: quickKeyOf('Sophie Martin') });
+        assert.deepStrictEqual(scanE8, { ok: false, reason: 'not_top' }, 'E8: 应判 not_top');
+        const { qOpener, navigatedUrls } = makeOpenerForQuick();
+        await qOpener.open('w1', 'Sophie Martin');
+        assert.strictEqual(inputEvents, 0, 'E8: not_top 0 次点击');
+        assert.strictEqual(navigatedUrls.length, 1, 'E8: not_top 回退走跳转');
+      }
+
+      // E9: 窗口调矮到目标行（list-item-2，top=144, bottom=216 + 72px header = 216..288）只露一半 → offscreen，0 次点击
+      await preparePage({ height: 250 });
+      {
+        const scanE9 = await waPage.findQuickRow(qwc, { key: quickKeyOf('+447700900123') });
+        assert.deepStrictEqual(scanE9, { ok: false, reason: 'offscreen' }, `E9: 半露出应判 offscreen ${JSON.stringify(scanE9)}`);
+        const { qOpener, navigatedUrls } = makeOpenerForQuick();
+        await qOpener.open('w1', '‪+44 7700 900123‬');
+        assert.strictEqual(inputEvents, 0, 'E9: offscreen 0 次点击');
+        assert.strictEqual(navigatedUrls.length, 1, 'E9: offscreen 回退走跳转');
+      }
+
+      // E10: 夹具不挂监听（点击被吞）→ 验真超时 → 回退跳转 → opened
+      await preparePage({ hookClick: false });
+      {
+        const { qOpener, navigatedUrls } = makeOpenerForQuick();
+        const rE10 = await qOpener.open('w1', 'Sophie Martin');
+        assert.deepStrictEqual(rE10, { result: 'opened' }, `E10: 点击被吞应回退跳转打开 ${JSON.stringify(rE10)}`);
+        assert.strictEqual(inputEvents, 3, 'E10: 绝不点第二次（仅 1 组 move/down/up）');
+        assert.strictEqual(navigatedUrls.length, 1, 'E10: 应走 1 次跳转');
+      }
+
+      // E11: beforeSecondScan 里把一行插到最前 → unstable，0 次点击
+      await preparePage();
+      {
+        const { qOpener, navigatedUrls, quickLogs } = makeOpenerForQuick({
+          beforeSecondScan: async () => {
+            await qwc.executeJavaScript(`(() => {
+              const rows = [...document.querySelectorAll('#pane-side [role="row"]')];
+              for (const r of rows) {
+                const m = /translateY\\((\\d+)px\\)/.exec(r.style.transform || '');
+                const y = m ? Number(m[1]) : 0;
+                r.style.transform = 'translateY(' + (y + 72) + 'px)';
+                const idx = Number((r.getAttribute('data-testid') || '').replace('list-item-', ''));
+                r.setAttribute('data-testid', 'list-item-' + (idx + 1));
+              }
+              const fresh = rows[1].cloneNode(true);
+              fresh.setAttribute('data-testid', 'list-item-0');
+              fresh.style.transform = 'translateY(0px)';
+              const sp = fresh.querySelector('span[title]');
+              sp.setAttribute('title', 'Fresh Arrival');
+              sp.textContent = 'Fresh Arrival';
+              rows[0].parentNode.insertBefore(fresh, rows[0]);
+            })()`);
+          },
+        });
+        const rE11 = await qOpener.open('w1', 'Sophie Martin');
+        assert.deepStrictEqual(rE11, { result: 'opened' }, 'E11: 列表重排应回退打开');
+        assert.strictEqual(inputEvents, 0, 'E11: unstable 0 次点击');
+        assert.strictEqual(navigatedUrls.length, 1, 'E11: 回退走跳转');
+        assert(quickLogs.some(([, c]) => c === 'quick:unstable'), `E11: 应记 quick:unstable ${JSON.stringify(quickLogs)}`);
+      }
+
+      // E12: view.setVisible(false) → hidden，0 次点击
+      await preparePage();
+      view.setVisible(false);
+      await wait(150);
+      {
+        const scanE12 = await waPage.findQuickRow(qwc, { key: quickKeyOf('Sophie Martin') });
+        assert.deepStrictEqual(scanE12, { ok: false, reason: 'hidden' }, `E12: 隐藏视图应返回 hidden ${JSON.stringify(scanE12)}`);
+        const { qOpener, quickLogs } = makeOpenerForQuick({ viewShownOverride: () => true });
+        await qOpener.open('w1', 'Sophie Martin');
+        assert.strictEqual(inputEvents, 0, 'E12: hidden 0 次点击');
+        assert(quickLogs.some(([, c]) => c === 'quick:hidden'), `E12: 应因 hidden 回退 ${JSON.stringify(quickLogs)}`);
+      }
+
+      // E14: 群行与客户同名 → dup，0 次点击
+      await preparePage();
+      await qwc.executeJavaScript(`(() => {
+        const grp = document.querySelector('[data-testid="list-item-4"] span[title]');
+        grp.setAttribute('title', 'Sophie Martin');
+        grp.textContent = 'Sophie Martin';
+      })()`);
+      {
+        const scanE14 = await waPage.findQuickRow(qwc, { key: quickKeyOf('Sophie Martin') });
+        assert.deepStrictEqual(scanE14, { ok: false, reason: 'dup' }, `E14: 群行同名应判 dup ${JSON.stringify(scanE14)}`);
+        const { qOpener, navigatedUrls } = makeOpenerForQuick();
+        await qOpener.open('w1', 'Sophie Martin');
+        assert.strictEqual(inputEvents, 0, 'E14: dup 0 次点击');
+        assert.strictEqual(navigatedUrls.length, 1, 'E14: dup 回退走跳转');
+      }
+
+      // E15: 号码标题行（带方向符 ‪+44 7700 900123‬）+ 条目 +447700900123 → 点中该行
+      await preparePage();
+      {
+        const { qOpener, navigatedUrls } = makeOpenerForQuick();
+        const rE15 = await qOpener.open('w1', '+447700900123');
+        assert.deepStrictEqual(rE15, { result: 'opened', via: 'click' }, `E15: 跨格式号码应秒切成功 ${JSON.stringify(rE15)}`);
+        assert.strictEqual(inputEvents, 3, 'E15: 恰好 1 组原生鼠标事件');
+        assert.strictEqual(navigatedUrls.length, 0, 'E15: 不走跳转');
+        const clicksE15 = await qwc.executeJavaScript('window.__quickClicks');
+        assert(clicksE15.some((e) => e.type === 'mousedown' && e.isTrusted && e.testid === 'list-item-2'), `E15: 应命中 list-item-2 ${JSON.stringify(clicksE15)}`);
+      }
+
+      bw.destroy();
+    }
 
     assert.deepStrictEqual(errs, [], `页面没有报错 ${JSON.stringify(errs)}`);
     fs.rmSync(preload, { force: true });
