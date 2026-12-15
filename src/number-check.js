@@ -235,6 +235,8 @@
   }
 
   const NO_PREFIX = Object.freeze({ unit: '', text: '' });
+  // parsePrefixCurrency 认得的前置货币写法
+  const PREFIX_CURRENCY_MARK = /^(?:\$|€|£|¥|￥|USD|EUR|GBP|RMB|CNY)$/i;
 
   // 返回 { unit, text }：text 为原文里写的货币前缀（含与数字之间的空格），供提示文案原样展示
   function parsePrefixCurrency(before) {
@@ -673,12 +675,13 @@
             suffix = parseSuffixUnit(after.slice(scale.len), numStr);
             if (CURRENCY_UNITS.has(suffix.unit)) {
               // 货币其实属于下一个数字时不当后置货币：本数字已有不同的前置货币（$5 ¥35、USD 100 RMB 700），
-              // 或货币前有空格、后面紧跟数字（MOQ 100 $5）
+              // 或货币前有空格、后面紧跟数字、且这种写法能当前置货币（MOQ 100 $5；「3000 元2箱」的元只能是后置，保留）
               const rest = after.slice(scale.len);
               const r0 = rest.charCodeAt(0);
               const nextCh = rest.charCodeAt(suffix.len);
               if ((prefixCur.unit && suffix.unit !== prefixCur.unit)
-                || ((r0 === 32 || r0 === 9) && nextCh >= 48 && nextCh <= 57)) suffix = NO_SUFFIX;
+                || ((r0 === 32 || r0 === 9) && nextCh >= 48 && nextCh <= 57
+                  && PREFIX_CURRENCY_MARK.test(rest.slice(0, suffix.len).trim()))) suffix = NO_SUFFIX;
             }
           }
         }

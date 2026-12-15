@@ -380,6 +380,7 @@ function makeH(doc) {
     ]),
     // 序数后缀要和数字对得上，100st / 500St.（Stück）仍是普通数字
     ['100st', '100 件', { sourceLang: 'de', targetLang: 'zh' }],
+    ['3000 元2箱', '3000 RMB, 2 cartons', { sourceLang: 'zh', targetLang: 'en' }],
     ['the 11th and the 21st', '11日和21日', { sourceLang: 'en', targetLang: 'zh' }],
   ];
   for (const [src, dst, opts] of okCases) {
@@ -421,6 +422,8 @@ function makeH(doc) {
     ['总价 3000 元', 'Total 3000 USD', { sourceLang: 'zh', targetLang: 'en' }, ['3000 元', '3000 USD']],
     ['€5', '£5', { sourceLang: 'en', targetLang: 'en' }, ['€5', '£5']],
     ['MOQ 100 $5', '起订量100，单价5欧元', { sourceLang: 'en', targetLang: 'zh' }, ['$5', '5欧元']],
+    ['总价 3000 元2箱', 'Total 3000 USD 2 cartons', { sourceLang: 'zh', targetLang: 'en' }, ['3000 元', '3000 USD']],
+    ['单价 5 美元1000 个起订', '€5 each, MOQ 1000', { sourceLang: 'zh', targetLang: 'en' }, ['5 美元', '€5']],
     ['100st', '200 件', { sourceLang: 'de', targetLang: 'zh' }, ['100', '200']],
     ['500St.', '50 件', { sourceLang: 'de', targetLang: 'zh' }, ['500', '50']],
   ];
@@ -772,9 +775,6 @@ function makeH(doc) {
       ['cn-space-1250', '一 '.repeat(1250), '两 '.repeat(1250), { sourceLang: 'zh', targetLang: 'zh' }],
       ['cn-run-8000', '一'.repeat(8000), 'Price $2.35', { sourceLang: 'zh', targetLang: 'en' }],
       ['ordinal-800', '15th '.repeat(800), '15日 '.repeat(800), { sourceLang: 'en', targetLang: 'zh' }],
-      // [审计 7 复审] 同值不同币种 / 不同规格单位：桶内整桶不兼容时不能每个源数字重扫一遍（O(N^2)）
-      ['usd-eur-1333', '$5 '.repeat(1333), '€5 '.repeat(1333), { sourceLang: 'en', targetLang: 'en' }],
-      ['mm-cm-1333', '5mm '.repeat(1333), '5cm '.repeat(1333), { sourceLang: 'en', targetLang: 'en' }],
     ];
     const maxMs = process.env.CI ? 20 : 5;
     const medianMs = (src, dst, opts) => {
@@ -789,20 +789,39 @@ function makeH(doc) {
       times.sort((a, b) => a - b);
       return { dt: times[2], times, res };
     };
+    const minMs = (src, dst, opts) => {
+      NC.checkNumbers(src, dst, opts);
+      let best = Infinity;
+      let res;
+      for (let k = 0; k < 7; k += 1) {
+        const t0 = performance.now();
+        res = NC.checkNumbers(src, dst, opts);
+        best = Math.min(best, performance.now() - t0);
+      }
+      return { dt: best, res };
+    };
     for (const [name, src, dst, opts] of perfCases) {
       const { dt, times, res } = medianMs(src, dst, opts);
       assert(dt < maxMs, `[B-1] ${name} 中位耗时 ${dt.toFixed(2)}ms 超过 ${maxMs}ms 红线 (${times.map((x) => x.toFixed(2)).join('/')})`);
       if (name === 'es-1500-1333-same') assert.strictEqual(res.ok, true, '[B-1] es 1,500 x1333 <-> 1500 x1333 必须保持一致');
       if (name === 'es-1500-1333-diff') assert.strictEqual(res.ok, false, '[B-1] es 1,500 x1333 <-> 2,500 x1333 必须检出差异');
-      if (name === 'usd-eur-1333' || name === 'mm-cm-1333') assert.strictEqual(res.ok, false, `[审计 7] ${name} 必须检出差异`);
       if (name === 'cn-soft-1000' || name === 'ordinal-800') assert.strictEqual(res.ok, true, `[审计 3] ${name} 软数字应全部抵消`);
     }
     for (const [name, s1, d1, s4, d4, opts] of [
       ['es-1500', '1,500 '.repeat(333), '1500 '.repeat(333), '1,500 '.repeat(1333), '1500 '.repeat(1333), { sourceLang: 'es', targetLang: 'zh' }],
       ['1-repeat', '1'.repeat(2500), '1'.repeat(2500), '1'.repeat(10000), '1'.repeat(10000), { sourceLang: 'en', targetLang: 'zh' }],
+      // [审计 7 复审] 同值不同币种 / 不同规格单位：整桶不兼容时不能每个源数字重扫一遍（O(N^2) 时 4x 规模约 12-16x）
+      ['usd-eur', '$5 '.repeat(333), '€5 '.repeat(333), '$5 '.repeat(1333), '€5 '.repeat(1333), { sourceLang: 'en', targetLang: 'en' }],
+      ['mm-cm', '5mm '.repeat(333), '5cm '.repeat(333), '5mm '.repeat(1333), '5cm '.repeat(1333), { sourceLang: 'en', targetLang: 'en' }],
     ]) {
-      const t1 = medianMs(s1, d1, opts).dt;
-      const t4 = medianMs(s4, d4, opts).dt;
+      // usd-eur / mm-cm 用「预热后 7 次取最小值」：机器忙时只会变慢，最小值最稳；
+      // 实测线性实现约 3-5x，旧的 O(N^2) 实现约 12-16x
+      const useMin = name === 'usd-eur' || name === 'mm-cm';
+      if (useMin) for (let w = 0; w < 10; w += 1) NC.checkNumbers(s1, d1, opts);
+      const t1 = useMin ? minMs(s1, d1, opts).dt : medianMs(s1, d1, opts).dt;
+      const r4 = useMin ? minMs(s4, d4, opts) : medianMs(s4, d4, opts);
+      const t4 = r4.dt;
+      if (useMin) assert.strictEqual(r4.res.ok, false, `[审计 7] ${name} 必须检出差异`);
       const ratio = t4 / Math.max(t1, 0.2);
       assert(ratio < 10, `[B-1] ${name} 4x 规模放大倍率 ${ratio.toFixed(2)}x 过高 (t1=${t1.toFixed(2)}ms, t4=${t4.toFixed(2)}ms)`);
     }
