@@ -600,7 +600,7 @@ function setupTranslateIpc(ctx) {
   }
   // 读页面的条件：悬浮窗开着、在账号页、窗口看得见、没锁、号正常、页面不在加载
   function floatCanRead() {
-    if (!readerOn() || ctx.page !== 'account' || ctx.locked || !ctx.win || !ctx.win.isVisible() || ctx.win.isMinimized()) return null;
+    if (!readerOn() || ctx.page !== 'account' || ctx.locked || !ctx.win || (typeof ctx.win.isDestroyed === 'function' && ctx.win.isDestroyed()) || !ctx.win.isVisible() || ctx.win.isMinimized()) return null;
     const acc = findAcc(ctx.activeId);
     if (!acc || problems.has(acc.id)) return null;
     // 轻量号：消息本来就在软件里（后台进程推来的当前对话），不用读网页
