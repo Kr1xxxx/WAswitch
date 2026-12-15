@@ -438,5 +438,6 @@ assert.strictEqual(digitsOfTitle('12345'), '');
   assert.strictEqual(await withTimeout(Promise.reject(new Error('x')), 50, null), null, '出错给默认值');
   assert.strictEqual(await withTimeout(Promise.resolve(7), 50, null), 7);
   await require('./check-unreplied-tr');
+  await require('./check-quick-open');
   console.log('check-unreplied: ok');
 })().catch((e) => { console.error(e); process.exit(1); });
