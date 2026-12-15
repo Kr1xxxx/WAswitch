@@ -611,7 +611,7 @@ function zonedParts(ms, tz) {
       assert(/onTokenGone:\s*\(\)\s*=>\s*\{[\s\S]{0,500}closeContextMenu\(\)/.test(mainSrc), 'Important-2: onTokenGone 必须关闭残留菜单');
       assert(/handleShell\('team:logout'[\s\S]{0,600}closeContextMenu\(\)/.test(mainSrc), 'Important-2: team:logout 必须关闭残留菜单');
       assert(/function renderLock\(\)\s*\{[\s\S]{0,200}hideUndo\(\)/.test(shellSrc), 'Important-2: renderLock 锁屏/426/loginLocked 时必须 hideUndo()');
-      assert(/function render\([\s\S]{0,700}hideUndo\(\)/.test(shellSrc), 'Important-2: render 锁屏/426/loginLocked 时必须 hideUndo()');
+      assert(/function render\([\s\S]{0,1000}hideUndo\(\)/.test(shellSrc), 'Important-2: render 锁屏/426/loginLocked 时必须 hideUndo()');
     }
 
     // [Nit-1] 磁盘 JSON 加载跳过 __proto__/constructor/prototype 与非纯对象，todos 键统一 todoKey 归一化

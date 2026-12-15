@@ -8,6 +8,10 @@ const util = require('util');
 
 const KEEP_DAYS = 7;
 let dir = null;
+let fatalHandling = false;
+let uncaughtHandler = null;
+let unhandledHandler = null;
+let consoleHooked = false;
 
 const today = () => new Date().toISOString().slice(0, 10);
 const logDir = () => dir;
@@ -31,16 +35,26 @@ function init(onFatal) {
   dir = path.join(app.getPath('userData'), 'logs');
   fs.mkdirSync(dir, { recursive: true });
   cleanup();
-  for (const [method, level] of [['log', 'info'], ['info', 'info'], ['warn', 'warn'], ['error', 'error']]) {
-    const original = console[method].bind(console);
-    console[method] = (...args) => { original(...args); write(level, args); };
+  fatalHandling = false;
+  if (!consoleHooked) {
+    consoleHooked = true;
+    for (const [method, level] of [['log', 'info'], ['info', 'info'], ['warn', 'warn'], ['error', 'error']]) {
+      const original = console[method].bind(console);
+      console[method] = (...args) => { original(...args); write(level, args); };
+    }
   }
-  process.on('uncaughtException', (e) => {
+  if (uncaughtHandler) process.removeListener('uncaughtException', uncaughtHandler);
+  if (unhandledHandler) process.removeListener('unhandledRejection', unhandledHandler);
+  uncaughtHandler = (e) => {
     console.error('未捕获的异常：', e && e.stack ? e.stack : e);
+    if (fatalHandling) return;
+    fatalHandling = true;
     if (onFatal) onFatal(e);
-  });
+  };
+  unhandledHandler = (e) => console.error('未处理的 Promise 错误：', e && e.stack ? e.stack : e);
+  process.on('uncaughtException', uncaughtHandler);
   // 异步操作失败（比如某个账号的代理测试出错）只记录，不影响其他账号
-  process.on('unhandledRejection', (e) => console.error('未处理的 Promise 错误：', e && e.stack ? e.stack : e));
+  process.on('unhandledRejection', unhandledHandler);
   console.log(`WAswitch ${app.getVersion()} 启动，Electron ${process.versions.electron}，Chrome ${process.versions.chrome}，${process.platform} ${process.arch}`);
 }
 

@@ -41,6 +41,12 @@ const run = (clip, text) => makeCopyText(clip, async (ms) => { waits.push(ms); }
   const long = 'x'.repeat(5000);
   check(await run(c, long) === true && c.get().length === 4000, '最长复制 4000 字');
 
+  c = fakeClipboard();
+  const diagLong = 'd'.repeat(12000);
+  const runMax = (clip, text, maxLen) => makeCopyText(clip, async (ms) => { waits.push(ms); })(text, maxLen);
+  check(await runMax(c, diagLong, 32000) === true && c.get().length === 12000, '传入自定义 maxLen=32000 时可完整复制超 4000 字内容');
+  check(await runMax(c, 'z'.repeat(40000), 32000) === true && c.get().length === 32000, '超过自定义 maxLen=32000 时按上限截断');
+
   // 写剪贴板再贴的地方都走 copyText：「插入」「放进输入框」「起草回复」不能直接 clipboard.writeText 后就贴（写不进去会贴出旧内容）
   const read = (f) => require('fs').readFileSync(require('path').join(__dirname, '..', 'src', f), 'utf8');
   const ins = read('compose-insert.js');

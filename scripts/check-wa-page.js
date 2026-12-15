@@ -218,6 +218,11 @@ app.whenReady().then(async () => {
   check(mixSame.chat === '' && mixSame.pair && mixSame.pair.pn === '13125550100' && mixSame.pair.lid === '88811122233344@lid', `同客 @c.us+@lid 混存读出 pair（${JSON.stringify(mixSame)}）`);
   const mixSameLook = await waPage.lookupPeerPhone(cw, mixSame);
   check(mixSameLook.digits === '13125550100' && mixSameLook.why === 'lid:pair', `同客 @c.us+@lid 经 model-storage 核对一致放行（${JSON.stringify(mixSameLook)}）`);
+  // 读对话（readOpenChat）同一道关：核对是同一个人才放行，对话编号换成手机号的，消息编号不改
+  const mixRead = await waPage.readOpenChat(cw);
+  check(mixRead.ok && mixRead.chat === '13125550100@c.us' && mixRead.pair && mixRead.pair.lid === '88811122233344@lid'
+    && JSON.stringify(mixRead.msgs.map((m) => m.id)) === JSON.stringify(['false_13125550100@c.us_OLD1', 'false_88811122233344@lid_NEW1']),
+  `同客 @c.us+@lid：readOpenChat 核对后照常读，编号不改（${JSON.stringify(mixRead)}）`);
   await cw.executeJavaScript(`(() => {
     document.querySelector('#main [role="application"]').innerHTML = ''
       + '<div role="row"><div data-id="false_13125550100@c.us_OLD1" class="message-in"></div></div>'
@@ -226,6 +231,8 @@ app.whenReady().then(async () => {
   const mixDiff = await waPage.readChatPeer(cw);
   const mixDiffLook = await waPage.lookupPeerPhone(cw, mixDiff);
   check(mixDiffLook.digits === '' && mixDiffLook.why === 'mismatch', `异人 @c.us+@lid 切换过渡态严格拒绝（${JSON.stringify(mixDiffLook)}）`);
+  const mixDiffRead = await waPage.readOpenChat(cw);
+  check(!mixDiffRead.ok && mixDiffRead.why === 'mixed', `异人 @c.us+@lid：readOpenChat 照旧 mixed（${JSON.stringify(mixDiffRead)}）`);
 
   // 8) 繁体「聯絡人資料」抽屉兜底（无消息或未映射 @lid 时）+ 群組資料/旧抽屉/多号码防护
   await cw.executeJavaScript(`(() => {
