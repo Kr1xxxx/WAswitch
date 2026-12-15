@@ -193,6 +193,7 @@ async function test(name, fn) {
       QUIET_MS: 10 * 60 * 1000,
       AWAY_S: 5 * 60,
       pendingLoad: new Set(),
+      bootQueued: new Set(),
       views: new Map(),
       accounts: [],
       isLite: () => false,
