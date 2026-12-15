@@ -1578,37 +1578,50 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
           } catch {}
         }
         if (matched.size === 0 && t) {
-          const cands = new Set();
-          const collectFrom = async (storeName, limit) => {
-            if (!storeName || !names.includes(storeName)) return;
+          const uniqMsgIds = Array.from(new Set(MSG_IDS));
+          const hitMsgIds = new Set();
+          const checkedCands = new Set();
+          const collectFrom = async (storeName, limit, target) => {
+            if (!storeName || !names.includes(storeName)) return false;
             let seen = 0;
+            let capped = false;
             await new Promise((ok) => {
               const c = db.transaction(storeName, 'readonly').objectStore(storeName).openCursor();
-              c.onerror = () => ok();
+              c.onerror = () => { capped = true; ok(); };
               c.onsuccess = () => {
                 const cur = c.result;
-                if (!cur || seen++ > limit || cands.size >= 30) return ok();
+                if (!cur || seen++ > limit || target.size >= 30) {
+                  if (cur && (seen > limit || target.size >= 30)) capped = true;
+                  return ok();
+                }
                 const v = cur.value;
                 if (v && typeof v === 'object' && [v.name, v.shortName, v.verifiedName, v.pushname, v.formattedTitle].some((x) => x && norm(x) === t)) {
                   const j = extractJid(v.id);
-                  if (j) cands.add(j);
+                  if (j) target.add(j);
                   if (!isGroupRec(v)) {
                     for (const lk of LID_KEYS) {
                       const lu = lidUserOf(v[lk]);
-                      if (lu) cands.add(lu + '@lid');
+                      if (lu) target.add(lu + '@lid');
                     }
                   }
                 }
                 cur.continue();
               };
             });
+            return capped;
           };
-          await collectFrom(contact, 20000);
-          await collectFrom('chat', 5000);
-          if (cands.size) {
+          const checkCandidates = async (candSet) => {
+            const todo = [];
+            for (const cand of candSet) {
+              if (!checkedCands.has(cand)) {
+                checkedCands.add(cand);
+                todo.push(cand);
+              }
+            }
+            if (!todo.length) return;
             const st2b = db.transaction('message', 'readonly').objectStore('message');
-            for (const cand of cands) {
-              for (const id of MSG_IDS) {
+            for (const cand of todo) {
+              for (const id of uniqMsgIds) {
                 try {
                   let hit = (await req(st2b.count('true_' + cand + '_' + id))) > 0
                     || (await req(st2b.count('false_' + cand + '_' + id))) > 0;
@@ -1617,10 +1630,22 @@ const LOOKUP_CODE = (lid, title, msgIds, pair, drawerPhone) => `(async () => {
                     const end = 'false_' + cand + '_' + id + '\`';
                     hit = (await req(st2b.count(IDBKeyRange.bound(pref, end, false, true)))) > 0;
                   }
-                  if (hit) { matched.add(cand); break; }
+                  if (hit) {
+                    matched.add(cand);
+                    hitMsgIds.add(id);
+                  }
                 } catch {}
               }
             }
+          };
+          const chatCands = new Set();
+          const chatCapped = await collectFrom('chat', 5000, chatCands);
+          await checkCandidates(chatCands);
+          const chatCoversAll = !chatCapped && matched.size === 1 && hitMsgIds.size === uniqMsgIds.length;
+          if (!chatCoversAll) {
+            const contactCands = new Set();
+            await collectFrom(contact, 20000, contactCands);
+            await checkCandidates(contactCands);
           }
         }
         if (matched.size === 0) {
