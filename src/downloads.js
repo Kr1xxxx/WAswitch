@@ -43,7 +43,7 @@ function safeFileName(name, fallback) {
 }
 
 // downloadsPath()：系统“下载”文件夹；getAccounts()：全部账号；findAcc(id)：按编号找号；
-// onStart({ accountId, fileName, savePath }) / onDone({ accountId, fileName, savePath }) / onFail({ accountId, fileName, state })
+// onStart({ downloadId, accountId, fileName, savePath }) / onDone({ downloadId, accountId, fileName, savePath }) / onFail({ downloadId, accountId, fileName, state })
 function createDownloads({ downloadsPath, getAccounts, findAcc, onStart, onDone, onFail, warn = console.warn }) {
   function downloadDirOf(acc) {
     const list = getAccounts();
@@ -88,11 +88,13 @@ function createDownloads({ downloadsPath, getAccounts, findAcc, onStart, onDone,
     if (!acc || typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return false;
     const baseDir = path.resolve(downloadDirOf(acc));
     const target = path.resolve(filePath);
-    const rel = path.relative(baseDir, target);
-    if (!rel || isEscaped(rel)) return false;
+    const realpath = fs.realpathSync.native || fs.realpathSync;
     try {
-      if (!fs.existsSync(baseDir)) return true;
-      const realBase = fs.realpathSync(baseDir);
+      if (!fs.existsSync(baseDir)) {
+        const rel = path.relative(baseDir, target);
+        return Boolean(rel && !isEscaped(rel));
+      }
+      const realBase = realpath(baseDir);
       // 检查目标本身是否为悬空符号链接
       try {
         const lst = fs.lstatSync(target);
@@ -101,39 +103,41 @@ function createDownloads({ downloadsPath, getAccounts, findAcc, onStart, onDone,
         if (!e || e.code !== 'ENOENT') return false;
       }
       if (fs.existsSync(target)) {
-        const realTarget = fs.realpathSync(target);
+        const realTarget = realpath(target);
         const realRel = path.relative(realBase, realTarget);
-        if (!realRel || isEscaped(realRel)) return false;
-        return true;
+        return Boolean(realRel && !isEscaped(realRel));
       }
-      // 目标尚不存在时，向上找到最近已存在祖先目录校验真实路径，防目录软链逃逸
-      let probe = path.dirname(target);
+      // 目标尚不存在时，向上找到最近已存在祖先目录做真实路径归一化，兼顾防软链逃逸与大小写不敏感卷目录重命名
+      const missingParts = [];
+      let probe = target;
       while (probe && probe !== path.dirname(probe) && !fs.existsSync(probe)) {
+        missingParts.unshift(path.basename(probe));
         probe = path.dirname(probe);
       }
       if (!probe || !fs.existsSync(probe)) return false;
-      const realProbe = fs.realpathSync(probe);
-      const probeRel = path.relative(realBase, realProbe);
-      if (probeRel && isEscaped(probeRel)) return false;
+      const realProbe = realpath(probe);
+      const resolvedTarget = path.join(realProbe, ...missingParts);
+      const realRel = path.relative(realBase, resolvedTarget);
+      return Boolean(realRel && !isEscaped(realRel));
     } catch {
       return false;
     }
-    return true;
   }
   function resolveSafeSourceFile(acc, filePath) {
     if (!acc || typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) {
       return { ok: false, reason: 'invalid' };
     }
     if (!isWithinDownloadDir(acc, filePath)) return { ok: false, reason: 'invalid' };
+    const realpath = fs.realpathSync.native || fs.realpathSync;
     let realBase;
     try {
-      realBase = fs.realpathSync(downloadDirOf(acc));
+      realBase = realpath(downloadDirOf(acc));
     } catch (e) {
       return { ok: false, reason: e && e.code === 'ENOENT' ? 'missing' : 'invalid' };
     }
     let realSrc;
     try {
-      realSrc = fs.realpathSync(filePath);
+      realSrc = realpath(filePath);
     } catch (e) {
       return { ok: false, reason: e && e.code === 'ENOENT' ? 'missing' : 'invalid' };
     }
@@ -150,6 +154,7 @@ function createDownloads({ downloadsPath, getAccounts, findAcc, onStart, onDone,
   }
   const active = new Map(); // id -> 正在下载的文件数，下载中的账号不做内存回收
   const hooked = new WeakSet(); // 每个 session 只挂一次（视图重建时 session 不变）
+  let nextDownloadId = 0;
   function setup(acc, ses) {
     if (hooked.has(ses)) return;
     hooked.add(ses);
@@ -177,18 +182,19 @@ function createDownloads({ downloadsPath, getAccounts, findAcc, onStart, onDone,
       if (!target) return; // 不设路径：Electron 会弹系统的“另存为”对话框
       reserved.add(target);
       item.setSavePath(target);
+      const downloadId = ++nextDownloadId;
       const fileName = path.basename(target);
       if (typeof onStart === 'function') {
-        onStart({ accountId: id, fileName, savePath: target });
+        onStart({ downloadId, accountId: id, fileName, savePath: target });
       }
       item.once('done', (_ev, state) => {
         reserved.delete(target);
         const doneState = typeof item.getState === 'function' ? item.getState() : state;
         if (doneState === 'completed') {
-          if (typeof onDone === 'function') onDone({ accountId: id, fileName, savePath: target });
+          if (typeof onDone === 'function') onDone({ downloadId, accountId: id, fileName, savePath: target });
         } else if (typeof onFail === 'function') {
           const failState = doneState === 'cancelled' ? 'cancelled' : (doneState || 'interrupted');
-          onFail({ accountId: id, fileName, state: failState });
+          onFail({ downloadId, accountId: id, fileName, state: failState });
         }
       });
     });
@@ -220,11 +226,12 @@ function createSavedTokenStore({ max = 20 } = {}) {
 
 function resolveComparablePath(filePath) {
   const resolved = path.resolve(filePath);
+  const realpath = fs.realpathSync.native || fs.realpathSync;
   try {
-    return fs.realpathSync(resolved);
+    return realpath(resolved);
   } catch {
     try {
-      const realParent = fs.realpathSync(path.dirname(resolved));
+      const realParent = realpath(path.dirname(resolved));
       return path.join(realParent, path.basename(resolved));
     } catch {
       return resolved;
@@ -257,7 +264,10 @@ function createDownloadSaveActions({
   showItemInFolder,
   onSaved,
 }) {
+  let saving = false;
+
   async function saveAs(data) {
+    if (saving) return { ok: false, reason: 'busy' };
     if (isLocked()) return { ok: false, reason: 'locked' };
     if (!isWinAlive()) return { ok: false, reason: 'unavailable' };
     const { accountId, savePath } = data && typeof data === 'object' ? data : {};
@@ -267,54 +277,79 @@ function createDownloadSaveActions({
     const src = downloads.resolveSafeSourceFile(acc, savePath);
     if (!src.ok) return src;
 
-    const defaultDir = getDefaultDir(src.realSrc);
-    let dialogRes;
+    saving = true;
+    let tmpDest = null;
     try {
-      dialogRes = await showSaveDialog(getWin(), {
-        title: '另存为',
-        defaultPath: path.join(defaultDir, path.basename(src.realSrc)),
-      });
-    } catch {
-      return { ok: false, reason: 'error' };
-    }
-    if (!dialogRes || dialogRes.canceled || typeof dialogRes.filePath !== 'string' || !dialogRes.filePath.trim()) {
-      return { ok: false, canceled: true };
-    }
-
-    // 对话框返回后再次复核锁屏、账号与源文件状态
-    if (isLocked()) return { ok: false, reason: 'locked' };
-    const accNow = findAcc(accountId);
-    if (!accNow || isParked(accNow)) return { ok: false, reason: 'account' };
-    const srcNow = downloads.resolveSafeSourceFile(accNow, savePath);
-    if (!srcNow.ok) return srcNow;
-
-    const dest = path.resolve(dialogRes.filePath);
-    let finalDest;
-    if (isSameFile(srcNow.realSrc, srcNow.stat, dest)) {
-      finalDest = srcNow.realSrc;
-    } else {
+      const defaultDir = getDefaultDir(src.realSrc);
+      let dialogRes;
       try {
-        await fs.promises.copyFile(srcNow.realSrc, dest);
-        finalDest = resolveComparablePath(dest);
-      } catch (e) {
-        if (e && e.code === 'ENOENT' && !fs.existsSync(srcNow.realSrc)) {
-          return { ok: false, reason: 'missing' };
-        }
+        dialogRes = await showSaveDialog(getWin(), {
+          title: '另存为',
+          defaultPath: path.join(defaultDir, path.basename(src.realSrc)),
+        });
+      } catch {
         return { ok: false, reason: 'error' };
       }
-    }
+      if (!dialogRes || dialogRes.canceled || typeof dialogRes.filePath !== 'string' || !dialogRes.filePath.trim()) {
+        return { ok: false, canceled: true };
+      }
 
-    // 异步复制完成后再复核一次，避免复制大文件期间触发锁屏/停号后残留 token
-    if (isLocked()) return { ok: false, reason: 'locked' };
-    const accAfter = findAcc(accountId);
-    if (!accAfter || isParked(accAfter)) return { ok: false, reason: 'account' };
+      // 对话框返回后再次复核锁屏、窗口存活、账号与源文件状态
+      if (isLocked()) return { ok: false, reason: 'locked' };
+      if (!isWinAlive()) return { ok: false, reason: 'unavailable' };
+      const accNow = findAcc(accountId);
+      if (!accNow || isParked(accNow)) return { ok: false, reason: 'account' };
+      const srcNow = downloads.resolveSafeSourceFile(accNow, savePath);
+      if (!srcNow.ok) return srcNow;
 
-    const savedToken = savedTokens.issue({ accountId: accAfter.id, destPath: finalDest });
-    const fileName = path.basename(finalDest);
-    if (typeof onSaved === 'function') {
-      onSaved({ accountId: accAfter.id, fileName, savedToken });
+      const dest = path.resolve(dialogRes.filePath);
+      let finalDest;
+      if (isSameFile(srcNow.realSrc, srcNow.stat, dest)) {
+        finalDest = srcNow.realSrc;
+      } else {
+        tmpDest = path.join(path.dirname(dest), `.waswitch-save-${crypto.randomBytes(8).toString('hex')}.tmp`);
+        try {
+          await fs.promises.copyFile(srcNow.realSrc, tmpDest, fs.constants.COPYFILE_EXCL);
+        } catch (e) {
+          if (e && e.code === 'ENOENT' && !fs.existsSync(srcNow.realSrc)) {
+            return { ok: false, reason: 'missing' };
+          }
+          return { ok: false, reason: 'error' };
+        }
+
+        // 拷贝完成后、原子 rename 前严格复核锁屏/窗活/账号，拦截时由 finally 删 tmpDest 零泄露
+        if (isLocked()) return { ok: false, reason: 'locked' };
+        if (!isWinAlive()) return { ok: false, reason: 'unavailable' };
+        const accBeforeRename = findAcc(accountId);
+        if (!accBeforeRename || isParked(accBeforeRename)) return { ok: false, reason: 'account' };
+
+        try {
+          await fs.promises.rename(tmpDest, dest);
+          tmpDest = null;
+          finalDest = resolveComparablePath(dest);
+        } catch {
+          return { ok: false, reason: 'error' };
+        }
+      }
+
+      // 落盘后再复核一次，避免 rename 瞬间触发锁屏/窗毁/停号后残留 token
+      if (isLocked()) return { ok: false, reason: 'locked' };
+      if (!isWinAlive()) return { ok: false, reason: 'unavailable' };
+      const accAfter = findAcc(accountId);
+      if (!accAfter || isParked(accAfter)) return { ok: false, reason: 'account' };
+
+      const savedToken = savedTokens.issue({ accountId: accAfter.id, destPath: finalDest });
+      const fileName = path.basename(finalDest);
+      if (typeof onSaved === 'function') {
+        onSaved({ accountId: accAfter.id, fileName, savedToken });
+      }
+      return { ok: true, fileName, savedToken };
+    } finally {
+      if (tmpDest) {
+        try { await fs.promises.unlink(tmpDest); } catch { /* 忽略 ENOENT */ }
+      }
+      saving = false;
     }
-    return { ok: true, fileName, savedToken };
   }
 
   function openSaved(data) {

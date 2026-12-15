@@ -2475,14 +2475,14 @@ const downloads = createDownloads({
   downloadsPath: () => app.getPath('downloads'),
   getAccounts: () => accounts,
   findAcc: (id) => findAcc(id),
-  onStart: ({ accountId, fileName, savePath }) => {
-    sendDownloadToast({ kind: 'start', accountId, fileName, savePath });
+  onStart: ({ downloadId, accountId, fileName, savePath }) => {
+    sendDownloadToast({ kind: 'start', downloadId, accountId, fileName, savePath });
   },
-  onDone: ({ accountId, fileName, savePath }) => {
-    sendDownloadToast({ kind: 'done', accountId, fileName, savePath });
+  onDone: ({ downloadId, accountId, fileName, savePath }) => {
+    sendDownloadToast({ kind: 'done', downloadId, accountId, fileName, savePath });
   },
-  onFail: ({ accountId, fileName, state }) => {
-    sendDownloadToast({ kind: 'fail', accountId, fileName, state });
+  onFail: ({ downloadId, accountId, fileName, state }) => {
+    sendDownloadToast({ kind: 'fail', downloadId, accountId, fileName, state });
   },
 });
 

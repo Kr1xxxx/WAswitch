@@ -902,9 +902,12 @@ window.wa.onUndoOffer((o) => {
 // 下载完成提示条：复用 .undo 简洁样式，但完全独立于撤销槽（不覆盖 undoBox / undoTimer）
 const DL_TOAST_DONE_MS = 10000;
 const DL_TOAST_FAIL_MS = 5000;
+const DL_TOAST_RESUME_MIN_MS = 4000;
+const dlActiveMap = new Map(); // downloadId -> { downloadId, accountId, fileName, savePath }
 let dlToastBox = null;
 let dlToastTimer = null;
 let dlToastAccountId = '';
+let dlToastDownloadId = null;
 let dlToastHovered = false;
 let dlToastSaving = false;
 let dlToastDuration = 0;
@@ -916,6 +919,7 @@ function hideDownloadToast() {
   clearTimeout(dlToastTimer);
   dlToastTimer = null;
   dlToastAccountId = '';
+  dlToastDownloadId = null;
   dlToastHovered = false;
   dlToastSaving = false;
   dlToastDuration = 0;
@@ -925,6 +929,15 @@ function hideDownloadToast() {
   dlToastSeq += 1;
   if (dlToastBox) dlToastBox.remove();
   dlToastBox = null;
+}
+function clearAllDownloadToasts() {
+  dlActiveMap.clear();
+  hideDownloadToast();
+}
+function latestActiveDownload() {
+  let last = null;
+  for (const item of dlActiveMap.values()) last = item;
+  return last;
 }
 function pauseDownloadToastTimer() {
   if (!dlToastTimer) return;
@@ -988,16 +1001,48 @@ function placeDownloadToast() {
   else Object.assign(dlToastBox.style, { top: '', bottom: `${window.innerHeight - r.bottom + gap + stackOffset}px`, transform: 'translateX(-50%)' });
 }
 function showDownloadToast(d) {
-  if (!d) { hideDownloadToast(); return; }
+  if (!d) { clearAllDownloadToasts(); return; }
   const kind = typeof d.kind === 'string' && d.kind ? d.kind : 'done';
-  if (kind === 'fail' && d.state === 'cancelled') { hideDownloadToast(); return; }
+  const hasDlId = d.downloadId !== undefined && d.downloadId !== null;
+  const dlId = hasDlId ? d.downloadId : null;
   const fileName = typeof d.fileName === 'string' ? d.fileName : '';
-  if (kind !== 'missing' && !fileName) return;
+
+  if (kind === 'start') {
+    if (!fileName) return;
+    if (hasDlId) {
+      dlActiveMap.delete(dlId);
+      dlActiveMap.set(dlId, { downloadId: dlId, accountId: d.accountId, fileName, savePath: d.savePath });
+    }
+    if (dlToastSaving) return;
+  } else if (kind === 'done') {
+    if (hasDlId) dlActiveMap.delete(dlId);
+    if (dlToastSaving) return;
+    if (!fileName) return;
+  } else if (kind === 'fail') {
+    if (hasDlId) dlActiveMap.delete(dlId);
+    if (dlToastSaving) return;
+    if (d.state === 'cancelled') {
+      const matchesCurrent = hasDlId ? (!!dlToastBox && dlToastDownloadId === dlId) : true;
+      if (!matchesCurrent) return;
+      const fallback = latestActiveDownload();
+      if (fallback) {
+        showDownloadToast({ kind: 'start', ...fallback });
+        return;
+      }
+      hideDownloadToast();
+      return;
+    }
+    if (!fileName) return;
+  } else if (kind !== 'missing' && kind !== 'error') {
+    if (!fileName) return;
+  }
+
   if (kind === 'saved' && dlToastBox && dlToastToken && d.savedToken && dlToastToken === d.savedToken) return;
 
   dlToastSeq += 1;
   const seq = dlToastSeq;
   dlToastSaving = false;
+  dlToastDownloadId = dlId;
   dlToastToken = kind === 'saved' && typeof d.savedToken === 'string' ? d.savedToken : '';
   if (typeof d.accountId === 'string') dlToastAccountId = d.accountId;
 
@@ -1042,26 +1087,29 @@ function showDownloadToast(d) {
           if (seq !== dlToastSeq) return;
           dlToastSaving = false;
           if (r && r.ok && r.savedToken) {
-            showDownloadToast({ kind: 'saved', accountId: d.accountId, fileName: r.fileName || fileName, savedToken: r.savedToken });
+            showDownloadToast({ kind: 'saved', downloadId: dlId, accountId: d.accountId, fileName: r.fileName || fileName, savedToken: r.savedToken });
             return;
           }
           if (r && r.reason === 'missing') {
-            showDownloadToast({ kind: 'missing', accountId: d.accountId });
+            showDownloadToast({ kind: 'missing', downloadId: dlId, accountId: d.accountId });
             return;
           }
           if (r && (r.reason === 'locked' || r.reason === 'account')) {
             hideDownloadToast();
             return;
           }
-          openBtn.disabled = false;
-          saveBtn.disabled = false;
-          resumeDownloadToastTimer();
+          if (r && (r.canceled || r.reason === 'busy')) {
+            openBtn.disabled = false;
+            saveBtn.disabled = false;
+            dlToastRemaining = Math.max(dlToastRemaining, DL_TOAST_RESUME_MIN_MS);
+            resumeDownloadToastTimer();
+            return;
+          }
+          showDownloadToast({ kind: 'error', downloadId: dlId, accountId: d.accountId });
         }).catch(() => {
           if (seq !== dlToastSeq) return;
           dlToastSaving = false;
-          openBtn.disabled = false;
-          saveBtn.disabled = false;
-          resumeDownloadToastTimer();
+          showDownloadToast({ kind: 'error', downloadId: dlId, accountId: d.accountId });
         });
       },
     }, '另存为…');
@@ -1076,7 +1124,7 @@ function showDownloadToast(d) {
         if (typeof window.wa.openSavedDownload === 'function' && d.savedToken) {
           window.wa.openSavedDownload(d.savedToken).then((r) => {
             if (seq !== dlToastSeq) return;
-            if (r && r.reason === 'missing') showDownloadToast({ kind: 'missing', accountId: d.accountId });
+            if (r && r.reason === 'missing') showDownloadToast({ kind: 'missing', downloadId: dlId, accountId: d.accountId });
             else hideDownloadToast();
           }).catch(() => {
             if (seq === dlToastSeq) hideDownloadToast();
@@ -1096,6 +1144,10 @@ function showDownloadToast(d) {
     text = '原文件已移走或删除';
     acts.push(closeBtn);
     timeoutMs = DL_TOAST_FAIL_MS;
+  } else if (kind === 'error') {
+    text = '另存失败，请换个位置再试';
+    acts.push(closeBtn);
+    timeoutMs = DL_TOAST_FAIL_MS;
   } else {
     return;
   }
@@ -1107,7 +1159,7 @@ function showDownloadToast(d) {
 }
 if (typeof window.wa.onDownloadDone === 'function') {
   window.wa.onDownloadDone((d) => {
-    if (!d) { hideDownloadToast(); return; }
+    if (!d) { clearAllDownloadToasts(); return; }
     if (s.locked || s.page === 'login' || isUpgradePage()) return;
     showDownloadToast(d);
   });
@@ -3221,8 +3273,15 @@ function render(forceContent = false) {
   renderLock();
   renderPanel();
   placeUndo(); // 换页、开关面板以后“撤销”跟着挪
-  if (s.locked || s.page === 'login' || isUpgradePage() || (dlToastAccountId && !(s.accounts || []).some((a) => a.id === dlToastAccountId))) hideDownloadToast();
-  else placeDownloadToast();
+  if (s.locked || s.page === 'login' || isUpgradePage()) clearAllDownloadToasts();
+  else {
+    const aliveIds = new Set((s.accounts || []).map((a) => a.id));
+    for (const [dlId, info] of dlActiveMap) {
+      if (info.accountId && !aliveIds.has(info.accountId)) dlActiveMap.delete(dlId);
+    }
+    if (dlToastAccountId && !aliveIds.has(dlToastAccountId)) hideDownloadToast();
+    else placeDownloadToast();
+  }
   // 刚进 设置 › 翻译：重新读一次配置（面板或悬浮窗里可能拨过某个号的自动翻译）
   const onTr = s.page === 'settings' && (settingsTab === 'translate' || settingsTab === 'quick');
   if (fxChanged('tr-view', onTr, false) && onTr && tr.cfg) trLoad();
