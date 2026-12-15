@@ -139,16 +139,24 @@ class CrmQueue {
       if (at > (this.purged.get(id) || 0)) this.purged.set(id, at);
     }
   }
-  merge(map, { fromBad = false, badAt = 0 } = {}) {
+  // purged 水位只清 purge 以前的数据：
+  //   - purge 前改名的 .bad-* 整个跳过
+  //   - since 晚于水位的记录是重新开启后建的：消息全留（包括补传的、时间早于水位的历史消息）
+  //   - since 不晚于水位的是 purge 前的旧记录：号没重新开启就丢掉；开着就只留水位之后的，
+  //     since 抬到水位之后，这样并进来的记录下次启动不会被再筛一遍
+  // enabled：除了 this.accs 以外也算开着的号（load 时内存里在文件读出来之前就开着的）
+  merge(map, { fromBad = false, badAt = 0, enabled = null } = {}) {
     for (const [id, rawAcc] of map) {
       let a = rawAcc;
       const purgedAt = this.purged.get(id) || 0;
       if (purgedAt > 0) {
         if (fromBad && badAt > 0 && badAt <= purgedAt) continue;
-        const items = a.items.filter((x) => x.at > purgedAt);
-        const held = a.held.filter((x) => x.at > purgedAt);
-        if (!this.accs.has(id) && a.since <= purgedAt) continue;
-        a = { ...a, since: Math.max(a.since, purgedAt), items, held };
+        if (a.since <= purgedAt) {
+          if (!this.accs.has(id) && !(enabled && enabled.has(id))) continue;
+          const items = a.items.filter((x) => x.at > purgedAt);
+          const held = a.held.filter((x) => x.at > purgedAt);
+          a = { ...a, since: Math.max(a.since, purgedAt + 1), items, held };
+        }
       }
       this.accs.set(id, this.accs.has(id) ? mergeAcc(this.accs.get(id), a) : a);
     }
@@ -200,24 +208,26 @@ class CrmQueue {
       if (decoded) {
         this.mergePurged(decoded.purged);
         this.accs = new Map();
-        this.merge(decoded.accs);
+        this.merge(decoded.accs, { enabled: mem });
       } else {
         // 解不开（文件坏了、钥匙环拒绝）：改名留着，从空队列开始；checkBad 之后再试
         try { fs.renameSync(this.file, `${this.file}.bad-${this.now()}`); } catch { /* 改名失败就算了 */ }
         this.badAt = this.now(); // 刚失败的不马上再试
       }
     }
-    if (mem) this.merge(mem);
+    if (mem) this.merge(mem, { enabled: mem });
     this.checkBad(!buf);
     if (this.trim()) this.saveNow();
     return this.accs;
   }
 
-  // 这个号开始采集：记下开始时间（只收这之后的消息）。已经开着就返回原来的时间
+  // 这个号开始采集：记下开始时间（只收这之后的消息）。已经开着就返回原来的时间。
+  // 清除过的号：开始时间一定晚于 purged 水位，重启时才认得出这是重新开启后的记录（purged 不清，防 .bad-* 复活）
   enable(accId) {
     const accs = this.load();
     if (!accs.has(accId)) {
-      accs.set(accId, { since: this.now(), items: [], held: [], seen: new Set(), skipped: 0, notime: 0, backfilled: false });
+      const since = Math.max(this.now(), (this.purged.get(String(accId)) || 0) + 1);
+      accs.set(accId, { since, items: [], held: [], seen: new Set(), skipped: 0, notime: 0, backfilled: false });
       this.saveSoon();
     }
     return accs.get(accId).since;
