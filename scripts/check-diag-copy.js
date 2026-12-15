@@ -134,7 +134,7 @@ function extractDiagCopyHandler(src) {
       '令牌 Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
       '头信息 Cookie: sid=abc123def; session_id=xyz789 与 Authorization: Basic dXNlcjpwYXNz',
       '路径 C:\\Users\\ZhangWei\\Downloads\\报价单.xlsx 与 C:/Users/alice.chen/AppData/log.txt',
-      'Unix 路径 /Users/xiaopeiyang/Downloads/client-invoice.pdf 与 /home/ubuntu/secrets/token.json',
+      'Unix 路径 /Users/alex/Downloads/client-invoice.pdf 与 /home/ubuntu/secrets/token.json',
       '保留字段：时间 2026-12-15 04:30:00 版本 1.0.44 系统 10.0.22631',
     ].join('\n');
 
@@ -143,7 +143,7 @@ function extractDiagCopyHandler(src) {
       '13812345678', '1234567', '123456789012345', '415', '555-0199', '7700', '900123',
       'alice.smith', 'example.com', 'user:pass', 'admin:secret', '1.2.3.4', '192.168.1.10',
       '2001:db8', 'fe80::', 'proxy.internal.com', 'eyJhbGciOi', 'abc123def', 'dXNlcjpwYXNz',
-      'ZhangWei', 'alice.chen', 'xiaopeiyang', 'ubuntu', '报价单.xlsx', 'client-invoice.pdf',
+      'ZhangWei', 'alice.chen', 'alex', 'ubuntu', '报价单.xlsx', 'client-invoice.pdf',
     ]);
     assert.ok(cleaned.includes('2026-12-15 04:30:00'), `应保留正常时间戳：\n${cleaned}`);
     assert.ok(cleaned.includes('1.0.44'), `应保留短版本号：\n${cleaned}`);
