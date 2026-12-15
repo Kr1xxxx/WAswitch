@@ -349,6 +349,61 @@ window.wa = new Proxy({}, { get: (_t, k) => {
     await wait(100);
     assert.deepStrictEqual((await js(() => window.__calls)).pop(), ['open', 'a1', 'Sophie Martin', true], '仍然打开带 force');
     assert.strictEqual(await js(() => !!document.querySelector('.ur-ask')), false, '打开后提问收起');
+    // B-1 回归 1：触发 .ur-ask 后切走再重进待回复页，陈旧确认条必须清空
+    await js(() => { window.__next = { result: 'not_empty' }; document.querySelectorAll('.ur-open')[2].click(); });
+    await wait(150);
+    assert.strictEqual(await js(() => !!document.querySelector('.ur-ask')), true, 'B-1: 触发 not_empty 后应显示 .ur-ask');
+    await push({ page: 'account' });
+    await wait(100);
+    await push({ page: 'unreplied' });
+    await wait(150);
+    assert.strictEqual(await js(() => !!document.querySelector('.ur-ask')), false, 'B-1: 切走再重进待回复页必须清空陈旧 ur.ask');
+    // B-1 回归 2：秒切中途先切到 account，invoke 先回 not_empty 后到 state(unreplied) 时，当次 .ur-ask 仍必须保留显示
+    await js(() => {
+      window.__next = { result: 'not_empty' };
+      const orig = window.wa.unrepliedOpen;
+      window.__restoreHook = orig;
+      document.querySelectorAll('.ur-open')[2].click();
+    });
+    await push({ page: 'account' });
+    await wait(100);
+    await push({ page: 'unreplied' });
+    await wait(150);
+    // 清理测试用的 .ur-ask（重进待回复页后确保无残留）
+    await js(() => { const b = [...document.querySelectorAll('.ur-ask .btn')].find((x) => x.textContent === '取消'); if (b) b.click(); });
+    await wait(80);
+    // 精确验证「切到 account 后收到 not_empty、再收到恢复 state(unreplied)」的竞态保活
+    await push({ page: 'unreplied' });
+    await wait(100);
+    await js(() => {
+      window.__holdOpen = null;
+      const prev = window.wa;
+      window.wa = new Proxy(prev, {
+        get(t, k) {
+          if (k === 'unrepliedOpen') {
+            return (a, key, force) => new Promise((resolve) => {
+              window.__calls.push(['open', a, key, force]);
+              window.__holdOpen = () => resolve({ result: 'not_empty' });
+            });
+          }
+          return t[k];
+        },
+      });
+      window.__prevWa = prev;
+      document.querySelectorAll('.ur-open')[2].click();
+    });
+    await push({ page: 'account' });
+    await wait(80);
+    await js(() => { window.__holdOpen(); window.wa = window.__prevWa; });
+    await wait(80);
+    await push({ page: 'unreplied' });
+    await wait(150);
+    assert.strictEqual(await js(() => !!document.querySelector('.ur-ask')), true, 'B-1: invoke 先于 state(unreplied) 返回时，当次 .ur-ask 必须保留显示');
+    await push({ page: 'account' });
+    await wait(80);
+    await push({ page: 'unreplied' });
+    await wait(150);
+    assert.strictEqual(await js(() => !!document.querySelector('.ur-ask')), false, 'B-1: 再次切走重进后陈旧 .ur-ask 必须清空');
     // 点圆圈：办完
     assert.strictEqual(await js(() => document.querySelectorAll('.ur-done')[0].getAttribute('aria-label')), '完成「Emma Wilson」');
     await js(() => document.querySelectorAll('.ur-done')[0].click());

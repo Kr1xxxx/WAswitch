@@ -126,6 +126,8 @@ function makeHarness(overrides = {}) {
   const state = {
     locked: false,
     activeId: 'w1',
+    page: 'unreplied',
+    waViewVisible: false,
     viewShown: true,
     zoom: 1,
     bounds: { x: 0, y: 0, width: 1000, height: 700 },
@@ -142,7 +144,10 @@ function makeHarness(overrides = {}) {
     isDestroyed: () => state.destroyed,
     isLoading: () => state.loading,
     getZoomFactor: () => state.zoom,
-    sendInputEvent: (ev) => { mouse.push(ev); },
+    sendInputEvent: (ev) => {
+      if (overrides.onSendInputEvent) return overrides.onSendInputEvent(ev);
+      mouse.push(ev);
+    },
   };
   let scanIdx = 0;
   let peerIdx = 0;
@@ -163,8 +168,10 @@ function makeHarness(overrides = {}) {
       peerIdx += 1;
       return typeof item === 'function' ? item(w) : item;
     },
-    sendMouse: overrides.sendMouse || ((w, ev) => {
-      if (w && !w.isDestroyed()) mouse.push(ev);
+    ...(overrides.useDefaultSendMouse ? {} : {
+      sendMouse: overrides.sendMouse || ((w, ev) => {
+        if (w && !w.isDestroyed()) mouse.push(ev);
+      }),
     }),
     viewBounds: () => state.bounds,
     activeId: () => state.activeId,
@@ -182,15 +189,30 @@ function makeHarness(overrides = {}) {
     findAcc: (id) => ({ w1: { id: 'w1', mode: 'web' }, l1: { id: 'l1', mode: 'lite' } })[id] || null,
     isLite: (a) => a.mode === 'lite',
     locked: () => state.locked,
+    ...(overrides.trackActiveId ? { activeId: () => state.activeId } : {}),
     webContents: () => (state.destroyed ? null : wc),
     waPage: {
-      readChatPeer: async () => state.beforePeer,
-      lookupPeerPhone: async (_wc, { title }) => { calls.push(['lookupPeerPhone', title]); return { digits: state.lookup }; },
+      readChatPeer: async () => (overrides.readChatPeer ? overrides.readChatPeer(state) : state.beforePeer),
+      lookupPeerPhone: async (_wc, { title }) => {
+        calls.push(['lookupPeerPhone', title]);
+        if (overrides.lookupPeerPhone) return overrides.lookupPeerPhone(title, state);
+        return { digits: state.lookup };
+      },
       composeState: async () => { calls.push(['composeState']); return state.compose; },
     },
-    activate: async (id) => { calls.push(['activate', id]); },
+    activate: async (id) => {
+      calls.push(['activate', id]);
+      state.page = 'account';
+      state.waViewVisible = true;
+    },
+    restoreUnreplied: () => {
+      calls.push(['restoreUnreplied']);
+      state.page = 'unreplied';
+      state.waViewVisible = false;
+    },
     liteOpen: (id, jid) => { calls.push(['liteOpen', id, jid]); },
     openNumber: async (id, digits) => { calls.push(['openNumber', id, digits]); return state.openResult; },
+    onDigits: () => { calls.push(['onDigits']); },
     ...(overrides.noQuickOpen ? {} : { quickOpen }),
   });
 
@@ -441,24 +463,54 @@ const runPromise = (async () => {
     assert(h.calls.some(([c]) => c === 'liteOpen'), 'U15: 走 liteOpen');
   }
 
-  // U16: 点后读到目标标题但 chat 为 @g.us → 不算成功，最终回退
+  // U16 (含 R1 I-2): 点后读到目标标题但 chat 为 @g.us → 2 次采样内快速判 wrong_chat 并记 quick:wrong，绝不傻等 1500ms，不点第二次
   {
     const h = makeHarness();
+    const t0 = h.clock.now();
     h.state.scans = [okScan(), okScan()];
-    h.state.peers = [{ title: 'Hans Becker', chat: '120363000001@g.us' }];
+    h.state.peers = [
+      { title: 'Hans Becker', chat: '120363000001@g.us' },
+      { title: 'Hans Becker', chat: '120363000001@g.us' },
+    ];
     const res = await h.opener.open('w1', 'Hans Becker');
+    const elapsed = h.clock.now() - t0;
     assert.deepStrictEqual(res, { result: 'opened' }, 'U16: 验真遇到 @g.us 拒绝成功并回退');
+    assert.strictEqual(h.mouse.length, 3, 'U16: 绝不点第二次');
+    assert(elapsed < QUICK_VERIFY_MS, `U16/I-2: 同名群应在 2 次采样内快速判 wrong_chat（elapsed=${elapsed}）`);
+    assert(h.logs.some(([, c]) => c === 'quick:wrong'), `U16/I-2: 同名群应记 quick:wrong ${JSON.stringify(h.logs)}`);
     assert(h.calls.some(([c]) => c === 'openNumber'), 'U16: 走了旧路径 openNumber');
   }
 
-  // U17: 点后读到目标标题、chat 号码 ≠ digits → 不算成功，回退；pair.pn 匹配则成功
+  // U17 (含 R1 I-2): 点后读到目标标题、chat/drawerPhone 号码 ≠ digits → 快速判 wrong_chat 记 quick:wrong；pair.pn 匹配则成功
   {
     const h = makeHarness();
+    const t0 = h.clock.now();
     h.state.scans = [okScan(), okScan()];
-    h.state.peers = [{ title: 'Hans Becker', chat: '491599999999@c.us' }];
+    h.state.peers = [
+      { title: 'Hans Becker', chat: '491599999999@c.us' },
+      { title: 'Hans Becker', chat: '491599999999@c.us' },
+    ];
     const res = await h.opener.open('w1', 'Hans Becker');
+    const elapsed = h.clock.now() - t0;
     assert.deepStrictEqual(res, { result: 'opened' }, 'U17: 号码不匹配拒绝成功并回退');
+    assert.strictEqual(h.mouse.length, 3, 'U17: 绝不点第二次');
+    assert(elapsed < QUICK_VERIFY_MS, `U17/I-2: 同名不同号应快速判 wrong_chat（elapsed=${elapsed}）`);
+    assert(h.logs.some(([, c]) => c === 'quick:wrong'), `U17/I-2: 同名不同号应记 quick:wrong ${JSON.stringify(h.logs)}`);
     assert(h.calls.some(([c]) => c === 'openNumber'), 'U17: 走了旧路径 openNumber');
+
+    // I-2 补齐 drawerPhone 号码识别：无 @c.us / pair.pn 时也能识别异号并快速 wrong_chat
+    const hDrawer = makeHarness();
+    const tD0 = hDrawer.clock.now();
+    hDrawer.state.scans = [okScan(), okScan()];
+    hDrawer.state.peers = [
+      { title: 'Hans Becker', chat: '88888@lid', drawerPhone: '491588888888' },
+      { title: 'Hans Becker', chat: '88888@lid', drawerPhone: '491588888888' },
+    ];
+    const resD = await hDrawer.opener.open('w1', 'Hans Becker');
+    const elapsedD = hDrawer.clock.now() - tD0;
+    assert.deepStrictEqual(resD, { result: 'opened' }, 'U17c/I-2: drawerPhone 异号回退');
+    assert(elapsedD < QUICK_VERIFY_MS, `U17c/I-2: drawerPhone 异号应快速判 wrong_chat（elapsed=${elapsedD}）`);
+    assert(hDrawer.logs.some(([, c]) => c === 'quick:wrong'), 'U17c/I-2: drawerPhone 异号记 quick:wrong');
 
     const h2 = makeHarness();
     h2.state.scans = [okScan(), okScan()];
@@ -564,14 +616,19 @@ const runPromise = (async () => {
     }
   }
 
-  // U21: not_empty 新行为（扫描 none + 输入框有字 → not_empty，且 activate 已调 1 次）
+  // U21 (含 R1 B-1): 从 page==='unreplied' 出发，扫描 none + 输入框有字 → 返回 not_empty 前恢复 page==='unreplied' 且隐藏 WA 视图
   {
     const h = makeHarness();
+    h.state.page = 'unreplied';
+    h.state.waViewVisible = false;
     h.state.scans = [{ ok: false, reason: 'none' }];
     h.state.compose = { box: true, empty: false };
     const res = await h.opener.open('w1', 'Hans Becker');
     assert.deepStrictEqual(res, { result: 'not_empty' }, 'U21: 输入框有字回退返回 not_empty');
     assert.strictEqual(h.calls.filter(([c]) => c === 'activate').length, 1, 'U21: 秒切尝试已激活 1 次');
+    assert.strictEqual(h.calls.filter(([c]) => c === 'restoreUnreplied').length, 1, 'U21/B-1: 返回 not_empty 前恢复待回复页');
+    assert.strictEqual(h.state.page, 'unreplied', 'U21/B-1: 最终 page 回到 unreplied');
+    assert.strictEqual(h.state.waViewVisible, false, 'U21/B-1: 最终 WhatsApp 视图已隐藏，不遮挡 .ur-ask');
     assert.strictEqual(h.mouse.length, 0, 'U21: 0 事件');
   }
 
@@ -582,9 +639,92 @@ const runPromise = (async () => {
     const res1 = await h.opener.open('w1', 'Hans Becker');
     assert.deepStrictEqual(res1, { result: 'not_empty' }, 'U22: 不注入 quickOpen 时返回 not_empty');
     assert.strictEqual(h.calls.filter(([c]) => c === 'activate').length, 0, 'U22: 不注入 quickOpen 时 not_empty 不激活');
+    assert.strictEqual(h.calls.filter(([c]) => c === 'restoreUnreplied').length, 0, 'U22: 未激活时不额外调 restoreUnreplied');
     const res2 = await h.opener.open('w1', 'Hans Becker', true);
     assert.deepStrictEqual(res2, { result: 'opened' }, 'U22: force=true 打开');
     assert.strictEqual(h.calls.filter(([c]) => c === 'activate').length, 1, 'U22: force=true 激活 1 次');
+  }
+
+  // R1-I1a: lookupPeerPhone 期间触发 locked() → 返回 gone，且零 setDigits / 零 onDigits / 零 openNumber
+  {
+    const h = makeHarness({
+      trackActiveId: true,
+      lookupPeerPhone: async (_title, st) => {
+        st.locked = true;
+        return { digits: '33611111111', why: 'lid:contact' };
+      },
+    });
+    h.state.scans = [{ ok: false, reason: 'none' }];
+    const res = await h.opener.open('w1', 'Sophie Martin');
+    assert.deepStrictEqual(res, { result: 'gone' }, 'R1-I1a: lookupPeerPhone 期间锁屏应立即返回 gone');
+    assert.strictEqual(h.store.get('w1', 'Sophie Martin').digits, undefined, 'R1-I1a: 锁屏后严禁回写 setDigits');
+    assert(!h.calls.some(([c]) => c === 'onDigits' || c === 'openNumber' || c === 'restoreUnreplied'), `R1-I1a: 锁屏后不得推进后续动作 ${JSON.stringify(h.calls)}`);
+  }
+
+  // R1-I1b: 第 1 次点击在 S4 readChatPeer 慢返回期间用户改点已打开的第 2 行（already）→ 第 1 次回来后不再进 quickOpen，直接 busy
+  {
+    let releaseFirstPeer;
+    let peerCall = 0;
+    const h = makeHarness({
+      trackActiveId: true,
+      readChatPeer: () => {
+        peerCall += 1;
+        if (peerCall === 1) return new Promise((resolve) => { releaseFirstPeer = resolve; });
+        return Promise.resolve({ title: 'Hans Becker', chat: '491512345678@c.us' });
+      },
+    });
+    h.state.scans = [okScan(), okScan()];
+    const p1 = h.opener.open('w1', 'Sophie Martin');
+    await Promise.resolve();
+    const r2 = await h.opener.open('w1', 'Hans Becker');
+    assert.deepStrictEqual(r2, { result: 'already' }, 'R1-I1b: 第 2 次点击命中 already');
+    releaseFirstPeer({ title: 'Someone Else', chat: '111@c.us' });
+    const r1 = await p1;
+    assert.deepStrictEqual(r1, { result: 'busy' }, 'R1-I1b: 第 1 次被第 2 次抢代后应立即返回 busy');
+    assert(!h.calls.some(([c]) => c === 'scan'), 'R1-I1b: 第 1 次不得进入 quickOpen 扫描或点击');
+    assert.strictEqual(h.mouse.length, 0, 'R1-I1b: 0 鼠标事件');
+  }
+
+  // R1-I1c: quickOpen 回退后 lookupPeerPhone 期间用户切到 w2 → 返回 busy，绝不反抢 w1、不调 openNumber
+  {
+    const h = makeHarness({
+      trackActiveId: true,
+      lookupPeerPhone: async (_title, st) => {
+        st.activeId = 'w2';
+        return { digits: '33611111111', why: 'lid:contact' };
+      },
+    });
+    h.state.scans = [{ ok: false, reason: 'none' }];
+    const res = await h.opener.open('w1', 'Sophie Martin');
+    assert.deepStrictEqual(res, { result: 'busy' }, 'R1-I1c: 回退查号期间用户切号应返回 busy');
+    assert(!h.calls.some(([c]) => c === 'openNumber' || c === 'onDigits'), `R1-I1c: 切号后不得调 openNumber 或 onDigits ${JSON.stringify(h.calls)}`);
+  }
+
+  // R1-N1: main.js 中 unrepliedQuickOpen 必须带 isWhatsAppUrl 守卫
+  {
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'src/main.js'), 'utf8');
+    const qStart = mainSrc.indexOf('const unrepliedQuickOpen');
+    const qEnd = mainSrc.indexOf('const unrepliedOpener', qStart);
+    assert(qStart !== -1 && qEnd > qStart, 'R1-N1: 应定位到 unrepliedQuickOpen 定义块');
+    const qBlock = mainSrc.slice(qStart, qEnd);
+    assert(/isWhatsAppUrl\s*\(/.test(qBlock), 'R1-N1: unrepliedQuickOpen 必须检查 isWhatsAppUrl(wc.getURL())');
+  }
+
+  // R1-N2: 默认 sendMouse 在 wc.sendInputEvent 同步抛错时被 try/catch 安全兜底，且仍进 finally 尝试 mouseUp
+  {
+    const seenTypes = [];
+    const h = makeHarness({
+      useDefaultSendMouse: true,
+      onSendInputEvent: (ev) => {
+        seenTypes.push(ev.type);
+        if (ev.type === 'mouseDown') throw new Error('renderer crashed');
+      },
+    });
+    h.state.scans = [okScan(), okScan()];
+    h.state.peers = [{ title: 'Someone Else', chat: '111@c.us' }];
+    const res = await h.opener.open('w1', 'Hans Becker');
+    assert.deepStrictEqual(res, { result: 'opened' }, 'R1-N2: sendInputEvent 抛错不应崩，仍可安全回退');
+    assert.deepStrictEqual(seenTypes, ['mouseMove', 'mouseDown', 'mouseUp'], `R1-N2: mouseDown 抛错后 finally 仍尝试补发 mouseUp，实际=${JSON.stringify(seenTypes)}`);
   }
 
   console.log('check-quick-open: ok');
