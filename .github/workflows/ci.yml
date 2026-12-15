@@ -249,6 +249,8 @@ jobs:
         run: npm run check:atomic
       - name: 出错退出、Windows 关机时还没写盘的数据先存好
         run: npm run check:flush-on-exit
+      - name: CRM 本机队列清除水位（重新开启后补传的历史聊天重启不丢，旧私聊不复活）
+        run: npm run check:crm-queue-purge
       - name: 编辑页保存自检
         run: npm run check:editor
       - name: 审计修复回归（竞态、存储、权限和真实编辑界面）
