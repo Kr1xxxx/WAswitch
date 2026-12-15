@@ -1299,8 +1299,60 @@ const doneText = (at) => {
   if (diff <= 0) return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   return diff === 1 ? '昨天' : `${d.getMonth() + 1}月${d.getDate()}日`;
 };
-const ur = { ask: '', busy: '', sig: '', openDone: false };
+const ur = { ask: '', busy: '', sig: '', openDone: false, nodes: new Map(), clocks: [] };
 const urId = (e) => `${e.accountId}\n${e.key}`;
+function urZhText(e) {
+  if (!e || typeof e.zh !== 'string' || !e.zh.trim()) return '';
+  const t = e.zh.trim();
+  if (typeof e.last === 'string' && e.last.length === 120 && !/(?:…|\.\.\.)$/.test(t)) return `${t}…`;
+  return t;
+}
+function urFillBub(bub, e) {
+  const said = e && e.last ? String(e.last) : '';
+  const zh = urZhText(e);
+  if (!zh) {
+    bub.classList.remove('has-zh');
+    bub.replaceChildren(document.createTextNode(said));
+    return;
+  }
+  bub.classList.add('has-zh');
+  let orig = bub.querySelector(':scope > .ur-orig');
+  let zhEl = bub.querySelector(':scope > .ur-zh');
+  if (!orig || !zhEl) {
+    orig = h('span', { class: 'ur-orig', title: said }, said);
+    zhEl = h('span', { class: 'ur-zh', title: zh }, zh);
+    bub.replaceChildren(orig, zhEl);
+  } else {
+    if (orig.textContent !== said) { orig.textContent = said; orig.title = said; }
+    if (zhEl.textContent !== zh) { zhEl.textContent = zh; zhEl.title = zh; }
+  }
+}
+function urDrawClock(el, z) {
+  if (!z || typeof z.tz !== 'string' || !z.tz) { el.hidden = true; return false; }
+  let c;
+  try { c = clockParts(z.tz); } catch { el.hidden = true; return false; }
+  el.hidden = false;
+  const place = `${z.approx ? '约 ' : ''}${z.place || ''} ${c.text}`.trim();
+  el.replaceChildren(...segs(place, c.night ? c.when : null));
+  el.classList.toggle('night', c.night);
+  el.setAttribute('aria-label', `客户当地时间 ${place}${c.night ? `，${c.when}` : ''}`);
+  el.title = `客户当地时间（${z.tz}）${z.approx ? '，国家多时区仅供参考' : ''}${c.night ? `，现在是${c.when}` : ''}`;
+  return true;
+}
+function urPatch(list) {
+  for (const e of Array.isArray(list) ? list : []) {
+    if (!e || e.kind === 'todo' || !e.last) continue;
+    const bub = ur.nodes.get(urId(e));
+    if (bub && bub.isConnected) urFillBub(bub, e);
+  }
+}
+// 每 20 秒原地刷新待回复页的客户当地时间，不重画整页
+setInterval(() => {
+  if (!s || s.page !== 'unreplied' || document.hidden || !ur.clocks.length) return;
+  for (const item of ur.clocks) {
+    if (item.el && item.el.isConnected) urDrawClock(item.el, item.z);
+  }
+}, 20000);
 async function urOpen(e, force = false) {
   ur.busy = urId(e);
   ur.ask = '';
@@ -1345,6 +1397,20 @@ function urRows(e, a, done) {
   const timeLabel = done
     ? doneText(e.doneAt)
     : (isManual && e.kind === 'todo' && Number.isFinite(e.remindAt) ? remindText(e.remindAt) : waitText(e.since));
+  let clockEl = null;
+  if (!done && e.zone && e.zone.tz) {
+    const el = h('span', { class: 'ur-clock' });
+    if (urDrawClock(el, e.zone)) {
+      clockEl = el;
+      ur.clocks.push({ el, z: e.zone });
+    }
+  }
+  let bubEl = null;
+  if (said) {
+    bubEl = h('span', { class: 'ur-bub' });
+    urFillBub(bubEl, e);
+    ur.nodes.set(id, bubEl);
+  }
   const row = h('div', { class: `ur-row${done ? ' done' : ''}${isManual ? ' manual' : ''}` },
     h('button', {
       class: 'ur-done',
@@ -1358,8 +1424,10 @@ function urRows(e, a, done) {
           h('span', { class: 'ur-name' }, e.name),
           h('span', { class: 'ur-acc' }, mini(a), a.name),
           isManual ? h('span', { class: 'ur-tag' }, '手动跟进') : null,
-          h('span', { class: `ur-wait${late ? ' late' : ''}` }, timeLabel)),
-        said ? h('span', { class: 'ur-bub' }, said) : null,
+          h('span', { class: 'ur-meta' },
+            clockEl,
+            h('span', { class: `ur-wait${late ? ' late' : ''}` }, timeLabel))),
+        bubEl,
         isManual && said ? h('span', { class: 'ur-what ur-manual-note' }, ...segs(e.what || '稍后跟进', Number.isFinite(e.remindAt) ? remindText(e.remindAt) : null)) : null,
         owe ? h('span', { class: 'ur-what' }, owe) : null)),
     isManual ? h('button', {
@@ -1376,6 +1444,8 @@ function urRows(e, a, done) {
     h('button', { class: 'btn primary', onclick: () => urOpen(e, true) }, '仍然打开'))];
 }
 function unrepliedPage() {
+  ur.nodes.clear();
+  ur.clocks = [];
   const page = h('div', { class: 'page narrow ur-page' });
   const byId = new Map(s.accounts.map((a) => [a.id, a]));
   const mine = (e) => byId.has(e.accountId);
@@ -3371,11 +3441,19 @@ function render(forceContent = false) {
     else if (s.accounts.reduce((n, a) => n + (a.unread || 0), 0) !== overviewTotal) loadNotifLog();
     overviewTotal = s.accounts.reduce((n, a) => n + (a.unread || 0), 0);
   } else if (s.page === 'unreplied') {
-    // 只有内容变了才重画（等了几小时每 10 分钟对一次），免得滚动位置被打回顶部
+    // 只有内容变了才重画（等了几小时每 10 分钟对一次），免得滚动位置被打回顶部；
+    // 仅译文 zh 到来时原地补进 .ur-bub，不整页重画
     // 每次进这一页「已完成」都是收起的
     if (key !== shown) ur.openDone = false;
-    const sig = JSON.stringify([(s.unreplied && s.unreplied.list) || [], (s.unreplied && s.unreplied.done) || [], s.accounts.map((a) => [a.id, a.name, a.color, a.emoji]), ur.ask, ur.busy, ur.openDone, Math.floor(Date.now() / 600000)]);
-    if (forceContent || key !== shown || sig !== ur.sig) { ur.sig = sig; $content.replaceChildren(unrepliedPage()); }
+    const rawList = (s.unreplied && s.unreplied.list) || [];
+    const listNoZh = rawList.map(({ zh, ...rest }) => rest);
+    const sig = JSON.stringify([listNoZh, (s.unreplied && s.unreplied.done) || [], s.accounts.map((a) => [a.id, a.name, a.color, a.emoji]), ur.ask, ur.busy, ur.openDone, Math.floor(Date.now() / 600000)]);
+    if (forceContent || key !== shown || sig !== ur.sig) {
+      ur.sig = sig;
+      $content.replaceChildren(unrepliedPage());
+    } else {
+      urPatch(rawList);
+    }
   } else if (s.page === 'opennum') {
     // 开聊页：打字时不重画（状态推过来也不打断输入），换了号或点了按钮才重画
     const typing = $content.contains(document.activeElement) && document.activeElement.tagName === 'INPUT';

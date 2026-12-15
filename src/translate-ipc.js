@@ -204,7 +204,19 @@ function setupTranslateIpc(ctx) {
     if (!pageLane || Object.getPrototypeOf(pageLane) !== ctx.translator) pageLane = ctx.translator.lane();
     return pageLane;
   };
+  let urLane = null;
+  const urTr = () => {
+    if (!urLane || Object.getPrototypeOf(urLane) !== ctx.translator) urLane = ctx.translator.lane();
+    return urLane;
+  };
   const PAGE_MODE = { prompt: '把用户的文字忠实地翻译成{目标语言}。保留数字、链接、表情和换行，不增不减内容。', temperature: 0.2 };
+  // 「待回复」中文意思（unreplied-tr.js）：忠实翻译、不带上下文、不走发出译文缓存（不落盘）
+  async function bgTranslateZh(text) {
+    return urTr().translate({ text, mode: PAGE_MODE, target: '中文', source: '' });
+  }
+  function cancelBgZh() {
+    return urLane ? urLane.cancel() : false;
+  }
   handleShell('tr:page', async ({ text, source, target, fix, draft } = {}) => {
     if (typeof text !== 'string') return { error: '先放一段要翻译的文字', kind: 'input' };
     const detected = source ? '' : detectLang(text.slice(0, 2000));
@@ -886,6 +898,8 @@ function setupTranslateIpc(ctx) {
     pushFloat,
     layoutFloat,
     selTranslate,
+    bgTranslateZh,
+    cancelBgZh,
     // MCP translate_text 用：和用户点的翻译同一条队列
     userTranslate,
     // 轻量号的对话有变化（新消息、换对话）：马上读一次，不等 2 秒

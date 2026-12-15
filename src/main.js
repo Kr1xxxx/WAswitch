@@ -37,6 +37,7 @@ const { EventLog } = require('./eventlog');
 const records = require('./records');
 const { UndoSlot, shortName } = require('./undo');
 const { Unreplied, createUnrepliedOpener, createManualFollowupController, withTimeout, todoKey } = require('./unreplied');
+const { UnrepliedTr, zoneForEntry } = require('./unreplied-tr');
 const { Followup, chatOf } = require('./followup');
 const { customerHooks } = require('./customer-mcp');
 const { Translator, DEFAULT_MODES, retireModes, updateModes } = require('./translate');
@@ -1523,22 +1524,72 @@ async function scanUnreplied() {
 }
 const currentMember = () => (team && team.enrolled() ? String(team.state.email || team.state.deviceId || '').trim().toLowerCase() : '');
 const lastPeers = new Map();
+const UR_TRUSTED_WHY = /^(?:lid:|msg:|drawer:)/;
+const UR_ZONE_TTL_MS = 10 * 60 * 1000;
+const urZoneMemo = new Map();
+function urZoneKey(accId, key, e, t) {
+  const digits = (e && e.digits) || (t && t.digits) || '';
+  const jid = (e && e.jid) || (t && t.jid) || '';
+  return `${accId}\n${key}\n${digits}\n${jid}`;
+}
+function urZoneCompute(row, customers) {
+  const s = unrepliedStore();
+  const e = s.get(row.accountId, row.key);
+  const t = s.getTodo(row.accountId, row.key);
+  const acc = findAcc(row.accountId);
+  const mk = urZoneKey(row.accountId, row.key, e, t);
+  const now = Date.now();
+  const hit = urZoneMemo.get(mk);
+  if (hit && now - hit.at < UR_ZONE_TTL_MS) return hit.zone;
+  const zone = zoneForEntry(e, t, { lite: !!(acc && isLite(acc)), accId: row.accountId, key: row.key, name: row.name, customers });
+  urZoneMemo.set(mk, { at: now, zone });
+  if (urZoneMemo.size > 600) {
+    for (const [k, v] of urZoneMemo) if (now - v.at >= UR_ZONE_TTL_MS) urZoneMemo.delete(k);
+    while (urZoneMemo.size > 600) urZoneMemo.delete(urZoneMemo.keys().next().value);
+  }
+  return zone;
+}
+function urZoneMemoGet(row) {
+  const s = unrepliedStore();
+  const e = s.get(row.accountId, row.key);
+  const t = s.getTodo(row.accountId, row.key);
+  const hit = urZoneMemo.get(urZoneKey(row.accountId, row.key, e, t));
+  return hit ? hit.zone : null;
+}
+function urZoneDropAccount(accId) {
+  const prefix = `${String(accId || '')}\n`;
+  for (const k of [...urZoneMemo.keys()]) if (k.startsWith(prefix)) urZoneMemo.delete(k);
+}
 function rememberPeer(accId, info) {
   if (!accId) return;
   if (!info) { lastPeers.delete(accId); return; }
-  lastPeers.set(accId, {
-    chat: typeof info.chat === 'string' ? info.chat : '',
-    title: typeof info.title === 'string' ? info.title : '',
-    digits: typeof info.digits === 'string' ? info.digits : '',
-    why: typeof info.why === 'string' ? info.why : '',
-  });
+  const chat = typeof info.chat === 'string' ? info.chat : '';
+  const title = typeof info.title === 'string' ? info.title : '';
+  const digits = typeof info.digits === 'string' ? info.digits : '';
+  const why = typeof info.why === 'string' ? info.why : '';
+  lastPeers.set(accId, { chat, title, digits, why });
+  if (digits && UR_TRUSTED_WHY.test(why)) {
+    const acc = findAcc(accId);
+    const k = acc && isLite(acc) ? chat : todoKey(title);
+    if (k && unrepliedStore().setDigits(accId, k, digits)) unrepliedPushIfChanged();
+  }
 }
 function unrepliedPushIfChanged() {
+  const rows = unrepliedList();
+  const customers = customerStore ? customerStore.list().filter((c) => !parkedCustomer(c)) : [];
   const sig = JSON.stringify([
-    unrepliedList().map((e) => [e.accountId, e.key, e.kind, e.what || '', e.last || '', e.manual ? 1 : 0, e.remindAt || 0]),
+    rows.map((e) => {
+      const zh = e.kind === 'reply' && e.last ? urTr.zhOf(e.accountId, e.last) : '';
+      const z = urZoneCompute(e, customers);
+      return [e.accountId, e.key, e.kind, e.what || '', e.last || '', e.manual ? 1 : 0, e.remindAt || 0, zh ? 1 : 0, z ? `${z.tz}:${z.approx ? 1 : 0}` : ''];
+    }),
     unrepliedDone().map((e) => [e.accountId, e.key, e.doneAt]),
   ]);
   if (sig !== unrepliedSig) { unrepliedSig = sig; pushState(); }
+  if (!uiPrivacyLocked()) {
+    urTr.want(rows);
+    urTr.kick();
+  }
 }
 function unrepliedList() {
   return unrepliedStore().list(new Set(visibleAccounts().map((a) => a.id)), currentMember());
@@ -1617,21 +1668,31 @@ function aiReplyQuota() {
   if (next !== cloudCaps) { cloudCaps = next; trIpc.pushFloat(); }
   askCaps(key);
 }
+// 排在翻译后面：用户点的翻译、收到消息的自动翻译（正在翻的和排着的）都没有时才问。后台补翻不算，不然可能一直等
+const trIdle = () => {
+  if (!translator || translator.busy) return false;
+  const fc = trIpc.floatCore;
+  return !fc || (fc.active - fc.slowRun.size <= 0 && !fc.queue.some((q) => !q.slow));
+};
 const followup = new Followup({
   analyzed: (id, key) => unrepliedStore().analyzed(id, key, currentMember()),
   supported: todoSupported,
-  // 排在翻译后面：用户点的翻译、收到消息的自动翻译（正在翻的和排着的）都没有时才问。后台补翻不算，不然可能一直等
-  idle: () => {
-    if (!translator || translator.busy) return false;
-    const fc = trIpc.floatCore;
-    return !fc || (fc.active - fc.slowRun.size <= 0 && !fc.queue.some((q) => !q.slow));
-  },
+  idle: trIdle,
   send: (messages) => translator.todo(messages),
   onResult: (id, key, info, result, meta) => {
     if (!findAcc(id)) return;
     unrepliedStore().setTodo(id, key, info, result, meta, currentMember());
     unrepliedPushIfChanged();
   },
+});
+const urTr = new UnrepliedTr({
+  locked: uiPrivacyLocked,
+  visible: () => page === 'unreplied' && !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized(),
+  idle: trIdle,
+  cloud: () => !!(translator && translator.cloud()),
+  translate: (text) => trIpc.bgTranslateZh(text),
+  cancel: () => trIpc.cancelBgZh(),
+  onChange: () => unrepliedPushIfChanged(),
 });
 // 翻译读到了当前打开的对话（translate-ipc.js 的 floatTick）：jid = 轻量号正在看的对话，网页号是 null。只看私聊（见 followup.js 的 chatOf）
 function followupSeen(accId, jid, r) {
@@ -1678,6 +1739,7 @@ const unrepliedOpener = createUnrepliedOpener({
   activate: async (id) => { notifier.showWindow(); await userActivate(id); },
   liteOpen: (id, jid) => { liteOpen.set(id, jid); syncLiteWatch(); pushState(); },
   openNumber: (id, digits) => chatOpener.openForUser({ accountId: id, phone: digits, force: true }),
+  onDigits: () => unrepliedPushIfChanged(),
 });
 const canResolveManual = (acc) => !uiPrivacyLocked()
   && !!acc
@@ -2146,10 +2208,19 @@ function pushState() {
       const lgnLocked = loginLocked();
       const upgLocked = typeof upgradeLocked === 'function' ? upgradeLocked() : !!(team && team.upgradeRequired && team.enrolled() && !lgnLocked);
       const priv = typeof uiPrivacyLocked === 'function' ? uiPrivacyLocked() : !!(locked || lgnLocked || upgLocked);
-      const list = unrepliedList();
+      const raw = unrepliedList();
+      const list = priv ? [] : raw.map((e) => {
+        const zh = e.kind === 'reply' && e.last && typeof urTr !== 'undefined' && urTr ? urTr.zhOf(e.accountId, e.last) : '';
+        const zone = typeof urZoneMemoGet === 'function' ? urZoneMemoGet(e) : null;
+        return {
+          ...e,
+          ...(zh ? { zh } : {}),
+          ...(zone ? { zone } : {}),
+        };
+      });
       return {
-        count: priv ? (locked && !lgnLocked && !upgLocked ? list.length : 0) : list.length,
-        list: priv ? [] : list,
+        count: priv ? (locked && !lgnLocked && !upgLocked ? raw.length : 0) : raw.length,
+        list,
         done: priv ? [] : unrepliedDone(),
       };
     })(),
@@ -2280,6 +2351,8 @@ function parkAccount(acc) {
   liteOpen.delete(acc.id);
   lastPeers.delete(acc.id);
   manualFollowup.onParkAccount(acc.id);
+  urTr.dropAccount(acc.id);
+  urZoneDropAccount(acc.id);
   resetLiteBackfill(acc.id);
   mcp?.controller.gate.clearAccount(acc.id);
   notifier.forget(acc.id);
@@ -3516,6 +3589,10 @@ function showPage(next) {
   page = next === 'account' && !visibleAccounts().length ? 'welcome' : next;
   refresh();
   focusActive();
+  if (page === 'unreplied') {
+    unrepliedPushIfChanged();
+    urTr.kick();
+  }
 }
 
 // prefill：新建账号时预填的名称（MCP 的 add_account 用）
@@ -3588,6 +3665,8 @@ async function removeAccount(id, { timeoutMs } = {}) {
   lastPeers.delete(id);
   resetLiteBackfill(id);
   manualFollowup.onRemoveAccount(id);
+  urTr.dropAccount(id);
+  urZoneDropAccount(id);
   followup.forget(id);
   mcp?.controller.gate.clearAccount(id);
   notifier.forget(id);
@@ -4102,6 +4181,8 @@ async function checkLoginLock() {
     mcpModule?.closeSettings();
     paymentNotify?.reset();
     crmIpc?.reset();
+    urTr.clear();
+    urZoneMemo.clear();
     for (const acc of accounts) parkAccount(acc);
     setAiRequest(null);
     page = 'login';
@@ -4161,6 +4242,8 @@ function setupTeam() {
         blindWatch.resetAll();
         lastPeers.clear();
         manualFollowup.onPersonChanged();
+        urTr.clear();
+        urZoneMemo.clear();
         crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
       },
       onTokenGone: () => {
@@ -4171,6 +4254,8 @@ function setupTeam() {
         blindWatch.resetAll();
         lastPeers.clear();
         manualFollowup.onTokenGone();
+        urTr.clear();
+        urZoneMemo.clear();
         crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
       },
       onUpgradeRequired,
@@ -4451,7 +4536,12 @@ app.whenReady().then(async () => {
   setInterval(recheckUnread, RECHECK_MS);
   setInterval(checkLogins, LOGIN_CHECK_MS);
   setInterval(scanUnreplied, UNREPLIED_SCAN_MS);
-  setInterval(() => { if (!locked && !loginLocked()) followup.tick().catch((e) => console.warn('待跟进分析失败', e && e.message)); }, 15 * 1000);
+  setInterval(() => {
+    if (!locked && !loginLocked()) {
+      followup.tick().catch((e) => console.warn('待跟进分析失败', e && e.message));
+      urTr.tick().catch((e) => console.warn('待回复翻译失败', e && e.message));
+    }
+  }, 15 * 1000);
   setTimeout(scanUnreplied, 20 * 1000);
   setTimeout(checkLogins, 60 * 1000);
   setInterval(watchExits, EXIT_WATCH_MS);
@@ -4954,6 +5044,8 @@ handleShell('team:logout', async () => {
   blindWatch.resetAll();
   lastPeers.clear();
   manualFollowup.onLogout();
+  urTr.clear();
+  urZoneMemo.clear();
   trIpc?.clearSessionDrafts();
   cloudCaps = { ...NO_CAPS };
   userPickedTab = false;
