@@ -872,6 +872,7 @@ async function runUndo(o) {
 }
 // 也给只存在界面里的东西用（翻译页的最近记录）：onUndo 自己放回去，onGone 在撤销条没点就消失时调用
 function showUndo(text, where, onUndo, onGone) {
+  if (s && (s.locked || isUpgradePage() || s.loginLocked)) return;
   hideUndo();
   undoGone = onGone || null;
   const btn = h('button', { class: 'undo-btn', type: 'button', onclick: () => { undoGone = null; hideUndo(); onUndo(); } }, '撤销');
@@ -1321,13 +1322,30 @@ function hasSelection(el, ev) {
   return !el || el.contains(sel.anchorNode) || el.contains(sel.focusNode);
 }
 
+// 手动稍后跟进到期时间：今天写「到期 HH:MM」，昨天写「昨天 HH:MM 到期」，更早写「M月D日 HH:MM 到期」
+const remindText = (at) => {
+  if (!Number.isFinite(at)) return '';
+  const d = new Date(at);
+  const today = new Date();
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(today) - day(d)) / 86400000);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  if (diff === 0) return `到期 ${hm}`;
+  if (diff === 1) return `昨天 ${hm} 到期`;
+  if (diff === -1) return `明天 ${hm}`;
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${hm} 到期`;
+};
 function urRows(e, a, done) {
   const id = urId(e);
+  const isManual = !done && e.manual === true;
   const said = !done && e.kind !== 'todo' && e.last ? e.last : '';
   const owe = !done && !said ? e.what || '' : '';
-  const late = !done && Date.now() - e.since >= UR_LATE;
+  const late = !done && (isManual && e.kind === 'todo' ? true : Date.now() - e.since >= UR_LATE);
   const back = e.kind === 'todo' ? '放回待跟进' : '放回待回复';
-  const row = h('div', { class: `ur-row${done ? ' done' : ''}` },
+  const timeLabel = done
+    ? doneText(e.doneAt)
+    : (isManual && e.kind === 'todo' && Number.isFinite(e.remindAt) ? remindText(e.remindAt) : waitText(e.since));
+  const row = h('div', { class: `ur-row${done ? ' done' : ''}${isManual ? ' manual' : ''}` },
     h('button', {
       class: 'ur-done',
       title: done ? back : '完成',
@@ -1336,10 +1354,21 @@ function urRows(e, a, done) {
     }, h('span', { class: 'ur-circle' }, icon('check', 12))),
     h('button', { class: 'ur-open', disabled: ur.busy === id, onclick: (ev) => { if (!hasSelection(ev.currentTarget, ev)) urOpen(e); } },
       h('span', { class: 'ur-main' },
-        h('span', { class: 'ur-l1' }, h('span', { class: 'ur-name' }, e.name), h('span', { class: 'ur-acc' }, mini(a), a.name),
-          h('span', { class: `ur-wait${late ? ' late' : ''}` }, done ? doneText(e.doneAt) : waitText(e.since))),
+        h('span', { class: 'ur-l1' },
+          h('span', { class: 'ur-name' }, e.name),
+          h('span', { class: 'ur-acc' }, mini(a), a.name),
+          isManual ? h('span', { class: 'ur-tag' }, '手动跟进') : null,
+          h('span', { class: `ur-wait${late ? ' late' : ''}` }, timeLabel)),
         said ? h('span', { class: 'ur-bub' }, said) : null,
-        owe ? h('span', { class: 'ur-what' }, owe) : null)));
+        isManual && said ? h('span', { class: 'ur-what ur-manual-note' }, ...segs(e.what || '稍后跟进', Number.isFinite(e.remindAt) ? remindText(e.remindAt) : null)) : null,
+        owe ? h('span', { class: 'ur-what' }, owe) : null)),
+    isManual ? h('button', {
+      type: 'button',
+      class: 'ur-cancel-btn',
+      title: '取消稍后跟进',
+      'aria-label': `取消稍后跟进「${e.name}」`,
+      onclick: () => { if (typeof window.wa.unrepliedManualCancel === 'function') window.wa.unrepliedManualCancel(e.accountId, e.key); },
+    }, '取消') : null);
   if (ur.ask !== id) return [row];
   return [row, h('div', { class: 'hstack ur-ask' },
     h('span', { class: 'grow bad' }, `「${a.name}」的输入框里有没发的字，打开要刷新页面，字可能会丢`),
@@ -2675,6 +2704,41 @@ function setWhen(at) {
 let netLogCache = [];
 let netLogAt = 0;
 let netFilter = '';
+let diagCopied = false;
+let diagBusy = false;
+let diagTimer = null;
+let diagGen = 0;
+const isDiagLocked = () => !!(s && (s.locked || s.loginLocked || isUpgradePage()));
+function resetDiagCopy() {
+  if (!diagTimer && !diagCopied && !diagBusy) return;
+  diagGen += 1;
+  if (diagTimer) { clearTimeout(diagTimer); diagTimer = null; }
+  diagCopied = false;
+  diagBusy = false;
+}
+async function copyDiagInfo() {
+  if (diagBusy || isDiagLocked() || typeof window.wa?.diagCopy !== 'function') return;
+  const gen = ++diagGen;
+  diagBusy = true;
+  diagCopied = false;
+  if (diagTimer) { clearTimeout(diagTimer); diagTimer = null; }
+  render(true);
+  let res = null;
+  try { res = await window.wa.diagCopy(); } catch { res = null; }
+  if (gen !== diagGen) return;
+  diagBusy = false;
+  if (res && res.ok === true && !isDiagLocked() && s.page === 'settings' && settingsTab === 'net') {
+    diagCopied = true;
+    diagTimer = setTimeout(() => {
+      diagTimer = null;
+      diagCopied = false;
+      if (s.page === 'settings' && settingsTab === 'net') render(true);
+    }, 2000);
+  } else {
+    diagCopied = false;
+  }
+  if (s.page === 'settings' && settingsTab === 'net') render(true);
+}
 async function loadNetLog() {
   netLogAt = Date.now();
   try { netLogCache = await window.wa.netLog(); } catch { netLogCache = []; }
@@ -2720,7 +2784,8 @@ function netPage(page) {
           h('span', { class: `net-drops${drops ? ' bad' : ''}`, role: 'cell' }, drops ? `${drops} 次` : '0'),
           h('span', { class: a.problem ? 'net-soft bad' : 'net-soft', role: 'cell' }, a.problem ? a.problemShort : '正常'));
       })),
-    h('div', { class: 'hstack net-filter', style: { justifyContent: 'space-between' } }, filterSel,
+    h('div', { class: 'hstack net-filter' }, filterSel,
+      h('button', { class: 'btn', type: 'button', disabled: diagBusy || isDiagLocked(), onclick: copyDiagInfo }, diagCopied ? '已复制' : '复制诊断信息'),
       netLogCache.length ? h('button', { class: 'btn', onclick: async () => { await window.wa.netLogClear(); loadNetLog(); } }, '清空记录') : null),
     rows.length
       ? h('div', { class: 'box ov-log' }, rows.map((e) => {
@@ -3237,6 +3302,7 @@ function upgradePage() {
 // 锁定状态一直保留：从设置页切回任何账号，看到的还是锁屏卡片，要右滑解锁才能看聊天。
 // 收到 426 必须更新时优先整页展示「必须更新」锁屏引导页。
 function renderLock() {
+  if (s.locked || isUpgradePage() || s.loginLocked) hideUndo();
   if (isUpgradePage()) {
     const was = !$lock.hidden && $lock.firstElementChild?.classList.contains('upgrade-page');
     $lock.hidden = false;
@@ -3267,12 +3333,14 @@ function render(forceContent = false) {
   // 账号页上盖着 WhatsApp 页面（网页号、没出问题、没锁）：顶栏底线和工作台左线去掉（shell.css，main.js 的 VIEW_INSET）
   document.body.classList.toggle('wa-view', s.page === 'account' && !!acc && !acc.problem && acc.mode !== 'lite' && !s.locked && !isUpgradePage());
   if (s.page !== 'editor') liveColor = null;
+  if (s.page !== 'settings' || settingsTab !== 'net' || isDiagLocked()) resetDiagCopy();
   renderSide();
   renderAi();
   renderTop();
   renderLock();
   renderPanel();
-  placeUndo(); // 换页、开关面板以后“撤销”跟着挪
+  if (s.locked || isUpgradePage() || s.loginLocked) hideUndo();
+  else placeUndo(); // 换页、开关面板以后“撤销”跟着挪
   if (s.locked || s.page === 'login' || isUpgradePage()) clearAllDownloadToasts();
   else {
     const aliveIds = new Set((s.accounts || []).map((a) => a.id));

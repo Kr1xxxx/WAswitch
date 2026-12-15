@@ -732,8 +732,8 @@ body.wa-view #panel { border-left-color: transparent; }
 .net-drops { color: var(--sand-11); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .net-drops.bad { color: var(--danger); font-weight: var(--fw-strong); }
 .net-soft.bad { color: var(--danger); }
-/* 筛选那一行：下拉框按选项撑宽，账号名长时可以缩（选中的名字截断），「清空记录」一直完整露在右边 */
-.net-filter > select { flex: 0 1 auto; min-width: 0; }
+/* 筛选那一行：下拉框按选项撑宽，账号名长时可以缩（选中的名字截断），右侧按钮一直完整露在右边 */
+.net-filter > select { flex: 0 1 auto; min-width: 0; margin-right: auto; }
 .net-filter > .btn { flex: none; white-space: nowrap; }
 .tr-prow { display: flex; gap: 10px; align-items: center; padding: 6px 0; min-width: 0; }
 .tr-prow > :nth-child(2), .tr-prow > :nth-child(3) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1130,6 +1130,10 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
 /* 等了一天以上：全页唯一的提醒色 */
 .ur-wait.late { color: var(--amber-11); font-weight: var(--fw-regular); }
 .ur-wait.late::before { content: ''; width: 6px; height: 6px; border-radius: var(--r-full); background: var(--amber-9); }
+.ur-tag { flex: none; padding: 1px 6px; border-radius: var(--r-s); background: var(--amber-3); color: var(--amber-11); font-size: var(--fs-s); font-weight: var(--fw-regular); line-height: 18px; white-space: nowrap; }
+.ur-manual-note { color: var(--amber-11); font-size: var(--fs-s); }
+.ur-cancel-btn { flex: none; align-self: center; height: var(--h-s); margin: 0 8px 0 4px; padding: 0 8px; border: var(--hair) solid var(--sand-6); border-radius: var(--r-s); background: transparent; color: var(--sand-11); font-family: inherit; font-size: var(--fs-s); font-weight: var(--fw-regular); white-space: nowrap; transition: background var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease), border-color var(--fx) var(--fx-ease); }
+.ur-cancel-btn:hover { background: var(--sand-a3); color: var(--sand-12); border-color: var(--sand-7); }
 .ur-row.done .ur-done { padding-top: 0; align-items: center; }
 .ur-row.done .ur-open { padding-top: 8px; padding-bottom: 8px; }
 .ur-row.done .ur-name { font-weight: var(--fw-regular); color: var(--sand-11); }
