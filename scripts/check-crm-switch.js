@@ -7,6 +7,8 @@
 //   4) 只在输入框里打字、鼠标悬停（气泡里多了个按钮）不算变化，不多读
 //   5) 取了没确认（主进程超时）：下次还给；确认过的不再给
 //   6) 按 Esc 关掉对话（没有 #main）后再打开一个对话，发完马上点别的：不用等下一次读也接着看着
+//   7) 老客户的私聊里手机号编号（@c.us）和隐私编号（@lid）混在一起：WhatsApp 本地数据核对是同一个人才收（两边都记到号码下），
+//      隐私编号其实是别人的：读对话按 mixed 不收，切走前存下的那份丢掉也不再给；切对话过渡时混进别人的消息也不收
 // 用法：xvfb-run -a node scripts/run-check-electron.js scripts/check-crm-switch.js
 const fs = require('fs');
 const os = require('os');
@@ -58,7 +60,29 @@ document.getElementById('row-amy').addEventListener('pointerdown', () => __open(
 document.getElementById('row-eva').addEventListener('pointerdown', () => __open('eva'));
 </script></body></html>`;
 
-const server = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(page); });
+// 7) 的页面：Lena 的私聊混着她的手机号编号和隐私编号；Max 的私聊里那个隐私编号在本地数据里是 Eva 的（不是同一个人）
+const rowJid = (jid, out, k, text, who) => row('', out, k, text, who).replace(`${out ? 'true' : 'false'}_@c.us_`, `${out ? 'true' : 'false'}_${jid}_`);
+const P = {
+  lena: { name: 'Lena Weber', pn: '4915122222222', lid: '987654321000@lid' },
+  eva: { name: 'Eva Martin', pn: '33612345678' },
+  max: { name: 'Max Dupont', pn: '33698765432', lid: '555000111222@lid' },
+};
+const pairInit = {
+  lena: rowJid(`${P.lena.pn}@c.us`, false, '3EB0L1000001', 'Old question from Lena', P.lena.name) + rowJid(P.lena.lid, true, '3EB0L1000002', 'Old answer to Lena', 'Shop'),
+  eva: rowJid(`${P.eva.pn}@c.us`, false, '3EB0E1000001', 'Hi, do you ship to Lyon?', P.eva.name),
+  max: rowJid(`${P.max.pn}@c.us`, false, '3EB0M1000001', 'Max asks price', P.max.name) + rowJid(P.max.lid, true, '3EB0M1000002', 'Quote meant for someone else', 'Shop'),
+};
+const pairPage = `<!doctype html><html><head><meta charset="utf-8"><title>WhatsApp</title></head><body>
+<div id="app"><div id="side"><div id="pane-side"><div role="grid">
+${Object.keys(P).map((k) => `<div role="row" id="row-${k}"><span dir="auto" title="${P[k].name}">${P[k].name}</span></div>`).join('')}
+</div></div></div>${mainHtml(P.lena, pairInit.lena)}</div>
+<script>
+window.__chats = ${JSON.stringify(pairInit)}; window.__cur = 'lena';
+window.__mainOf = ${mainHtml.toString()}; window.__C = ${JSON.stringify(P)};
+window.__open = (k) => { const m = document.getElementById('main'); __chats[__cur] = m.querySelector('[role=application]').innerHTML; const box = document.createElement('div'); box.innerHTML = __mainOf(__C[k], __chats[k]); m.replaceWith(box.firstElementChild); __cur = k; };
+window.__send = (html) => document.querySelector('#main [role=application]').insertAdjacentHTML('beforeend', html);
+</script></body></html>`;
+const server = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(req.url === '/pair' ? pairPage : page); });
 const xor = (b) => Buffer.from(b.map((x) => x ^ 0x5a));
 const safe = { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'gnome_libsecret',
   encryptString: (t) => xor(Buffer.from(t, 'utf8')), decryptString: (b) => xor(b).toString('utf8') };
@@ -154,6 +178,65 @@ app.whenReady().then(async () => {
     check(has(`${CHATS.eva.num}|out|Tracking sent by email`), `关掉对话再打开、发完马上切走：这条也进了队列（${JSON.stringify(items())}）`);
     const ev = await wc.executeJavaScript('window.__events');
     check(ev.scrolls === 0, `没有滚动（${JSON.stringify(ev)}）`);
+
+    // ---- 7) 手机号编号 + 隐私编号混在一起 ----
+    const pv = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true } });
+    win.contentView.addChildView(pv);
+    pv.setBounds({ x: 0, y: 0, width: 1000, height: 700 });
+    const pw = pv.webContents;
+    await pw.loadURL(`http://127.0.0.1:${server.address().port}/pair`);
+    // WhatsApp 本地数据：Lena 的隐私编号是她自己的；Max 对话里那个隐私编号是 Eva 的
+    await pw.executeJavaScript(`new Promise((ok, bad) => { const r = indexedDB.open('model-storage', 900); r.onupgradeneeded = () => { const c = r.result.createObjectStore('contact', { keyPath: 'id' });
+      c.put({ id: '${P.lena.pn}@c.us', name: '${P.lena.name}', lid: '${P.lena.lid}' }); c.put({ id: '${P.eva.pn}@c.us', name: '${P.eva.name}', lid: '${P.max.lid}' }); c.put({ id: '${P.max.pn}@c.us', name: '${P.max.name}' }); };
+      r.onsuccess = () => { r.result.close(); ok(); }; r.onerror = () => bad(r.error); })`);
+    shift = -10 * 60 * 1000;
+    const pq = new CrmQueue({ dir: fs.mkdtempSync(path.join(dir, 'pair-')), safeStorage: safe, now: () => Date.now() + shift, timers: { setTimeout: () => ({ unref() {} }), clearTimeout: () => {} }, onError: (e) => { throw e; } });
+    pq.enable('P');
+    shift = 0;
+    const preader = new WebReader();
+    const mids = [];
+    const pairRead = async () => {
+      const snaps = await waPage.takeChatSnaps(pw);
+      const reads = [...snaps.reads];
+      const r = await waPage.readOpenChat(pw, { max: waPage.MAX_MSGS_LIMIT });
+      if (r.ok) reads.push(r);
+      let n = 0;
+      for (const x of reads) {
+        const got = await collectRead({ accId: 'P', r: x, reader: preader, queue: pq });
+        n += got.n;
+        if (got.got) for (const it of got.got.items) mids.push(`${it.peer}|${it.mid}`);
+      }
+      snaps.done();
+      return { n, snaps: snaps.reads.map((x) => `${x.chat}|${x.pair ? 'pair' : '-'}`), live: r.ok ? `${r.chat}|${r.pair ? 'pair' : '-'}` : r.why };
+    };
+    const pitems = () => pq.load().get('P').items.map((x) => `${x.peer}|${x.out ? 'out' : 'in'}|${x.text}`);
+    const phas = (s) => pitems().includes(s);
+    x = await pairRead();
+    check(x.live === `${P.lena.pn}@c.us|pair` && phas(`${P.lena.pn}|in|Old question from Lena`) && phas(`${P.lena.pn}|out|Old answer to Lena`)
+      && mids.includes(`${P.lena.pn}|true_${P.lena.lid}_3EB0L1000002`) && mids.includes(`${P.lena.pn}|false_${P.lena.pn}@c.us_3EB0L1000001`),
+    `7a 核对是同一个人：两边都记到号码下，消息编号不改（${JSON.stringify(x)} ${JSON.stringify(mids)}）`);
+    await pw.executeJavaScript(`__send(${JSON.stringify(rowJid(P.lena.lid, true, '3EB0L1000003', 'Tracking for Lena', 'Shop'))})`);
+    await wait(1000);
+    await pw.executeJavaScript("__open('eva')");
+    x = await pairRead();
+    check(x.snaps.includes(`${P.lena.pn}@c.us|pair`) && phas(`${P.lena.pn}|out|Tracking for Lena`), `7b 回完 Lena 切走：存下的那份核对后收进来（${JSON.stringify(x)}）`);
+    check(phas(`${P.eva.pn}|in|Hi, do you ship to Lyon?`), '7b Eva 照常读到');
+    await pw.executeJavaScript("__open('max')");
+    x = await pairRead();
+    check(x.live === 'mixed', `7c 隐私编号是别人的：读对话按 mixed（${JSON.stringify(x)}）`);
+    await pw.executeJavaScript(`__send(${JSON.stringify(rowJid(P.max.lid, true, '3EB0M1000003', 'Another quote for someone else', 'Shop'))})`);
+    await wait(1000);
+    await pw.executeJavaScript("__open('eva')");
+    x = await pairRead();
+    check(x.snaps.length === 0 && !pitems().some((i) => /someone else|Max asks/.test(i)), `7c 存下的那份丢掉，什么都没收（${JSON.stringify(x)} ${JSON.stringify(pitems())}）`);
+    x = await pairRead();
+    check(x.snaps.length === 0 && x.n === 0, `7c 丢掉的确认过，不再给（${JSON.stringify(x)}）`);
+    await pw.executeJavaScript(`__send(${JSON.stringify(rowJid(P.lena.lid, true, '3EB0L1000009', 'Leftover of Lena', 'Shop'))})`);
+    const tr = await waPage.readOpenChat(pw);
+    check(!tr.ok && tr.why === 'mixed', `7d 切对话过渡（Eva 的对话里混进 Lena 的隐私编号）：mixed（${JSON.stringify(tr).slice(0, 120)}）`);
+    await wait(600);
+    x = await pairRead();
+    check(!pitems().some((i) => i.includes('Leftover')), `7d 过渡时存下的那份不收（${JSON.stringify(x)}）`);
     win.destroy();
   } catch (e) {
     failed += 1;

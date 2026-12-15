@@ -731,8 +731,9 @@ const pairVerdict = (r, pair) => {
   return 'no';
 };
 // 返回 'yes'（核对过是同一个人）、'no'、'err'（超时、出错），等不到 waitMs 返回 'pending'（查还在跑，查完记进缓存）
+const pairKey = (wc, pair) => `${wcKey(wc)}|${pair.pn}|${pair.lid}`;
 async function pairState(wc, pair, title, waitMs = PAIR_WAIT_MS) {
-  const key = `${wcKey(wc)}|${pair.pn}|${pair.lid}`;
+  const key = pairKey(wc, pair);
   const hit = pairCache.get(key);
   if (hit) {
     if (hit.until > Date.now()) return hit.v;
@@ -761,7 +762,7 @@ async function checkPairRead(wc, raw, base, waitMs) {
   const pair = cleanPair(raw.pair);
   if (!pair || base.chat || base.group || !pairMsgsOk([...base.msgs, ...(base.vis || [])], pair)) return { v: 'no' };
   const v = await pairState(wc, pair, base.title, waitMs);
-  return v === 'yes' ? { v, read: { ...base, chat: `${pair.pn}@c.us`, pair } } : { v };
+  return v === 'yes' ? { v, key: pairKey(wc, pair), read: { ...base, chat: `${pair.pn}@c.us`, pair } } : { v, key: pairKey(wc, pair) };
 }
 
 // max：最多读几条（默认 20，最多 50；CRM 采集读 50 条）。只读页面上已经显示出来的消息，不滚动。
@@ -871,10 +872,14 @@ const crmSnapCode = (epoch, since) => `(() => {
 
 // 每个页面上次确认收进队列的编号：{ epoch, v }
 const snapSeen = new WeakMap();
+// 带 pair、还核对不出的那几份：每一对（页面|号码|隐私编号）连着留了几次
+const PAIR_HOLD_MAX = 3;
+const pairHolds = new Map();
 // 取 crmSnapCode 存下的、还没确认过的几份（第一次调用时开始看着），格式和 readOpenChat 读到的一样。
 // 返回 { reads, done }：收进队列以后调 done()，下次就不再给这几份；没调 done（超时、出错）下次照样给。读不了 reads 是 []
 // 带 pair 的几份（手机号和隐私编号混在一起）同样要核对过才给：核对过不是同一个人（或认不出）的丢掉并确认；
-// 还在查、超时出错的，这次一份都不给也不确认，下次再取。pairWaitMs 见 readOpenChat
+// 还在查、超时出错的先留着：别的几份照给，只确认到留着的最早那份之前（再给一次的，队列按消息编号去重）。
+// 同一对连着留了 PAIR_HOLD_MAX 次还核对不出，就当认不出：丢掉并确认，别让一份卡住整个号。pairWaitMs 见 readOpenChat
 async function takeChatSnaps(wc, { pairWaitMs = PAIR_WAIT_MS } = {}) {
   const none = { reads: [], done: () => {} };
   if (!wc || wc.isDestroyed() || wc.isLoading()) return none;
@@ -890,12 +895,23 @@ async function takeChatSnaps(wc, { pairWaitMs = PAIR_WAIT_MS } = {}) {
     if (r.pair == null) return { v: 'plain', read: base };
     return checkPairRead(wc, r, base, pairWaitMs);
   }));
-  if (checked.some((x) => x.v === 'err' || x.v === 'pending')) return none;
+  const waiting = (x) => x.v === 'err' || x.v === 'pending';
+  // 这次每一对留了几次（一次取只算一次）；核对出结果的清零
+  for (const x of checked) if (x.key && !waiting(x)) pairHolds.delete(x.key);
+  for (const key of new Set(checked.filter(waiting).map((x) => x.key))) {
+    const n = (pairHolds.get(key) || 0) + 1;
+    pairHolds.delete(key);
+    if (n > PAIR_HOLD_MAX) continue; // 留够了：这次丢掉并确认，下回重新数
+    pairHolds.set(key, n);
+    while (pairHolds.size > PAIR_MAX) pairHolds.delete(pairHolds.keys().next().value);
+  }
+  const held = list.filter((r, i) => waiting(checked[i]) && pairHolds.has(checked[i].key)).map((r) => r.v);
+  const ack = held.length ? Math.min(...held) - 1 : top;
   return {
     reads: checked.filter((x) => x.read).map((x) => x.read),
     done: () => {
       const cur = snapSeen.get(wc);
-      if (!cur || cur.epoch !== got.epoch || cur.v < top) snapSeen.set(wc, { epoch: got.epoch, v: top });
+      if (!cur || cur.epoch !== got.epoch || cur.v < ack) snapSeen.set(wc, { epoch: got.epoch, v: ack });
     },
   };
 }
