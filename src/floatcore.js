@@ -76,6 +76,27 @@ const idShape = (dataId) => (REAL_ID.test(String(dataId)) ? '带号码' : synth(
 const msgHash = (accId, dataId) => hashOf(accId, msgKey(dataId));
 const chatHash = (accId, dataId) => hashOf(accId, `chat|${chatOf(dataId)}`);
 const PHONE_CHAT = /@(?:c\.us|s\.whatsapp\.net)$/;
+// 核对过的 pair（{ pn, lid }）对得上这次读到的消息：消息编号里正好是两个对话编号，一个是这个号码的、一个是这个隐私编号。
+// 返回两边各一条消息的编号 { pn, lid }，对不上返回 null
+const pairChats = (msgs, pair) => {
+  if (!pair || typeof pair.pn !== 'string' || typeof pair.lid !== 'string' || !/^[1-9]\d{7,14}$/.test(pair.pn) || !/^\d{5,25}@lid$/.test(pair.lid)) return null;
+  const by = new Map();
+  for (const m of msgs) {
+    if (!REAL_ID.test(String(m.id))) return null;
+    const c = chatOf(m.id);
+    if (!by.has(c)) by.set(c, m.id);
+  }
+  if (by.size !== 2) return null;
+  let pn = '';
+  let lid = '';
+  for (const [c, id] of by) {
+    const p = /^([1-9]\d{7,14})(?::\d+)?@(?:c\.us|s\.whatsapp\.net)$/.exec(c);
+    const l = /^(\d{5,25})(?::\d+)?@lid$/.exec(c);
+    if (p && p[1] === pair.pn) pn = id;
+    else if (l && `${l[1]}@lid` === pair.lid) lid = id;
+  }
+  return pn && lid ? { pn, lid } : null;
+};
 const REAL_JID = /^[^_\s]+@(?:c\.us|s\.whatsapp\.net|g\.us|lid|broadcast|newsletter)$/i;
 const GROUP_JID = /@(?:g\.us|broadcast|newsletter)$/i;
 const RAW_MSG_ID = /^[0-9A-Za-z_-]{12,64}$/;
@@ -433,7 +454,9 @@ class FloatCore {
       }
       this.learnAlias(accId, st, msgs, true, chat, baseChat);
     } else {
-      this.learnAlias(accId, st, msgs, false, '', baseChat);
+      // 手机号和隐私编号混在一起、readOpenChat 核对过是同一个人的（带 pair，对话编号是手机号的）
+      const pair = read && read.pair && typeof read.pair === 'object' && typeof read.pair.pn === 'string' && readChat === `${read.pair.pn}@c.us` ? read.pair : null;
+      this.learnAlias(accId, st, msgs, false, '', baseChat, pair);
       const anchor = [...msgs].reverse().find((m) => !m.out && keyedId(m.id)) || msgs[msgs.length - 1];
       chat = anchor ? this.canon(accId, chatHash(accId, anchor.id)) : '';
     }
@@ -673,7 +696,8 @@ class FloatCore {
   // b. 一条客户消息以前在另一个编号下见过（这次运行里看 st.items，重启后看存着的最近消息索引）。
   //    页面编号没有前缀时对话按标题认：标题变了（顶栏读到的变了、改了备注名）也这样归到原来的对话，不重翻。
   // 每条读到的客户消息都记进索引（只有 hash），以后换了编号也认得出
-  learnAlias(accId, st, msgs, isTitleOnly = false, subKey = '', baseChat = '') {
+  // pair：readOpenChat 核对过是同一个人的 { pn, lid }。只有带它、而且消息里正好是这两个编号时，才把两个编号认成一个对话（情形 a）
+  learnAlias(accId, st, msgs, isTitleOnly = false, subKey = '', baseChat = '', pair = null) {
     const store = this.deps.store;
     if (isTitleOnly) {
       let titleChangedSameChat = !!(st.chat && subKey && subKey === st.chat && st.baseChat && baseChat && baseChat !== st.baseChat);
@@ -690,6 +714,8 @@ class FloatCore {
     }
     if (!store || !store.link) return;
     let learned = false;
+    const both = pairChats(msgs, pair);
+    if (both && store.link(accId, chatHash(accId, both.pn), chatHash(accId, both.lid))) learned = true;
     for (const m of msgs) {
       if (m.out || !shown(m) || !keyedId(m.id)) continue;
       const h = msgHash(accId, m.id);
