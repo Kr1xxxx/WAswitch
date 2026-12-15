@@ -106,6 +106,11 @@ contextBridge.exposeInMainWorld('wa', {
   // 删除、清空、解散分组以后的“撤销”
   onUndoOffer: (cb) => ipcRenderer.on('undo:offer', (_e, o) => cb(o)),
   undo: (token) => ipcRenderer.invoke('undo:run', token),
+  // 下载状态提示条（独立于撤销槽）、打开下载文件夹与另存为
+  onDownloadDone: (cb) => ipcRenderer.on('download:done', (_e, d) => cb(d)),
+  openDownloadFolder: (data) => ipcRenderer.invoke('download:open', data),
+  saveDownloadAs: (data) => ipcRenderer.invoke('download:save-as', data),
+  openSavedDownload: (savedToken) => ipcRenderer.invoke('download:open-saved', { savedToken }),
   popupTest: () => ipcRenderer.send('popup:test'),
   moveAccount: (id, groupId, beforeId) => ipcRenderer.send('acc:move', { id, groupId, beforeId }),
   groupRename: (id, name) => ipcRenderer.send('group:rename', { id, name }),

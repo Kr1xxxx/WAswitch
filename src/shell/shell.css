@@ -1023,6 +1023,12 @@ body.wa-view #panel { border-left-color: transparent; }
 .undo-btn { flex: none; height: var(--h-s); padding: 0 10px; border: none; border-radius: var(--r-s); background: transparent; color: var(--text); font-size: var(--fs-m); font-weight: var(--fw-strong); cursor: pointer; }
 .undo-btn:hover { background: var(--well); }
 @media (prefers-reduced-motion: reduce) { .undo { animation: none; } }
+.dl-toast { gap: 10px; user-select: none; }
+.dl-toast-acts { flex: none; display: inline-flex; align-items: center; gap: 2px; }
+.dl-toast .undo-btn { white-space: nowrap; }
+.dl-toast .undo-btn:disabled { opacity: .5; cursor: default; pointer-events: none; }
+.dl-toast-close { flex: none; display: inline-flex; align-items: center; justify-content: center; width: var(--h-s); height: var(--h-s); padding: 0; border: none; border-radius: var(--r-s); background: transparent; color: var(--sand-11); font-size: var(--fs-m); font-weight: var(--fw-regular); cursor: pointer; }
+.dl-toast-close:hover { background: var(--well); color: var(--sand-12); }
 
 /* 复制成功的小对勾：原位置弹出并描出对勾，1.5 秒后图标淡回 */
 .copy-ok, .copy-ok:hover { color: var(--green-11); opacity: 1; }

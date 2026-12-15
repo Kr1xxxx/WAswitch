@@ -9,6 +9,10 @@ const { peerZone, customerPhone, fromChatId, fromText } = require('./customer-ti
 const EVERY = 2000;
 const FOUND_MS = 10 * 60 * 1000; // 查到的号码记 10 分钟
 const MISS_MS = 60 * 1000; // 查不到的 1 分钟后再查（可能刚打开、本地数据还没写好）
+const MAX_MISS_MS = 5 * 60 * 1000; // 同一证据档位连续未查到指数退避上限 5 分钟
+const BACKOFF_THRESHOLD = 3; // 同一证据档位连续 3 次查不到才开始退避
+const MIN_PARTIAL_ANCHORS = 2; // 滑动窗口部分命中至少需要 2 条较旧已验证锚点，防 1-2 条短对话误命中
+const MAX_PARTIAL_TAIL_MISS = 2; // 滑动窗口部分命中仅允许最新端 1-2 条未命中
 const PENDING_PHONE_MIN_MS = 500; // 连续 2 帧晋升 msg:stable 的最小间隔下限，防 pokePending 0ms 重入误晋升
 const PENDING_PHONE_TTL_MS = 10 * 1000; // 改备注名导致的单聊 title_mismatch：连续 2 帧稳定在 10 秒内才晋升 msg:stable
 const RAW_MSG_ID = /^[0-9A-Za-z_-]{12,64}$/;
@@ -21,12 +25,83 @@ const normPendingTitle = (s) => String(s || '').normalize('NFKC').replace(/[\u20
 //   防止同名联系人互切、同名群/个人互切与切对话过渡帧串客；弱缓存（why:'name'/notfound）按证据档位节流 60 秒
 const VERIFIED_WHY = /^(?:lid:|msg:|drawer:|group$)/;
 const TRANSITIONAL_WHY = /^(?:title_mismatch|mixed_msg_chat|mismatch)$/;
-const TRANSIENT_WHY = /^(?:timeout|loading|error)$/;
-const byChat = new Map(); // accId|chat|title -> { digits, why, chat, tier, until }
+const TRANSIENT_WHY = /^(?:timeout|loading|error(?::.*)?|bad)$/;
+const BACKOFF_MISS_WHY = /^(?:|notfound|samename|lid_ambiguous|lite)$/;
+const byChat = new Map(); // accId|chat|title -> { digits, why, chat, tier, at, until }
 const byMsg = new Map(); // accId|msgId -> { digits, why, chat, title, until }
-const byPair = new Map(); // accId|pair:pn:lid|title -> { digits, why, chat, until }
+const byPair = new Map(); // accId|pair:pn:lid|title -> { digits, why, chat, at, until }
 const byDrawer = new Map(); // accId|drawer:phone|title -> { digits, why, chat, until }
-const weakTitle = new Map(); // accId||title -> { digits, why, chat, tier, until }
+const weakTitle = new Map(); // accId||title -> { digits, why, chat, msgIds, checkedMsgIds, tier, at, until }
+const notFoundState = new Map(); // accId -> { convKey, tier, misses, msgIds, cacheKind, cacheKey }
+
+function cleanMsgIds(list) {
+  if (!Array.isArray(list) || !list.length) return [];
+  const out = [];
+  const seen = new Set();
+  for (const id of list) {
+    if (typeof id === 'string' && id && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+function trimMap(map, limit, now) {
+  if (map.size <= limit) return;
+  for (const [k, v] of map) {
+    if (v && v.until <= now) map.delete(k);
+  }
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function resetNotFound(accId) {
+  if (!accId) return;
+  notFoundState.delete(accId);
+  const prefix = `${accId}|`;
+  for (const map of [byChat, byPair, weakTitle]) {
+    for (const [k, v] of map) {
+      if (k.startsWith(prefix) && (!v || !VERIFIED_WHY.test(String(v.why || '')))) map.delete(k);
+    }
+  }
+}
+
+function syncNotFoundState(accId, r, isLiteAcc = false) {
+  const st = notFoundState.get(accId);
+  if (!st || !r || typeof r !== 'object') return;
+  const chat = String(r.chat || '');
+  const title = String(r.title || '');
+  if (st.convKey !== `${chat}|${title}`) { resetNotFound(accId); return; }
+  const tier = isLiteAcc ? '' : tierOf(r, !!chat);
+  if (st.tier !== tier) { resetNotFound(accId); return; }
+  if (!chat) {
+    const msgIds = cleanMsgIds(r.msgIds);
+    if (st.msgIds.length && msgIds.length && !msgIds.some((id) => st.msgIds.includes(id))) {
+      resetNotFound(accId);
+    }
+  }
+}
+
+function nextMissTtl(accId, r, rawWhy, isLiteAcc, cacheKind, cacheKey) {
+  if (!BACKOFF_MISS_WHY.test(rawWhy)) return MISS_MS;
+  const chat = String((r && r.chat) || '');
+  const title = String((r && r.title) || '');
+  const convKey = `${chat}|${title}`;
+  const tier = isLiteAcc ? '' : tierOf(r, !!chat);
+  const msgIds = chat ? [] : cleanMsgIds(r && r.msgIds).slice(-16);
+  const prev = notFoundState.get(accId);
+  const sameConv = !!(prev && prev.convKey === convKey && prev.tier === tier
+    && (chat || !prev.msgIds.length || !msgIds.length || msgIds.some((id) => prev.msgIds.includes(id))));
+  const misses = sameConv ? prev.misses + 1 : 1;
+  if (notFoundState.size > 300) notFoundState.clear();
+  notFoundState.set(accId, { convKey, tier, misses, msgIds, cacheKind, cacheKey });
+  if (misses < BACKOFF_THRESHOLD) return MISS_MS;
+  return Math.min(MAX_MISS_MS, MISS_MS * (2 ** (misses - (BACKOFF_THRESHOLD - 1))));
+}
 
 function tierOf(r, hasChat) {
   if (!r || typeof r !== 'object') return '';
@@ -37,46 +112,82 @@ function tierOf(r, hasChat) {
   return `${hasMsg}|${pair}|${hasDrawer}`;
 }
 
-function getCached(accId, r, isLiteAcc = false) {
+function getCached(accId, r, isLiteAcc = false, { allowPartial = false, capMissMs = true } = {}) {
+  syncNotFoundState(accId, r, isLiteAcc);
   const now = Date.now();
   const chat = String((r && r.chat) || '');
   const title = String((r && r.title) || '');
+  const isNegExpired = (hit) => {
+    if (hit.until <= now) return true;
+    if (capMissMs && !VERIFIED_WHY.test(String(hit.why || ''))) {
+      const createdAt = Number.isFinite(hit.at) ? hit.at : (hit.until - MISS_MS);
+      if (now - createdAt >= MISS_MS) return true;
+    }
+    return false;
+  };
   if (chat) {
     const hit = byChat.get(`${accId}|${chat}|${title}`);
-    if (!hit || hit.until <= now) return null;
+    if (!hit || isNegExpired(hit)) return null;
     if (VERIFIED_WHY.test(hit.why)) return hit;
     const tier = isLiteAcc ? '' : tierOf(r, true);
     return tier === hit.tier ? hit : null;
   }
   if (r && r.pair && r.pair.pn && r.pair.lid) {
     const hit = byPair.get(`${accId}|pair:${r.pair.pn}:${r.pair.lid}|${title}`);
-    return hit && hit.until > now ? hit : null;
+    return hit && !isNegExpired(hit) ? hit : null;
   }
-  const msgIds = Array.isArray(r && r.msgIds) ? r.msgIds : [];
+  const msgIds = cleanMsgIds(r && r.msgIds);
   if (msgIds.length) {
     let common = null;
-    let allHit = true;
-    for (const id of msgIds) {
-      const hit = byMsg.get(`${accId}|${id}`);
-      if (!hit || hit.until <= now || hit.title !== title) { allHit = false; break; }
-      if (!common) common = hit;
-      else if (common.chat !== hit.chat || common.digits !== hit.digits || common.why !== hit.why) { allHit = false; break; }
+    let firstMiss = -1;
+    let valid = true;
+    for (let i = 0; i < msgIds.length; i += 1) {
+      const hit = byMsg.get(`${accId}|${msgIds[i]}`);
+      if (!hit) {
+        if (firstMiss === -1) firstMiss = i;
+        continue;
+      }
+      if (firstMiss !== -1) { valid = false; break; }
+      if (hit.until <= now || hit.title !== title || !VERIFIED_WHY.test(hit.why)) { valid = false; break; }
+      if (!common) {
+        common = hit;
+      } else if (common.chat !== hit.chat || common.digits !== hit.digits || common.why !== hit.why) {
+        valid = false;
+        break;
+      }
     }
-    if (allHit && common) return common;
+    if (valid && common) {
+      if (firstMiss === -1) return common;
+      if (allowPartial && Boolean(normPendingTitle(title))) {
+        const hitCount = firstMiss;
+        const missCount = msgIds.length - firstMiss;
+        if (hitCount >= MIN_PARTIAL_ANCHORS && missCount >= 1 && missCount <= MAX_PARTIAL_TAIL_MISS) {
+          return { ...common, verifiedMsgIds: msgIds.slice(0, firstMiss) };
+        }
+      }
+    }
   } else if (r && typeof r.drawerPhone === 'string' && r.drawerPhone) {
     const hit = byDrawer.get(`${accId}|drawer:${r.drawerPhone}|${title}`);
     if (hit && hit.until > now) return hit;
   }
   const wHit = weakTitle.get(`${accId}||${title}`);
-  if (!wHit || wHit.until <= now) return null;
+  if (!wHit || isNegExpired(wHit)) return null;
   const tier = isLiteAcc ? '' : tierOf(r, false);
   if (tier !== wHit.tier) return null;
   const wMsgIds = Array.isArray(wHit.msgIds) ? wHit.msgIds : [];
+  const checkedMsgIds = Array.isArray(wHit.checkedMsgIds) ? wHit.checkedMsgIds : wMsgIds;
   if (msgIds.length && wMsgIds.length) {
     if (!msgIds.some((id) => wMsgIds.includes(id))) return null;
-    const merged = [...wMsgIds];
-    for (const id of msgIds) if (!merged.includes(id)) merged.push(id);
-    wHit.msgIds = merged.slice(-16);
+    const wAt = Number.isFinite(wHit.at) ? wHit.at : (wHit.until - MISS_MS);
+    if (now - wAt >= MISS_MS) {
+      if (msgIds.some((id) => !checkedMsgIds.includes(id))) return null;
+    } else {
+      const merged = [...wMsgIds];
+      for (const id of msgIds) if (!merged.includes(id)) merged.push(id);
+      wHit.msgIds = merged.slice(-16);
+      const st = notFoundState.get(accId);
+      if (st && st.cacheKind === 'weakTitle' && st.cacheKey === `${accId}||${title}`) st.msgIds = wHit.msgIds;
+    }
   }
   return wHit;
 }
@@ -98,48 +209,56 @@ function resolveAnchoredCandidate(accId, title, msgIds, candidate) {
 }
 
 function putCached(accId, r, digits, why = '', resolvedChat = '', isLiteAcc = false) {
-  if (String(why || '') === 'name') return;
-  if (!digits && TRANSIENT_WHY.test(String(why || ''))) return;
+  const rawWhy = String(why || '');
+  if (rawWhy === 'name') return;
+  if (!digits && (TRANSIENT_WHY.test(rawWhy) || TRANSITIONAL_WHY.test(rawWhy))) return;
   const now = Date.now();
   const chat = String((r && r.chat) || '');
   const title = String((r && r.title) || '');
-  const w = digits || why === 'group' ? String(why || '') : String(why || '');
-  const cleanWhy = digits || why === 'group' ? String(why || '') : '';
+  const cleanWhy = digits || rawWhy === 'group' ? rawWhy : '';
   const strong = VERIFIED_WHY.test(cleanWhy);
   const rc = typeof resolvedChat === 'string' ? resolvedChat : '';
   if (chat) {
     const key = `${accId}|${chat}|${title}`;
     const existing = byChat.get(key);
     if (existing && existing.until > now && VERIFIED_WHY.test(existing.why) && !strong) return;
+    if (strong) notFoundState.delete(accId);
+    const ttlMs = strong ? FOUND_MS : nextMissTtl(accId, r, rawWhy, isLiteAcc, 'byChat', key);
     if (byChat.size > 300) byChat.clear();
     byChat.set(key, {
       digits,
       why: cleanWhy,
       chat: rc,
       tier: isLiteAcc ? '' : tierOf(r, true),
-      until: now + (strong ? FOUND_MS : MISS_MS),
+      at: now,
+      until: now + ttlMs,
     });
     return;
   }
   if (r && r.pair && r.pair.pn && r.pair.lid) {
+    const key = `${accId}|pair:${r.pair.pn}:${r.pair.lid}|${title}`;
+    if (strong) notFoundState.delete(accId);
+    const ttlMs = strong ? FOUND_MS : nextMissTtl(accId, r, rawWhy, isLiteAcc, 'byPair', key);
     if (byPair.size > 200) byPair.clear();
-    byPair.set(`${accId}|pair:${r.pair.pn}:${r.pair.lid}|${title}`, {
+    byPair.set(key, {
       digits,
       why: cleanWhy,
       chat: rc,
-      until: now + (strong ? FOUND_MS : MISS_MS),
+      at: now,
+      until: now + ttlMs,
     });
     return;
   }
-  if (TRANSITIONAL_WHY.test(w)) return;
-  const msgIds = Array.isArray(r && r.msgIds) ? r.msgIds : [];
+  const msgIds = cleanMsgIds(r && r.msgIds);
   if (strong) {
+    notFoundState.delete(accId);
     weakTitle.delete(`${accId}||${title}`);
     if (msgIds.length && cleanWhy !== 'drawer:contact') {
-      if (byMsg.size > 1000) byMsg.clear();
+      const rec = { digits, why: cleanWhy, chat: rc, title, until: now + FOUND_MS };
       for (const id of msgIds) {
-        byMsg.set(`${accId}|${id}`, { digits, why: cleanWhy, chat: rc, title, until: now + FOUND_MS });
+        byMsg.set(`${accId}|${id}`, rec);
       }
+      trimMap(byMsg, 1000, now);
       return;
     }
     if (cleanWhy === 'drawer:contact' && !msgIds.length && r && typeof r.drawerPhone === 'string' && r.drawerPhone) {
@@ -149,14 +268,18 @@ function putCached(accId, r, digits, why = '', resolvedChat = '', isLiteAcc = fa
     }
     return;
   }
+  const key = `${accId}||${title}`;
+  const ttlMs = nextMissTtl(accId, r, rawWhy, isLiteAcc, 'weakTitle', key);
   if (weakTitle.size > 300) weakTitle.clear();
-  weakTitle.set(`${accId}||${title}`, {
+  weakTitle.set(key, {
     digits,
     why: cleanWhy,
     chat: rc,
-    msgIds: msgIds.filter((x) => typeof x === 'string' && x),
+    msgIds: [...msgIds],
+    checkedMsgIds: [...msgIds],
     tier: isLiteAcc ? '' : tierOf(r, false),
-    until: now + MISS_MS,
+    at: now,
+    until: now + ttlMs,
   });
 }
 
@@ -167,6 +290,7 @@ function putCached(accId, r, digits, why = '', resolvedChat = '', isLiteAcc = fa
 // 不然名字一样的群会被当成这个联系人
 async function webPeerNumber(wc, accId, r) {
   if (!r || !wc) return '';
+  syncNotFoundState(accId, r, false);
   const id = fromChatId(r.chat);
   if (id.group) return '';
   if (id.digits) return id.digits;
@@ -178,7 +302,7 @@ async function webPeerNumber(wc, accId, r) {
   if (!r.chat && !r.title && !msgIds.length) return '';
   if (!r.chat && r.oneToOne !== true && !msgIds.length) return '';
   const q = { chat: r.chat || '', title: r.title || '', ...(msgIds.length ? { msgIds } : {}) };
-  const hit = getCached(accId, q, false);
+  const hit = getCached(accId, q, false, { allowPartial: false, capMissMs: true });
   if (hit) {
     if (hit.why === 'group') return '';
     return TRUSTED_WHY.test(String(hit.why || '')) && /^\d{7,15}$/.test(String(hit.digits || '')) ? hit.digits : '';
@@ -187,7 +311,7 @@ async function webPeerNumber(wc, accId, r) {
   let why = '';
   let chat = '';
   let candidate = null;
-  try { ({ digits, why, chat = '', candidate = null } = await waPage.lookupPeerPhone(wc, q)); } catch { digits = ''; }
+  try { ({ digits, why, chat = '', candidate = null } = await waPage.lookupPeerPhone(wc, q)); } catch { digits = ''; why = 'error'; }
   if (String(why || '') === 'title_mismatch' && !digits && msgIds.length && candidate) {
     const anchored = resolveAnchoredCandidate(accId, q.title, msgIds, candidate);
     if (anchored) {
@@ -227,12 +351,21 @@ function setupPeerClock(ctx) {
   // 返回 { digits, why, chat }
   async function lookup(acc, r, wc) {
     const none = { digits: '', why: '', chat: '' };
+    const liteAcc = isLite(acc);
+    syncNotFoundState(acc.id, r, liteAcc);
     const id = fromChatId(r.chat);
     if (id.group || id.digits || fromText(r.title)) { pendingPhone = null; return none; }
     if (!r.chat && !r.title) { pendingPhone = null; return none; }
-    const liteAcc = isLite(acc);
-    const hit = getCached(acc.id, r, liteAcc);
-    if (hit) { pendingPhone = null; return { digits: hit.digits, why: hit.why || '', chat: hit.chat || '' }; }
+    const hit = getCached(acc.id, r, liteAcc, { allowPartial: true, capMissMs: false });
+    if (hit) {
+      pendingPhone = null;
+      return {
+        digits: hit.digits,
+        why: hit.why || '',
+        chat: hit.chat || '',
+        ...(Array.isArray(hit.verifiedMsgIds) ? { verifiedMsgIds: hit.verifiedMsgIds } : {}),
+      };
+    }
     let digits = '';
     let why = '';
     let chat = '';
@@ -281,26 +414,32 @@ function setupPeerClock(ctx) {
     if (isLite(acc)) {
       pendingPhone = null;
       const lc = liteChat(acc.id);
-      if (!lc.jid) return null;
+      if (!lc.jid) { resetNotFound(acc.id); return null; }
       const r = { chat: lc.jid, title: lc.view && lc.view.jid === lc.jid ? lc.view.title || '' : '' };
       const l = await lookup(acc, r, null);
       return { ...r, lookedUp: l.digits, why: l.why };
     }
     const view = views.get(acc.id);
-    if (!view || view.webContents.isDestroyed()) { pendingPhone = null; return null; }
+    if (!view || view.webContents.isDestroyed()) { pendingPhone = null; resetNotFound(acc.id); return null; }
     const r = await waPage.readChatPeer(view.webContents);
-    if (!r) { pendingPhone = null; return null; }
+    if (!r) { pendingPhone = null; resetNotFound(acc.id); return null; }
     const l = await lookup(acc, r, view.webContents);
-    return { ...r, chat: r.chat || l.chat || '', lookedUp: l.digits, why: l.why };
+    return {
+      ...r,
+      ...(Array.isArray(l.verifiedMsgIds) ? { msgIds: l.verifiedMsgIds } : {}),
+      chat: r.chat || l.chat || '',
+      lookedUp: l.digits,
+      why: l.why,
+    };
   }
 
   let pokePending = false;
   let readGen = 0; // 单调递增代次：切聊/切号 poke 时推进，丢弃迟到的旧 tick 回包
   async function tick() {
     if (busy) { pokePending = true; return; }
-    if (ctx.page !== 'account' || ctx.locked || !ctx.win || !ctx.win.isVisible() || ctx.win.isMinimized()) return;
+    if (ctx.page !== 'account' || ctx.locked || !ctx.win || (typeof ctx.win.isDestroyed === 'function' && ctx.win.isDestroyed()) || !ctx.win.isVisible() || ctx.win.isMinimized()) return;
     const acc = findAcc(ctx.activeId);
-    if (!acc || problems.has(acc.id)) { pendingPhone = null; return; }
+    if (!acc || problems.has(acc.id)) { pendingPhone = null; if (acc) resetNotFound(acc.id); else if (ctx.activeId) resetNotFound(ctx.activeId); return; }
     busy = true;
     pokePending = false;
     const gen = ++readGen;
@@ -351,7 +490,17 @@ function setupPeerClock(ctx) {
     readFor = ctx.activeId;
     tick();
   }, 500);
-  const reset = () => { last = ''; };
+  const reset = () => {
+    last = '';
+    pendingPhone = null;
+    logged.clear();
+    byChat.clear();
+    byMsg.clear();
+    byPair.clear();
+    byDrawer.clear();
+    weakTitle.clear();
+    notFoundState.clear();
+  };
   return { tick, poke, reset, stop: () => { clearInterval(timer); pendingPhone = null; pokePending = false; } };
 }
 
