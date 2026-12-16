@@ -118,15 +118,6 @@ function arGaps(text) {
   return [...String(text || '').matchAll(AR_GAP)].map((m) => ({ text: m[0], start: m.index, end: m.index + m[0].length }));
 }
 
-function arNumWarn(v) {
-  if (!v || typeof NumberCheck === 'undefined' || !v.zh || !v.reply) return '';
-  const zh = String(v.zh).trim();
-  const reply = String(v.reply).trim();
-  if (!zh || !reply || zh === reply) return '';
-  const targetLang = dk && dk.st ? arTarget(dk.st) : '';
-  return NumberCheck.checkNumbers(zh, reply, { sourceLang: '中文', targetLang }).message || '';
-}
-
 function arIncomingSig(st) {
   const ctx = st && st.aiCtx;
   if (!ctx) return '';
@@ -394,50 +385,22 @@ function arGapPick(turnIdx, gapIdx, box) {
   box.setSelectionRange(g.start, g.end);
 }
 
-function arSyncCardNumWarn(card, v) {
-  if (!card || !v) return;
-  const w = arNumWarn(v);
-  let el = card.querySelector('.ar-num-warn');
-  if (w) {
-    if (!el) {
-      el = h('div', { class: 'tr-warn ar-num-warn', role: 'status' }, w);
-      const acts = card.querySelector('.ar-acts');
-      if (acts) card.insertBefore(el, acts);
-      else card.appendChild(el);
-    } else {
-      el.textContent = w;
-    }
-  } else if (el) {
-    el.remove();
-  }
-}
-
 function arGapEnd() {
   const g = ar.gap;
   ar.gap = null;
   if (!g) return;
   const v = ar.turns[g.i];
   if (!v || v.kind !== 'draft') return;
-  const card = $panel && $panel.querySelector(`.ar-card[data-turn-idx="${g.i}"]`);
   const t = v.reply;
-  if (!t.startsWith(g.before) || !t.endsWith(g.after) || t.length < g.before.length + g.after.length) {
-    arSyncCardNumWarn(card, v);
-    return;
-  }
+  if (!t.startsWith(g.before) || !t.endsWith(g.after) || t.length < g.before.length + g.after.length) return;
   const fill = t.slice(g.before.length, t.length - g.after.length).trim();
-  if (!fill || fill.includes('【') || fill === g.label) {
-    arSyncCardNumWarn(card, v);
-    return;
-  }
+  if (!fill || fill.includes('【') || fill === g.label) return;
   const i = v.zh.indexOf(g.label);
-  if (i < 0) {
-    arSyncCardNumWarn(card, v);
-    return;
-  }
+  if (i < 0) return;
   v.zh = v.zh.slice(0, i) + fill + v.zh.slice(i + g.label.length);
+  const card = $panel && $panel.querySelector(`.ar-card[data-turn-idx="${g.i}"]`);
   const zh = card && card.querySelector('.ar-zh');
   if (zh) zh.replaceChildren(...arZhText(v.zh));
-  arSyncCardNumWarn(card, v);
   arSave();
 }
 
@@ -477,7 +440,6 @@ async function arInsert(turnIdx) {
   arGapEnd();
   const key = ar.key;
   const hasGaps = arGaps(v.reply).length > 0;
-  const numWarn = arNumWarn(v);
   await panelInsert(v.reply, { chatKey: key.split('|')[1] || '', title: dk.st ? dk.st.title || '' : '' });
   const ok = !pn.bad && !!pn.msg;
   const msg = pn.msg;
@@ -486,11 +448,6 @@ async function arInsert(turnIdx) {
   if (key !== ar.key) return;
   if (ok && hasGaps) {
     ar.msg = '已放进输入框，含待填项，发送前记得补一下';
-    ar.bad = false;
-    ar.warn = true;
-    ar.ok = false;
-  } else if (ok && numWarn) {
-    ar.msg = `已放进输入框，${numWarn}`;
     ar.bad = false;
     ar.warn = true;
     ar.ok = false;
@@ -670,11 +627,9 @@ function arDraftCard(v, idx) {
   }, '复制');
 
   const acts = h('div', { class: 'ar-acts' }, put, regen, copy, gapNote);
-  const initWarn = arNumWarn(v);
   const card = h('div', { class: 'ar-card', 'data-turn-idx': String(idx) },
     edit,
     arShowZh(v) ? h('div', { class: 'ar-zh' }, arZhText(v.zh)) : null,
-    initWarn ? h('div', { class: 'tr-warn ar-num-warn', role: 'status' }, initWarn) : null,
     acts);
 
   box.addEventListener('input', () => {
@@ -682,10 +637,7 @@ function arDraftCard(v, idx) {
     arMirror(edit, v.reply);
     const g = ar.gap;
     const inGap = g && g.i === idx && v.reply.startsWith(g.before) && v.reply.endsWith(g.after) && v.reply.length >= g.before.length + g.after.length;
-    if (!inGap) {
-      v.edited = true;
-      arSyncCardNumWarn(card, v);
-    }
+    if (!inGap) v.edited = true;
     syncGapNote();
     arSave();
   });
