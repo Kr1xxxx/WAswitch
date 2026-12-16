@@ -2,7 +2,7 @@
 // 1) 零误报矩阵：行业规格、时间/日期/URL/邮箱/手机号/订单号/序号、欧陆与英美小数千分位、西语歧义、中英文量级、去量词、单 1 跳过；
 // 2) 必报矩阵：价格篡改、数量错位、规格篡改、de->zh 千分位误读小数；
 // 3) translate.js + outcache.js 缓存命中同步重算且保留 PR #489 上下文隔离；
-// 4) 三条 UI 链路：翻译页签 dk.warn 二次确认、AI 回复仅提示不阻断一次放入、收到消息气泡仅画入 [data-wasw-tr] 且严格 textContent。
+// 4) UI 链路：翻译页签 dk.warn 二次确认、收到消息气泡仅画入 [data-wasw-tr] 且严格 textContent，AI 回复不再展示数字不一致黄条或放进输入框数字告警。
 // 用法：node scripts/check-number-check.js
 const assert = require('assert');
 const fs = require('fs');
@@ -781,7 +781,7 @@ function makeH(doc) {
     assert.deepStrictEqual(inserted, ['Price is $2.53 per tray'], '第二次点击应放入');
   }
 
-  // ===== 6. 链路 2：右侧「AI 回复」页签仅柔和黄条提示、绝不阻断（一次点击照常放入） =====
+  // ===== 6. 链路 2：右侧「AI 回复」页签不再展示数字不一致黄条或放进输入框数字告警（保留待填项柔和提示） =====
   {
     const { doc } = makeMiniDom();
     const h = makeH(doc);
@@ -832,33 +832,54 @@ function makeH(doc) {
     vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/shell/ai-reply.js'), 'utf8'), sandbox);
     const arObj = vm.runInContext('ar', sandbox);
 
+    // 场景 A：意译导致 reply 含 100% / 价格数字而 zh 未出现对应数字，绝不渲染 .ar-num-warn，放入不弹数字告警
     sandbox.arAdopt({
       ...sandbox.dk.st,
       aiDraft: {
         turns: [
-          { who: 'me', kind: 'ask', text: '报价 2.35 美金' },
-          { who: 'ai', kind: 'draft', reply: 'Hi Emma, $2.53 per tray for 50 trays.', zh: 'Emma 你好，每盒 2.35 美金，500 盒。', edited: false },
+          { who: 'me', kind: 'ask', text: '不太确定，先给个参考价' },
+          { who: 'ai', kind: 'draft', reply: 'Hi Emma, I am not 100% sure yet, maybe $2.53 per tray.', zh: 'Emma 你好，我暂时不太确定，可能每盒两块多。', edited: false },
         ],
         ask: '',
       },
     });
     sandbox.arRender(true);
 
-    const warnEl = arHost.querySelector('.ar-num-warn');
-    assert(warnEl, 'AI 回复数字不一致时应展示柔和黄色提示条 .ar-num-warn');
-    assert(warnEl.textContent.startsWith('数字和原文不一样：'), `提示文案应以数字提醒开头，实际: ${warnEl.textContent}`);
+    const warnA = arHost.querySelector('.ar-num-warn');
+    assert.strictEqual(!!warnA, false, `AI 回复意译含 100% / 价格数字时绝不得渲染 .ar-num-warn，实际: ${warnA && warnA.textContent}`);
+    assert.strictEqual(!!arHost.querySelector('.tr-warn'), false, 'AI 回复卡片内不得渲染数字提醒黄条');
     const putBtn = arHost.querySelector('.ar-put');
     assert(putBtn && !putBtn.disabled, '「放进输入框」按钮绝不禁用');
 
     await sandbox.arInsert(1);
-    assert.deepStrictEqual(inserted, ['Hi Emma, $2.53 per tray for 50 trays.'], 'AI 回复必须一次点击照常放入，绝不阻断');
-    assert.strictEqual(arObj.warn, true, '放入后温和黄字提醒');
+    assert.deepStrictEqual(inserted, ['Hi Emma, I am not 100% sure yet, maybe $2.53 per tray.'], 'AI 回复必须一次点击照常放入');
+    assert.strictEqual(arObj.warn, false, '意译数字不一致时放入不得弹数字告警');
     assert.strictEqual(arObj.bad, false, '非红字报错');
+    assert.strictEqual(arObj.ok, true, '放入后正常成功状态');
+    assert.strictEqual(arObj.msg, '已放进输入框', '放入提示应保持正常成功文案');
 
-    // 数字一致时零黄条
-    arObj.turns[1] = { who: 'ai', kind: 'draft', reply: 'Hi Emma, $2.35 per tray for 500 trays.', zh: 'Emma 你好，每盒 2.35 美金，500 盒。', edited: false };
+    // 场景 B：明确数字差异且手动编辑回复，仍绝不渲染 .ar-num-warn 或弹数字告警
+    arObj.turns[1] = { who: 'ai', kind: 'draft', reply: 'Hi Emma, $2.53 per tray for 50 trays.', zh: 'Emma 你好，每盒 2.35 美金，500 盒。', edited: false };
     sandbox.arRender(true);
-    assert.strictEqual(arHost.querySelector('.ar-num-warn'), null, '数字一致时不得出现 .ar-num-warn');
+    const warnB = arHost.querySelector('.ar-num-warn');
+    assert.strictEqual(!!warnB, false, `AI 回复数字不同时也不得出现 .ar-num-warn，实际: ${warnB && warnB.textContent}`);
+    const editBox = arHost.querySelector('.ar-reply');
+    editBox.value = 'Hi Emma, $2.99 per tray for 80 trays.';
+    editBox.dispatchEvent({ type: 'input' });
+    const warnB2 = arHost.querySelector('.ar-num-warn');
+    assert.strictEqual(!!warnB2, false, `编辑 AI 回复后也不得出现 .ar-num-warn，实际: ${warnB2 && warnB2.textContent}`);
+    await sandbox.arInsert(1);
+    assert.strictEqual(arObj.warn, false, '编辑后放入不得弹数字告警');
+    assert.strictEqual(arObj.ok, true, '编辑后放入应保持成功状态');
+
+    // 场景 C：含【待填项】时柔和提示照常保留
+    arObj.turns[1] = { who: 'ai', kind: 'draft', reply: 'Hi Emma, lead time is 【交期】.', zh: 'Emma 你好，交期是【交期】。', edited: false };
+    sandbox.arRender(true);
+    assert.strictEqual(!!arHost.querySelector('.ar-num-warn'), false, '待填项卡片不得出现 .ar-num-warn');
+    await sandbox.arInsert(1);
+    assert.strictEqual(arObj.warn, true, '含待填项时放入仍应保留柔和黄字提醒');
+    assert.strictEqual(arObj.bad, false, '含待填项非红字报错');
+    assert(arObj.msg.includes('含待填项'), `含待填项放入文案应保留，实际: ${arObj.msg}`);
   }
 
   // ===== 7. 链路 3：收到消息气泡下译文仅画入 [data-wasw-tr] 且严格 textContent（无新 DOM 注入路径） =====
@@ -1016,11 +1037,9 @@ function makeH(doc) {
     }
   }
 
-  // ===== 9. [B-2] AI 回复待填槽位填值不闪假阳性黄条、失焦同步清除且 .tr-warn user-select: none =====
+  // ===== 9. [B-2] AI 回复待填槽位填值与失焦回填 v.zh 正常且无 .ar-num-warn，.lite-tr .tr-warn 保持 user-select: none =====
   {
     const css = fs.readFileSync(path.join(ROOT, 'src/shell/shell.css'), 'utf8');
-    const arRule = /\.ar-card\s+\.tr-warn\s*\{([^}]*)\}/.exec(css);
-    assert(arRule && /user-select:\s*none/.test(arRule[1]) && !/user-select:\s*text/.test(arRule[1]), '[B-2] .ar-card .tr-warn 必须为 user-select: none');
     const liteRule = /\.lite-tr\s+\.tr-warn\s*\{([^}]*)\}/.exec(css);
     assert(liteRule && /user-select:\s*none/.test(liteRule[1]), '[I-1] .lite-tr .tr-warn 必须为 user-select: none');
 
@@ -1081,12 +1100,10 @@ function makeH(doc) {
     replyBox.value = replyBox.value.replace('【交期】', '5 days');
     replyBox.dispatchEvent({ type: 'input' });
     assert.strictEqual(!!arHost.querySelector('.ar-num-warn'), false, '[B-2] 填写【交期】槽位期间（inGap）不得闪出假阳性黄条');
-    // 失焦触发 arGapEnd 同步 v.zh 后，仍无假阳性黄条（即使前面有旧黄条也必须清除）
-    const card = arHost.querySelector('.ar-card');
-    const staleWarn = h('div', { class: 'tr-warn ar-num-warn' }, '数字和原文不一样：5');
-    card.appendChild(staleWarn);
+    // 失焦触发 arGapEnd 同步 v.zh 后，中文回填正常且仍无 .ar-num-warn
     replyBox.dispatchEvent({ type: 'blur' });
-    assert.strictEqual(!!arHost.querySelector('.ar-num-warn'), false, '[B-2] arGapEnd 同步 v.zh 后必须刷新并清除残留黄条');
+    assert.strictEqual(!!arHost.querySelector('.ar-num-warn'), false, '[B-2] arGapEnd 同步 v.zh 后不得出现 .ar-num-warn');
+    assert.strictEqual(arHost.querySelector('.ar-zh').textContent, '生产需要5 days，单价是【价格】。', '[B-2] arGapEnd 应正常回填 v.zh');
   }
 
   // ===== 10. [I-1] 气泡警告条 user-select: none + 选区仅落警告条不弹浮窗 + lite.js setTr 去重含 e.w =====
