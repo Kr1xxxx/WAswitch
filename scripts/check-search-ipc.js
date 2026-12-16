@@ -1,5 +1,6 @@
 // 自检：src/search-ipc.js（侧栏「搜索」的 search:run / search:open 守卫），假的主进程依赖。
-//   1. 等结果期间锁了、换了人、reset() 了：{ ok: false }
+//   1. 等结果期间锁了、换了人、reset() 了：{ ok: false }（搜索本身不看 isStale 也一样）；reset() 以后上次的对话打不开；
+//      等结果期间号停了、删了：那一组去掉、打不开；先写盘再搜，写盘出错照样搜
 //   2. 搜哪些号只看 visibleAccounts()，界面传来的号不用
 //   3. 打开：停着的、删了的、不认得的号 gone；hash 不对、不是上次搜到的 gone；锁着 gone
 //   4. not_empty / failed / switched 只切号，开的时候从不带 force；没记下名字、轻量号没有 jid 只切号
@@ -41,11 +42,11 @@ function harness() {
     findAcc: (id) => visible().find((a) => a.id === id) || null,
     isLite: (a) => a.mode === 'lite',
     dir: () => '/tmp/translations',
-    flush: () => calls.push(['flush']),
+    flush: () => { calls.push(['flush']); if (st.flushThrows) throw new Error('disk full'); },
     search: async (opts) => {
       calls.push(['search', opts.accIds.slice(), opts.query]);
       if (st.pending) await new Promise((r) => { release = r; });
-      if (opts.isStale()) return { ok: false, stale: true };
+      if (!st.ignoreStale && opts.isStale()) return { ok: false, stale: true };
       return result(opts.accIds);
     },
     names: () => ({ lookup: (id, keys) => { for (const k of keys) if (st.names[`${id}/${k}`]) return st.names[`${id}/${k}`]; return null; } }),
@@ -108,6 +109,67 @@ function harness() {
   // reset 通知界面
   h.ipc.reset();
   assert(h.calls.some((c) => c[0] === 'onReset'), 'reset() 发 search:reset');
+
+  // ---- 1b. 搜索本身不看 isStale、照常返回：回来以后还要再查一次，结果作废，不记下可打开的对话 ----
+  for (const [what, act] of [
+    ['锁了', (x) => { x.st.locked = true; }],
+    ['换了人', (x) => { x.st.member = 'lukas@example.com'; }],
+  ]) {
+    h = harness();
+    h.st.pending = true;
+    h.st.ignoreStale = true;
+    const p = h.ipc.run({ q: 'Berlin' });
+    await new Promise((res) => setImmediate(res));
+    act(h);
+    h.release();
+    assert.deepStrictEqual(await p, { ok: false }, `搜索没看 isStale、等结果期间${what}：回来后还是作废`);
+    assert.deepStrictEqual(h.logs, [], `${what}：不记日志`);
+    h.st.locked = false;
+    h.st.member = 'emma@example.com';
+    assert.strictEqual(h.ipc.entry('w1', H1), null, `${what}：作废的结果不记下`);
+    assert.deepStrictEqual(await h.ipc.open({ accountId: 'w1', chatKey: H1 }), { result: 'gone' }, `${what}：作废的结果打不开`);
+  }
+
+  // ---- 1c. 搜成功以后 reset()：记下的对话清掉，打不开 ----
+  h = harness();
+  r = await h.ipc.run({ q: 'Berlin' });
+  assert.strictEqual(r.ok, true);
+  assert(h.ipc.entry('w1', H1), '搜成功后记下了');
+  h.ipc.reset();
+  assert.deepStrictEqual(await h.ipc.open({ accountId: 'w1', chatKey: H1 }), { result: 'gone' }, 'reset() 以后上次的对话打不开');
+  assert.strictEqual(h.ipc.entry('w1', H1), null);
+  assert(!h.calls.some((c) => c[0] === 'open' || c[0] === 'activate'));
+
+  // ---- 1d. 等结果期间号停了、删了：结果里去掉那个号，它的对话打不开（恢复了也打不开） ----
+  for (const [what, act, undo] of [
+    ['停了', (x) => { x.st.accounts.find((a) => a.id === 'w1').parked = true; }, (x) => { x.st.accounts.find((a) => a.id === 'w1').parked = false; }],
+    ['删了', (x) => { x.saved = x.st.accounts; x.st.accounts = x.st.accounts.filter((a) => a.id !== 'w1'); }, (x) => { x.st.accounts = x.saved; }],
+  ]) {
+    h = harness();
+    h.st.pending = true;
+    const p = h.ipc.run({ q: 'Berlin' });
+    await new Promise((res) => setImmediate(res));
+    act(h);
+    h.release();
+    r = await p;
+    assert.strictEqual(r.ok, true);
+    assert.deepStrictEqual(r.groups.map((g) => g.accountId), ['l1'], `等结果期间号${what}：那一组去掉`);
+    assert.deepStrictEqual(await h.ipc.open({ accountId: 'w1', chatKey: H1 }), { result: 'gone' }, `号${what}：打不开`);
+    undo(h);
+    assert.deepStrictEqual(await h.ipc.open({ accountId: 'w1', chatKey: H1 }), { result: 'gone' }, `号${what}又回来：上次没列出来的对话也打不开`);
+    assert.strictEqual(h.ipc.entry('w1', H1), null);
+    assert(!h.calls.some((c) => c[0] === 'open' || c[0] === 'activate'));
+  }
+
+  // ---- 1e. 先写盘再搜；写盘出错照样搜 ----
+  h = harness();
+  await h.ipc.run({ q: 'Berlin' });
+  assert.deepStrictEqual(h.calls.filter((c) => c[0] === 'flush' || c[0] === 'search').map((c) => c[0]), ['flush', 'search'], '先把没写盘的译文写掉再搜');
+  h = harness();
+  h.st.flushThrows = true;
+  r = await h.ipc.run({ q: 'Berlin' });
+  assert.strictEqual(r.ok, true, '写盘出错照样搜');
+  assert.deepStrictEqual(h.calls.map((c) => c[0]), ['flush', 'search']);
 
   // ---- 3. 打开：号、hash 都要对上上次搜到的 ----
   h = harness();
