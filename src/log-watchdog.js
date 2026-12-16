@@ -148,7 +148,7 @@ function runChild() {
     try {
       const now = Date.now();
       const meta = { app_version: cfg.appVersion, platform: cfg.platform, arch: cfg.arch, uptime_s: (now - cfg.startedAt) / 1000, mem_mb: mem };
-      const body = buildBody('main_stuck', meta, collect({ dir: cfg.logDir, now, reason: 'main_stuck', meta }));
+      const body = buildBody('main_stuck', meta, collect({ dir: cfg.logDir, now, reason: 'main_stuck', meta, probeFile: cfg.probeFile || '' }));
       const res = await postLogs(cfg, body);
       if (res.status === 429) limiter.block();
       try { await res.arrayBuffer(); } catch {}

@@ -22,20 +22,20 @@ function setIsolatedObserver(obs) {
 
 // 统一隔离世界调用：先检 isDestroyed，复用 unreplied.js 的 withTimeout（会清理定时器），
 // 并把超时/成功汇报给卡死判定器（不把脚本抛错当卡死超时）。
-async function runIsolated(wc, code, { timeout = TIMEOUTS.short, caller = '' } = {}) {
+async function runIsolated(wc, code, { timeout = TIMEOUTS.short, caller = '', observe = true } = {}) {
   if (!wc || wc.isDestroyed()) return { ok: false, destroyed: true };
   const p = Promise.resolve()
     .then(() => wc.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD, [{ code }]))
     .then((value) => ({ ok: true, value }), (error) => ({ ok: false, error }));
   const res = await withTimeout(p, timeout, ISOLATED_TIMEOUT);
   if (res === ISOLATED_TIMEOUT) {
-    if (!wc.isDestroyed()) {
+    if (observe !== false && !wc.isDestroyed()) {
       try { isolatedObserver?.onTimeout?.(wc, caller); } catch {}
     }
     return { ok: false, timeout: true };
   }
   if (res && res.ok) {
-    if (!wc.isDestroyed()) {
+    if (observe !== false && !wc.isDestroyed()) {
       try { isolatedObserver?.onSuccess?.(wc, caller); } catch {}
     }
     return res;

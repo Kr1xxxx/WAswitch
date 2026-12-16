@@ -87,6 +87,7 @@ const { OfflineWatch, LITE_OFFLINE, WEB_OFFLINE, offlineMessage } = require('./o
 const { createNetWatch, formatOfflineNotice, netDownDetail } = require('./net-watch');
 const { createBlindWatch } = require('./blind-watch');
 const { buildDiagReport } = require('./diag-copy');
+const syncProbeMod = require('./sync-probe');
 
 // 页面缩放的几档（和 Chrome 一样），网页版号默认 90%
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
@@ -199,6 +200,7 @@ const runFile = path.join(app.getPath('userData'), logUpload.MARKER_FILE);
 const runOwned = isPrimary && !movingData; // 第二个实例不碰记号
 let logUploader = null;
 let logWatch = null;
+let syncProbe = null;
 let installingVersion = ''; // 正要去装的新版本：退出时留着记号，下次启动看装没装上
 if (runOwned) try {
   const crashTimes = [...crashHistory(), crashedAtFromArgv()].filter(Boolean);
@@ -206,6 +208,7 @@ if (runOwned) try {
   logUploader = logUpload.createUploader({
     dir: log.logDir(),
     stateFile: path.join(app.getPath('userData'), logUpload.STATE_FILE),
+    probeFile: path.join(app.getPath('userData'), syncProbeMod.STATE_FILE),
     canSend: () => !!(team && team.enrolled() && team.tokenPlain()),
     meta: () => ({ app_version: app.getVersion(), platform: process.platform, arch: process.arch, uptime_s: process.uptime(), mem_mb: logMemMb() }),
     send: async (body) => {
@@ -232,6 +235,7 @@ function pageLogs(reason, acc) {
   if (acc && logUploader) logUploader.trigger(reason, acc.id).catch(() => {});
 }
 function endRunMarker() {
+  try { syncProbe?.stop(); } catch {}
   try { logWatch?.stop(); } catch {}
   // 去装更新：记号留着（带 installing），下次启动时看新版本装没装上
   if (runOwned && !installingVersion) logUpload.endRun(runFile);
@@ -256,7 +260,7 @@ function setupLogWatchdog() {
       if (quitting || !team || !team.enrolled()) return null;
       const token = team.tokenPlain();
       if (!token) return null;
-      return { token, server: team.server, logDir: log.logDir(), stateFile: path.join(app.getPath('userData'), logUpload.STATE_FILE), appVersion: app.getVersion(), platform: process.platform, arch: process.arch, startedAt, ...testWatch };
+      return { token, server: team.server, logDir: log.logDir(), stateFile: path.join(app.getPath('userData'), logUpload.STATE_FILE), probeFile: path.join(app.getPath('userData'), syncProbeMod.STATE_FILE), appVersion: app.getVersion(), platform: process.platform, arch: process.arch, startedAt, ...testWatch };
     },
     proxyFor: (url) => cloudNet.proxyFor(url),
     memMb: logMemMb,
@@ -814,7 +818,7 @@ const memoryManager = new memory.MemoryManager(settings, {
   },
   isBackground: (id) => id !== activeId || page !== 'account' || !winShown(),
   unreadOf: (id) => notifier.unread.get(id) || 0,
-  skip: (id) => problems.has(id) || isParkedId(id) || downloads.isDownloading(id) || crmReading.has(id), // 出错、停用、正在下载或正在采集的账号不刷新
+  skip: (id) => problems.has(id) || isParkedId(id) || downloads.isDownloading(id) || crmReading.has(id) || Boolean(syncProbe?.isScanning(id)), // 出错、停用、正在下载、采集或只读探测的账号不刷新
   beforeRecycle: (id) => withTimeout(crmReadWeb(id), 8000, null), // 回收刷新前先刷一次采集快照，防冲掉刚发未入队消息
   onUpdate: () => { notifier.refresh(); pushState(); },
 });
@@ -2549,6 +2553,7 @@ function parkAccount(acc) {
   hangGuard.forget(acc.id);
   netWatch.forget(acc.id);
   blindWatch.forget(acc.id);
+  if (typeof syncProbe !== 'undefined') syncProbe?.abortAccount(acc.id);
   dropBootQueued(acc.id);
   if (isLite(acc)) liteHost.stop(acc.id); else destroyView(acc.id);
   clearRetry(acc.id);
@@ -2856,6 +2861,7 @@ async function checkLogin(acc) {
       return hadNetDown;
     }
     if (state === 'needs_qr') {
+      if (typeof syncProbe !== 'undefined') syncProbe?.noteAccountNeedsQr(acc.id);
       mcp?.controller.gate.clearAccount(acc.id);
       if (typeof notifier.update === 'function') notifier.update(acc, 0, { isActive: false });
       if (typeof rememberUnread === 'function') rememberUnread(acc.id, 0);
@@ -3396,6 +3402,7 @@ function destroyView(id) {
   hangGuard.resetHang(id);
   netWatch.forget(id);
   blindWatch.forget(id);
+  if (typeof syncProbe !== 'undefined') syncProbe?.abortAccount(id);
   phoneRead.delete(id);
   blankCount.delete(id);
   loadStartedAt.delete(id);
@@ -3862,6 +3869,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
   hangGuard.forget(id);
   netWatch.forget(id);
   blindWatch.forget(id);
+  if (typeof syncProbe !== 'undefined') syncProbe?.abortAccount(id);
   dropBootQueued(id);
   const lite = isLite(acc);
   if (lite) await liteHost.logout(id); else destroyView(id);
@@ -4396,6 +4404,7 @@ async function checkLoginLock() {
   loginWasLocked = now;
   if (now) {
     console.warn('团队后台要求登录：所有账号停下，显示登录页');
+    if (typeof syncProbe !== 'undefined') syncProbe?.abortAll();
     cancelBootByGen();
     abortConfirm();
     closeContextMenu();
@@ -4465,6 +4474,7 @@ function setupTeam() {
         clearMcpAiLogDisk();
         notifier.clearPopups();
         blindWatch.resetAll();
+        syncProbe?.onPersonChanged();
         lastPeers.clear();
         manualFollowup.onPersonChanged();
         urTr.clear();
@@ -4478,6 +4488,7 @@ function setupTeam() {
         mcp?.controller.clearAuth();
         notifier.clearPopups();
         blindWatch.resetAll();
+        syncProbe?.onLogout();
         lastPeers.clear();
         manualFollowup.onTokenGone();
         urTr.clear();
@@ -4737,13 +4748,15 @@ app.whenReady().then(async () => {
   // 电脑睡眠醒来后，网络和 Clash 需要几秒恢复，之后重连所有连不上的账号
   setInterval(checkIdleLock, LOCK_POLL_MS);
   // 系统锁屏时直接锁上，回来解开系统锁屏后还要右滑一次
-  powerMonitor.on('lock-screen', () => { blindWatch.pauseAll(); if (settings.lockMinutes) setLocked(true); });
-  powerMonitor.on('suspend', () => { blindWatch.pauseAll(); if (settings.lockMinutes) setLocked(true); });
+  powerMonitor.on('lock-screen', () => { blindWatch.pauseAll(); syncProbe?.abortAll(); if (settings.lockMinutes) setLocked(true); });
+  powerMonitor.on('suspend', () => { blindWatch.pauseAll(); syncProbe?.abortAll(); if (settings.lockMinutes) setLocked(true); });
+  powerMonitor.on('unlock-screen', () => { syncProbe?.noteResume(); });
   powerMonitor.on('resume', () => checkDndEnd());
   const onPowerResume = () => {
     hangGuard.noteResume();
     netWatch.noteResume();
     blindWatch.noteResume();
+    syncProbe?.noteResume();
     offlineWatch.restart();
     crmQueue?.sweep();
     setTimeout(reconnectStuck, 5000);
@@ -4765,6 +4778,32 @@ app.whenReady().then(async () => {
   if (order.length) cacheTrimmer.runAfter(bootPromise);
   else cacheTrimmer.schedule();
   memoryManager.start();
+  syncProbe = syncProbeMod.createSyncProbe({
+    file: path.join(app.getPath('userData'), syncProbeMod.STATE_FILE),
+    appVersion: () => app.getVersion(),
+    isTeamReady: () => !!(team && team.enrolled() && !upgradeLocked() && team.state && team.state.lastOkAt > 0),
+    getMember: () => (team && team.state ? (team.state.email || team.state.deviceId || '') : ''),
+    isGlobalBusy: () => Boolean(
+      quitting || movingData || clearingCache || activeConfirm || updater?.installing
+      || loginLocked()
+      || bootQueued.size > 0 || pendingLoad.size > 0 || rebuilding.size > 0 || viewStarting.size > 0
+      || (liteHost && liteHost.busy())
+    ),
+    isWindowFocused: () => winAlive() && winShown() && win.isFocused(),
+    isLocked: () => locked,
+    getPage: () => page,
+    getSystemIdleTime: () => { try { return powerMonitor.getSystemIdleTime(); } catch { return 0; } },
+    getLastTypedAt: () => lastTypedAt,
+    getWebAccounts: () => accounts.filter((a) => !isLite(a)),
+    isParked: (acc) => isParked(acc),
+    getLoginState: (id) => loginStates.get(id) || 'unknown',
+    getWebContents: (id) => {
+      const v = views.get(id);
+      return v && !v.webContents.isDestroyed() ? v.webContents : null;
+    },
+    isAccountBusy: (id) => pendingLoad.has(id) || rebuilding.has(id) || problems.has(id) || viewStarting.has(id),
+  });
+  syncProbe.start();
   setInterval(checkOffline, OFFLINE_TICK_MS);
   setInterval(recheckUnread, RECHECK_MS);
   setInterval(checkLogins, LOGIN_CHECK_MS);
@@ -5001,6 +5040,7 @@ handleShell('diag:copy', async () => {
     accounts: diagAccounts,
     netLog: events,
     disk,
+    probeLines: typeof syncProbe !== 'undefined' && syncProbe ? syncProbe.getSummaryLines() : [],
   });
   if (!text) return { ok: false };
   const ok = await copyText(text, 32000);
@@ -5317,6 +5357,7 @@ handleShell('team:logout', async () => {
   mcpModule?.closeSettings();
   paymentNotify?.reset();
   blindWatch.resetAll();
+  syncProbe?.onLogout();
   lastPeers.clear();
   manualFollowup.onLogout();
   urTr.clear();
