@@ -3477,7 +3477,12 @@ function render(forceContent = false) {
   } else if (s.page === 'search') {
     // 搜索页（search.js）：换进来、自己的状态或号变了才重画；打字时主进程推状态不打断输入
     const sig = searchSig();
-    if (forceContent || key !== shown || sig !== sr.sig) { sr.sig = sig; $content.replaceChildren(searchPage(key !== shown)); }
+    if (forceContent || key !== shown || sig !== sr.sig) {
+      const hadFocus = !!document.activeElement && document.activeElement.classList.contains('sr-q') && $content.contains(document.activeElement);
+      sr.sig = sig;
+      $content.replaceChildren(searchPage(key !== shown));
+      if (hadFocus) srFocus();
+    }
   } else if (s.page === 'translate') {
     // 翻译页：同一个元素原地更新，不重建（打字、按钮动画不会被打断）
     const el = trPage(key !== shown);

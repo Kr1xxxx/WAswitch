@@ -41,6 +41,7 @@ const { UndoSlot, shortName } = require('./undo');
 const { Unreplied, createUnrepliedOpener, createManualFollowupController, withTimeout, todoKey } = require('./unreplied');
 const trSearch = require('./tr-search');
 const { ChatNames } = require('./chat-names');
+const { createSearchIpc } = require('./search-ipc');
 const { createQuickOpen } = require('./quick-open');
 const { UnrepliedTr, zoneForEntry } = require('./unreplied-tr');
 const { Followup, chatOf } = require('./followup');
@@ -1563,13 +1564,24 @@ function chatNames() {
   if (!chatNamesStore) chatNamesStore = new ChatNames({ file: path.join(app.getPath('userData'), 'chat-names.json') });
   return chatNamesStore;
 }
-let searchGen = 0;
-let searchKeys = new Map(); // 上次搜到的对话：`${号}/${正式 hash}` -> 这一组的 hash（只有 hash，点开时查名字用）
-function searchReset() {
-  searchGen += 1;
-  searchKeys = new Map();
-  if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('search:reset');
-}
+// 守卫和代数都在 search-ipc.js（自检 check-search-ipc.js），这里只把主进程的东西接进去
+const searchIpc = createSearchIpc({
+  locked: () => uiPrivacyLocked(),
+  member: () => currentMember(),
+  visibleAccounts: () => visibleAccounts(),
+  findAcc: (id) => findAcc(id),
+  isLite,
+  dir: () => trIpc.trStore?.dir || '',
+  flush: () => trIpc.trStore?.flush(),
+  search: (opts) => trSearch.search(opts),
+  names: () => chatNames(),
+  opener: { open: (id, key) => searchOpener.open(id, key) },
+  activate: async (id) => { notifier.showWindow(); await userActivate(id); },
+  showing: (id) => page === 'account' && activeId === id,
+  log: (line) => console.log(line),
+  onReset: () => { if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('search:reset'); },
+});
+function searchReset() { searchIpc.reset(); }
 // 打开了一个对话（网页号、轻量号都会来）：记下名字，轻量号再记 jid
 function learnChatName(id, info) {
   if (uiPrivacyLocked() || !info || !info.chatKey) return;
@@ -1873,13 +1885,7 @@ const unrepliedOpener = createUnrepliedOpener({
 // 「搜索」结果里点一个对话：第二个开法，和「待回复」同一套守卫（用户亲手点的）。名字、jid 在主进程按上次搜到的 hash 查，界面只给号和 hash。
 // 网页号的名字不是号码时不去页面里查号码；输入框有字（not_empty）、开不了时只切到那个号，不刷新页面（见 search:open）
 const searchOpener = createUnrepliedOpener({
-  store: () => ({
-    entry: (id, key) => {
-      const keys = searchKeys.get(`${id}/${key}`);
-      const e = keys ? chatNames().lookup(id, keys) : null;
-      return e ? { name: e.name, jid: e.jid, digits: '' } : null;
-    },
-  }),
+  store: () => ({ entry: (id, key) => searchIpc.entry(id, key) }),
   findAcc: (id) => findAcc(id),
   isLite,
   locked: () => uiPrivacyLocked(),
@@ -4832,55 +4838,9 @@ handleShell('unreplied:open', async (data) => {
   }
   return r;
 });
-// 侧栏「搜索」（见上面 searchReset）。锁着不搜；搜的号只从 visibleAccounts() 来；搜之前记下代数和登录的人，回来时变了就作废
-const CHAT_HASH = /^[0-9a-f]{16}$/;
-handleShell('search:run', async (data) => {
-  if (uiPrivacyLocked()) return { ok: false };
-  const q = trSearch.cleanQuery(data && data.q);
-  const store = trIpc.trStore;
-  if (!q || !store || !store.dir) return { ok: false };
-  const my = ++searchGen;
-  const member = currentMember();
-  const stale = () => my !== searchGen || uiPrivacyLocked() || currentMember() !== member;
-  try { store.flush(); } catch { /* 写不进去的下次再写；盘上已有的照样搜 */ }
-  let r = null;
-  try { r = await trSearch.search({ dir: store.dir, accIds: visibleAccounts().map((a) => a.id), query: q, isStale: stale }); } catch { r = null; }
-  if (!r || !r.ok || stale()) return { ok: false };
-  console.log(`搜索：读了 ${r.files} 个文件，命中 ${r.chats} 个对话`);
-  const keys = new Map();
-  const groups = [];
-  for (const g of r.groups) {
-    if (!findAcc(g.accountId)) continue;
-    groups.push({
-      accountId: g.accountId,
-      chats: g.chats.map((c) => {
-        keys.set(`${g.accountId}/${c.chatKey}`, c.keys);
-        const e = chatNames().lookup(g.accountId, c.keys);
-        return { chatKey: c.chatKey, name: e ? e.name : '', total: c.total, hits: c.hits };
-      }),
-    });
-  }
-  searchKeys = keys;
-  return { ok: true, more: r.more, groups };
-});
-handleShell('search:open', async (data) => {
-  if (uiPrivacyLocked()) return { result: 'gone' };
-  if (!data || typeof data.accountId !== 'string' || typeof data.chatKey !== 'string' || !CHAT_HASH.test(data.chatKey)) return { result: 'gone' };
-  const acc = findAcc(data.accountId);
-  const keys = searchKeys.get(`${data.accountId}/${data.chatKey}`);
-  if (!acc || !keys) return { result: 'gone' };
-  const toAccount = async () => {
-    if (uiPrivacyLocked() || !findAcc(acc.id) || (page === 'account' && activeId === acc.id)) return;
-    notifier.showWindow();
-    await userActivate(acc.id);
-  };
-  const e = chatNames().lookup(acc.id, keys);
-  // 没记下名字（这版以前翻译的对话、轻量号没有 jid）：只切到那个号
-  if (!e || (isLite(acc) && !e.jid)) { await toAccount(); return { result: 'switched' }; }
-  const r = await searchOpener.open(acc.id, data.chatKey);
-  if (r && ['not_empty', 'failed', 'switched'].includes(r.result)) await toAccount();
-  return r || { result: 'failed' };
-});
+// 侧栏「搜索」：守卫在 search-ipc.js（见上面 searchIpc）
+handleShell('search:run', (data) => searchIpc.run(data));
+handleShell('search:open', (data) => searchIpc.open(data));
 handleShell('unreplied:dismiss', (data) => {
   if (uiPrivacyLocked()) return false;
   if (!data || typeof data.accountId !== 'string' || typeof data.key !== 'string') return false;

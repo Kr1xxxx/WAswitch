@@ -161,6 +161,14 @@ function writeChat(dir, acc, chat, recs, mtimeSec) {
     assert.strictEqual(r.more, true, '超过 4 秒：more');
     assert(r.files < 35, `超过 4 秒就不再读 ${r.files}`);
 
+    // ---- 查修改时间时就过了 4 秒：一个文件都没读，more，没有结果（界面说没搜完，不说没找到） ----
+    let clock = 0;
+    r = await search({
+      dir, accIds: ['m1'], query: 'quote request', now: () => clock,
+      fsp: { ...fs.promises, stat: (p) => { clock += 5000; return fs.promises.stat(p); } },
+    });
+    assert.deepStrictEqual({ ok: r.ok, more: r.more, files: r.files, chats: r.chats, groups: r.groups }, { ok: true, more: true, files: 0, chats: 0, groups: [] }, `查修改时间时超时 ${JSON.stringify(r)}`);
+
     // ---- 过时了（锁了、换了人）：ok:false，不再往下读 ----
     let n = 0;
     r = await search({ dir, accIds: ['m1'], query: 'quote request', isStale: () => { n += 1; return n > 5; } });

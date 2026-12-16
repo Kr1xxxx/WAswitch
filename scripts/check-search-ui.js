@@ -8,7 +8,8 @@
 //   6. 号删了：那一组跟着去掉
 //   7. 锁了：结果和查的字清掉，搜索页被锁屏卡片盖住；解锁后是空的
 //   8. 主进程发 search:reset：清掉；搜到一半清掉的，结果回来也不显示
-//   9. 失败、没找到、没有账号
+//   9. 失败、没找到、没搜完又没找到、没有账号
+//  10. 搜的时候和结果出来以后光标还在框里；点了一行还没开好又搜了一次，开完以后新结果能点
 // 截图：设了 SHOT_DIR 就把 900×600 和 1440×900 的结果页存下来。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-search-ui.js
 const path = require('path');
@@ -68,6 +69,7 @@ app.whenReady().then(async () => {
     for (const c of t) { i.value += c; i.dispatchEvent(new Event('input', { bubbles: true })); }
   }, text);
   const key = (init) => js((k) => { document.querySelector('.sr-q').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...k })); }, init);
+  const caret = () => js(() => { const i = document.activeElement; return { on: !!i && i.classList.contains('sr-q'), at: i ? i.selectionStart : -1, len: i && i.value ? i.value.length : -1 }; });
   const view = () => js(() => ({
     q: document.querySelector('.sr-q') ? document.querySelector('.sr-q').value : null,
     go: document.querySelector('.sr-go') ? { text: document.querySelector('.sr-go').textContent, off: document.querySelector('.sr-go').disabled } : null,
@@ -142,10 +144,12 @@ app.whenReady().then(async () => {
     assert.deepStrictEqual(await calls(), [['searchRun', '黑色']], '回车搜');
     v = await view();
     assert.deepStrictEqual(v.go, { text: '正在搜索', off: true }, '搜的时候按钮是「正在搜索」');
+    assert.deepStrictEqual(await caret(), { on: true, at: 2, len: 2 }, '搜的时候光标还在框里、在最后');
 
     // ---- 3. 结果 ----
     await js((r) => window.__release(r), RESULT);
     await wait(200);
+    assert.deepStrictEqual(await caret(), { on: true, at: 2, len: 2 }, '结果出来以后光标还在框里、在最后');
     v = await view();
     assert.deepStrictEqual(v.groups, ['德国客户号', '西班牙号', '法国轻量号'], `按侧栏顺序分号，没有的号不显示 ${v.groups}`);
     assert.deepStrictEqual(v.chats, ['a1/0000000000000001', 'a1/0000000000000002', 'a2/00000000000000a2', 'l1/0000000000000003']);
@@ -189,6 +193,19 @@ app.whenReady().then(async () => {
     await js(() => document.querySelector('.sr-chat[data-key="a2/00000000000000a2"]').click());
     await wait(100);
     assert.deepStrictEqual(await calls(), [['searchOpen', 'a2', '00000000000000a2']]);
+    // 点了一行、还没开好又搜了一次：两边都回来以后，新结果的每一行都能点
+    await js(() => { window.__holdOpen = true; });
+    await js(() => document.querySelector('.sr-chat[data-key="a1/0000000000000001"]').click());
+    await wait(100);
+    assert(await js(() => [...document.querySelectorAll('.sr-chat')].every((b) => b.disabled)), '开的时候行不能点');
+    await key({ key: 'Enter' });
+    await wait(50);
+    await js((r) => window.__release(r), RESULT);
+    await wait(100);
+    await js(() => window.__releaseOpen({ result: 'busy' }));
+    await wait(200);
+    assert(await js(() => document.querySelectorAll('.sr-chat').length > 0 && [...document.querySelectorAll('.sr-chat')].every((b) => !b.disabled)), '开完以后新结果的行都能点');
+    await js(() => { window.__holdOpen = false; });
 
     // ---- 6. 号删了：那一组去掉 ----
     await state({ ...base, accounts: accounts.filter((a) => a.id !== 'a2') });
@@ -250,6 +267,12 @@ app.whenReady().then(async () => {
     await wait(200);
     v = await view();
     assert.deepStrictEqual([v.bad, v.empty], ['', ['没有找到。']]);
+    // 没搜完（超时、文件太多）又一个都没找到：说没搜完
+    await key({ key: 'Enter' });
+    await wait(50);
+    await js(() => window.__release({ ok: true, more: true, groups: [] }));
+    await wait(200);
+    assert.deepStrictEqual((await view()).empty, ['没搜完，换个更具体的词再试。']);
     await state({ ...base, accounts: [] });
     assert.deepStrictEqual((await view()).empty, ['没有账号。']);
 

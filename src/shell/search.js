@@ -48,13 +48,23 @@ async function srRun() {
 
 async function srOpen(accountId, chatKey) {
   if (sr.opening || !srFn('searchOpen')) return;
-  sr.opening = `${accountId}/${chatKey}`;
-  const my = sr.seq;
+  const mine = `${accountId}/${chatKey}`;
+  sr.opening = mine;
   render(true);
   try { await window.wa.searchOpen(accountId, chatKey); } catch { /* 开不了：主进程已经切到那个号或什么都不做 */ }
-  if (my !== sr.seq) return;
+  // 这期间又搜了一次也要放开：不然新结果的每一行都点不了
+  if (sr.opening !== mine) return;
   sr.opening = '';
   render(true);
+}
+
+// 整页重画以后光标回到框里、放在最后（搜的时候、结果回来时都重画）
+function srFocus() {
+  const i = document.querySelector('#content .sr-q');
+  if (!i) return;
+  i.focus();
+  const n = i.value.length;
+  i.setSelectionRange(n, n);
 }
 
 // 年月日：今天的只写几点几分，今年的写几月几日
@@ -97,7 +107,8 @@ function srResults() {
   // 号删了、藏起来了：那一组不再显示
   const groups = sr.res.groups.filter((g) => g && byId.has(g.accountId) && Array.isArray(g.chats) && g.chats.length);
   if (groups.length !== sr.res.groups.length) sr.res.groups = groups;
-  if (!groups.length) return h('p', { class: 'empty-line', role: 'status' }, '没有找到。');
+  // 没搜完（超过 4 秒、文件太多）又一个都没找到：不说「没有找到」
+  if (!groups.length) return h('p', { class: 'empty-line', role: 'status' }, sr.res.more ? '没搜完，换个更具体的词再试。' : '没有找到。');
   const order = new Map(s.accounts.map((a, i) => [a.id, i]));
   groups.sort((a, b) => order.get(a.accountId) - order.get(b.accountId));
   return h('div', { class: 'sr-list' },
