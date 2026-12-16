@@ -87,7 +87,14 @@ function createCloudNet({ session, now = Date.now, timers = { setTimeout, clearT
     }));
   }
 
-  return { fetch, mode, netChanged };
+  // 看门进程（src/log-watchdog.js）用：这个地址现在走哪个代理（Chromium 的写法，如 "PROXY 127.0.0.1:7890"、"DIRECT"）
+  async function proxyFor(url) {
+    if (holding()) return 'DIRECT';
+    const s = await open();
+    try { return String(await s.system.resolveProxy(url)); } catch { return 'DIRECT'; }
+  }
+
+  return { fetch, mode, netChanged, proxyFor };
 }
 
 // 软件里用的那一份：第一次用到时才建（主进程，app ready 之后）
@@ -102,4 +109,5 @@ module.exports = {
   fetch: (url, init) => instance().fetch(url, init),
   mode: () => instance().mode(),
   netChanged: () => instance().netChanged(),
+  proxyFor: (url) => instance().proxyFor(url),
 };

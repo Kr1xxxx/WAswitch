@@ -85,6 +85,7 @@ class TeamSync {
   //   park(acc) 停掉并隐藏；unpark(acc) 重新显示并启动
   //   createSeat(seat) -> 新建的本地账号（还没填代理，不会联网）
   //   refresh() 刷新界面（登录状态、策略变了也走这里，主进程顺便看要不要锁）
+  //   onSyncOk()、onWantLogs() 可选：同步成功；后台在同步回答里要这台电脑的运行日志（want_logs: true）
   // server 只给自检用；软件里固定是 TEAM_SERVER
   constructor({ dir, safeStorage, hooks, appVersion, platform, server = TEAM_SERVER, fetchImpl = (...a) => fetch(...a), now = Date.now, timers = { setTimeout, clearTimeout } }) {
     this.dir = dir;
@@ -723,6 +724,13 @@ class TeamSync {
     this.persist();
     this.applyParking();
     this.hooks.refresh();
+    // 可选：同步成功（传上次没正常退出的日志）；后台要这台电脑的运行日志（want_logs）
+    if (this.hooks.onSyncOk) {
+      try { this.hooks.onSyncOk(); } catch {}
+    }
+    if (r.data.want_logs === true && this.hooks.onWantLogs) {
+      try { this.hooks.onWantLogs(); } catch {}
+    }
     const next = Math.min(900, Math.max(60, Number(r.data.next_sync_s) || 120)) * 1000;
     this.schedule(r.data.more === true && !defer ? 1000 : next);
     // 本机还有没加入团队的号：自动加入（登录后第一次同步、启动后第一次同步都会走到这里）

@@ -133,11 +133,15 @@ jobs:
         run: npm run check:font-weights
       - name: WhatsApp 改版读不到对话报警与上报 blind 自检（#30）
         run: node scripts/check-blind-watch.js
+      - name: 运行日志上传（脱敏、只留尾部、限流、运行记号、卡住计时）
+        run: npm run check:log-upload
       - name: 手动稍后跟进自检（4 种时间与客户深夜 DST 换算、防回复误删、覆盖去重、换人退登停号隔离、锁屏拦截与原子持久化，#41）
         run: node scripts/check-manual-followup.js
       - run: sudo apt-get update && sudo apt-get install -y xvfb fonts-dejavu-core fonts-dejavu-mono
       - name: 卡片、翻译页按自己的大小排版（容器查询）
         run: xvfb-run -a npx electron --no-sandbox scripts/check-container-layout.js
+      - name: 运行日志上传（真软件：没正常退出、出错重启、主进程卡住、后台要日志、正常退出删记号）
+        run: xvfb-run -a node scripts/check-log-upload-electron.js
       - name: 图标只有一套（Lucide）、名字都在表里；侧栏号码只写尾号
         run: npm run check:icons
       - name: WhatsApp 页面在卡片里四边各收 4px、圆角 10（窗口大小、侧栏、工作台各种组合）
