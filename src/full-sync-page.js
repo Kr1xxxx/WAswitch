@@ -34,6 +34,25 @@ function normalizeOwnPhoneDigits(raw) {
   return /^[1-9]\d{7,14}$/.test(s) ? s : '';
 }
 
+function isJsonSafeIdbKey(k, depth = 0) {
+  const d = depth || 0;
+  if (typeof k === 'string') return true;
+  if (typeof k === 'number') return Number.isFinite(k);
+  if (d < 8 && Array.isArray(k)) {
+    for (let i = 0; i < k.length; i += 1) {
+      if (!isJsonSafeIdbKey(k[i], d + 1)) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function normalizeJsonSafeIdbKey(k) {
+  if (typeof k === 'number') return Object.is(k, -0) ? 0 : k;
+  if (Array.isArray(k)) return k.map(normalizeJsonSafeIdbKey);
+  return k;
+}
+
 function buildFullSyncPageScript({
   cursor = null,
   pageEpoch = 1,
@@ -42,8 +61,11 @@ function buildFullSyncPageScript({
   maxItems = BATCH_MAX_ITEMS,
   resetCache = false,
 } = {}) {
+  const serializedCursor = (cursor === null || cursor === undefined)
+    ? null
+    : (typeof cursor === 'object' ? { afterKey: cursor.afterKey, keyType: cursor.keyType } : { invalid: true });
   const cfg = JSON.stringify({
-    cursor: cursor && typeof cursor === 'object' ? { afterKey: cursor.afterKey, keyType: cursor.keyType } : null,
+    cursor: serializedCursor,
     pageEpoch: Number(pageEpoch) || 1,
     nowMs: Number.isFinite(nowMs) ? Math.floor(nowMs) : Date.now(),
     ownPhoneDigits: normalizeOwnPhoneDigits(ownPhone),
@@ -121,12 +143,8 @@ function buildFullSyncPageScript({
     return '';
   }
 
-  function validCursorKey(cursor) {
-    if (!cursor || cursor.afterKey === undefined || cursor.afterKey === null) return null;
-    const t = keyTypeOf(cursor.afterKey);
-    if (!t || (cursor.keyType && cursor.keyType !== t)) return null;
-    return cursor.afterKey;
-  }
+  const isJsonSafeIdbKey = ${isJsonSafeIdbKey.toString()};
+  const normalizeJsonSafeIdbKey = ${normalizeJsonSafeIdbKey.toString()};
 
   function idbReq(r) {
     return new Promise((ok, bad) => {
@@ -441,7 +459,10 @@ function buildFullSyncPageScript({
   const selfPhones = new Set();
   if (pageSelfDigits) selfPhones.add(pageSelfDigits);
   if (CFG.ownPhoneDigits) selfPhones.add(CFG.ownPhoneDigits);
-  const selfWidHash = await sha256Hex16('full-sync-wid|' + (pageSelfDigits || CFG.ownPhoneDigits || rawWid));
+  if (selfPhones.size === 0) {
+    return { ok: false, why: 'no_login', done: true, items: [], skip_lid: 0, skip_media: 0 };
+  }
+  const selfWidHash = await sha256Hex16('full-sync-wid|' + (pageSelfDigits || CFG.ownPhoneDigits));
 
   if (typeof indexedDB === 'undefined' || typeof indexedDB.databases !== 'function') {
     return { ok: false, why: 'idb_err', done: true, items: [], selfWidHash, skip_lid: 0, skip_media: 0 };
@@ -549,7 +570,16 @@ function buildFullSyncPageScript({
     }
 
     // Stage B: 键类型安全游标分片读取（事务内同步读 <= 200 条 / <= 20ms，事务外异步解密与过滤）
-    const startAfterKey = validCursorKey(CFG.cursor);
+    let startAfterKey = null;
+    if (CFG.cursor !== null) {
+      if (!CFG.cursor || typeof CFG.cursor !== 'object'
+        || !CFG.cursor.keyType
+        || !isJsonSafeIdbKey(CFG.cursor.afterKey, 0)
+        || keyTypeOf(CFG.cursor.afterKey) !== CFG.cursor.keyType) {
+        return { ok: false, why: 'idb_err', done: false, items: [], selfWidHash, skip_lid: 0, skip_media: 0 };
+      }
+      startAfterKey = normalizeJsonSafeIdbKey(CFG.cursor.afterKey);
+    }
     const range = startAfterKey !== null ? IDBKeyRange.lowerBound(startAfterKey, true) : null;
     const rawBatch = [];
     let reachedEof = false;
@@ -696,7 +726,11 @@ function buildFullSyncPageScript({
     let nextCursor = null;
     if (!done) {
       if (lastProcessedKey !== null) {
-        nextCursor = { afterKey: lastProcessedKey, keyType: keyTypeOf(lastProcessedKey) };
+        if (!isJsonSafeIdbKey(lastProcessedKey, 0)) {
+          return { ok: false, why: 'idb_err', done: false, items: [], selfWidHash, skip_lid: skipLid, skip_media: skipMedia };
+        }
+        const safeKey = normalizeJsonSafeIdbKey(lastProcessedKey);
+        nextCursor = { afterKey: safeKey, keyType: keyTypeOf(safeKey) };
       } else {
         nextCursor = CFG.cursor || null;
       }
@@ -734,5 +768,7 @@ module.exports = {
   M2_FALLBACK_WHYS,
   EXCLUDED_MSG_TYPES,
   normalizeOwnPhoneDigits,
+  isJsonSafeIdbKey,
+  normalizeJsonSafeIdbKey,
   buildFullSyncPageScript,
 };

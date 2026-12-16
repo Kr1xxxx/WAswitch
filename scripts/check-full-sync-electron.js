@@ -518,6 +518,89 @@ app.whenReady().then(async () => {
     clock5 += 15000;
     await engNS.tick(); // m2 -> mem_no_store + 24h backoff
     check(logsNoStore.some((l) => l.includes('method=m2') && l.includes('why=mem_no_store')), `W5.2 改版 mem_no_store 优雅降级记脱敏码（${logsNoStore.join(' | ')}）`);
+
+    // =========================================================================
+    // R1-B2 Electron 实测：非 JSON 安全 IDB 主键（Uint8Array / Date / [chatJid, Date]）与畸形 CFG.cursor -> idb_err & 3连错 24h 熔断
+    // =========================================================================
+    const fullSyncPageMod = require('../src/full-sync-page');
+    for (const badKind of ['uint8', 'date', 'comp_date']) {
+      await page(dropAllDbs);
+      await page(`localStorage.setItem('last-wid-md', '"4915112345678:1@c.us"')`);
+      await page(`new Promise((ok, bad) => {
+        const r = indexedDB.open('model-storage', 1);
+        r.onupgradeneeded = () => { r.result.createObjectStore('message'); };
+        r.onsuccess = () => {
+          const db = r.result;
+          const tx = db.transaction('message', 'readwrite');
+          const ms = tx.objectStore('message');
+          for (let i = 0; i < 160; i += 1) {
+            let pk;
+            if (${JSON.stringify(badKind)} === 'uint8') pk = new Uint8Array([1, 2, (i >> 8) & 255, i & 255]);
+            else if (${JSON.stringify(badKind)} === 'date') pk = new Date(1700000000000 + i * 1000);
+            else pk = ['491510000001@c.us', new Date(1700000000000 + i * 1000)];
+            ms.put({ id: 'false_491510000001@c.us_BK_' + i, type: 'chat', body: 'hi ' + i, t: ${recentSec} + i, fromMe: false }, pk);
+          }
+          tx.oncomplete = () => { db.close(); ok(true); };
+          tx.onerror = () => bad(tx.error);
+        };
+        r.onerror = () => bad(r.error);
+      })`);
+      const resBad = await waPage.runIsolated(wc, fullSyncPageMod.buildFullSyncPageScript({ cursor: null, pageEpoch: 77, nowMs: NOW, ownPhone: '+4915112345678', resetCache: true }), { timeout: 5000, observe: false });
+      check(resBad.ok && resBad.value && resBad.value.ok === false && resBad.value.why === 'idb_err', `R1-B2 (${badKind}) 非 JSON 安全主键必须返回 idb_err（实测 ${JSON.stringify(resBad.value && resBad.value.why)}）`);
+    }
+
+    // 畸形 CFG.cursor 绝不退化为 range=null，直接返回 idb_err
+    for (const badCur of [{ afterKey: 'abc' }, { afterKey: 123, keyType: 'string' }, { afterKey: ['x', null], keyType: 'array' }]) {
+      const resCur = await waPage.runIsolated(wc, fullSyncPageMod.buildFullSyncPageScript({ cursor: badCur, pageEpoch: 78, nowMs: NOW, ownPhone: '+4915112345678' }), { timeout: 5000, observe: false });
+      check(resCur.ok && resCur.value && resCur.value.ok === false && resCur.value.why === 'idb_err', `R1-B2 畸形 cursor (${JSON.stringify(badCur)}) 必须返回 idb_err（实测 ${JSON.stringify(resCur.value && resCur.value.why)}）`);
+    }
+
+    // 连续 3 次非安全主键 idb_err -> 触发 24h idb_err_cap 熔断且绝不切 m2
+    let clockB2 = NOW;
+    const logsB2 = [];
+    const dirB2 = fs.mkdtempSync(path.join(testRoot, 'fs-r1b2-'));
+    const engB2 = fullSyncMod.createFullSync({
+      dir: dirB2,
+      safeStorage: makeSafeStorage(),
+      team: { enrolled: () => true, tokenPlain: () => 'tok-b2', handleAuthFailure: () => null, post: async () => ({ status: 200, data: { ok: true, results: [] } }) },
+      now: () => clockB2,
+      sleep: async () => {},
+      uptimeSec: () => 300,
+      getAccounts: () => [{ id: 'b2-1', mode: 'web', teamId: '66666666-6666-4666-8666-666666666666', teamCrm: true }],
+      crmOn: () => true,
+      isLite: () => false,
+      getLoginState: () => 'logged_in',
+      getWebContents: () => wc,
+      isGlobalBusy: () => false,
+      isAccountBusy: () => false,
+      isRealtimeBusy: () => false,
+      isWindowFocused: () => false,
+      isLocked: () => false,
+      getPage: () => 'account',
+      getSystemIdleTime: () => 120,
+      getLastTypedAt: () => 0,
+      getMember: () => 'anna.koch@example.de',
+      getOwnPhone: () => '+4915112345678',
+      log: (l) => logsB2.push(l),
+    });
+    engB2.setFullSyncDays(30);
+    for (let k = 0; k < 3; k += 1) {
+      await engB2.tick();
+      clockB2 += 70 * 1000;
+    }
+    check(logsB2.some((l) => l.includes('method=m1') && l.includes('why=idb_err_cap')) && !logsB2.some((l) => l.includes('method=m2')), `R1-B2 连续 3 次 idb_err 精确触发 24h idb_err_cap 熔断且不切 m2（${logsB2.join(' | ')}）`);
+
+    // =========================================================================
+    // R1-I1 Electron 实测：办法 1 & 办法 2 在 selfPhones.size === 0 时 Fail-Closed 返回 no_login
+    // =========================================================================
+    await page(`localStorage.setItem('last-wid-md', '"271828180001@lid"'); localStorage.removeItem('last-wid');`);
+    const resM1Fc = await waPage.runIsolated(wc, fullSyncPageMod.buildFullSyncPageScript({ cursor: null, pageEpoch: 79, nowMs: NOW, ownPhone: '' }), { timeout: 5000, observe: false });
+    check(resM1Fc.ok && resM1Fc.value && resM1Fc.value.ok === false && resM1Fc.value.why === 'no_login', `R1-I1 办法 1 selfPhones 为空 Fail-Closed 返回 no_login（实测 ${JSON.stringify(resM1Fc.value && resM1Fc.value.why)}）`);
+
+    const fullSyncMemMod = require('../src/full-sync-mem');
+    const resM2FcRaw = await waPage.runMainReadonly(wc, fullSyncMemMod.buildFullSyncMemScript({ cursor: null, nowMs: NOW, ownPhone: '' }), { timeout: 5000 });
+    const resM2Fc = resM2FcRaw.ok ? JSON.parse(resM2FcRaw.value) : null;
+    check(resM2Fc && resM2Fc.ok === false && resM2Fc.why === 'no_login', `R1-I1 办法 2 selfPhones 为空 Fail-Closed 返回 no_login（实测 ${JSON.stringify(resM2Fc && resM2Fc.why)}）`);
   } catch (e) {
     failures += 1;
     console.error('异常：', e && e.stack ? e.stack : e);

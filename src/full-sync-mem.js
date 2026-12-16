@@ -231,9 +231,13 @@ function buildFullSyncMemScript({
       return JSON.stringify({ ok: false, why: 'no_login', done: true, items: [], skip_lid: 0, skip_media: 0 });
     }
     const widMatch = /^"?(\\d{6,15})(?::\\d+)?@(?:c\\.us|s\\.whatsapp\\.net)"?$/.exec(rawWid);
+    const pageSelfDigits = widMatch && /^[1-9]\\d{7,14}$/.test(widMatch[1]) ? widMatch[1] : '';
     const selfPhones = new Set();
-    if (widMatch && /^[1-9]\\d{7,14}$/.test(widMatch[1])) selfPhones.add(widMatch[1]);
+    if (pageSelfDigits) selfPhones.add(pageSelfDigits);
     if (CFG.ownPhoneDigits) selfPhones.add(CFG.ownPhoneDigits);
+    if (selfPhones.size === 0) {
+      return JSON.stringify({ ok: false, why: 'no_login', done: true, items: [], skip_lid: 0, skip_media: 0 });
+    }
 
     // 2. 只读获取已存在的 Store 或同步 require 集合
     let chatCol = null;
@@ -415,6 +419,7 @@ function buildFullSyncMemScript({
       why: 'ok',
       done: !reachedCap,
       cursor: reachedCap ? { afterChatJid: lastChatJid, afterMsgId: lastMsgId } : null,
+      selfPhone: pageSelfDigits,
       items,
       skip_lid: skipLid,
       skip_media: skipMedia,

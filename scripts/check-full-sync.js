@@ -664,6 +664,272 @@ function serverScrubLine(line) {
     }
   });
 
+  // ---------------- R1 审计回归测试（Blocker 1 / Blocker 2 / Important 1 / Nit 1） ----------------
+  await test('R1-B1 在途 team.post 挂起期间触发 onLogout/onPersonChanged/onRevoked/onRemoveAccount，返回 200/错误后磁盘零 full-sync-idx-*.bin 残留', async () => {
+    const scenarios = [
+      { name: 'onLogout+200', trigger: (eng) => eng.onLogout(), settle: 'ok' },
+      { name: 'onLogout+reject', trigger: (eng) => eng.onLogout(), settle: 'reject' },
+      { name: 'onPersonChanged+200', trigger: (eng) => eng.onPersonChanged(), settle: 'ok' },
+      { name: 'onRevoked+429', trigger: (eng) => eng.onRevoked(), settle: '429' },
+      { name: 'onRemoveAccount+200', trigger: (eng, acc) => eng.onRemoveAccount(acc), settle: 'ok' },
+      { name: 'onRemoveAccount+multiChunkAbort', trigger: (eng, acc) => eng.onRemoveAccount(acc), settle: 'multi_chunk_abort' },
+    ];
+    for (const sc of scenarios) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waswitch-fs-r1b1-'));
+      try {
+        const nowMs = Date.UTC(2026, 11, 16, 10, 0, 0);
+        const safe = makeSafeStorage({ ok: true });
+        const accA = { id: 'r1-acc', mode: 'web', teamId: '77777777-7777-4777-8777-777777777777', teamCrm: true, teamHidden: false };
+        let releasePost = null;
+        let postStarted = null;
+        const postStartedP = new Promise((r) => { postStarted = r; });
+        let postCalls = 0;
+        const longText = 'A'.repeat(3800);
+        const items = sc.settle === 'multi_chunk_abort'
+          ? Array.from({ length: 60 }, (_, i) => ({
+            mid: `false_491511112222@c.us_MC_${String(i).padStart(4, '0')}`,
+            peer: '491511112222',
+            out: false,
+            at: nowMs - 86400 * 1000,
+            text: `${longText}_${i}`,
+          }))
+          : [{ mid: 'false_491511112222@c.us_INFLIGHT_1', peer: '491511112222', out: false, at: nowMs - 86400 * 1000, text: 'hello inflight' }];
+
+        const team = {
+          enrolled: () => true,
+          tokenPlain: () => 'tok-r1b1',
+          handleAuthFailure: () => null,
+          post: (_p, body) => {
+            postCalls += 1;
+            if (sc.settle === 'multi_chunk_abort' && postCalls === 1) {
+              // 第 1 块成功返回，紧接着在进入第 2 块前触发删除/中止
+              return Promise.resolve({ status: 200, data: { ok: true, results: body.items.map(() => 'stored') } });
+            }
+            if (postStarted) { postStarted(); postStarted = null; }
+            return new Promise((resolve, reject) => {
+              releasePost = () => {
+                if (sc.settle === 'reject') reject(new Error('net down'));
+                else if (sc.settle === '429') resolve({ status: 429, data: { ok: false, error: 'rate', retry_after_s: 60 } });
+                else resolve({ status: 200, data: { ok: true, results: body.items.map(() => 'stored') } });
+              };
+            });
+          },
+        };
+
+        const eng = fullSyncMod.createFullSync({
+          dir,
+          safeStorage: safe,
+          team,
+          now: () => nowMs,
+          sleep: async () => {},
+          uptimeSec: () => 300,
+          getAccounts: () => [accA],
+          crmOn: () => true,
+          isLite: () => false,
+          getLoginState: () => 'logged_in',
+          getWebContents: () => ({ isDestroyed: () => false, isLoading: () => false }),
+          isGlobalBusy: () => false,
+          isAccountBusy: () => false,
+          isRealtimeBusy: () => false,
+          isWindowFocused: () => false,
+          isLocked: () => false,
+          getPage: () => 'account',
+          getSystemIdleTime: () => 120,
+          getLastTypedAt: () => 0,
+          getMember: () => 'clara.schmidt@example.de',
+          getOwnPhone: () => '+491519990000',
+          runM1Slice: async () => ({ ok: true, done: true, cursor: null, selfWidHash: 'aaaa1111bbbb2222', items, skip_lid: 0, skip_media: 0 }),
+          log: () => {},
+        });
+        eng.setFullSyncDays(30);
+
+        const tickP = eng.tick();
+        await postStartedP;
+        // 挂起期间触发退登/换人/停用/删号
+        sc.trigger(eng, accA);
+        releasePost();
+        await tickP;
+
+        const leftover = fs.readdirSync(dir).filter((f) => f.startsWith('full-sync-idx-'));
+        assert.strictEqual(leftover.length, 0, `${sc.name}: 绝不能复活 full-sync-idx-*.bin（残留：${leftover.join(',')}）`);
+        if (sc.name !== 'onRemoveAccount+200' && sc.name !== 'onRemoveAccount+multiChunkAbort') {
+          const allLeft = fs.readdirSync(dir).filter((f) => f.startsWith('full-sync'));
+          assert.strictEqual(allLeft.length, 0, `${sc.name}: 全清后绝不能复活任何 full-sync 文件（残留：${allLeft.join(',')}）`);
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  await test('R1-B2 isJsonSafeIdbKey 递归校验合法/非法 IDB 主键与 -0 规整', async () => {
+    assert.strictEqual(typeof fullSyncPage.isJsonSafeIdbKey, 'function', 'full-sync-page 必须导出 isJsonSafeIdbKey');
+    assert.strictEqual(fullSyncPage.isJsonSafeIdbKey('abc'), true);
+    assert.strictEqual(fullSyncPage.isJsonSafeIdbKey(42), true);
+    assert.strictEqual(fullSyncPage.isJsonSafeIdbKey(-0), true);
+    assert.strictEqual(fullSyncPage.isJsonSafeIdbKey(['chat@c.us', 1700000000]), true);
+    assert.strictEqual(fullSyncPage.isJsonSafeIdbKey(NaN), false);
+    assert.strictEqual(fullSyncPage.isJsonSafeIdbKey(Infinity), false);
+    assert.strictEqual(fullSyncPage.isJsonSafeIdbKey(new Uint8Array([1, 2, 3])), false);
+    assert.strictEqual(fullSyncPage.isJsonSafeIdbKey(new ArrayBuffer(8)), false);
+    assert.strictEqual(fullSyncPage.isJsonSafeIdbKey(new Date()), false);
+    assert.strictEqual(fullSyncPage.isJsonSafeIdbKey(['chat@c.us', new Date()]), false);
+    assert.strictEqual(fullSyncPage.isJsonSafeIdbKey(['chat@c.us', new Uint8Array([9])]), false);
+    assert.strictEqual(fullSyncPage.isJsonSafeIdbKey([[[[[[[[[1]]]]]]]]]), false, '深度 >= 8 必须拒绝');
+  });
+
+  await test('R1-I1 办法 2 execM2 解析 selfPhone 生成 selfWidHash 并删除原始 selfPhone，换号触发 resetAccountForWidChange', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waswitch-fs-r1i1-'));
+    try {
+      let nowMs = Date.UTC(2026, 11, 16, 12, 0, 0);
+      const safe = makeSafeStorage({ ok: true });
+      const accA = { id: 'm2-sw', mode: 'web', teamId: '88888888-8888-4888-8888-888888888888', teamCrm: true };
+      let currentSelfPhone = '491511110001';
+      let m2CursorsSeen = [];
+      let uploads = 0;
+
+      const eng = fullSyncMod.createFullSync({
+        dir,
+        safeStorage: safe,
+        team: {
+          enrolled: () => true,
+          tokenPlain: () => 'tok-r1i1',
+          handleAuthFailure: () => null,
+          post: async (_p, body) => { uploads += 1; return { status: 200, data: { ok: true, results: body.items.map(() => 'stored') } }; },
+        },
+        now: () => nowMs,
+        sleep: async () => {},
+        uptimeSec: () => 300,
+        getAccounts: () => [accA],
+        crmOn: () => true,
+        isLite: () => false,
+        getLoginState: () => 'logged_in',
+        getWebContents: () => ({ isDestroyed: () => false, isLoading: () => false }),
+        isGlobalBusy: () => false,
+        isAccountBusy: () => false,
+        isRealtimeBusy: () => false,
+        isWindowFocused: () => false,
+        isLocked: () => false,
+        getPage: () => 'account',
+        getSystemIdleTime: () => 120,
+        getLastTypedAt: () => 0,
+        getMember: () => 'nina.klein@example.de',
+        getOwnPhone: () => '', // 模拟主进程 ownPhone 尚未更新，全靠 m2 实时回传 selfPhone
+        runIsolated: async () => ({ ok: true, value: { ok: false, why: 'no_db', done: true, items: [], selfWidHash: fullSyncMod.selfWidHashOf(currentSelfPhone) } }),
+        runMainReadonly: async (_wc, code) => {
+          const m = /"afterMsgId":"([^"]*)"/.exec(code);
+          const afterMsgId = m ? m[1] : '';
+          m2CursorsSeen.push(afterMsgId);
+          return {
+            ok: true,
+            value: JSON.stringify({
+              ok: true,
+              why: 'ok',
+              done: Boolean(afterMsgId),
+              cursor: afterMsgId ? null : { afterChatJid: '491510000123@c.us', afterMsgId: 'M2_CUR_1' },
+              selfPhone: currentSelfPhone,
+              items: [{ mid: `false_491510000123@c.us_M2_${afterMsgId ? '2' : '1'}`, peer: '491510000123', out: false, at: nowMs - 86400000, text: 'hello m2' }],
+              skip_lid: 0,
+              skip_media: 0,
+            }),
+          };
+        },
+        log: () => {},
+      });
+      eng.setFullSyncDays(30);
+      await eng.tick(); // m1 no_db -> switch m2
+      nowMs += 15000;
+      await eng.tick(); // m2 batch 1 with selfPhone = 491511110001 -> cursor = M2_CUR_1
+      assert.strictEqual(uploads, 1);
+
+      // 页面换号登录 491519990002 -> m2 检测到 selfWidHash 变更，重置游标与 8B 索引并从头重扫
+      nowMs += 15000;
+      currentSelfPhone = '491519990002';
+      await eng.tick(); // 检测到换号 -> resetAccountForWidChange (清游标与旧 8B 索引 -> m1 no_db -> 切回 m2)
+      const decMid = JSON.parse(safe.decryptString(fs.readFileSync(path.join(dir, 'full-sync.bin'))));
+      assert.strictEqual(decMid.accounts[accA.teamId].cursor, null, 'm2 换号后必须立即清空游标');
+      assert.strictEqual(decMid.accounts[accA.teamId].selfWidHash, fullSyncMod.selfWidHashOf('491519990002'), 'm2 换号后必须落盘新 selfWidHash');
+      assert.strictEqual(fs.readdirSync(dir).filter((f) => f.startsWith('full-sync-idx-')).length, 0, 'm2 换号后必须删除旧 8B 索引');
+      assert.ok(!JSON.stringify(decMid).includes('491519990002'), '落盘状态不得残留明文 selfPhone');
+      nowMs += 15000;
+      await eng.tick(); // 新号在 m2 从空游标重新起跑
+      assert.strictEqual(m2CursorsSeen.filter((c) => c === '').length, 2, `m2 换号后应从空游标重新扫描（实测 ${JSON.stringify(m2CursorsSeen)}）`);
+      assert.strictEqual(uploads, 2, 'm2 换号后新号应重新上传');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await test('R1-N1 200 畸形响应 bad_resp 保存前序已成功分块索引并设置退避 + loadIdx/saveIdx 清零 keyBuf', async () => {
+    const fsSrc = fs.readFileSync(path.join(root, 'src', 'full-sync.js'), 'utf8');
+    assert.ok((fsSrc.match(/keyBuf\.fill\(0\)/g) || []).length >= 2, 'loadIdx 与 saveIdx 的 finally 必须均对 keyBuf 执行 fill(0)');
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waswitch-fs-r1n1-'));
+    try {
+      let nowMs = Date.UTC(2026, 11, 16, 14, 0, 0);
+      const safe = makeSafeStorage({ ok: true });
+      const accA = { id: 'n1-acc', mode: 'web', teamId: '99999999-9999-4999-8999-999999999999', teamCrm: true };
+      const longText = 'B'.repeat(3800);
+      // 60 条 * 3800 字节 ≈ 228KB > 180KB -> 拆分为 2 个 chunk
+      const items = Array.from({ length: 60 }, (_, i) => ({
+        mid: `false_491511112222@c.us_N1_${String(i).padStart(4, '0')}`,
+        peer: '491511112222',
+        out: false,
+        at: nowMs - 86400 * 1000,
+        text: `${longText}_${i}`,
+      }));
+      let callNo = 0;
+      const chunk1Count = [];
+      const eng = fullSyncMod.createFullSync({
+        dir,
+        safeStorage: safe,
+        team: {
+          enrolled: () => true,
+          tokenPlain: () => 'tok-r1n1',
+          handleAuthFailure: () => null,
+          post: async (_p, body) => {
+            callNo += 1;
+            if (callNo === 1) {
+              chunk1Count.push(body.items.length);
+              return { status: 200, data: { ok: true, results: body.items.map(() => 'stored') } };
+            }
+            // 第 2 块返回 200 但 results 长度不匹配 (bad_resp)
+            return { status: 200, data: { ok: true, results: [] } };
+          },
+        },
+        now: () => nowMs,
+        sleep: async () => {},
+        uptimeSec: () => 300,
+        getAccounts: () => [accA],
+        crmOn: () => true,
+        isLite: () => false,
+        getLoginState: () => 'logged_in',
+        getWebContents: () => ({ isDestroyed: () => false, isLoading: () => false }),
+        isGlobalBusy: () => false,
+        isAccountBusy: () => false,
+        isRealtimeBusy: () => false,
+        isWindowFocused: () => false,
+        isLocked: () => false,
+        getPage: () => 'account',
+        getSystemIdleTime: () => 120,
+        getLastTypedAt: () => 0,
+        getMember: () => 'nina.klein@example.de',
+        getOwnPhone: () => '+491519990000',
+        runM1Slice: async () => ({ ok: true, done: true, cursor: null, selfWidHash: 'aaaa1111bbbb2222', items, skip_lid: 0, skip_media: 0 }),
+        log: () => {},
+      });
+      eng.setFullSyncDays(30);
+      await eng.tick();
+      assert.strictEqual(callNo, 2, '应拆分成 2 个 chunk 上传');
+      const idxFiles = fs.readdirSync(dir).filter((f) => f.startsWith('full-sync-idx-'));
+      assert.strictEqual(idxFiles.length, 1, 'bad_resp 前必须把第 1 个已成功分块写入 8B 索引');
+      const decState = JSON.parse(safe.decryptString(fs.readFileSync(path.join(dir, 'full-sync.bin'))));
+      assert.ok(decState.accounts[accA.teamId].cooldownUntil > nowMs, 'bad_resp 必须设置 rec.cooldownUntil 退避');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   if (failures) {
     console.error(`check-full-sync: ${failures} 项失败`);
     process.exit(1);

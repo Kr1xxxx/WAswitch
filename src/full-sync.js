@@ -333,9 +333,10 @@ function createFullSync(opts = {}) {
       try { buf = fs.readFileSync(file); } catch { buf = null; }
       if (buf && buf.length > 0) {
         let plain = null;
+        let keyBuf = null;
         try {
           if (buf.length < 28) throw new Error('idx_short');
-          const keyBuf = Buffer.from(rec.idxKey, 'base64');
+          keyBuf = Buffer.from(rec.idxKey, 'base64');
           if (keyBuf.length !== 32) throw new Error('idx_key');
           const iv = buf.subarray(0, 12);
           const tag = buf.subarray(12, 28);
@@ -352,6 +353,7 @@ function createFullSync(opts = {}) {
           try { fs.renameSync(file, `${file}.bad-${now()}`); } catch {}
         } finally {
           if (plain) plain.fill(0);
+          if (keyBuf) keyBuf.fill(0);
         }
       }
     }
@@ -359,13 +361,14 @@ function createFullSync(opts = {}) {
     return set;
   }
 
-  function saveIdx(rec, set) {
-    if (unreadable || !dir || !rec || !rec.idxKey) return false;
+  function saveIdx(teamId, rec, set) {
+    if (unreadable || !state || state.accounts[teamId] !== rec || !dir || !rec || !rec.idxKey) return false;
     const file = idxPathOf(rec.slot);
     if (!file) return false;
     let plain = null;
+    let keyBuf = null;
     try {
-      const keyBuf = Buffer.from(rec.idxKey, 'base64');
+      keyBuf = Buffer.from(rec.idxKey, 'base64');
       if (keyBuf.length !== 32) return false;
       plain = Buffer.allocUnsafe(set.size * 8);
       let i = 0;
@@ -383,6 +386,7 @@ function createFullSync(opts = {}) {
       return false;
     } finally {
       if (plain) plain.fill(0);
+      if (keyBuf) keyBuf.fill(0);
     }
   }
 
@@ -500,8 +504,16 @@ function createFullSync(opts = {}) {
   }
 
   async function execM2(acc, wc, { cursor, nowMs, ownPhone }) {
+    const hydrateSelfWidHash = (parsed) => {
+      if (parsed && typeof parsed === 'object' && typeof parsed.selfPhone === 'string') {
+        const h = selfWidHashOf(parsed.selfPhone);
+        if (h) parsed.selfWidHash = h;
+        delete parsed.selfPhone;
+      }
+      return parsed;
+    };
     if (typeof runM2Slice === 'function') {
-      return runM2Slice({ acc, wc, cursor, nowMs, ownPhone });
+      return hydrateSelfWidHash(await runM2Slice({ acc, wc, cursor, nowMs, ownPhone }));
     }
     const code = fullSyncMem.buildFullSyncMemScript({
       cursor,
@@ -520,7 +532,7 @@ function createFullSync(opts = {}) {
     try {
       const parsed = JSON.parse(res.value);
       if (!parsed || typeof parsed !== 'object') return { ok: false, why: 'mem_err', done: true, items: [] };
-      return parsed;
+      return hydrateSelfWidHash(parsed);
     } catch {
       return { ok: false, why: 'mem_err', done: true, items: [] };
     }
@@ -584,6 +596,9 @@ function createFullSync(opts = {}) {
       || (typeof wc.isLoading === 'function' && wc.isLoading())
     );
 
+    const ownsRec = () => Boolean(!unreadable && state && state.accounts[teamId] === rec);
+    const abortedOrDisowned = () => shouldAbort() || !ownsRec();
+
     wcBusy.add(wc);
     scanningAccId = accId;
 
@@ -594,13 +609,15 @@ function createFullSync(opts = {}) {
       let resetCache = freshCycle;
 
       while (sliceLoops < MAX_EMPTY_SLICES_PER_STEP) {
-        if (shouldAbort() || (sliceLoops > 0 && !isIdleForSlice(now()))) {
+        if (abortedOrDisowned()) return false;
+        if (sliceLoops > 0 && !isIdleForSlice(now())) {
           saveState();
           return false;
         }
         if (sliceLoops > 0 && sliceYieldMs > 0) {
           await sleep(sliceYieldMs);
-          if (shouldAbort() || !isIdleForSlice(now())) {
+          if (abortedOrDisowned()) return false;
+          if (!isIdleForSlice(now())) {
             saveState();
             return false;
           }
@@ -614,7 +631,7 @@ function createFullSync(opts = {}) {
           : await execM2(acc, wc, { cursor: rec.cursor, nowMs: curNow, ownPhone });
         resetCache = false;
 
-        if (shouldAbort()) return false;
+        if (abortedOrDisowned()) return false;
 
         // 校验 selfWidHash：若同一槽位换绑不同 WhatsApp 号码，立即清空旧游标与 8B 索引并从头重扫
         const observedWidHash = (slice && typeof slice.selfWidHash === 'string' && /^[0-9a-f]{16}$/.test(slice.selfWidHash))
@@ -756,13 +773,7 @@ function createFullSync(opts = {}) {
         const newlyIndexed = [];
 
         for (const chunk of chunks) {
-          if (shouldAbort()) {
-            if (newlyIndexed.length) {
-              addFingerprints(idxSet, newlyIndexed);
-              saveIdx(rec, idxSet);
-            }
-            return false;
-          }
+          if (abortedOrDisowned()) return false;
           const sendAt = now();
           rec.lastBatchAt = sendAt;
           rec.batchTimes.push(sendAt);
@@ -777,9 +788,10 @@ function createFullSync(opts = {}) {
               items: chunk.map((c) => c.item),
             }, token);
           } catch {
+            if (abortedOrDisowned()) return false;
             if (newlyIndexed.length) {
               addFingerprints(idxSet, newlyIndexed);
-              saveIdx(rec, idxSet);
+              saveIdx(teamId, rec, idxSet);
             }
             globalCooldownUntil = now() + NET_BACKOFF_MS;
             saveState();
@@ -787,12 +799,19 @@ function createFullSync(opts = {}) {
             return true;
           }
 
+          if (abortedOrDisowned()) return false;
+
           const d = (r && r.data && typeof r.data === 'object') ? r.data : {};
           const errCode = typeof d.error === 'string' ? d.error : '';
 
           if (r && r.status === 200 && d.ok === true) {
             if (Array.isArray(d.results)) {
               if (d.results.length !== chunk.length) {
+                if (newlyIndexed.length) {
+                  addFingerprints(idxSet, newlyIndexed);
+                  saveIdx(teamId, rec, idxSet);
+                }
+                rec.cooldownUntil = now() + TRANSIENT_BACKOFF_MS;
                 saveState();
                 emitLog(rec, { method, state: 'fail', why: 'bad_resp', extracted: rawItems.length, stored: storedTotal, dup: dupTotal, skip_lid: sliceSkipLid, skip_media: sliceSkipMedia });
                 return true;
@@ -814,10 +833,19 @@ function createFullSync(opts = {}) {
             continue;
           }
 
-          // 任何非 200：先保存本轮前序已成功小块的 8B 索引，绝不推进 cursor
+          if (r && (r.status === 401 || r.status === 403)) {
+            if (typeof team.handleAuthFailure === 'function') {
+              team.handleAuthFailure(r.status, d, token);
+            }
+            if (abortedOrDisowned()) return false;
+            emitLog(rec, { method, state: 'fail', why: 'auth', extracted: rawItems.length, stored: storedTotal, dup: dupTotal, skip_lid: sliceSkipLid, skip_media: sliceSkipMedia });
+            return true;
+          }
+
+          // 任何非 200：在未中止且所有权有效前提下先保存前序已成功小块的 8B 索引，绝不推进 cursor
           if (newlyIndexed.length) {
             addFingerprints(idxSet, newlyIndexed);
-            saveIdx(rec, idxSet);
+            saveIdx(teamId, rec, idxSet);
           }
 
           if (r && r.status === 429) {
@@ -845,14 +873,6 @@ function createFullSync(opts = {}) {
             return true;
           }
 
-          if (r && (r.status === 401 || r.status === 403)) {
-            if (typeof team.handleAuthFailure === 'function') {
-              team.handleAuthFailure(r.status, d, token);
-            }
-            emitLog(rec, { method, state: 'fail', why: 'auth', extracted: rawItems.length, stored: storedTotal, dup: dupTotal, skip_lid: sliceSkipLid, skip_media: sliceSkipMedia });
-            return true;
-          }
-
           if (r && r.status === 426) {
             emitLog(rec, { method, state: 'skip', why: 'upgrade', extracted: rawItems.length, stored: storedTotal, dup: dupTotal, skip_lid: sliceSkipLid, skip_media: sliceSkipMedia });
             return true;
@@ -872,10 +892,12 @@ function createFullSync(opts = {}) {
           return true;
         }
 
+        if (abortedOrDisowned()) return false;
+
         // 全部成功：写入 8B 加密索引并推进游标
         if (newlyIndexed.length) {
           addFingerprints(idxSet, newlyIndexed);
-          saveIdx(rec, idxSet);
+          saveIdx(teamId, rec, idxSet);
         }
         rec.stats.extracted += rawItems.length;
         rec.stats.stored += storedTotal;
