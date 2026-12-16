@@ -288,6 +288,44 @@ test('上传：记着的那份在别的正在传时留到下次同步；同一�
   gates.shift()();
 });
 
+test('上传：请求一直不结束时 60 秒算失败，busy 放开；记着的那份留到下次同步再传，别的丢掉', async () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, L.logName(Date.now())), 'x\n');
+  // 假时钟：只记定时器，手动触发
+  const due = new Map();
+  let seq = 0;
+  const timers = { setTimeout: (fn, ms) => { const id = ++seq; due.set(id, { fn, ms }); return id; }, clearTimeout: (id) => { due.delete(id); } };
+  const fire = () => { for (const [id, t] of [...due]) { due.delete(id); t.fn(); } };
+  const sent = [];
+  let hang = true;
+  const up = L.createUploader({
+    dir, stateFile: path.join(dir, L.STATE_FILE), canSend: () => true, meta: () => ({}), timers,
+    send: (body) => { sent.push(body.reason); return hang ? new Promise(() => {}) : Promise.resolve({ status: 200, data: { ok: true } }); },
+  });
+  up.remember('unclean_exit');
+  const p1 = up.onSyncOk();
+  for (let i = 0; i < 20 && !due.size; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(due.size, 1);
+  assert.equal([...due.values()][0].ms, L.SEND_TIMEOUT_MS);
+  assert.deepEqual(await up.trigger('page_hung', 'a'), { skipped: true, busy: true });
+  fire();
+  assert.deepEqual(await p1, { failed: true, timeout: true });
+  assert.equal(up.pending(), 'unclean_exit', '记着的那份留着');
+  // 别的超时就丢掉
+  const p2 = up.trigger('page_hung', 'b');
+  for (let i = 0; i < 20 && !due.size; i++) await new Promise((r) => setImmediate(r));
+  fire();
+  assert.ok((await p2).timeout);
+  assert.equal(up.pending(), 'unclean_exit');
+  // 下次同步成功：再传一次（不再占限流）；结束后定时器清掉
+  hang = false;
+  assert.ok((await up.onSyncOk()).ok);
+  assert.equal(up.pending(), '');
+  assert.equal(due.size, 0, '请求结束后定时器清掉了');
+  assert.deepEqual(sent, ['unclean_exit', 'page_hung', 'unclean_exit']);
+  assert.equal(up.limiter.load().count, 2, '重试不再算一份');
+});
+
 test('收集：先按 2 倍预算截尾再脱敏（大文件只脱敏尾部）', () => {
   const dir = tmp();
   const now = Date.UTC(2026, 11, 16, 9);

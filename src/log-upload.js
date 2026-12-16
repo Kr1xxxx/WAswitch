@@ -320,9 +320,12 @@ function updateFailKey({ version, kind } = {}, current = '') {
 }
 
 // ---------- 主进程用的上传 ----------
+const HELD = ['unclean_exit', 'crashed', 'update_failed'];
+const TIMED_OUT = Symbol('timed out');
 // send(body) -> Promise<{ status, data }>（主进程用 team.post，401/403 交给 handleAuthFailure）
 // canSend() 登录了团队、有令牌；meta() 当前的版本、系统、运行时长、内存
-function createUploader({ dir, stateFile, now = Date.now, send, canSend, meta, log = () => {} }) {
+const SEND_TIMEOUT_MS = 60 * 1000; // 请求一直不结束（网络进程重开后可能连取消都不回）：最多等这么久，算没传上
+function createUploader({ dir, stateFile, now = Date.now, send, canSend, meta, log = () => {}, timers = { setTimeout, clearTimeout }, sendTimeoutMs = SEND_TIMEOUT_MS }) {
   const limiter = new Limiter({ file: stateFile, now });
   let pending = null; // { reason, key }：unclean_exit / crashed / 装更新后没装上，等这次运行同步成功后传
   let busy = false;
@@ -334,7 +337,20 @@ function createUploader({ dir, stateFile, now = Date.now, send, canSend, meta, l
       const m = meta();
       const body = buildBody(reason, m, collect({ dir, now: now(), reason, meta: m }));
       let r;
-      try { r = await send(body); } catch (e) { log(`运行日志没传上（${reason}）：${e && e.message ? e.message : e}`); return { failed: true }; }
+      let timer = null;
+      const late = new Promise((resolve) => {
+        timer = timers.setTimeout(() => resolve(TIMED_OUT), sendTimeoutMs);
+        if (timer && timer.unref) timer.unref();
+      });
+      try {
+        r = await Promise.race([send(body), late]);
+      } catch (e) {
+        log(`运行日志没传上（${reason}）：${e && e.message ? e.message : e}`);
+        return { failed: true };
+      } finally {
+        timers.clearTimeout(timer);
+      }
+      if (r === TIMED_OUT) { log(`运行日志没传上（${reason}，超时）`); return { failed: true, timeout: true }; }
       const status = r && r.status;
       if (status === 200 && r.data && r.data.ok === true) { log(`运行日志已传到后台（${reason}）`); return { ok: true }; }
       if (status === 429) limiter.block();
@@ -347,17 +363,21 @@ function createUploader({ dir, stateFile, now = Date.now, send, canSend, meta, l
     }
   }
 
-  // 同步判断能不能开始；开始了就 busy，直到这份传完
-  function upload(reason, key = '') {
+  // 同步判断能不能开始；开始了就 busy，直到这份传完。taken：限流已经记过（超时后重试记着的那份）
+  function upload(reason, key = '', taken = false) {
     if (!REASONS.includes(reason) || unsupported) return Promise.resolve({ skipped: true });
     if (busy) {
       if (reason === 'requested') wantAfter = true;
       return Promise.resolve({ skipped: true, busy: true });
     }
     if (!canSend()) return Promise.resolve({ skipped: true });
-    if (!limiter.take(reason, key)) return Promise.resolve({ limited: true });
+    if (!taken && !limiter.take(reason, key)) return Promise.resolve({ limited: true });
     busy = true;
-    return send1(reason).finally(() => {
+    return send1(reason).then((res) => {
+      // 超时：记着的那几种（没正常退出、出错重启、更新没装上）留到下次同步成功再传一次，别的丢掉
+      if (res.timeout && HELD.includes(reason) && !pending) pending = { reason, key, taken: true };
+      return res;
+    }).finally(() => {
       busy = false;
       if (wantAfter) {
         wantAfter = false;
@@ -369,20 +389,20 @@ function createUploader({ dir, stateFile, now = Date.now, send, canSend, meta, l
   return {
     limiter,
     trigger: (reason, key = '') => upload(reason, key),
-    remember(reason, key = '') { if (['unclean_exit', 'crashed', 'update_failed'].includes(reason)) pending = { reason, key }; },
+    remember(reason, key = '') { if (HELD.includes(reason)) pending = { reason, key }; },
     pending: () => (pending ? pending.reason : ''),
     // 每次同步成功都调。记着的那份真开始传了才不再留（正在传别的、还没登录时留到下次同步）；只传一次，成没成都一样
     onSyncOk() {
       if (!pending || busy || unsupported || !canSend()) return null;
       const p = pending;
       pending = null;
-      return upload(p.reason, p.key);
+      return upload(p.reason, p.key, !!p.taken);
     },
   };
 }
 
 module.exports = {
-  REASONS, PAGE_REASONS, ENDPOINT, MAX_BODY_BYTES, TEXT_BUDGET, LINE_MAX, AUTO_PER_DAY, REQUESTED_GAP_MS, PAGE_GAP_MS,
+  REASONS, PAGE_REASONS, ENDPOINT, SEND_TIMEOUT_MS, MAX_BODY_BYTES, TEXT_BUDGET, LINE_MAX, AUTO_PER_DAY, REQUESTED_GAP_MS, PAGE_GAP_MS,
   STATE_FILE, MARKER_FILE, HIDDEN,
   scrub, scrubLine, readTail, keepEnd, collect, buildBody, logName, localDay, tzOffset,
   Limiter, startRun, markRun, endRun, createStuckWatch, createUploader, updateFailKey,
