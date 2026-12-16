@@ -63,7 +63,7 @@ test('脱敏：号码、邮箱、令牌、代理账号、网址参数、用户�
   assert.equal(long[1], '短行');
 });
 
-test('脱敏：密码里有 / @ = 的代理网址整段遮；退出码、错误码和版本号留着；号码照样遮', () => {
+test('脱敏：密码里有 / @ = 的代理网址整段遮；主机:端口/路径里的 @ 不动', () => {
   const s = L.scrubLine;
   const H = L.HIDDEN;
   for (const [raw, want] of [
@@ -72,18 +72,31 @@ test('脱敏：密码里有 / @ = 的代理网址整段遮；退出码、错误�
     ['http://user:p@ss@proxy.example.com:80', `http://${H}@proxy.example.com:80`],
     ['http://user:pa=ss@proxy.example.com:80', `http://${H}@proxy.example.com:80`],
     ['http://user:a/b/c@proxy.example.com:80/x', `http://${H}@proxy.example.com:80/x`],
+    ['http://user:12345/x@proxy.example.com:80', `http://${H}@proxy.example.com:80`],
+    ['socks5://bob:Zx/9q@localhost:1080', `socks5://${H}@localhost:1080`],
     // 网址路径里的 @ 不动主机名
     ['GET https://example.com/u/@name/x', 'GET https://example.com/u/@name/x'],
+    ['http://localhost:3000/@vite/client', 'http://localhost:3000/@vite/client'],
+    ['https://example.com:443/u/@name/x', 'https://example.com:443/u/@name/x'],
+    ['http://127.0.0.1:9222/devtools/@page', 'http://127.0.0.1:9222/devtools/@page'],
+    ['ws://host:80/a/b@c', 'ws://host:80/a/b@c'],
     // 没写 scheme:// 的：密码里有 / 也整段遮
     ['proxy=bob:Zx/9q@10.0.0.2', `proxy=${H}@10.0.0.2`],
     ['proxy=bob:Zx/9q@10.0.0.2:1080', `proxy=${H}@10.0.0.2:1080`],
     ['代理 bob:Zx/9q@proxy.example.com:1080 连不上', `代理 ${H}@proxy.example.com:1080 连不上`],
-    // 路径一样的写法不遮（和以前一样）
+    // 路径、邮箱一样的写法和以前一样
     ['see a:b/c@d', 'see a:b/c@d'],
     ['a:b/c@d/e', 'a:b/c@d/e'],
     ['at C:/x/y@z', 'at C:/x/y@z'],
     ['file:///a/b@c', 'file:///a/b@c'],
+    ['a:b/c@d.com', 'a:b/***@d.com'],
+    ['x:y/z@sentry.io', 'x:y/***@sentry.io'],
+    ['mailto:bob/x@mail.example.com', 'mailto:bob/***@mail.example.com'],
   ]) assert.equal(s(raw), want, raw);
+});
+
+test('脱敏：退出码、错误码和版本号留着', () => {
+  const s = L.scrubLine;
   for (const keep of [
     'exitCode=-1073741819',
     'exitCode: -1073741819',
@@ -96,40 +109,75 @@ test('脱敏：密码里有 / @ = 的代理网址整段遮；退出码、错误�
     'signal=0xC0000005',
     'errno=-4058',
     'errno: -4058',
+    'errno=-4058 ENOENT',
+    'exit_code=-1073741819',
+    'renderer exit_code=3221225477 crashed',
+    '意外退出（3221225477）',
+    '看门进程退出了（3221225477）',
+    '看门进程退出了（-1073741819）',
     '152.0.7977.169',
     '1.0.46',
     'Electron 39.2.3',
     'version check 1.0.46 < 1.0.47 (152.0.7977.169)',
     'Chrome/152.0.7977.169',
+    'Ubuntu (22.04.3)',
+    'macOS (10.15.7)',
   ]) assert.equal(s(keep), keep, keep);
+});
+
+test('脱敏：号码样子的都遮（留数的规则不放过号码）', () => {
+  const s = L.scrubLine;
+  // 和以前一样的结果
   for (const [raw, want] of [
     ['+44 7700 900123', '+***0123'],
     ['(415) 555-0134', '***0134'],
     ['415-555-0134', '***0134'],
-    ['8613800138000', '***8000'],
+    ['4915112345678', '***5678'],
     ['tel +44 20.7946.0958', 'tel +***0958'],
     ['+49.151.1234.5678', '+***5678'],
-    // 关键字后面只留紧跟的那个数，不是关键字的词照样遮
-    ['code: 3221225477 tel 8613800138000', 'code: 3221225477 tel ***8000'],
-    ['barcode 8613800138000', 'barcode ***8000'],
-    ['status: 8613800138000', 'status: ***8000'],
+    ['code: 3221225477 tel 4915112345678', 'code: 3221225477 tel ***5678'],
+    ['barcode 4915112345678', 'barcode ***5678'],
+    ['status: 4915112345678', 'status: ***5678'],
     ['10.0.0.2:7890', '10.0.0.2:7890'],
   ]) assert.equal(s(raw), want, raw);
+  const phones = [
+    '+49 (0)30 1234.56.78', '+41 (0)44 668.18.00', 'Tel.: +49 (0) 89 1234.5678.0', '+49 (0)151 1234.56.78',
+    '+49 (0) 151 12.34.56.78', '+86 (138) 0013.8000.1', '+49  (151) 1234.5678.9', '+33 (0)1 23.45.67.89',
+    '+33 (0)1 23 45 67 89', '+44 (0) 20.7946.0958', '+44 (0)  20.7946.0958', '+1 (415) 555.0134.99',
+    '+852 9123.4567.8', '+1 415.555.0134', '+1 (415) 555.0134', '(+44) 20.7946.0958', '+44-20.7946.0958',
+    '(1.415.555.0134)', '(415.555.0134)', '(030.1234.5678)',
+    'status=1-415-555-0134', 'code: 1-415-555-0134', 'exit code 1-800-555-0199', 'code 44-20-7946-0958',
+    'exit code 0-1-2-3-4-5-6', 'code 1 415 555 0134', 'code: 1 (415) 555-0134', 'signal=1-415-555-0134 x',
+    'code=0x4915112345678', 'code 12345678901234567890123456789', 'code: 4915112345678', 'exitCode=14155550134',
+    'status=4915112345678:3@s.whatsapp.net', 'code 4915112345678:12@s.whatsapp.net',
+    '1.2.3.4915112345678', '1.0.46.20261216', '192.168.1.100.4155550134', 'Chrome/152.0.7977.4155550134',
+    '1.0.46 415 555 0134', '152.0.7977.169 415-555-0134', '意外退出（14155550134）',
+    '+44 7700 900123', '(415) 555-0134', '415-555-0134', '+4915112345678', 'tel +1 (415) 555-0199,',
+  ];
+  assert.ok(phones.length >= 40);
+  for (const raw of phones) {
+    const out = s(raw);
+    assert.ok(out.includes('***') || out.includes(L.HIDDEN), `${raw} -> ${out}`);
+    // 整个号码的数字连起来不能还在
+    const longest = (raw.match(/\d[\d ().-]*\d/g) || []).map((x) => x.replace(/\D/g, '')).sort((a, b) => b.length - a.length)[0];
+    assert.ok(!out.replace(/\D/g, '').includes(longest), `${raw} -> ${out}`);
+  }
 });
 
 test('脱敏：原文里伪造的留数记号不出错，也不让号码漏出来', () => {
   const s = L.scrubLine;
   for (const c of ['\uE000', '\uE001', '\uF8FF']) {
-    const forged = `call \u0000${c}\u0000 8613800138000 code: 1`;
+    const forged = `call \u0000${c}\u0000 4915112345678 code: 1`;
     let out;
     assert.doesNotThrow(() => { out = s(forged); });
-    assert.ok(!out.includes('8613800138000'), out);
-    assert.ok(out.includes('***8000'), out);
+    assert.ok(!out.includes('4915112345678'), out);
+    assert.ok(out.includes('***5678'), out);
     assert.ok(!out.includes('\u0000'), out);
     assert.ok(out.includes('code: 1'), out);
     // 记号拼在号码中间也拼不回去
-    const split = s(`86138\u0000${c}\u000000138000 status=7`);
-    assert.ok(!split.includes('8613800138000'), split);
+    const split = s(`49151\u0000${c}\u000012345678 status=7`);
+    assert.ok(!split.includes('4915112345678'), split);
+    assert.ok(!split.includes('12345678'), split);
   }
   assert.doesNotThrow(() => s('\u0000'.repeat(600)));
   assert.doesNotThrow(() => s(Array.from({ length: 200 }, (_, i) => `\u0000${String.fromCharCode(0xE000 + i)}\u0000`).join('')));
@@ -137,7 +185,7 @@ test('脱敏：原文里伪造的留数记号不出错，也不让号码漏出�
 
 test('脱敏是线性的：大段没有分隔的字符也很快', () => {
   const line = (u) => u.repeat(Math.ceil(600 / u.length)).slice(0, 600);
-  const units = ['a', '1', 'http://', 'x@', 'a:b:', '1 ', '1-', '+1 ', 'a:b@', '1.2.', 'a.b:1:', 'a:b/', '://a:', 'x://a:b/', 'code 1', '1.2.3 ', 'proxy=a:b/', ' a:b/c@', '\u0000\uE000\u0000', '中'];
+  const units = ['a', '1', 'http://', 'x@', 'a:b:', '1 ', '1-', '+1 ', 'a:b@', '1.2.', 'a.b:1:', 'a:b/', '://a:', 'x://a:b/', 'code 1', '1.2.3 ', 'proxy=a:b/', ' a:b/c@', '\u0000\uE000\u0000', '中', '+49 (0)30 1234.56.78 ', 'code 1.2.3 ', '(1.0.46 ', 'http://h:80/@', '1.0.46 (1.0.47) '];
   const big = Array.from({ length: 2000 }, (_, i) => line(units[i % units.length])).join('\n');
   const t0 = process.hrtime.bigint();
   L.scrub(big);
