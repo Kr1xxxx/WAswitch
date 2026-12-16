@@ -8,7 +8,7 @@
 // 新版本刚发布时安装包还在上传，这时 latest*.yml 是 404：不算失败，过一会儿自己再查。
 // 401（登录过期）、403（这台电脑被停用）按失败记，提示用户重新登录或找管理员。
 // 1.0.6 及更早的版本只认 GitHub，更新不到 1.0.7，要手动装一次 1.0.7（覆盖安装，数据都在）。
-// 启动 1 分钟后查一次，之后每 1 小时查一次，有新版就自动下载。
+// 启动 1 分钟后查一次，之后每 10 分钟查一次，有新版就自动下载。
 //
 // Windows：electron-updater 下载并校验 sha512。下载好后三种安装时机：
 //   - 用户点“立即更新”（侧栏、关于页或托盘菜单）：马上静默安装并自动重新打开，不弹任何确认；
@@ -39,7 +39,7 @@ const FEED = `${TEAM_SERVER}/api/device/update/`;
 const FEED_URL = new URL(FEED);
 const ALLOWED_HOSTS = new Set([FEED_URL.hostname]);
 const FIRST_CHECK_MS = 60 * 1000;
-const CHECK_EVERY_MS = 60 * 60 * 1000;
+const CHECK_EVERY_MS = 10 * 60 * 1000;
 const IDLE_POLL_MS = 60 * 1000;
 const WAIT_POLL_MS = 5 * 1000; // 用户点了更新但还在打字：每 5 秒看一次停手没有
 const FAIL_WARN_AT = 3; // 连续失败这么多次，关于页标黄

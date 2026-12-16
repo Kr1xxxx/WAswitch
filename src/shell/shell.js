@@ -2927,7 +2927,7 @@ function quickTiles() {
   const ust = u ? u.status : 'dev';
   const usub = {
     dev: '开发版不检查更新', off: '这种安装方式不能自动更新', checking: '正在检查…',
-    downloading: `正在下载 ${u && u.version}`, downloaded: `${u && u.version} 已就绪`, none: u && u.needLogin ? '还没登录团队' : u && u.pending ? '新版本正在上传' : '已是最新', error: '上次检查失败', idle: '每小时自动检查',
+    downloading: `正在下载 ${u && u.version}`, downloaded: `${u && u.version} 已就绪`, none: u && u.needLogin ? '还没登录团队' : u && u.pending ? '新版本正在上传' : '已是最新', error: '上次检查失败', idle: '每 10 分钟自动检查',
   }[ust] || '';
   const upTile = qkTile('版本', (s.about && s.about.version) || '', ust === 'downloaded' ? 'ok' : '', usub,
     ust === 'downloaded' ? { label: '去更新', on: () => goTab('about') }
