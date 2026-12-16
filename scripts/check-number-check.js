@@ -400,6 +400,45 @@ function makeH(doc) {
       [zh, en, { sourceLang: 'zh', targetLang: 'en' }],
     ]),
     ['the 11th and the 21st', '11日和21日', { sourceLang: 'en', targetLang: 'zh' }],
+    // 「数字-单词」（16-inch、2-day）照常比对；订单 #2085、No. 135、第3款、PO-4471 里的数字当任意单位的软数字，抵消另一边同值的数字
+    ...[
+      ['I ordered a 16-inch wig (Order #2085) and want to swap it for an 18-inch one', '我订了一顶16英寸的假发（订单号2085），想换成18英寸的'],
+      ['invoice #2231', '发票号2231'],
+      ['No. 135 style', '135号款'],
+    ].flatMap(([en, zh]) => [
+      [en, zh, { sourceLang: 'en', targetLang: 'zh' }],
+      [zh, en, { sourceLang: 'zh', targetLang: 'en' }],
+    ]),
+    ['16-inches long', '16英寸长', { sourceLang: 'en', targetLang: 'zh' }],
+    ['12-mm lashes', '12毫米睫毛', { sourceLang: 'en', targetLang: 'zh' }],
+    ['0.07-mm thickness', '0.07毫米粗', { sourceLang: 'en', targetLang: 'zh' }],
+    ['18-Zoll Perücke', '18英寸假发', { sourceLang: 'de', targetLang: 'zh' }],
+    ['3-D lashes', '3D睫毛', { sourceLang: 'en', targetLang: 'zh' }],
+    ['13x4-inch lace', '13x4英寸蕾丝', { sourceLang: 'en', targetLang: 'zh' }],
+    ['16-18-inch wigs', '16-18英寸假发', { sourceLang: 'en', targetLang: 'zh' }],
+    ['a 5-kg box', '一箱5公斤', { sourceLang: 'en', targetLang: 'zh' }],
+    ['2-day shipping', '2天送达', { sourceLang: 'en', targetLang: 'zh' }],
+    ['24-hour support', '24小时客服', { sourceLang: 'en', targetLang: 'zh' }],
+    ['a 3-pack', '3件装', { sourceLang: 'en', targetLang: 'zh' }],
+    ['30-day returns', '30天退货', { sourceLang: 'en', targetLang: 'zh' }],
+    ['150-density wig', '150密度假发', { sourceLang: 'en', targetLang: 'zh' }],
+    ['24h support', '24小时客服', { sourceLang: 'en', targetLang: 'zh' }],
+    ['2-in-1 glue', '2合1胶水', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Order #2085', '2085号订单', { sourceLang: 'en', targetLang: 'zh' }],
+    ['ticket #88', '工单88', { sourceLang: 'en', targetLang: 'zh' }],
+    ['第3款', 'style 3', { sourceLang: 'zh', targetLang: 'en' }],
+    ['PO-4471', '采购单4471', { sourceLang: 'en', targetLang: 'zh' }],
+    ['pedido #2085', '订单号2085', { sourceLang: 'es', targetLang: 'zh' }],
+    // 英寸的其他写法
+    ['16in wig', '16英寸假发', { sourceLang: 'en', targetLang: 'zh' }],
+    ['16英寸', '16 pulgadas', { sourceLang: 'zh', targetLang: 'es' }],
+    ['16英寸', '16 pouces', { sourceLang: 'zh', targetLang: 'fr' }],
+    ['16吋假发', '16-inch wig', { sourceLang: 'zh', targetLang: 'en' }],
+    // 千分位与单位同在
+    ['1,500 pcs of 16-inch wigs', '1500顶16英寸假发', { sourceLang: 'en', targetLang: 'zh' }],
+    ['$1,467.50 for 16-inch', '16英寸的1467.50美元', { sourceLang: 'en', targetLang: 'zh' }],
+    // 隔着空格的 in 不是英寸
+    ['16 in stock', '有16件现货', { sourceLang: 'en', targetLang: 'zh' }],
   ];
   for (const [src, dst, opts] of okCases) {
     const res = NC.checkNumbers(src, dst, opts);
@@ -447,6 +486,14 @@ function makeH(doc) {
     ['单价 5 美元1000 个起订', '€5 each, MOQ 1000', { sourceLang: 'zh', targetLang: 'en' }, ['5 美元', '€5']],
     ['100st', '200 件', { sourceLang: 'de', targetLang: 'zh' }, ['100', '200']],
     ['500St.', '50 件', { sourceLang: 'de', targetLang: 'zh' }, ['500', '50']],
+    // 「数字-单词」照常比对，序号与订单号的软数字不掩盖别的错数
+    ['a 16-inch wig', '一顶18英寸的假发', { sourceLang: 'en', targetLang: 'zh' }, ['16-inch', '18英寸']],
+    ['Order #2085, 500 pcs', '订单号2085，400个', { sourceLang: 'en', targetLang: 'zh' }, ['500', '400']],
+    ['Order #2085', '订单号2058', { sourceLang: 'en', targetLang: 'zh' }, ['2058']],
+    ['2-day shipping', '3天送达', { sourceLang: 'en', targetLang: 'zh' }, ['2', '3']],
+    ['12-mm lashes', '12厘米睫毛', { sourceLang: 'en', targetLang: 'zh' }, ['12-mm', '12厘米']],
+    ['12-mm lashes', '15毫米睫毛', { sourceLang: 'en', targetLang: 'zh' }, ['12-mm', '15毫米']],
+    ['SKU-500, 500 pcs', 'SKU-500，400个', { sourceLang: 'en', targetLang: 'zh' }, ['400']],
   ];
   for (const [src, dst, opts, wantParts] of badCases) {
     const res = NC.checkNumbers(src, dst, opts);
@@ -480,6 +527,20 @@ function makeH(doc) {
   assert.deepStrictEqual(
     NC.extractNumbers('USD 100 EUR 92', 'en').map((t) => [t.raw, t.unit]),
     [['USD 100', 'usd'], ['EUR 92', 'eur']]
+  );
+  // 「数字-单词」漏译时报原文写法；订单号里的 2085 不报
+  assert.deepStrictEqual(
+    NC.checkNumbers('16-inch and 18-inch wigs', '16英寸的假发', { sourceLang: 'en', targetLang: 'zh' }).missing,
+    ['18-inch']
+  );
+  {
+    const res = NC.checkNumbers('Order #2085, 500 pcs', '订单号2085，400个', { sourceLang: 'en', targetLang: 'zh' });
+    assert(![...res.missing, ...res.extra].includes('2085') && !res.message.includes('2085'), `订单号不应报: ${JSON.stringify(res)}`);
+  }
+  // 抹掉的序号只抵消一次：ticket #88 对两个 88 仍报一个
+  assert.deepStrictEqual(
+    NC.checkNumbers('ticket #88', '工单88，另加88个', { sourceLang: 'en', targetLang: 'zh' }).extra,
+    ['88']
   );
   // 软数字只抵消一次：两个 2 对一个「两」仍报一个 2
   assert.deepStrictEqual(
