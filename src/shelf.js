@@ -17,16 +17,18 @@ function folderPath(documentsDir) {
 }
 
 // 名字本身合不合格：一段文件名，没有任何分隔符（/ 和 \ 在所有系统上都不认），不是 . 或 ..
-// 冒号在所有系统上都不认：Windows 上 `a.pdf:x` 是同一个文件的另一个数据流（`evil.exe::$DATA` 就是 evil.exe）
-function validName(name) {
-  if (typeof name !== 'string' || !name || name.length > MAX_NAME || name.includes('\0') || name.includes(':')) return false;
+// Windows 上不认冒号：`a.pdf:x` 是同一个文件的另一个数据流（`evil.exe::$DATA` 就是 evil.exe），正常的 Windows 文件名也不会有冒号。
+// Mac 上 Finder 里写的「/」在盘上就是冒号（「Quote 12/2026.pdf」是 `Quote 12:2026.pdf`），Mac、Linux 都照常认
+function validName(name, platform = process.platform) {
+  if (typeof name !== 'string' || !name || name.length > MAX_NAME || name.includes('\0')) return false;
+  if (platform === 'win32' && name.includes(':')) return false;
   if (name === '.' || name === '..') return false;
   return path.basename(name) === name && path.posix.basename(name) === name && path.win32.basename(name) === name;
 }
 
 // 不列出来的名字
-function skipName(name) {
-  if (!validName(name)) return true;
+function skipName(name, platform = process.platform) {
+  if (!validName(name, platform)) return true;
   if (name.startsWith('.') || name.startsWith('~$')) return true;
   if (SYSTEM_NAMES.has(name.toLowerCase())) return true;
   if (DANGEROUS_EXTS.has(path.extname(name).toLowerCase())) return true;
@@ -35,8 +37,8 @@ function skipName(name) {
 
 // 列文件：[{ name, mtimeMs }]，按名字排（不分大小写，数字按大小），最多 MAX_FILES 个。
 // 文件夹不存在时抛 ENOENT，别的错照样抛，由调用方区分。
-async function list(dir, fsImpl = fs) {
-  const names = (await fsImpl.promises.readdir(dir)).filter((n) => !skipName(n)).sort(collator.compare);
+async function list(dir, fsImpl = fs, platform = process.platform) {
+  const names = (await fsImpl.promises.readdir(dir)).filter((n) => !skipName(n, platform)).sort(collator.compare);
   const out = [];
   for (const name of names) {
     if (out.length >= MAX_FILES) break;
@@ -62,7 +64,7 @@ function sameName(a, b, platform) {
 // 真实文件的名字也要过一遍：Windows 的 8.3 短名（`SETUP~1.EXE`、`SECRET~1`）会指到列表里藏起来的文件，
 // 所以真名本身不能是要藏的，而且要和界面给的名字一样（Windows、Mac 不分大小写）。
 function resolve(dir, name, fsImpl = fs, platform = process.platform) {
-  if (typeof dir !== 'string' || !dir || skipName(name)) return null;
+  if (typeof dir !== 'string' || !dir || skipName(name, platform)) return null;
   const file = path.join(dir, name);
   const realpath = fsImpl.realpathSync.native || fsImpl.realpathSync;
   try {
@@ -71,7 +73,7 @@ function resolve(dir, name, fsImpl = fs, platform = process.platform) {
     const realFile = realpath(file);
     if (path.dirname(realFile) !== realDir) return null;
     const realName = path.basename(realFile);
-    if (skipName(realName) || !sameName(realName, name, platform)) return null;
+    if (skipName(realName, platform) || !sameName(realName, name, platform)) return null;
     const rel = path.relative(realDir, realFile);
     if (!rel || rel !== path.basename(realFile)) return null;
     return realFile;

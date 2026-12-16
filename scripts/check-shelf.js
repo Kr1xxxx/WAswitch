@@ -1,6 +1,6 @@
 // 自检：常用资料（src/shelf.js）的纯逻辑，用 node 直接跑，只在临时文件夹里建文件。
 //   列文件：只列第一层的普通文件；跳过软链接、隐藏文件、~$ 临时文件、desktop.ini、Thumbs.db、可执行文件；按名字排；最多 200 个
-//   resolve：..、/ 和 \、冒号、软链文件、软链文件夹、悬空链接、超长名字、NUL、可执行文件都拿不到路径；真名（8.3 短名展开后）也要过一遍
+//   resolve：..、/ 和 \、Windows 上的冒号（数据流；Mac、Linux 上照常认）、软链文件、软链文件夹、悬空链接、超长名字、NUL、可执行文件都拿不到路径；真名（8.3 短名展开后）也要过一遍
 //   图标：拿不到、拿到空图标、拿图标出错都用兜底图标，永远不给空图标；改了文件以后重新取
 //   拖动：没锁、在账号页、资料条开着、主壳发来的，少一个都不拖
 // 运行：node scripts/check-shelf.js
@@ -129,8 +129,30 @@ async function main() {
   check(shelf.resolve(D, 'Price List 2026.PDF', shortFs, 'darwin') === path.join(D, 'Price list 2026.pdf'), 'Mac 上只差大小写可以');
   check(shelf.resolve(D, 'Price List 2026.PDF', shortFs, 'linux') === null, 'Linux 上大小写不一样就不是同一个');
   check(shelf.sameName('Café.pdf'.normalize('NFD'), 'Café.pdf', 'darwin') && !shelf.sameName('Café.pdf'.normalize('NFD'), 'Café.pdf', 'linux'), 'Mac 上 Unicode 两种写法算同一个名字');
-  for (const name of ['evil.exe::$DATA', 'Price list 2026.pdf:secret', 'Price list 2026.pdf::$DATA', 'C:Price list 2026.pdf', ':']) {
-    check(!shelf.validName(name) && shelf.resolve(D, name, stubFs({}), 'win32') === null && shelf.resolve(dir, name) === null, `resolve 拒绝带冒号的名字：${name}`);
+  // 冒号：Windows 上是数据流（同一个文件的另一面），一律不认；Mac 上是 Finder 里写的「/」，Mac、Linux 照常认
+  const COLON_BAD = ['evil.exe::$DATA', 'Price list 2026.pdf:secret', 'Price list 2026.pdf::$DATA', 'C:Price list 2026.pdf', ':'];
+  const readdirFs = (names) => ({ promises: { readdir: async () => names, lstat: async () => ({ isFile: () => true, mtimeMs: 1 }) } });
+  for (const name of COLON_BAD) {
+    check(!shelf.validName(name, 'win32') && shelf.resolve(D, name, stubFs({}), 'win32') === null && shelf.resolve(dir, name, fs, 'win32') === null, `Windows 上 resolve 拒绝带冒号的名字：${name}`);
+  }
+  const winListed = (await shelf.list(D, readdirFs([...COLON_BAD, 'Quote 12:2026.pdf', 'Price list 2026.pdf']), 'win32')).map((f) => f.name);
+  check(JSON.stringify(winListed) === JSON.stringify(['Price list 2026.pdf']), `Windows 上带冒号的名字都不列（${JSON.stringify(winListed)}）`);
+  const MAC_NAME = 'Quote 12:2026.pdf';
+  for (const platform of ['darwin', 'linux']) {
+    check(shelf.validName(MAC_NAME, platform) && shelf.resolve(D, MAC_NAME, stubFs({}), platform) === path.join(D, MAC_NAME), `${platform} 上「${MAC_NAME}」能取`);
+    const names = (await shelf.list(D, readdirFs([MAC_NAME, 'Offer 1:2.exe', '.notes:1.pdf', '~$Quote 1:2.xlsx', 'Price list 2026.pdf']), platform)).map((f) => f.name);
+    check(JSON.stringify(names) === JSON.stringify(['Price list 2026.pdf', MAC_NAME]), `${platform} 上带冒号的照常列，可执行文件、隐藏文件、临时文件照样不列（${JSON.stringify(names)}）`);
+    check(shelf.resolve(D, 'Offer 1:2.exe', stubFs({}), platform) === null && shelf.resolve(D, '.notes:1.pdf', stubFs({}), platform) === null, `${platform} 上带冒号的可执行文件、隐藏文件照样拿不到`);
+    check(shelf.resolve(D, 'SHORT~1.PDF', stubFs({ 'SHORT~1.PDF': 'Offer 1:2.exe' }), platform) === null, `${platform} 上真名是带冒号的可执行文件也不给`);
+  }
+  check(shelf.resolve(D, MAC_NAME, stubFs({}), 'win32') === null, `Windows 上「${MAC_NAME}」不认`);
+  // 这台机器（Linux）的真文件夹里建一个带冒号的文件：列得出来、取得到；按 Windows 规则就没有
+  if (process.platform !== 'win32') {
+    put(MAC_NAME);
+    check((await shelf.list(dir)).some((f) => f.name === MAC_NAME), `真文件夹里的「${MAC_NAME}」列得出来`);
+    check(shelf.resolve(dir, MAC_NAME) === real(path.join(dir, MAC_NAME)), `真文件夹里的「${MAC_NAME}」取得到`);
+    check(!(await shelf.list(dir, fs, 'win32')).some((f) => f.name === MAC_NAME) && shelf.resolve(dir, MAC_NAME, fs, 'win32') === null, `按 Windows 规则「${MAC_NAME}」不列、不给`);
+    fs.unlinkSync(path.join(dir, MAC_NAME));
   }
 
   // ---------- 200 个上限 ----------
