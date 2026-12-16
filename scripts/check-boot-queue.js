@@ -608,7 +608,9 @@ function writeSizedFile(filePath, sizeBytes) {
       const wcB2 = makeFakeWebContents();
       let call = 0;
       let releaseSlowA1;
+      let diskStarts = 0;
       const mod = loadBootQueueBlock({
+        diskWatch: { start() { diskStarts += 1; } },
         bootQueued,
         views,
         loginStates,
@@ -656,6 +658,7 @@ function writeSizedFile(filePath, sizeBytes) {
       });
       await flush();
       await q1;
+      assert.strictEqual(diskStarts, 0, '被新队列顶掉的旧队列结束时不开始量本机文件');
 
       assert.strictEqual(wcA1.totalListeners(), 0, '新队列重入后旧队列监听 wcA1 的监听器必须立刻归零');
       assert.strictEqual(bootQueued.has('a'), true, '旧队列 #1 finally 绝不能误清重入新队列 #2 的 a');
@@ -671,6 +674,7 @@ function writeSizedFile(filePath, sizeBytes) {
       wcB2.finishLoad();
       await flush();
       await q2;
+      assert.strictEqual(diskStarts, 1, '最新的队列跑完后开始量本机文件，只一次');
 
       assert.strictEqual(wcA2.totalListeners(), 0);
       assert.strictEqual(wcB2.totalListeners(), 0);

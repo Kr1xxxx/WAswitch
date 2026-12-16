@@ -1,5 +1,7 @@
 // 本机诊断信息纯逻辑模块（零 Electron 依赖）：
 // 汇总版本、系统平台架构、各账号脱敏状态与最近最多 20 条脱敏连接记录，严禁输出任何客户 PII、手机号、邮箱、代理地址/账密、令牌或本机用户名路径。
+const { formatLine: diskLine } = require('./disk-stats');
+
 const MAX_EVENTS = 20;
 const REDACTED = '[已脱敏]';
 const PATH_REDACTED = '[路径已脱敏]';
@@ -468,6 +470,8 @@ function buildDiagReport(input = {}) {
     '',
     accounts.length ? '账号状态：' : '账号状态：无',
     ...accLines,
+    '',
+    diskLine(input.disk),
     '',
     events.length ? `最近连接记录（共 ${events.length} 条，最多 ${MAX_EVENTS} 条）：` : '最近连接记录：无',
     ...eventLines,

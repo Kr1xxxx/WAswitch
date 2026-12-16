@@ -166,6 +166,12 @@ jobs:
         run: xvfb-run -a npx electron --no-sandbox scripts/check-trpage-busy.js
       - name: 翻译限流时按钮倒计时
         run: xvfb-run -a npx electron --no-sandbox scripts/check-tr-wait.js
+      - name: 侧栏「搜索」：只读译文记录（别名合并、上限、过时作废、让出事件循环）和对话名字表（上限、坏文件、删号）
+        run: node scripts/check-tr-search.js && node scripts/check-chat-names.js
+      - name: 侧栏「搜索」主进程守卫（锁屏、换人、reset 作废，号只从 visibleAccounts 来，开不了只切号、不带 force，日志只有个数）
+        run: node scripts/check-search-ipc.js
+      - name: 侧栏「搜索」页（900×600 不裁、输入法回车不搜、高亮、锁屏和 search:reset 清空）
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-search-ui.js
       - name: 设置 › 翻译只走来财（没有密钥框、没开通或额度用完时一行提示、900×600 不裁）
         run: xvfb-run -a npx electron --no-sandbox scripts/check-tr-settings.js
       - name: 设置 › 使用提示（Mac 的两条只在 Mac 显示、900×600 不超出）
@@ -288,6 +294,8 @@ jobs:
         run: node scripts/check-boot-queue.js
       - name: 设置 › 连接记录一键复制脱敏诊断信息自检（零 PII、20 条上限、三态锁屏拦截与界面接线，#31）
         run: node scripts/check-diag-copy.js
+      - name: 本机文件大小自检（待传文件、译文记录只记大小和个数，整行过日志脱敏不变，定时与诊断超时）
+        run: node scripts/check-disk-stats.js
       - name: 聊天完整同步只读探测纯 Node 自检（三重脱敏零损、零泄露、尾部搭车、分类与门控状态机）
         run: npm run check:sync-probe
       - name: 聊天完整同步只读探测 Electron 真实 IndexedDB 与 WebCrypto 自检
