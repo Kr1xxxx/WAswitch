@@ -170,6 +170,12 @@ jobs:
         run: node scripts/check-tr-search.js && node scripts/check-chat-names.js
       - name: 侧栏「搜索」页（900×600 不裁、输入法回车不搜、高亮、锁屏和 search:reset 清空）
         run: xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-search-ui.js
+      - name: 顶栏「常用资料」：只列资料文件夹第一层的普通文件，名字防 ..、分隔符、软链逃逸，可执行文件不列
+        run: node scripts/check-shelf.js
+      - name: 顶栏「常用资料」：真鼠标把资料行拖进旁边的页面（锁着、不在账号页、名字不对都不拖）
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-shelf-drag.js
+      - name: 顶栏「常用资料」资料条（高度和 SHELF 一样、900×600 不裁、空和打不开、拖动只交名字、回车显示、Esc 关、轻量号没有）
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-shelf-ui.js
       - name: 设置 › 翻译只走来财（没有密钥框、没开通或额度用完时一行提示、900×600 不裁）
         run: xvfb-run -a npx electron --no-sandbox scripts/check-tr-settings.js
       - name: 设置 › 使用提示（Mac 的两条只在 Mac 显示、900×600 不超出）
