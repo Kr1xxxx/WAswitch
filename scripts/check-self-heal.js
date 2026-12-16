@@ -433,6 +433,7 @@ function makeFakeSafeStorage() {
     const psCode = mainSrc.slice(psStart, psEnd);
 
     const sent = [];
+    let shelfShownNow = false;
     const acc = { id: 'acc-1', name: 'Emma Fischer', note: '', phone: '+4915112345678', color: '#16A34A', emoji: '', muted: false, groupId: '', mode: 'web', primary: true, loggedIn: true };
     const ctxObj = {
       team: null,
@@ -455,6 +456,9 @@ function makeFakeSafeStorage() {
       editorNonce: 0,
       editorColor: '',
       aiRequestForShell: () => null,
+      // 顶栏「常用资料」：pushState 只读「显示着没有」。文件夹和文件名放在旁边，用来查它们不会跟着推出去
+      shelfShown: () => shelfShownNow,
+      shelfInst: { dir: '/docs/WAswitch 资料', files: [{ name: 'Price list 2026.pdf' }] },
       updater: null,
       mcpModule: null,
       sideCollapsed: () => false,
@@ -499,6 +503,19 @@ function makeFakeSafeStorage() {
     assert.strictEqual(sent[0].payload.accounts[0].unread, 4, '账号未读数必须完整重推');
     assert.strictEqual(sent[0].payload.unreplied.list.length, 0, '锁屏态下待回复明细不得泄露');
     assert.strictEqual(sent[0].payload.unreplied.count, 1, '锁屏态下待回复总数照常重推');
+    // 常用资料：状态里只有 shelfOpen 一个布尔值，没有文件夹、没有文件名
+    const shelfKeys = (o, at = '') => (o && typeof o === 'object' ? Object.entries(o).flatMap(([k, v]) => [...(/shelf/i.test(k) ? [`${at}${k}`] : []), ...shelfKeys(v, `${at}${k}.`)]) : []);
+    assert.strictEqual(sent[0].payload.shelfOpen, false, '锁着时常用资料是关的（布尔值）');
+    assert.deepStrictEqual(shelfKeys(sent[0].payload), ['shelfOpen'], '状态里和常用资料有关的只有 shelfOpen');
+    shelfShownNow = true;
+    pushState();
+    assert.strictEqual(sent.length, 2);
+    assert.strictEqual(sent[1].payload.shelfOpen, true, '常用资料显示着时 shelfOpen 为 true');
+    assert.deepStrictEqual(shelfKeys(sent[1].payload), ['shelfOpen'], '开着时状态里和常用资料有关的也只有 shelfOpen');
+    for (const p of sent) {
+      const json = JSON.stringify(p.payload);
+      assert.ok(!json.includes('WAswitch 资料') && !json.includes('Price list 2026.pdf'), '状态里没有资料文件夹路径和文件名');
+    }
   });
 
   // ===== 3. peerClock.reset() =====
