@@ -105,6 +105,10 @@ jobs:
         run: xvfb-run -a npx electron --no-sandbox scripts/check-ui-warm-sidebar.js
       - name: 新用户首次绑定与欢迎引导界面（方案 A 双阶领航、6 格验证码、426 单入口、2 步欢迎页与编辑页代理收折）自检
         run: xvfb-run -a -s "-screen 0 1920x2000x24" npx electron --no-sandbox scripts/check-onboarding.js
+      - name: 网页号一对一聊天后台按月完整同步纯 Node 自检（W1-W3：keyIdOf、8B 加密索引、Round-Robin、实时让路、429 与脱敏日志）
+        run: npm run check:full-sync
+      - name: 网页号一对一聊天后台按月完整同步 Electron 自检（W4 办法 1 真实 IDB + WebCrypto，W5 办法 2 主世界只读回退）
+        run: xvfb-run -a npx electron --no-sandbox scripts/check-full-sync-electron.js
       # 任何一步失败都会走到这里；只有像素比对不一样时 visual-diff/ 里才有图（实际、基准、红点差异）
       - name: 上传组件截图差异图
         if: failure()

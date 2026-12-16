@@ -40,12 +40,16 @@ function cleanName(raw) {
   return Array.from(v).slice(0, MAX_NAME).join('');
 }
 
-// WhatsApp 自己的消息编号：网页版的编号形如 "false_8613800000000@c.us_3EB0..."，取最后一段；轻量版本来就是它。
+// WhatsApp 自己的消息编号：支持三段/四段复合编号（如 "false_<chatJid>_<msgId>_<participantJid>"）及 6-128 位含 -/./:/_ 的编号。
 // 同一条消息在网页版和轻量版、换电脑后都一样，来财靠它去重
 function keyIdOf(mid) {
-  const m = /^(?:true|false)_[^_]+_([A-Za-z0-9]{6,64})$/.exec(mid);
-  if (m) return m[1];
-  return /^[A-Za-z0-9]{6,64}$/.test(mid) ? mid : '';
+  if (typeof mid !== 'string') return '';
+  let s = mid.trim();
+  const comp = /^(?:true|false)_[^_]+_(.+)$/.exec(s);
+  if (comp) s = comp[1];
+  const four = /^([A-Za-z0-9_.:-]{6,128})_\d+(?::\d+)?@(?:c\.us|s\.whatsapp\.net|lid)$/.exec(s);
+  if (four) s = four[1];
+  return /^[A-Za-z0-9_.:-]{6,128}$/.test(s) ? s : '';
 }
 
 const hashOf = (accId, mid) => crypto.createHash('sha256').update(`${accId}|${mid}`).digest('hex').slice(0, 32);

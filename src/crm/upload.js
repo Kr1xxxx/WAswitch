@@ -46,8 +46,18 @@ class CrmUploader {
     this.crmOn = crmOn;
     this.now = now;
     this.running = null;
+    this.lastActivityAt = 0;
     this.last = { at: 0, error: '' };
     this.waitUntil = 0; // 来财的上传额度用完了：这之前不传
+  }
+
+  // 实时上传正在进行或刚在 withinMs 内活跃过（供后台历史完整同步让路判断）
+  isRecentlyBusy(withinMs = 15000) {
+    if (this.running) return true;
+    const ms = Math.max(0, Number(withinMs) || 0);
+    if (!this.lastActivityAt || ms <= 0) return false;
+    const diff = this.now() - this.lastActivityAt;
+    return diff >= 0 && diff < ms;
   }
 
   // 有没有要传的（待发的，或者先留着、到了再传时间的）
@@ -77,13 +87,16 @@ class CrmUploader {
           const batch = pickBatch(pick());
           if (!batch.length) break;
           calls += 1;
+          this.lastActivityAt = this.now();
           let r;
           try {
             r = await this.team.post('/api/device/chats', { v: 1, team_id: acc.teamId, items: batch.map((b) => b.item) }, token);
           } catch (e) {
+            this.lastActivityAt = this.now();
             this.last = { at: this.now(), error: e.name === 'AbortError' ? '超时' : '连不上来财' };
             return { offline: true, sent, held };
           }
+          this.lastActivityAt = this.now();
           const d = r.data || {};
           if (r.status === 200 && d.ok === true) {
             if (Array.isArray(d.results) && d.results.length !== batch.length) {
