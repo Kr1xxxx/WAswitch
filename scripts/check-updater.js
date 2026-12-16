@@ -707,6 +707,27 @@ const tried = () => { try { return JSON.parse(fs.readFileSync(triedFile, 'utf8')
     }
   }
 
+  // onFail 告诉主进程是哪种失败（传运行日志只看 download / install），不影响更新本身
+  {
+    const fails = [];
+    const mk = () => new Updater({
+      onChange() {}, idleReason: () => null, beforeInstall: async () => {}, installFailed: async () => {},
+      notify() {}, idleMs: 200, macOps: fakeOps, deviceToken: () => token, onFail: (x) => fails.push(x),
+    });
+    const w = mk();
+    w.fail(new Error('net::ERR_INTERNET_DISCONNECTED'));
+    w.set({ status: 'downloading', version: '0.3.0' });
+    w.watchdog(Date.now() + 31 * 60 * 1000);
+    const w2 = mk();
+    w2.mac = false;
+    w2.updater = { quitAndInstall() { throw new Error('安装包被删了'); } };
+    w2.set({ status: 'downloaded', version: '0.3.1', manual: false });
+    await w2.install();
+    check(JSON.stringify(fails.map((f) => [f.kind, f.version])) === JSON.stringify([['check', ''], ['download', '0.3.0'], ['install', '0.3.1']]),
+      `onFail 带上失败种类：检查、下载卡住、安装没启动（${JSON.stringify(fails)}）`);
+    check(w.state.status === 'error' && w2.state.status === 'error' && !w2.installing, 'onFail 不改变更新本身的状态');
+  }
+
   fs.rmSync(home, { recursive: true, force: true });
   console.log(failures ? `\n${failures} 项失败` : '\n全部通过');
   process.exit(failures ? 1 : 0);

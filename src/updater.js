@@ -241,7 +241,7 @@ class Updater {
   //   installFailed() -> Promise,       安装没成功（恢复轻量模式、取消退出状态）
   //   notify(title, body, onClick),     系统通知
   //   deviceToken() -> string,          团队登录的设备令牌；空字符串表示没登录团队（不检查）
-  //   onFail({ version, message }),     可选：一次失败之后（传运行日志用）
+  //   onFail({ version, kind, message }), 可选：一次失败之后（传运行日志用）；kind 是 check / download / install
   // }
   constructor(hooks) {
     this.hooks = hooks;
@@ -306,7 +306,7 @@ class Updater {
   watchdog(now = Date.now()) {
     const s = this.state.status;
     if (s === 'checking' && now - this.busySince > STUCK_CHECKING_MS) this.fail(new Error('检查更新卡住了，已放弃这一次'));
-    else if (s === 'downloading' && now - this.busySince > STUCK_DOWNLOAD_MS) this.fail(new Error('下载 30 分钟没有进度，已放弃这一次'));
+    else if (s === 'downloading' && now - this.busySince > STUCK_DOWNLOAD_MS) this.fail(new Error('下载 30 分钟没有进度，已放弃这一次'), 'download');
   }
 
   snapshot() {
@@ -321,14 +321,15 @@ class Updater {
     return '';
   }
 
-  fail(e) {
+  // kind：check 检查失败（没网、后台出错等，常见）；download 下载卡住；install 安装没启动或没装成
+  fail(e, kind = 'check') {
     const msg = String(e && e.message ? e.message : e).split('\n')[0].slice(0, 200);
     console.warn(`检查更新失败：${msg}`);
     const { text, detail } = updateErrorText(e, msg);
     this.set({ status: 'error', lastCheckAt: Date.now(), lastResult: `失败：${text}`, errorText: text, lastDetail: detail, failures: this.state.failures + 1, percent: 0, userAsked: false, forced: false, waitReason: '' });
     // 给主进程传运行日志用（只通知，不影响更新本身）
     if (this.hooks.onFail) {
-      try { this.hooks.onFail({ version: this.state.version || '', message: msg }); } catch { /* 不影响更新 */ }
+      try { this.hooks.onFail({ version: this.state.version || '', kind, message: msg }); } catch { /* 不影响更新 */ }
     }
   }
 
@@ -506,13 +507,13 @@ class Updater {
         if (!this.installing) return;
         this.installing = false;
         Promise.resolve(this.hooks.installFailed()).catch(() => {});
-        if (this.state.status === 'downloaded') this.fail(new Error('安装没有启动'));
+        if (this.state.status === 'downloaded') this.fail(new Error('安装没有启动'), 'install');
       }, 30 * 1000).unref?.();
     } catch (e) {
       // 没装成：把安装前关掉的东西恢复，软件继续正常收消息
       this.installing = false;
       try { await this.hooks.installFailed(); } catch { /* 尽量恢复 */ }
-      this.fail(e);
+      this.fail(e, 'install');
     }
   }
 
