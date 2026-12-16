@@ -7,12 +7,14 @@
 // 小号可以用“轻量模式”（src/lite）：不开网页，在一个共用的后台进程里直接连 WhatsApp，省内存。
 // 主号只能用网页版。轻量小号可以走代理，也可以直连（用户自己选，有风险提示）。
 // 走代理的轻量号在带网络护栏的后台进程里，任何直连都会被拦下；直连的轻量号在另一个单独的进程里。
-const { app, BaseWindow, WebContentsView, webContents, ipcMain, session, shell, Menu, Notification, dialog, powerMonitor, safeStorage, clipboard, ClipboardItem, screen, net: electronNet } = require('electron');
+const { app, BaseWindow, WebContentsView, webContents, ipcMain, session, shell, Menu, Notification, dialog, powerMonitor, safeStorage, clipboard, ClipboardItem, screen, utilityProcess, net: electronNet } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const os = require('os');
 const log = require('./log');
+const logUpload = require('./log-upload');
+const logWatchdog = require('./log-watchdog');
 const { writeJsonAtomic, writeJsonQuiet, hasBrokenBackup } = require('./atomic');
 const exitFlush = require('./exit-flush');
 const fingerprint = require('./fingerprint');
@@ -186,6 +188,80 @@ if (movingData) {
 const settings = memory.loadSettings();
 memory.applyStartupSwitches(settings);
 const startupLowMemory = settings.lowMemoryMode; // 省内存模式要重启才生效，记下启动时的值
+
+// 运行日志传到后台（src/log-upload.js）：上次没正常退出（或出错后自动重启）的，这次第一次同步成功后传一份。
+// 记号 run.json 启动时写、正常退出时删（will-quit、关机）；出错退出（app.exit）不删
+const runFile = path.join(app.getPath('userData'), logUpload.MARKER_FILE);
+const runOwned = isPrimary && !movingData; // 第二个实例不碰记号
+let logUploader = null;
+let logWatch = null;
+if (runOwned) {
+  const crashTimes = [...crashHistory(), crashedAtFromArgv()].filter(Boolean);
+  const prevRun = logUpload.startRun({ file: runFile, pid: process.pid, version: app.getVersion(), now: Date.now(), crashTimes });
+  logUploader = logUpload.createUploader({
+    dir: log.logDir(),
+    stateFile: path.join(app.getPath('userData'), logUpload.STATE_FILE),
+    canSend: () => !!(team && team.enrolled() && team.tokenPlain()),
+    meta: () => ({ app_version: app.getVersion(), platform: process.platform, arch: process.arch, uptime_s: process.uptime(), mem_mb: logMemMb() }),
+    send: async (body) => {
+      const token = team ? team.tokenPlain() : '';
+      if (!token) return { status: 0 };
+      const r = await team.post(logUpload.ENDPOINT, body, token, { silentUpgrade: true });
+      team.handleAuthFailure(r.status, r.data, token);
+      return r;
+    },
+    log: (m) => console.log(m),
+  });
+  if (prevRun) {
+    console.warn(`上次没有正常退出（${prevRun.reason}）`);
+    logUploader.remember(prevRun.reason);
+  }
+}
+function logMemMb() {
+  try { return Math.round(memoryManager.totalMB() || 0); } catch { return 0; }
+}
+// 页面崩溃、卡住、读不到对话：每个号每小时最多一份
+function pageLogs(reason, acc) {
+  if (acc && logUploader) logUploader.trigger(reason, acc.id).catch(() => {});
+}
+function endRunMarker() {
+  logWatch?.stop();
+  if (runOwned) logUpload.endRun(runFile);
+}
+app.on('will-quit', endRunMarker);
+
+// 自检用（只在从源码运行时）：把心跳、卡住判断、检查间隔调短（WASWITCH_TEST_WATCHDOG=心跳,超时,检查间隔 毫秒）
+const testWatch = (() => {
+  const v = app.isPackaged ? '' : String(process.env.WASWITCH_TEST_WATCHDOG || '');
+  if (!/^\d+,\d+,\d+$/.test(v)) return {};
+  const [beatMs, stuckMs, tickMs] = v.split(',').map(Number);
+  return { beatMs, stuckMs, tickMs };
+})();
+// 主进程卡住时传日志的看门进程（src/log-watchdog.js）：只在登录了团队、有令牌时开
+function setupLogWatchdog() {
+  if (!runOwned) return;
+  const startedAt = Date.now() - Math.round(process.uptime() * 1000);
+  logWatch = logWatchdog.startHost({
+    utilityProcess,
+    powerMonitor,
+    config: () => {
+      if (quitting || !team || !team.enrolled()) return null;
+      const token = team.tokenPlain();
+      if (!token) return null;
+      return { token, server: team.server, logDir: log.logDir(), stateFile: path.join(app.getPath('userData'), logUpload.STATE_FILE), appVersion: app.getVersion(), platform: process.platform, arch: process.arch, startedAt, ...testWatch };
+    },
+    proxyFor: (url) => cloudNet.proxyFor(url),
+    memMb: logMemMb,
+    log: (m) => console.warn(m),
+    ...(testWatch.beatMs ? { beatMs: testWatch.beatMs } : {}),
+  });
+  // 自检用（只在从源码运行时）：看门进程开起来以后，主进程卡住一阵（WASWITCH_TEST_LOG_STALL=多久以后,卡多久）
+  const stall = app.isPackaged ? '' : String(process.env.WASWITCH_TEST_LOG_STALL || '');
+  if (/^\d+,\d+$/.test(stall)) {
+    const [after, ms] = stall.split(',').map(Number);
+    setTimeout(() => { console.log('[test] 主进程卡住'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); console.log('[test] 主进程恢复'); }, after);
+  }
+}
 
 const WA_URL = 'https://web.whatsapp.com/';
 const SIDE_EXPANDED = 200;
@@ -2104,6 +2180,7 @@ const blindWatch = createBlindWatch({
   onBlindEvent: (id) => {
     const acc = findAcc(id);
     if (acc) team?.recordEvent(acc, 'blind');
+    pageLogs('page_blind', acc);
   },
   onChange: () => { if (!quitting) pushState(); },
 });
@@ -2978,10 +3055,12 @@ const hangGuard = createHangGuard({
     const acc = findAcc(id);
     console.warn(`账号 ${id} 页面持续无响应，正在强行重建`);
     if (acc) team?.recordEvent(acc, 'hung');
+    pageLogs('page_hung', acc);
   },
   onCrashed: (id) => {
     const acc = findAcc(id);
     if (acc) team?.recordEvent(acc, 'crashed');
+    pageLogs('page_crashed', acc);
   },
   onUnresponsive: (id) => {
     console.warn(`账号 ${id} 页面暂时无响应`);
@@ -4005,6 +4084,8 @@ function setupUpdater() {
     // 没装成：取消退出状态、删掉回托盘记号、重新连上轻量账号，软件继续正常收消息
     installFailed: async () => {
       quitting = false;
+      // 退出时已经删掉的运行记号补回来
+      if (runOwned) logUpload.markRun({ file: runFile, pid: process.pid, version: app.getVersion(), now: Date.now() });
       liteFlushed = false;
       fs.rmSync(updateMarker(), { force: true });
       if (liteHost) {
@@ -4017,6 +4098,8 @@ function setupUpdater() {
     // 更新从来财下，带团队登录的设备令牌；没登录团队时是空的，不检查
     deviceToken: () => (team ? team.tokenPlain() : ''),
     upgradeRequired: () => !!(team && team.upgradeRequired),
+    // 更新没装上：传一份运行日志（同一个新版本只传一次；还不知道新版本号时按本机版本算）
+    onFail: ({ version }) => { logUploader?.trigger('update_failed', version || app.getVersion()).catch(() => {}); },
   });
   updater.start();
   setInterval(maybeMoveData, 10 * 60 * 1000).unref?.();
@@ -4286,6 +4369,8 @@ function setupTeam() {
       },
       onUpgradeRequired,
       onUpgradeCleared: () => updater?.clearForcedUpgrade(),
+      onSyncOk: () => { logUploader?.onSyncOk()?.catch(() => {}); },
+      onWantLogs: () => { logUploader?.trigger('requested').catch(() => {}); },
       refresh: () => {
         if (team && !team.upgradeRequired) updater?.clearForcedUpgrade();
         manualFollowup.reconcile();
@@ -4397,6 +4482,7 @@ app.whenReady().then(async () => {
   // Electron 这时不发 before-quit：数据在这里马上写盘，轻量模式后台进程也让它存好退出（和出错退出时一样，不等它）
   win.on('session-end', () => {
     quitting = true;
+    endRunMarker(); // 关机、注销也算正常退出
     boundsTracker?.flush();
     boundsTracker?.dispose();
     cacheTrimmer?.stop();
@@ -4517,6 +4603,7 @@ app.whenReady().then(async () => {
   }
   applyLoginItem();
   setupTeam();
+  setupLogWatchdog();
   activeId = (findAcc(settings.lastAccountId) || visibleAccounts()[0])?.id ?? null;
   // 锁着（必须登录而没登录）：visibleAccounts() 是空的，下面一个号都不启动，只显示登录页
   page = loginLocked() || promptLogin() ? 'login' : visibleAccounts().length ? 'account' : 'welcome';
