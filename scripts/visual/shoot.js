@@ -96,6 +96,8 @@ app.whenReady().then(async () => {
       // 滚到这一块，等两帧再截，保证画完
       const r = await js(`(() => { const s = document.querySelector('section[data-shot="${name}"]'); s.scrollIntoView({ block: 'start' }); const b = s.getBoundingClientRect(); return { px: Math.round(b.left + scrollX), py: Math.round(b.top + scrollY), width: Math.round(b.width), height: Math.round(b.height), vh: innerHeight }; })()`);
       if (r.height > r.vh) throw new Error(`「${name}」这块高 ${r.height}px，超过窗口 ${r.vh}px，拆成两块`);
+      // 2 倍时窗口比半个屏幕大，xvfb 停在屏幕正中的鼠标落在页面里，滚到哪一块就把那里的行画成悬停：滚完把页面里的鼠标挪到左上角的留白
+      await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
       // 用 CDP 截图（按页面坐标）：它会等这一帧真的画完。capturePage 冷启动时偶尔拿到上一帧（还没滚动、悬停没画上）
       const shot = await dbg.sendCommand('Page.captureScreenshot', { format: 'png', clip: { x: r.px, y: r.py, width: r.width, height: r.height, scale: 1 } });
       const img = nativeImage.createFromBuffer(Buffer.from(shot.data, 'base64'));
