@@ -33,10 +33,10 @@ const PORT = String.raw`(?:6553[0-5]|655[0-2]\d|65[0-4]\d\d|6[0-4]\d{3}|[1-5]\d{
 // 但「主机:端口/路径里的 @」（http://localhost:3000/@vite/client）不是密码：冒号后面是端口加 / 时，
 // 只有 @ 后面像真的主机（IPv4 或带点的域名，后面是 : / ? # 空白或行尾）才当密码遮
 const RE_URL_CRED = new RegExp(String.raw`\b([a-z][a-z0-9+.-]{0,15}:\/\/)(?:[^\s/?#]{1,256}@(?=[A-Za-z0-9[])|[^\s/?#:@]{1,128}:(?:(?!${PORT}\/)[^\s?#]{1,256}@(?=[A-Za-z0-9[])|[^\s?#]{1,256}@(?=${HOST}(?:[:/?#\s"']|$))))`, 'gi');
-// 代理的另两种写法：主机:端口:账号:密码、账号:密码:主机:端口
-// 没写 scheme:// 的账号:密码@主机。密码里有 / 时：不能以 / 开头（不碰 https://、C:/），
+// 没写 scheme:// 的账号:密码@主机。密码里有 / 时：不能以 / 开头、中间不能有 ://（不碰 https://、C:/，也不吞掉后面的网址），
 // @ 后面要是 IPv4 或「带点的域名:端口」（x:y/z@sentry.io 这类和以前一样只遮邮箱那段）
-const RE_BARE_CRED = new RegExp(String.raw`(^|[\s"'=(,])[^\s:@/"'=(,]{1,128}:(?:[^\s/"']{1,128}@(?=[A-Za-z0-9[])|[^\s/"'][^\s"']{0,255}@(?=(?:\d{1,3}\.){3}\d{1,3}|(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,63}:\d))`, 'g');
+const RE_BARE_CRED = new RegExp(String.raw`(^|[\s"'=(,])[^\s:@/"'=(,]{1,128}:(?:[^\s/"']{1,128}@(?=[A-Za-z0-9[])|[^\s/"'](?:(?!:\/\/)[^\s"']){0,255}@(?=(?:\d{1,3}\.){3}\d{1,3}|(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,63}:\d))`, 'g');
+// 代理的另两种写法：主机:端口:账号:密码、账号:密码:主机:端口
 const RE_PROXY_HOST_FIRST = new RegExp(String.raw`(?<![\w.-])${HOST}:(\d{2,5}):[^\s:@"']{1,128}:[^\s@"']{1,128}`, 'g');
 const RE_PROXY_USER_FIRST = new RegExp(String.raw`(?<![\w.-])[^\s:@/"'=]{1,128}:[^\s@/"']{1,128}:${HOST}:(\d{2,5})\b`, 'g');
 // 先看有没有「:主机:端口」再跑上一条：它在没有空格的长行（整行中文）上每个位置都要往后看 128 个字，很慢
@@ -47,14 +47,6 @@ const RE_URL_QUERY = /\b([a-z][a-z0-9+.-]{0,15}:\/\/[^\s?#"'<>]*)\?[^\s#"'<>]*/g
 const RE_EMAIL = /[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,63})\b/g;
 const RE_TOKEN = /[A-Za-z0-9+/_=-]{24,}/g;
 const RE_DIGITS = /\d{7,}/g;
-// 不当号码遮的数：退出码、错误码（exitCode=-1073741819、code: 3221225477、signal=0xC0000005、意外退出（3221225477））
-// 和 3 到 5 段的版本号（152.0.7977.169、1.0.46）。十进制最多 10 位、十六进制最多 8 位、版本每段最多 5 位；
-// 后面紧跟字母数字、点、横线或「空格/括号 + 数字」的不算（status=1-415-555-0134 是号码）。
-// 和号码挨着的见 swapKept。前面是 + 或 +国家码 的版本号是号码（+44.20.7946.0958、+44 20.7946.0958）
-const RE_KEEP_CODE = /(?<![A-Za-z0-9_])(?:exitcode[=:] ?|exit_code=|exit code |code[=:] ?|code |status=|signal=|errno[=:] ?)-?(?:0x[0-9a-f]{1,8}|\d{1,10})(?![\w.-]|[ (]\d)/gi;
-const RE_KEEP_EXIT_CN = /退出了?（-?\d{1,10}(?=）)/g;
-const RE_KEEP_VERSION = /(?<![\w.+])(?<!\+[\d ()-]{1,8})\d{1,5}(?:\.\d{1,5}){2,4}(?!\w|\.\d)/g;
-const RE_KEPT = /\u0000([\uE000-\uF8FF])\u0000/g;
 
 // 24 位以上的串：像令牌、密钥（字母和数字混着，或没有斜杠且大小写混着）才遮；
 // ERR_TUNNEL_CONNECTION_FAILED、/Applications/WAswitch/Contents 这类留着，排查要看
@@ -75,48 +67,8 @@ function phoneLike(m) {
   return /[ -]/.test(m);
 }
 
-const PHONE_MASK = (m) => (phoneLike(m) ? `${m[0] === '+' ? '+' : ''}***${m.replace(/\D/g, '').slice(-4)}` : m);
-// 第一段以外有一段只有 1 位（1.0.47、152.0.7977.169、22.04.3）；1.415.555.0134 这种只有国家码是 1 位的不算
-const ONE_DIGIT_GROUP = /\.\d(?:\.|$)/;
-
-// 找出要留的退出码和版本号，换成记号（kept 收原文）。先在原样的行上找号码（RE_PHONE + phoneLike 会遮的段）：
-// 挨着或碰到号码的退出码不留；号码段里的版本号只有在这段的数字全是版本号、而且每个版本号第一段以外都有一段只有 1 位时才留
-// （「1.0.47 (152.0.7977.169)」留，「+49 (0)30 1234.56.78」「(030.1234.5678)」「(1.415.555.0134)」照样遮）
-function swapKept(s, kept) {
-  const phones = [];
-  for (const m of s.matchAll(RE_PHONE)) if (phoneLike(m[0])) phones.push([m.index, m.index + m[0].length]);
-  const cands = [];
-  for (const re of [RE_KEEP_CODE, RE_KEEP_EXIT_CN]) for (const m of s.matchAll(re)) cands.push({ a: m.index, b: m.index + m[0].length, v: false });
-  for (const m of s.matchAll(RE_KEEP_VERSION)) cands.push({ a: m.index, b: m.index + m[0].length, v: true, one: ONE_DIGIT_GROUP.test(m[0]) });
-  // 每段号码：段里的数字是不是全在「第一段以外有 1 位段的版本号」里
-  const covered = new Uint8Array(s.length);
-  for (const c of cands) if (c.v && c.one) covered.fill(1, c.a, c.b);
-  const explained = phones.map(([a, b]) => {
-    for (let i = a; i < b; i++) if (!covered[i] && s[i] >= '0' && s[i] <= '9') return false;
-    return true;
-  });
-  let p = 0;
-  const ok = cands.sort((x, y) => x.a - y.a || y.b - x.b).filter((c) => {
-    while (p < phones.length && phones[p][1] < c.a) p++; // phones 按位置排好，c.a 只增不减
-    for (let j = p; j < phones.length && phones[j][0] <= c.b; j++) {
-      if (!c.v || !c.one || !explained[j]) return false;
-    }
-    return true;
-  });
-  let out = '';
-  let at = 0;
-  for (const c of ok) {
-    if (c.a < at || kept.length >= 0x1900) continue; // 重叠的只留前一个
-    out += `${s.slice(at, c.a)}\u0000${String.fromCharCode(0xE000 + kept.push(s.slice(c.a, c.b)) - 1)}\u0000`;
-    at = c.b;
-  }
-  return out + s.slice(at);
-}
-
 function scrubLine(line) {
   let s = line.length > LINE_MAX ? line.slice(0, LINE_MAX) : line;
-  // 下面留数用 \u0000 做记号：原文里的 \u0000 先换掉，伪造的记号就换不回别的东西
-  if (s.includes('\u0000')) s = s.replace(/\u0000/g, '\uFFFD');
   s = s.replace(RE_WIN_USER, '$1***').replace(RE_MAC_USER, '$1***').replace(RE_LINUX_USER, '$1***');
   s = s.replace(RE_URL_CRED, `$1${HIDDEN}@`);
   s = s.replace(RE_PROXY_HOST_FIRST, `$1:$2:${HIDDEN}`);
@@ -125,12 +77,8 @@ function scrubLine(line) {
   s = s.replace(RE_URL_QUERY, '$1');
   s = s.replace(RE_EMAIL, '***@$1');
   s = s.replace(RE_TOKEN, (m) => (tokenLike(m) ? HIDDEN : m));
-  // 留着的数先换成不含数字的记号，遮完号码再换回来
-  const kept = [];
-  s = swapKept(s, kept);
-  s = s.replace(RE_PHONE, PHONE_MASK);
+  s = s.replace(RE_PHONE, (m) => (phoneLike(m) ? `${m[0] === '+' ? '+' : ''}***${m.replace(/\D/g, '').slice(-4)}` : m));
   s = s.replace(RE_DIGITS, (m) => `***${m.slice(-4)}`);
-  if (kept.length) s = s.replace(RE_KEPT, (m, c) => kept[c.charCodeAt(0) - 0xE000] ?? m);
   return s.length > LINE_MAX ? s.slice(0, LINE_MAX) : s;
 }
 
