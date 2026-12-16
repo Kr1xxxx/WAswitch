@@ -893,7 +893,7 @@ body.wa-view #panel { border-left-color: transparent; }
 
 /* ---------- 右侧工作台的「AI 回复」页（自然滚动对话流 + 暖纸一体化多模型底盒，ai-reply.js） ---------- */
 .ar-host, .ar { display: flex; flex-direction: column; flex: 1; min-height: 0; user-select: none; }
-/* 输入框左下：读最近条数（10/20/40 条）与新对话 */
+/* 输入框左下：读最近几条消息（只在没有模型菜单时）与新对话 */
 .ar-msgs-sel {
   -webkit-appearance: none; appearance: none; flex: none;
   height: var(--h-s); padding: 0 18px 0 6px; border: 0; border-radius: var(--r-s);
@@ -1005,7 +1005,9 @@ body.wa-view #panel { border-left-color: transparent; }
 .ar-send.stop svg rect { fill: currentColor; }
 .ar-send.stop:hover { background: var(--sand-11); }
 /* 向上弹出同心圆角模型单选菜单（14px 外角 - 8px 内垫 = 6px 行角） */
-.ar-model-menu { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 25; width: 248px; max-width: 100%; max-height: 240px; overflow-y: auto; padding: 8px; border-radius: var(--r-l); border: var(--hair) solid var(--sand-6); background: var(--white); box-shadow: 0 8px 24px var(--sand-a4); display: flex; flex-direction: column; gap: 2px; }
+/* 菜单本身不滚：模型多了只滚模型那一段（.ar-model-list），最下面「读最近消息」一直在 */
+.ar-model-menu { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 25; width: 248px; max-width: 100%; max-height: 240px; overflow: hidden; padding: 8px; border-radius: var(--r-l); border: var(--hair) solid var(--sand-6); background: var(--white); box-shadow: 0 8px 24px var(--sand-a4); display: flex; flex-direction: column; gap: 2px; }
+.ar-model-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .ar-model-menu[hidden] { display: none; }
 .ar-model-item { width: 100%; min-height: 34px; padding: 0 8px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
 .ar-model-item:hover { background: var(--sand-a3); }
@@ -1016,6 +1018,13 @@ body.wa-view #panel { border-left-color: transparent; }
 .ar-mi-hint { font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-10); white-space: nowrap; }
 .ar-mi-chk { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; color: var(--sand-12); opacity: 0; }
 .ar-model-item[aria-checked="true"] .ar-mi-chk { opacity: 1; }
+/* 菜单最下面一行：读最近 10 / 20 / 40 条消息（有模型菜单时条数放这里，底栏左下只放模型和新对话） */
+.ar-msgs-row { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; padding: 6px 0 0 8px; border-top: var(--hair) solid var(--gold-4); }
+.ar-msgs-label { font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-11); white-space: nowrap; }
+.ar-msgs-opts { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.ar-msgs-opt { flex: none; height: var(--h-s); padding: 0 8px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-12); white-space: nowrap; cursor: pointer; font-variant-numeric: tabular-nums; transition: background-color var(--fx) var(--fx-ease); }
+.ar-msgs-opt:hover { background: var(--sand-a3); }
+.ar-msgs-opt[aria-checked="true"] { background: var(--gold-3); font-weight: var(--fw-strong); }
 
 /* ---------- 撤销提示：删除、清空、解散分组以后出现几秒 ---------- */
 .undo { position: fixed; z-index: 60; display: flex; align-items: center; gap: 12px; height: 36px; padding: 4px 4px 4px 14px; border-radius: var(--r-m); border: var(--hair) solid var(--field); background: var(--white); color: var(--text); font-size: var(--fs-m); box-shadow: 0 4px 12px var(--sand-a4); white-space: nowrap; -webkit-app-region: no-drag; animation: fx-fade var(--fx) var(--fx-ease) backwards; }
