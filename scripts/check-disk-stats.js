@@ -269,8 +269,8 @@ function assertClean(line) {
     mode = 'slow';
     const p = w.forDiag();
     await flush();
-    const timer = ft.list.filter((t) => t.kind === 'timeout' && !t.cleared).pop();
-    assert.strictEqual(timer.ms, 2000, '最多等 2 秒');
+    const timer = ft.list.filter((t) => t.kind === 'timeout' && !t.cleared && t.ms === 2000).pop();
+    assert.ok(timer, '最多等 2 秒');
     timer.fn();
     assert.strictEqual((await p).queueKb, 2, '等不到就用上次的');
     release({ queueKb: 99, files: 0, totalMb: 0, maxKb: 0, over500: 0 });
@@ -278,6 +278,62 @@ function assertClean(line) {
     assert.strictEqual(w.last.queueKb, 99, '慢的那次量完后记下来，下次用');
     mode = 'fail';
     assert.strictEqual((await w.forDiag()).queueKb, 99, '出错用上次的');
+  });
+
+  await test('9. 译文还没开始存（trDir 是 null）：不算 0 个，整行是「没量到」', async () => {
+    const queue = put('userData9/crm-queue.bin', 2048);
+    const spy = spyFs();
+    assert.strictEqual(await ds.collect({ queueFile: queue, trDir: null, fsp: spy.fsp }), null);
+    assert.strictEqual(spy.calls.length, 0, '不去读');
+    const logs = [];
+    const ft = fakeTimers();
+    const w = ds.createDiskWatch({ paths: () => ({ queueFile: queue, trDir: null }), log: (s) => logs.push(s), timers: ft.timers });
+    await w.tick();
+    assert.deepStrictEqual(logs, [ds.NOT_MEASURED]);
+    assert.strictEqual(await w.forDiag(), null);
+    assert.ok(!logs.some((l) => l.includes('译文文件 0 个')));
+  });
+
+  await test('10. stat / readdir 一直不回：30 秒后算没量成，下一次重新量，不让以后每天的都停掉', async () => {
+    const ft = fakeTimers();
+    const logs = [];
+    let hang = true;
+    let readdirs = 0;
+    const fakeFs = {
+      readdir: (p, opts) => {
+        readdirs += 1;
+        if (hang) return new Promise(() => {}); // 永远不回
+        return Promise.resolve(opts && opts.withFileTypes ? [] : []);
+      },
+      stat: () => (hang ? new Promise(() => {}) : Promise.reject(Object.assign(new Error('no'), { code: 'ENOENT' }))),
+    };
+    const w = ds.createDiskWatch({
+      paths: () => ({ queueFile: '', trDir: '/tr' }),
+      log: (s) => logs.push(s),
+      collectFn: (p) => ds.collect({ ...p, fsp: fakeFs }),
+      timers: ft.timers,
+    });
+    const runTimer = () => ft.list.filter((t) => t.kind === 'timeout' && !t.cleared && t.ms === ds.RUN_MS).pop();
+    const t1 = w.tick();
+    await flush();
+    assert.strictEqual(readdirs, 1);
+    const rt = runTimer();
+    assert.ok(rt && rt.unrefd, '一次量最多 30 秒，定时器 unref');
+    rt.fn();
+    await t1;
+    assert.deepStrictEqual(logs, [ds.FAILED], '超时算没量成');
+    // 第二天还卡着：重新量（不是接着等上一次），只记一次没量成
+    const t2 = w.tick();
+    await flush();
+    assert.strictEqual(readdirs, 2, '下一次是新的一次');
+    runTimer().fn();
+    await t2;
+    assert.deepStrictEqual(logs, [ds.FAILED]);
+    // 好了：照常记一行
+    hang = false;
+    await w.tick();
+    assert.strictEqual(readdirs, 3);
+    assert.deepStrictEqual(logs, [ds.FAILED, ds.formatLine({ queueKb: 0, files: 0, totalMb: 0, maxKb: 0, over500: 0 })]);
   });
 
   fs.rmSync(tmp, { recursive: true, force: true });

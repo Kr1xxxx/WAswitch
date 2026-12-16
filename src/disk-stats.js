@@ -15,6 +15,7 @@ const MAX_FILES = 20000;
 const FIRST_MS = 60 * 1000;
 const EVERY_MS = 24 * 3600 * 1000;
 const DIAG_MS = 2000;
+const RUN_MS = 30 * 1000; // 一次最多量 30 秒：stat、readdir 一直不回也不能让以后每天的都停掉
 const FAILED = '本机文件：没量成';
 const NOT_MEASURED = '本机文件：没量到';
 
@@ -33,8 +34,10 @@ async function statSize(fsp, file) {
 }
 
 // 返回 { queueKb, files, totalMb, maxKb, over500 }；待传文件没有算 0，译文文件夹没有算 0 个。
+// trDir 是 null（译文还没开始存，不知道在哪）：返回 null，记「没量到」，不当成 0 个。
 // 别的读不了（不是 ENOENT）就抛出，由调用的人记「没量成」。
 async function collect({ queueFile, trDir, fsp = fs.promises, maxDirs = MAX_DIRS, maxFiles = MAX_FILES } = {}) {
+  if (trDir == null) return null;
   let queueBytes = 0;
   if (queueFile) {
     try {
@@ -102,6 +105,7 @@ function createDiskWatch({
   firstMs = FIRST_MS,
   everyMs = EVERY_MS,
   diagMs = DIAG_MS,
+  runMs = RUN_MS,
 } = {}) {
   let last = null;
   let running = null;
@@ -110,13 +114,25 @@ function createDiskWatch({
   let firstTimer = null;
   let everyTimer = null;
 
+  // 同一时间只量一次；超过 runMs 还没量完就算失败，下次重新量（晚到的结果不要）
   function measure() {
     if (running) return running;
-    running = Promise.resolve()
-      .then(() => collectFn(paths()))
-      .then((r) => { last = r; return r; })
-      .finally(() => { running = null; });
-    return running;
+    let timer = null;
+    const run = Promise.race([
+      Promise.resolve().then(() => collectFn(paths())),
+      new Promise((resolve, reject) => {
+        timer = timers.setTimeout(() => reject(new Error('timeout')), runMs);
+        timer?.unref?.();
+      }),
+    ]).then((r) => {
+      if (running === run) last = r;
+      return r;
+    }).finally(() => {
+      if (timer) timers.clearTimeout(timer);
+      if (running === run) running = null;
+    });
+    running = run;
+    return run;
   }
 
   async function tick() {
@@ -166,4 +182,4 @@ function createDiskWatch({
   return { start, stop, tick, forDiag, get last() { return last; } };
 }
 
-module.exports = { CAP, BATCH, MAX_DIRS, MAX_FILES, FIRST_MS, EVERY_MS, DIAG_MS, FAILED, NOT_MEASURED, collect, formatLine, createDiskWatch };
+module.exports = { CAP, BATCH, MAX_DIRS, MAX_FILES, FIRST_MS, EVERY_MS, DIAG_MS, RUN_MS, FAILED, NOT_MEASURED, collect, formatLine, createDiskWatch };

@@ -4835,12 +4835,14 @@ handleShell('netlog:clear', () => {
 const diskWatch = require('./disk-stats').createDiskWatch({
   paths: () => ({
     queueFile: crmQueue ? crmQueue.file : path.join(app.getPath('userData'), 'crm-queue.bin'),
-    trDir: trIpc.trStore ? trIpc.trStore.dir : '',
+    trDir: trIpc.trStore ? trIpc.trStore.dir : null, // 译文还没开始存：算没量到
   }),
   isQuitting: () => quitting,
 });
 // 一键复制脱敏诊断信息：锁屏/未登录/必更新状态严格拦截，严禁读业务数据或写剪贴板
 handleShell('diag:copy', async () => {
+  if (uiPrivacyLocked()) return { ok: false };
+  const disk = await diskWatch.forDiag(); // 先量（最多 2 秒），再取账号和连接记录，复制出去的不是 2 秒前的
   if (uiPrivacyLocked()) return { ok: false };
   const pcOnline = typeof electronNet === 'undefined' || electronNet.isOnline();
   const diagAccounts = visibleAccounts().map((acc) => {
@@ -4863,8 +4865,6 @@ handleShell('diag:copy', async () => {
     };
   });
   const events = netLog ? netLog.load().filter((e) => !isParkedId(e.id)) : [];
-  const disk = await diskWatch.forDiag();
-  if (uiPrivacyLocked()) return { ok: false };
   const { text, count } = buildDiagReport({
     version: app.getVersion(),
     platform: process.platform,

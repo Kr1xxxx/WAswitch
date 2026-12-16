@@ -404,6 +404,8 @@ function extractDiagCopyHandler(src) {
     const lockedMid = await runHandler({ lockDuringDisk: true });
     assert.deepStrictEqual(lockedMid.res, { ok: false }, '量文件时锁屏必须返回 { ok: false }');
     assert.strictEqual(lockedMid.copyCalls, 0, '量文件时锁屏不写剪贴板');
+    assert.strictEqual(lockedMid.visibleReads, 0, '先量文件再读账号：锁了就不读账号');
+    assert.strictEqual(lockedMid.netLogReads, 0, '先量文件再读连接记录：锁了就不读');
 
     // 量到了：诊断里有本机文件那一行；没量到：写「没量到」
     const diskRun = await runHandler({ disk: { queueKb: 3225, files: 1234, totalMb: 204, maxKb: 1873, over500: 3 } });
