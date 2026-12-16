@@ -17,8 +17,9 @@ function folderPath(documentsDir) {
 }
 
 // 名字本身合不合格：一段文件名，没有任何分隔符（/ 和 \ 在所有系统上都不认），不是 . 或 ..
+// 冒号在所有系统上都不认：Windows 上 `a.pdf:x` 是同一个文件的另一个数据流（`evil.exe::$DATA` 就是 evil.exe）
 function validName(name) {
-  if (typeof name !== 'string' || !name || name.length > MAX_NAME || name.includes('\0')) return false;
+  if (typeof name !== 'string' || !name || name.length > MAX_NAME || name.includes('\0') || name.includes(':')) return false;
   if (name === '.' || name === '..') return false;
   return path.basename(name) === name && path.posix.basename(name) === name && path.win32.basename(name) === name;
 }
@@ -50,9 +51,17 @@ async function list(dir, fsImpl = fs) {
   return out;
 }
 
+// Windows、Mac 的文件名不分大小写（Mac 上还可能是另一种 Unicode 写法）；别的系统一个字都不能差
+function sameName(a, b, platform) {
+  if (platform === 'win32' || platform === 'darwin') return a.normalize('NFC').toLowerCase() === b.normalize('NFC').toLowerCase();
+  return a === b;
+}
+
 // 名字换成文件夹里真实文件的绝对路径；不合格返回 null。
 // 防软链和 .. 逃逸，做法同 downloads.js 的 isWithinDownloadDir：lstat 是普通文件，真实路径的上一级就是文件夹的真实路径。
-function resolve(dir, name, fsImpl = fs) {
+// 真实文件的名字也要过一遍：Windows 的 8.3 短名（`SETUP~1.EXE`、`SECRET~1`）会指到列表里藏起来的文件，
+// 所以真名本身不能是要藏的，而且要和界面给的名字一样（Windows、Mac 不分大小写）。
+function resolve(dir, name, fsImpl = fs, platform = process.platform) {
   if (typeof dir !== 'string' || !dir || skipName(name)) return null;
   const file = path.join(dir, name);
   const realpath = fsImpl.realpathSync.native || fsImpl.realpathSync;
@@ -61,6 +70,8 @@ function resolve(dir, name, fsImpl = fs) {
     const realDir = realpath(dir);
     const realFile = realpath(file);
     if (path.dirname(realFile) !== realDir) return null;
+    const realName = path.basename(realFile);
+    if (skipName(realName) || !sameName(realName, name, platform)) return null;
     const rel = path.relative(realDir, realFile);
     if (!rel || rel !== path.basename(realFile)) return null;
     return realFile;
@@ -181,4 +192,4 @@ function createShelf({ dir, fs: fsImpl = fs, getFileIcon, fallbackIcon, startDra
   return { dir, list: listFiles, drag, reveal, openDir, iconFor: (name, mtimeMs) => icons.get(name, mtimeMs) };
 }
 
-module.exports = { FOLDER_NAME, MAX_FILES, MAX_NAME, folderPath, validName, skipName, list, resolve, createIconCache, createShelf };
+module.exports = { FOLDER_NAME, MAX_FILES, MAX_NAME, folderPath, validName, skipName, sameName, list, resolve, createIconCache, createShelf };

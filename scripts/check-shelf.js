@@ -1,6 +1,6 @@
 // 自检：常用资料（src/shelf.js）的纯逻辑，用 node 直接跑，只在临时文件夹里建文件。
 //   列文件：只列第一层的普通文件；跳过软链接、隐藏文件、~$ 临时文件、desktop.ini、Thumbs.db、可执行文件；按名字排；最多 200 个
-//   resolve：..、/ 和 \、软链文件、软链文件夹、悬空链接、超长名字、NUL、可执行文件都拿不到路径
+//   resolve：..、/ 和 \、冒号、软链文件、软链文件夹、悬空链接、超长名字、NUL、可执行文件都拿不到路径；真名（8.3 短名展开后）也要过一遍
 //   图标：拿不到、拿到空图标、拿图标出错都用兜底图标，永远不给空图标；改了文件以后重新取
 //   拖动：没锁、在账号页、资料条开着、主壳发来的，少一个都不拖
 // 运行：node scripts/check-shelf.js
@@ -107,6 +107,30 @@ async function main() {
     const linkedDir = path.join(root, 'linked-shelf');
     fs.symlinkSync(dir, linkedDir);
     check(shelf.resolve(linkedDir, 'Price list 2026.pdf') === real(path.join(dir, 'Price list 2026.pdf')), '资料文件夹本身是软链时照样能取');
+  }
+
+  // ---------- 真实文件名也要过一遍（Windows 8.3 短名、数据流、大小写） ----------
+  // 假的 fs：每个名字都是普通文件，realpathSync.native 把界面给的名字换成 map 里的真名（像 Windows 把短名展开）
+  const D = path.join(path.sep, 'docs', 'WAswitch 资料');
+  const stubFs = (map) => {
+    const realpath = (p) => (p === D ? D : path.join(D, map[path.basename(p)] || path.basename(p)));
+    realpath.native = realpath;
+    return { lstatSync: () => ({ isFile: () => true, mtimeMs: 1 }), realpathSync: realpath };
+  };
+  const shortFs = stubFs({ 'SETUP~1.PDF': 'setup.exe', 'SECRET~1': '.hidden', 'OFFER~1.PDF': 'Price list 2026.pdf', 'TEMP~1.XLS': '~$Price list.xlsx', 'Price List 2026.PDF': 'Price list 2026.pdf' });
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    check(shelf.resolve(D, 'SETUP~1.PDF', shortFs, platform) === null, `resolve 拒绝（${platform}）：短名指到可执行文件`);
+    check(shelf.resolve(D, 'SECRET~1', shortFs, platform) === null, `resolve 拒绝（${platform}）：短名指到隐藏文件`);
+    check(shelf.resolve(D, 'TEMP~1.XLS', shortFs, platform) === null, `resolve 拒绝（${platform}）：短名指到 Office 临时文件`);
+    check(shelf.resolve(D, 'OFFER~1.PDF', shortFs, platform) === null, `resolve 拒绝（${platform}）：短名指到另一个能列出来的文件`);
+    check(shelf.resolve(D, 'Price list 2026.pdf', shortFs, platform) === path.join(D, 'Price list 2026.pdf'), `resolve（${platform}）：真名一样的照常给`);
+  }
+  check(shelf.resolve(D, 'Price List 2026.PDF', shortFs, 'win32') === path.join(D, 'Price list 2026.pdf'), 'Windows 上只差大小写可以');
+  check(shelf.resolve(D, 'Price List 2026.PDF', shortFs, 'darwin') === path.join(D, 'Price list 2026.pdf'), 'Mac 上只差大小写可以');
+  check(shelf.resolve(D, 'Price List 2026.PDF', shortFs, 'linux') === null, 'Linux 上大小写不一样就不是同一个');
+  check(shelf.sameName('Café.pdf'.normalize('NFD'), 'Café.pdf', 'darwin') && !shelf.sameName('Café.pdf'.normalize('NFD'), 'Café.pdf', 'linux'), 'Mac 上 Unicode 两种写法算同一个名字');
+  for (const name of ['evil.exe::$DATA', 'Price list 2026.pdf:secret', 'Price list 2026.pdf::$DATA', 'C:Price list 2026.pdf', ':']) {
+    check(!shelf.validName(name) && shelf.resolve(D, name, stubFs({}), 'win32') === null && shelf.resolve(dir, name) === null, `resolve 拒绝带冒号的名字：${name}`);
   }
 
   // ---------- 200 个上限 ----------
