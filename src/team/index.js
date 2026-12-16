@@ -106,6 +106,7 @@ class TeamSync {
     this.foreign = false;
     this.upgradeRequired = false;
     this.minVersion = '';
+    this.fullSyncDays = null;
     this.noWrite = false; // 启动时 team.json 读不出来：这次运行不写它（见 load）
     this.persistFailing = false;
     this.persistDirty = false;
@@ -731,6 +732,15 @@ class TeamSync {
     if (r.data.want_logs === true && this.hooks.onWantLogs) {
       try { this.hooks.onWantLogs(); } catch {}
     }
+    if (Object.hasOwn(r.data, 'full_sync_days') && Number.isInteger(r.data.full_sync_days)) {
+      const fsd = r.data.full_sync_days;
+      if (fsd === 0 || (fsd >= 7 && fsd <= 90)) {
+        this.fullSyncDays = fsd;
+        if (this.hooks.onFullSyncDays) {
+          try { this.hooks.onFullSyncDays(fsd); } catch {}
+        }
+      }
+    }
     const next = Math.min(900, Math.max(60, Number(r.data.next_sync_s) || 120)) * 1000;
     this.schedule(r.data.more === true && !defer ? 1000 : next);
     // 本机还有没加入团队的号：自动加入（登录后第一次同步、启动后第一次同步都会走到这里）
@@ -753,6 +763,9 @@ class TeamSync {
       this.state.lastErrorDetail = '';
       this.persist();
       this.applyParking();
+      if (this.hooks.onRevoked) {
+        try { this.hooks.onRevoked(); } catch {}
+      }
       this.hooks.refresh();
       this.schedule(IDLE_CHECK_MS);
       return { revoked: true, error: '这台电脑已被管理员停用' };

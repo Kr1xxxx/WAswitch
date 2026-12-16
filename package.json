@@ -41,6 +41,7 @@
     "check:updater": "node scripts/check-updater.js",
     "check:log-upload": "node scripts/check-log-upload.js",
     "check:sync-probe": "node scripts/check-sync-probe.js",
+    "check:full-sync": "node scripts/check-full-sync.js",
     "check:cloud-net": "node scripts/check-cloud-net.js && node scripts/check-cloud-net-electron.js",
     "check:upload-release": "node scripts/check-upload-cloud-release.js",
     "check:ports": "node scripts/check-ports.js && node scripts/check-proxy-pass.js",

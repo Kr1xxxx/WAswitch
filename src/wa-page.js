@@ -14,6 +14,7 @@ const { withTimeout, quickKeyOf } = require('./unreplied');
 const ISOLATED_WORLD = 1001; // 固定的隔离环境编号，和页面自己的脚本互不可见
 const TIMEOUTS = Object.freeze({ short: 5000, lookup: 20000, media: 30000 });
 const ISOLATED_TIMEOUT = Symbol('isolated-timeout');
+const MAIN_TIMEOUT = Symbol('main-timeout');
 let isolatedObserver = null;
 
 function setIsolatedObserver(obs) {
@@ -40,6 +41,19 @@ async function runIsolated(wc, code, { timeout = TIMEOUTS.short, caller = '', ob
     }
     return res;
   }
+  return { ok: false, error: res && res.error };
+}
+
+// 受限单入口主世界只读执行（仅限后台完整同步办法 2 内存快照回退使用）。
+// 强制 observe: false（绝不连累 hangGuard），带超时保护与销毁守卫；原有全部方法继续 100% 锁定 ISOLATED_WORLD = 1001。
+async function runMainReadonly(wc, code, { timeout = TIMEOUTS.short } = {}) {
+  if (!wc || wc.isDestroyed()) return { ok: false, destroyed: true };
+  const p = Promise.resolve()
+    .then(() => wc.executeJavaScript(code, false))
+    .then((value) => ({ ok: true, value }), (error) => ({ ok: false, error }));
+  const res = await withTimeout(p, timeout, MAIN_TIMEOUT);
+  if (res === MAIN_TIMEOUT) return { ok: false, timeout: true };
+  if (res && res.ok) return res;
   return { ok: false, error: res && res.error };
 }
 
@@ -2164,5 +2178,5 @@ async function readSelection(wc) {
   return { text: r.text.slice(0, 4000), src: typeof r.src === 'string' ? r.src.slice(0, 4000) : '', copyOnly: r.copyOnly === true, x: n(r.x), y: n(r.y), w: n(r.w), h: n(r.h), top: n(r.top), vw: n(r.vw), vh: n(r.vh) };
 }
 
-module.exports = { PENCIL_D, TIMEOUTS, runIsolated, setIsolatedObserver, takeChatSnaps, MAX_MSGS_LIMIT, SELECTORS, loginState, loginStateDetail, pageShown, readChatList, findQuickRow, QUICK_ROW_CODE, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
+module.exports = { PENCIL_D, TIMEOUTS, runIsolated, runMainReadonly, setIsolatedObserver, takeChatSnaps, MAX_MSGS_LIMIT, SELECTORS, loginState, loginStateDetail, pageShown, readChatList, findQuickRow, QUICK_ROW_CODE, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
 

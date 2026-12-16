@@ -88,6 +88,7 @@ const { createNetWatch, formatOfflineNotice, netDownDetail } = require('./net-wa
 const { createBlindWatch } = require('./blind-watch');
 const { buildDiagReport } = require('./diag-copy');
 const syncProbeMod = require('./sync-probe');
+const fullSyncMod = require('./full-sync');
 
 // 页面缩放的几档（和 Chrome 一样），网页版号默认 90%
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
@@ -201,6 +202,7 @@ const runOwned = isPrimary && !movingData; // 第二个实例不碰记号
 let logUploader = null;
 let logWatch = null;
 let syncProbe = null;
+let fullSync = null;
 let installingVersion = ''; // 正要去装的新版本：退出时留着记号，下次启动看装没装上
 if (runOwned) try {
   const crashTimes = [...crashHistory(), crashedAtFromArgv()].filter(Boolean);
@@ -236,6 +238,7 @@ function pageLogs(reason, acc) {
 }
 function endRunMarker() {
   try { syncProbe?.stop(); } catch {}
+  try { fullSync?.stop(); } catch {}
   try { logWatch?.stop(); } catch {}
   // 去装更新：记号留着（带 installing），下次启动时看新版本装没装上
   if (runOwned && !installingVersion) logUpload.endRun(runFile);
@@ -818,7 +821,7 @@ const memoryManager = new memory.MemoryManager(settings, {
   },
   isBackground: (id) => id !== activeId || page !== 'account' || !winShown(),
   unreadOf: (id) => notifier.unread.get(id) || 0,
-  skip: (id) => problems.has(id) || isParkedId(id) || downloads.isDownloading(id) || crmReading.has(id) || Boolean(syncProbe?.isScanning(id)), // 出错、停用、正在下载、采集或只读探测的账号不刷新
+  skip: (id) => problems.has(id) || isParkedId(id) || downloads.isDownloading(id) || crmReading.has(id) || Boolean(syncProbe?.isScanning(id)) || Boolean(fullSync?.isScanning(id)), // 出错、停用、正在下载、采集、只读探测或后台完整同步的账号不刷新
   beforeRecycle: (id) => withTimeout(crmReadWeb(id), 8000, null), // 回收刷新前先刷一次采集快照，防冲掉刚发未入队消息
   onUpdate: () => { notifier.refresh(); pushState(); },
 });
@@ -2554,6 +2557,7 @@ function parkAccount(acc) {
   netWatch.forget(acc.id);
   blindWatch.forget(acc.id);
   if (typeof syncProbe !== 'undefined') syncProbe?.abortAccount(acc.id);
+  if (typeof fullSync !== 'undefined') fullSync?.abortAccount(acc.id);
   dropBootQueued(acc.id);
   if (isLite(acc)) liteHost.stop(acc.id); else destroyView(acc.id);
   clearRetry(acc.id);
@@ -2862,6 +2866,7 @@ async function checkLogin(acc) {
     }
     if (state === 'needs_qr') {
       if (typeof syncProbe !== 'undefined') syncProbe?.noteAccountNeedsQr(acc.id);
+      if (typeof fullSync !== 'undefined') fullSync?.noteAccountNeedsQr(acc.id);
       mcp?.controller.gate.clearAccount(acc.id);
       if (typeof notifier.update === 'function') notifier.update(acc, 0, { isActive: false });
       if (typeof rememberUnread === 'function') rememberUnread(acc.id, 0);
@@ -3403,6 +3408,7 @@ function destroyView(id) {
   netWatch.forget(id);
   blindWatch.forget(id);
   if (typeof syncProbe !== 'undefined') syncProbe?.abortAccount(id);
+  if (typeof fullSync !== 'undefined') fullSync?.abortAccount(id);
   phoneRead.delete(id);
   blankCount.delete(id);
   loadStartedAt.delete(id);
@@ -3870,6 +3876,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
   netWatch.forget(id);
   blindWatch.forget(id);
   if (typeof syncProbe !== 'undefined') syncProbe?.abortAccount(id);
+  if (typeof fullSync !== 'undefined') fullSync?.onRemoveAccount(acc);
   dropBootQueued(id);
   const lite = isLite(acc);
   if (lite) await liteHost.logout(id); else destroyView(id);
@@ -4312,6 +4319,7 @@ function crmReconcile() {
     }
   }
   if (rebackfilled) saveAccounts();
+  if (typeof fullSync !== 'undefined') fullSync?.reconcileAccounts();
 }
 // 网页版号：每个号读各自打开着的那个对话的最后 50 条（只读，不点、不滚动、不改已读）。
 // 员工正在看的号每 15 秒读一次；后台号，和窗口最小化、藏到托盘、在设置等别的页面、锁着时，每 60 秒（crm/web.js 的 dueReads）。
@@ -4405,6 +4413,7 @@ async function checkLoginLock() {
   if (now) {
     console.warn('团队后台要求登录：所有账号停下，显示登录页');
     if (typeof syncProbe !== 'undefined') syncProbe?.abortAll();
+    if (typeof fullSync !== 'undefined') fullSync?.abortAll();
     cancelBootByGen();
     abortConfirm();
     closeContextMenu();
@@ -4475,6 +4484,7 @@ function setupTeam() {
         notifier.clearPopups();
         blindWatch.resetAll();
         syncProbe?.onPersonChanged();
+        fullSync?.onPersonChanged();
         lastPeers.clear();
         manualFollowup.onPersonChanged();
         urTr.clear();
@@ -4489,6 +4499,7 @@ function setupTeam() {
         notifier.clearPopups();
         blindWatch.resetAll();
         syncProbe?.onLogout();
+        fullSync?.onTokenGone();
         lastPeers.clear();
         manualFollowup.onTokenGone();
         urTr.clear();
@@ -4498,6 +4509,8 @@ function setupTeam() {
       },
       onUpgradeRequired,
       onUpgradeCleared: () => updater?.clearForcedUpgrade(),
+      onRevoked: () => { fullSync?.onRevoked(); },
+      onFullSyncDays: (days) => { fullSync?.setFullSyncDays(days); },
       onSyncOk: () => { logUploader?.onSyncOk()?.catch(() => {}); },
       onWantLogs: () => { logUploader?.trigger('requested').catch(() => {}); },
       refresh: () => {
@@ -4748,15 +4761,16 @@ app.whenReady().then(async () => {
   // 电脑睡眠醒来后，网络和 Clash 需要几秒恢复，之后重连所有连不上的账号
   setInterval(checkIdleLock, LOCK_POLL_MS);
   // 系统锁屏时直接锁上，回来解开系统锁屏后还要右滑一次
-  powerMonitor.on('lock-screen', () => { blindWatch.pauseAll(); syncProbe?.abortAll(); if (settings.lockMinutes) setLocked(true); });
-  powerMonitor.on('suspend', () => { blindWatch.pauseAll(); syncProbe?.abortAll(); if (settings.lockMinutes) setLocked(true); });
-  powerMonitor.on('unlock-screen', () => { syncProbe?.noteResume(); });
+  powerMonitor.on('lock-screen', () => { blindWatch.pauseAll(); syncProbe?.abortAll(); fullSync?.abortAll(); if (settings.lockMinutes) setLocked(true); });
+  powerMonitor.on('suspend', () => { blindWatch.pauseAll(); syncProbe?.abortAll(); fullSync?.abortAll(); if (settings.lockMinutes) setLocked(true); });
+  powerMonitor.on('unlock-screen', () => { syncProbe?.noteResume(); fullSync?.noteResume(); });
   powerMonitor.on('resume', () => checkDndEnd());
   const onPowerResume = () => {
     hangGuard.noteResume();
     netWatch.noteResume();
     blindWatch.noteResume();
     syncProbe?.noteResume();
+    fullSync?.noteResume();
     offlineWatch.restart();
     crmQueue?.sweep();
     setTimeout(reconnectStuck, 5000);
@@ -4805,6 +4819,37 @@ app.whenReady().then(async () => {
     isAccountBusy: (id) => pendingLoad.has(id) || rebuilding.has(id) || problems.has(id) || viewStarting.has(id),
   }) : null;
   if (syncProbeMod.ENABLED && syncProbe) syncProbe.start();
+  fullSync = fullSyncMod.createFullSync({
+    dir: app.getPath('userData'),
+    safeStorage,
+    team,
+    getAccounts: () => accounts,
+    crmOn: (acc) => crmOn(acc),
+    isLite: (acc) => isLite(acc),
+    getLoginState: (id) => loginStates.get(id) || 'unknown',
+    getWebContents: (id) => {
+      const v = views.get(id);
+      return v && !v.webContents.isDestroyed() ? v.webContents : null;
+    },
+    isGlobalBusy: () => Boolean(
+      quitting || movingData || clearingCache || activeConfirm || updater?.installing
+      || loginLocked()
+      || bootQueued.size > 0 || pendingLoad.size > 0 || rebuilding.size > 0 || viewStarting.size > 0
+      || (liteHost && liteHost.busy())
+    ),
+    isAccountBusy: (id) => pendingLoad.has(id) || rebuilding.has(id) || problems.has(id) || viewStarting.has(id) || crmReading.has(id),
+    isRealtimeBusy: () => Boolean(crmUploader && (crmUploader.due() || crmUploader.running || crmUploader.isRecentlyBusy(15000))),
+    isWindowFocused: () => winAlive() && winShown() && win.isFocused(),
+    isLocked: () => locked,
+    getPage: () => page,
+    getSystemIdleTime: () => { try { return powerMonitor.getSystemIdleTime(); } catch { return 0; } },
+    getLastTypedAt: () => lastTypedAt,
+    getMember: () => (team && team.state ? (team.state.email || team.state.deviceId || '') : ''),
+    getOwnPhone: (acc) => ownNumber(acc),
+    log: (line) => console.log(line),
+  });
+  if (team && team.fullSyncDays !== null) fullSync.setFullSyncDays(team.fullSyncDays);
+  fullSync.start();
   setInterval(checkOffline, OFFLINE_TICK_MS);
   setInterval(recheckUnread, RECHECK_MS);
   setInterval(checkLogins, LOGIN_CHECK_MS);
@@ -5359,6 +5404,7 @@ handleShell('team:logout', async () => {
   paymentNotify?.reset();
   blindWatch.resetAll();
   syncProbe?.onLogout();
+  fullSync?.onLogout();
   lastPeers.clear();
   manualFollowup.onLogout();
   urTr.clear();

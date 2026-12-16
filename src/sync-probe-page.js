@@ -29,6 +29,7 @@ const DM_LID_RE = /^(\d{5,25})(?::\d+)?@lid$/;
 const EXCLUDE_JID_RE = /@(?:g\.us|broadcast|newsletter)$/;
 const COMPOSITE_KEY_RE = /^(?:true|false)_([^_]+)_/;
 const STRICT_B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const META_STORE_RE = /^(?:keys?|crypto|enc|meta)$/i;
 
 function isStrictBase64(str) {
   if (typeof str !== 'string') return false;
@@ -124,6 +125,89 @@ function isEncObject(v) {
 
 function isEncEnvelope(v) {
   return isBinaryBuf(v) || isEncObject(v);
+}
+
+function toBytes(v) {
+  if (!v) return null;
+  if (v instanceof Uint8Array) return v;
+  if (v instanceof ArrayBuffer) return new Uint8Array(v);
+  if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+  if (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'number' && x >= 0 && x <= 255)) {
+    return new Uint8Array(v);
+  }
+  if (typeof v === 'string' && v.length >= 12 && !/\s/.test(v) && /^[A-Za-z0-9+/]+=*$/.test(v)) {
+    try {
+      const bin = atob(v);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+      return out;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function extractDecryptCandidates(rec) {
+  const out = [];
+  const addObj = (obj) => {
+    if (!isEncObject(obj)) return;
+    const iv = toBytes(obj.iv);
+    if (!iv || iv.byteLength < 8 || iv.byteLength > 16) return;
+    const aad = obj.aad ? toBytes(obj.aad) : (obj.additionalData ? toBytes(obj.additionalData) : null);
+    for (const k of ['ciphertext', 'data', 'payload', 'enc']) {
+      const ct = toBytes(obj[k]);
+      if (ct && ct.byteLength >= 17) {
+        out.push({ iv, ct, aad });
+        break;
+      }
+    }
+  };
+  const addPacked = (raw) => {
+    const b = toBytes(raw);
+    if (!b || b.byteLength < 29) return;
+    // [12B IV | ct]
+    out.push({ iv: b.subarray(0, 12), ct: b.subarray(12), aad: null });
+    // [1B ver | 12B IV | ct]
+    if (b.byteLength >= 30) {
+      out.push({ iv: b.subarray(1, 13), ct: b.subarray(13), aad: null });
+    }
+  };
+  if (isBinaryBuf(rec) || (typeof rec === 'string' && isStrictBase64(rec))) {
+    addPacked(rec);
+    return out;
+  }
+  if (rec && typeof rec === 'object') {
+    addObj(rec);
+    for (const k of ['body', 'ciphertext', 'enc', 'encryptedData', 'payload']) {
+      const f = rec[k];
+      if (!f) continue;
+      if (isEncObject(f)) addObj(f);
+      else if (isBinaryBuf(f) || (typeof f === 'string' && isStrictBase64(f))) addPacked(f);
+    }
+  }
+  return out;
+}
+
+function validateDecryptedBytes(u8) {
+  if (!u8 || u8.byteLength === 0) return false;
+  let text = '';
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(u8);
+  } catch {
+    return false;
+  }
+  if (!text.trim()) return false;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed !== null && (typeof parsed === 'object' || typeof parsed === 'string')) return true;
+  } catch {}
+  let ctrl = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    if ((c < 32 && c !== 9 && c !== 10 && c !== 13) || c === 127) ctrl += 1;
+  }
+  return (ctrl / text.length) < 0.1;
 }
 
 function extractTs(rec) {
@@ -322,6 +406,9 @@ function buildProbeScript({ runId, action }) {
   const isBinaryBuf = ${isBinaryBuf.toString()};
   const isEncObject = ${isEncObject.toString()};
   const isEncEnvelope = ${isEncEnvelope.toString()};
+  const toBytes = ${toBytes.toString()};
+  const extractDecryptCandidates = ${extractDecryptCandidates.toString()};
+  const validateDecryptedBytes = ${validateDecryptedBytes.toString()};
   const MIN_VALID_TS_SEC = CFG.minValidTs;
   const MAX_VALID_TS_SEC = CFG.maxValidTs;
   const extractTs = ${extractTs.toString()};
@@ -406,27 +493,6 @@ function buildProbeScript({ runId, action }) {
         ok(db);
       };
     });
-  }
-
-  function toBytes(v) {
-    if (!v) return null;
-    if (v instanceof Uint8Array) return v;
-    if (v instanceof ArrayBuffer) return new Uint8Array(v);
-    if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
-    if (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'number' && x >= 0 && x <= 255)) {
-      return new Uint8Array(v);
-    }
-    if (typeof v === 'string' && v.length >= 12 && !/\\s/.test(v) && /^[A-Za-z0-9+/]+=*$/.test(v)) {
-      try {
-        const bin = atob(v);
-        const out = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
-        return out;
-      } catch {
-        return null;
-      }
-    }
-    return null;
   }
 
   async function collectKeysFromStore(db, storeName, gcmKeys, seenKeys, otherRef, checkCountCap) {
@@ -516,68 +582,6 @@ function buildProbeScript({ runId, action }) {
       if (expired()) break;
       await walk(v, 0, isKeyStore);
     }
-  }
-
-  function extractDecryptCandidates(rec) {
-    const out = [];
-    const addObj = (obj) => {
-      if (!isEncObject(obj)) return;
-      const iv = toBytes(obj.iv);
-      if (!iv || iv.byteLength < 8 || iv.byteLength > 16) return;
-      const aad = obj.aad ? toBytes(obj.aad) : (obj.additionalData ? toBytes(obj.additionalData) : null);
-      for (const k of ['ciphertext', 'data', 'payload', 'enc']) {
-        const ct = toBytes(obj[k]);
-        if (ct && ct.byteLength >= 17) {
-          out.push({ iv, ct, aad });
-          break;
-        }
-      }
-    };
-    const addPacked = (raw) => {
-      const b = toBytes(raw);
-      if (!b || b.byteLength < 29) return;
-      // [12B IV | ct]
-      out.push({ iv: b.subarray(0, 12), ct: b.subarray(12), aad: null });
-      // [1B ver | 12B IV | ct]
-      if (b.byteLength >= 30) {
-        out.push({ iv: b.subarray(1, 13), ct: b.subarray(13), aad: null });
-      }
-    };
-    if (isBinaryBuf(rec) || (typeof rec === 'string' && isStrictBase64(rec))) {
-      addPacked(rec);
-      return out;
-    }
-    if (rec && typeof rec === 'object') {
-      addObj(rec);
-      for (const k of ['body', 'ciphertext', 'enc', 'encryptedData', 'payload']) {
-        const f = rec[k];
-        if (!f) continue;
-        if (isEncObject(f)) addObj(f);
-        else if (isBinaryBuf(f) || (typeof f === 'string' && isStrictBase64(f))) addPacked(f);
-      }
-    }
-    return out;
-  }
-
-  function validateDecryptedBytes(u8) {
-    if (!u8 || u8.byteLength === 0) return false;
-    let text = '';
-    try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(u8);
-    } catch {
-      return false;
-    }
-    if (!text.trim()) return false;
-    try {
-      const parsed = JSON.parse(text);
-      if (parsed !== null && (typeof parsed === 'object' || typeof parsed === 'string')) return true;
-    } catch {}
-    let ctrl = 0;
-    for (let i = 0; i < text.length; i += 1) {
-      const c = text.charCodeAt(i);
-      if ((c < 32 && c !== 9 && c !== 10 && c !== 13) || c === 127) ctrl += 1;
-    }
-    return (ctrl / text.length) < 0.1;
   }
 
   if (CFG.action === 'abort') {
@@ -1144,12 +1148,21 @@ module.exports = {
   WHY_CODES,
   WAY_CODES,
   SHAPE_CODES,
+  DM_PN_RE,
+  DM_LID_RE,
+  EXCLUDE_JID_RE,
+  META_STORE_RE,
   isStrictBase64,
   extractCompositeJid,
   extractJid,
   classifyJid,
   chatJidOfMsg,
+  isBinaryBuf,
+  isEncObject,
   isEncEnvelope,
+  toBytes,
+  extractDecryptCandidates,
+  validateDecryptedBytes,
   classifyMessage,
   extractTs,
   tsToYmd,
