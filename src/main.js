@@ -39,6 +39,8 @@ const { EventLog } = require('./eventlog');
 const records = require('./records');
 const { UndoSlot, shortName } = require('./undo');
 const { Unreplied, createUnrepliedOpener, createManualFollowupController, withTimeout, todoKey } = require('./unreplied');
+const trSearch = require('./tr-search');
+const { ChatNames } = require('./chat-names');
 const { createQuickOpen } = require('./quick-open');
 const { UnrepliedTr, zoneForEntry } = require('./unreplied-tr');
 const { Followup, chatOf } = require('./followup');
@@ -1553,6 +1555,27 @@ function unrepliedStore() {
   return unreplied;
 }
 app.on('will-quit', writeUnrepliedNow);
+
+// ---- 侧栏「搜索」：在本机译文记录里找客户说过的话（tr-search.js），对话的名字记在 chat-names.json（chat-names.js） ----
+// 搜哪些号只看 visibleAccounts()；查的字和结果不进日志、不进 pushState。锁了、换了人、退出登录：searchReset() 让搜到一半的作废，界面清空
+let chatNamesStore = null;
+function chatNames() {
+  if (!chatNamesStore) chatNamesStore = new ChatNames({ file: path.join(app.getPath('userData'), 'chat-names.json') });
+  return chatNamesStore;
+}
+let searchGen = 0;
+let searchKeys = new Map(); // 上次搜到的对话：`${号}/${正式 hash}` -> 这一组的 hash（只有 hash，点开时查名字用）
+function searchReset() {
+  searchGen += 1;
+  searchKeys = new Map();
+  if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('search:reset');
+}
+// 打开了一个对话（网页号、轻量号都会来）：记下名字，轻量号再记 jid
+function learnChatName(id, info) {
+  if (uiPrivacyLocked() || !info || !info.chatKey) return;
+  const acc = findAcc(id);
+  if (acc) chatNames().learn(acc.id, info, { lite: isLite(acc) });
+}
 const UNREPLIED_SCAN_MS = 60 * 1000;
 let unrepliedSig = '';
 let unrepliedScanning = false;
@@ -1847,6 +1870,32 @@ const unrepliedOpener = createUnrepliedOpener({
   quickOpen: unrepliedQuickOpen,
   onDigits: () => unrepliedPushIfChanged(),
 });
+// 「搜索」结果里点一个对话：第二个开法，和「待回复」同一套守卫（用户亲手点的）。名字、jid 在主进程按上次搜到的 hash 查，界面只给号和 hash。
+// 网页号的名字不是号码时不去页面里查号码；输入框有字（not_empty）、开不了时只切到那个号，不刷新页面（见 search:open）
+const searchOpener = createUnrepliedOpener({
+  store: () => ({
+    entry: (id, key) => {
+      const keys = searchKeys.get(`${id}/${key}`);
+      const e = keys ? chatNames().lookup(id, keys) : null;
+      return e ? { name: e.name, jid: e.jid, digits: '' } : null;
+    },
+  }),
+  findAcc: (id) => findAcc(id),
+  isLite,
+  locked: () => uiPrivacyLocked(),
+  activeId: () => activeId,
+  member: () => currentMember(),
+  webContents: unrepliedWebContents,
+  waPage: {
+    readChatPeer: (wc) => withTimeout(waPage.readChatPeer(wc), UNREPLIED_STEP_MS, null),
+    lookupPeerPhone: async () => ({ digits: '' }),
+    composeState: (wc, probe) => withTimeout(waPage.composeState(wc, probe), UNREPLIED_STEP_MS, null),
+  },
+  activate: async (id) => { notifier.showWindow(); await userActivate(id); },
+  liteOpen: (id, jid) => { liteOpen.set(id, jid); syncLiteWatch(); pushState(); },
+  openNumber: (id, digits) => chatOpener.openForUser({ accountId: id, phone: digits, force: true }),
+  quickOpen: unrepliedQuickOpen,
+});
 const canResolveManual = (acc) => !uiPrivacyLocked()
   && !!acc
   && page === 'account'
@@ -1948,6 +1997,7 @@ function setLocked(on) {
     mcp?.controller.clearAuth();
     undoSlot.clear();
     clearDownloadToast();
+    searchReset();
     mcpModule?.closeSettings();
     if (typeof blindWatch !== 'undefined') blindWatch.pauseAll();
   }
@@ -3780,6 +3830,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
   mcp?.controller.gate.clearAccount(id);
   notifier.forget(id);
   clearDownloadToast();
+  chatNames().dropAccount(id);
   if (translator) translator.forgetAccount(id);
   if (trIpc.floatCore) trIpc.floatCore.forget(id);
   memoryManager.forget(id);
@@ -4299,6 +4350,7 @@ async function checkLoginLock() {
     mcp?.controller.clearAuth();
     undoSlot.clear();
     clearDownloadToast();
+    searchReset();
     mcpModule?.closeSettings();
     paymentNotify?.reset();
     crmIpc?.reset();
@@ -4366,6 +4418,7 @@ function setupTeam() {
         urTr.clear();
         urZoneMemo.clear();
         crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
+        searchReset();
       },
       onTokenGone: () => {
         abortConfirm();
@@ -4378,6 +4431,7 @@ function setupTeam() {
         urTr.clear();
         urZoneMemo.clear();
         crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
+        searchReset();
       },
       onUpgradeRequired,
       onUpgradeCleared: () => updater?.clearForcedUpgrade(),
@@ -4741,7 +4795,7 @@ onShell('add', async () => { if (await confirmLeaveEditor()) openEditor(null); }
 onShell('edit', async (id) => { if (findAcc(id) && await confirmLeaveEditor()) openEditor(id); });
 // 编辑页的“取消”是明确放弃，不再问（discard 为 true）
 onShell('page', async (p, discard) => {
-  if (!['account', 'settings', 'overview', 'translate', 'unreplied', 'opennum'].includes(p)) return;
+  if (!['account', 'settings', 'overview', 'translate', 'unreplied', 'opennum', 'search'].includes(p)) return;
   if (discard !== true && !(await confirmLeaveEditor())) return;
   editorDirty = false;
   showPage(p);
@@ -4777,6 +4831,55 @@ handleShell('unreplied:open', async (data) => {
     showPage('unreplied');
   }
   return r;
+});
+// 侧栏「搜索」（见上面 searchReset）。锁着不搜；搜的号只从 visibleAccounts() 来；搜之前记下代数和登录的人，回来时变了就作废
+const CHAT_HASH = /^[0-9a-f]{16}$/;
+handleShell('search:run', async (data) => {
+  if (uiPrivacyLocked()) return { ok: false };
+  const q = trSearch.cleanQuery(data && data.q);
+  const store = trIpc.trStore;
+  if (!q || !store || !store.dir) return { ok: false };
+  const my = ++searchGen;
+  const member = currentMember();
+  const stale = () => my !== searchGen || uiPrivacyLocked() || currentMember() !== member;
+  try { store.flush(); } catch { /* 写不进去的下次再写；盘上已有的照样搜 */ }
+  let r = null;
+  try { r = await trSearch.search({ dir: store.dir, accIds: visibleAccounts().map((a) => a.id), query: q, isStale: stale }); } catch { r = null; }
+  if (!r || !r.ok || stale()) return { ok: false };
+  console.log(`搜索：读了 ${r.files} 个文件，命中 ${r.chats} 个对话`);
+  const keys = new Map();
+  const groups = [];
+  for (const g of r.groups) {
+    if (!findAcc(g.accountId)) continue;
+    groups.push({
+      accountId: g.accountId,
+      chats: g.chats.map((c) => {
+        keys.set(`${g.accountId}/${c.chatKey}`, c.keys);
+        const e = chatNames().lookup(g.accountId, c.keys);
+        return { chatKey: c.chatKey, name: e ? e.name : '', total: c.total, hits: c.hits };
+      }),
+    });
+  }
+  searchKeys = keys;
+  return { ok: true, more: r.more, groups };
+});
+handleShell('search:open', async (data) => {
+  if (uiPrivacyLocked()) return { result: 'gone' };
+  if (!data || typeof data.accountId !== 'string' || typeof data.chatKey !== 'string' || !CHAT_HASH.test(data.chatKey)) return { result: 'gone' };
+  const acc = findAcc(data.accountId);
+  const keys = searchKeys.get(`${data.accountId}/${data.chatKey}`);
+  if (!acc || !keys) return { result: 'gone' };
+  const toAccount = async () => {
+    if (uiPrivacyLocked() || !findAcc(acc.id) || (page === 'account' && activeId === acc.id)) return;
+    notifier.showWindow();
+    await userActivate(acc.id);
+  };
+  const e = chatNames().lookup(acc.id, keys);
+  // 没记下名字（这版以前翻译的对话、轻量号没有 jid）：只切到那个号
+  if (!e || (isLite(acc) && !e.jid)) { await toAccount(); return { result: 'switched' }; }
+  const r = await searchOpener.open(acc.id, data.chatKey);
+  if (r && ['not_empty', 'failed', 'switched'].includes(r.result)) await toAccount();
+  return r || { result: 'failed' };
 });
 handleShell('unreplied:dismiss', (data) => {
   if (uiPrivacyLocked()) return false;
@@ -5106,7 +5209,7 @@ const ctx = {
   get liteHost() { return liteHost; },
   offerUndo,
   followupSeen,
-  onChatSwitch: (id, info) => { if (!crmIpc?.onChatSwitch(id, info)) peerClock?.poke(id); },
+  onChatSwitch: (id, info) => { learnChatName(id, info); if (!crmIpc?.onChatSwitch(id, info)) peerClock?.poke(id); },
   pokePeer: (id) => peerClock?.poke(id),
   handleShell, onShell, findAcc, isParked, isLite, visibleAccounts, parkedCustomer, panelShown,
   // 轻量号正在看的对话和后台进程推来的内容（翻译页用）
@@ -5172,6 +5275,7 @@ handleShell('team:logout', async () => {
   notifier.clearPopups();
   undoSlot.clear();
   clearDownloadToast();
+  searchReset();
   mcpModule?.closeSettings();
   paymentNotify?.reset();
   blindWatch.resetAll();
@@ -5527,6 +5631,7 @@ function flushAll() {
     popped: writePoppedNow,
     unreplied: writeUnrepliedNow,
     unreadLast: writeUnreadLastNow,
+    chatNames: () => chatNamesStore?.flush(),
   });
   try { if (team?.persistDirty) team.persist(); } catch {}
   return failed;
