@@ -30,7 +30,7 @@ check(/require\('\.\/team'\)/.test(code) && /const FEED = `\$\{TEAM_SERVER\}\/ap
   const winCheck = (code.match(/async check\(\) \{[\s\S]*?\n  \}\n/) || [''])[0];
   check(winCheck.indexOf('requestHeaders') > 0 && winCheck.indexOf('requestHeaders') < winCheck.indexOf('checkForUpdates()'), 'Windows：每次检查前换上设备令牌');
 }
-check(/const CHECK_EVERY_MS = 60 \* 60 \* 1000;/.test(code) && /const FIRST_CHECK_MS = 60 \* 1000;/.test(code), '启动 1 分钟后查一次，之后每 1 小时查一次');
+check(/const CHECK_EVERY_MS = 10 \* 60 \* 1000;/.test(code) && /const FIRST_CHECK_MS = 60 \* 1000;/.test(code), '启动 1 分钟后查一次，之后每 10 分钟查一次');
 
 // 用户点了更新之后装之前，主进程的 busyReason 要等手上的事做完：打字、发消息、扫码、页面加载
 const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
@@ -726,6 +726,25 @@ const tried = () => { try { return JSON.parse(fs.readFileSync(triedFile, 'utf8')
     check(JSON.stringify(fails.map((f) => [f.kind, f.version])) === JSON.stringify([['check', ''], ['download', '0.3.0'], ['install', '0.3.1']]),
       `onFail 带上失败种类：检查、下载卡住、安装没启动（${JSON.stringify(fails)}）`);
     check(w.state.status === 'error' && w2.state.status === 'error' && !w2.installing, 'onFail 不改变更新本身的状态');
+  }
+
+  // 启动定时器：启动 1 分钟后查一次，常规轮询每 10 分钟（600000 ms）查一次
+  {
+    const origSetTimeout = global.setTimeout;
+    const origSetInterval = global.setInterval;
+    const timeouts = [];
+    const intervals = [];
+    global.setTimeout = (fn, ms) => { timeouts.push(ms); return { fn, ms }; };
+    global.setInterval = (fn, ms) => { intervals.push(ms); return { fn, ms }; };
+    try {
+      const ut = make();
+      ut.start();
+    } finally {
+      global.setTimeout = origSetTimeout;
+      global.setInterval = origSetInterval;
+    }
+    check(timeouts.includes(60 * 1000), `start() 首次检查定时为 60000 ms（实际 ${JSON.stringify(timeouts)}）`);
+    check(intervals.includes(10 * 60 * 1000) && intervals.includes(60 * 1000), `start() 常规轮询周期为 600000 ms（实际 ${JSON.stringify(intervals)}）`);
   }
 
   fs.rmSync(home, { recursive: true, force: true });
