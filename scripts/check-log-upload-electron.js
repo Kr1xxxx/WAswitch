@@ -4,7 +4,8 @@
 //      主进程卡住（WASWITCH_TEST_LOG_STALL）：看门进程自己传 main_stuck，只传一次；
 //      同步回答带 want_logs：传 requested；正常退出后 run.json 删掉，看门进程也退出。
 //   2) 出错后自动重启（--crash-history 比上次启动晚）：传 crashed。
-//   3) 上次正常退出：什么都不传。
+//   2b) 上次去装更新、这次版本没变：传 update_failed。
+//   3) 上次去装更新、这次已经是新版本：什么都不传。
 //   4) 主进程被强行结束：run.json 留着，看门进程自己退出。
 // 运行：xvfb-run -a node scripts/check-log-upload-electron.js
 const { spawn, execFileSync } = require('child_process');
@@ -119,15 +120,27 @@ function launch(env, extraArgs = []) {
     app.child.kill('SIGTERM');
     await Promise.race([app.exited, sleep(20000)]);
 
-    // 3) 上次正常退出：什么都不传
+    check(!fs.existsSync(runFile), '第 2 次也正常退出了');
+
+    // 2b) 上次去装更新，这次版本还是旧的：传 update_failed
+    const before2b = srv.logs.length;
+    fs.writeFileSync(runFile, JSON.stringify({ pid: 3, version: '1.0.0', started_at: Date.now() - 5000, installing: '99.0.0' }));
+    app = launch(env);
+    running.push(app.child);
+    check(await waitFor(() => srv.logs.slice(before2b).some((l) => l.body.reason === 'update_failed'), 30000), `更新没装上传了 update_failed（${reasons().slice(before2b)}）`);
+    app.child.kill('SIGTERM');
+    await Promise.race([app.exited, sleep(20000)]);
+
+    // 3) 上次去装更新，这次已经是那个版本（装好了）：什么都不传
+    const appVersion = srv.logs[0].body.meta.app_version;
+    fs.writeFileSync(runFile, JSON.stringify({ pid: 4, version: '1.0.0', started_at: Date.now() - 5000, installing: appVersion }));
     const before3 = srv.logs.length;
     const syncs = srv.syncs;
-    check(!fs.existsSync(runFile), '第 2 次也正常退出了');
     app = launch(env);
     running.push(app.child);
     await waitFor(() => srv.syncs > syncs, 30000);
     await sleep(2000);
-    check(srv.syncs > syncs && srv.logs.length === before3, `正常退出后再启动不传（${reasons().slice(before3)}）`);
+    check(srv.syncs > syncs && srv.logs.length === before3, `更新装好后启动不传（${reasons().slice(before3)}）`);
     app.child.kill('SIGTERM');
     await Promise.race([app.exited, sleep(20000)]);
 

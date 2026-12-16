@@ -29,7 +29,28 @@ test('脱敏：号码、邮箱、令牌、代理账号、网址参数、用户�
   assert.equal(s('C:\\Users\\Emma Schulz\\AppData\\Roaming\\WAswitch\\logs'), 'C:\\Users\\***\\AppData\\Roaming\\WAswitch\\logs');
   assert.equal(s('"C:\\\\Users\\\\emma\\\\AppData"'), '"C:\\\\Users\\\\***\\\\AppData"');
   assert.equal(s('at /Users/emma/Library/Application Support/WAswitch/x.js:1'), 'at /Users/***/Library/Application Support/WAswitch/x.js:1');
-  // 排查要看的留着
+  // 带分隔的号码
+  assert.equal(s('客户 +49 151 1234 5678 来消息'), '客户 +***5678 来消息');
+  assert.equal(s('tel +1 (415) 555-0199,'), 'tel +***0199,');
+  assert.equal(s('号码 (030) 1234-5678 不对'), '号码 ***5678 不对');
+  assert.equal(s('号码 0151-1234-5678。'), '号码 ***5678。');
+  assert.equal(s('call +44.20.7946.0958.'), 'call +***0958.');
+  // 代理的另外几种写法
+  assert.equal(s('代理 1.2.3.4:8080:bob:geheim 连不上'), `代理 1.2.3.4:8080:${L.HIDDEN} 连不上`);
+  assert.equal(s('代理 proxy.example.com:1080:bob:geheim'), `代理 proxy.example.com:1080:${L.HIDDEN}`);
+  assert.equal(s('代理 bob:geheim:1.2.3.4:8080 连不上'), `代理 ${L.HIDDEN}:1.2.3.4:8080 连不上`);
+  assert.equal(s('proxy=bob:p@ss@10.0.0.2:1080'), `proxy=${L.HIDDEN}@10.0.0.2:1080`);
+  assert.equal(s('socks5://bob:p@ss@10.0.0.2:1080'), `socks5://${L.HIDDEN}@10.0.0.2:1080`);
+  // 排查要看的留着：时间、版本、端口、进程号、耗时、堆栈位置
+  for (const keep of [
+    '2026-12-16T00:33:07.612Z [info] 本机时间 2026-12-16 09:02:03 UTC+08:00',
+    'WAswitch 1.0.44 启动，Electron 44.11.4，Chrome 152.0.7977.169，win32 x64',
+    '代理 127.0.0.1:7890 连接超时，端口 49152，pid 12345，耗时 1234 ms，等了 15000ms',
+    'ReferenceError: x is not defined at idle (C:\\Program Files\\WAswitch\\resources\\app.asar\\src\\main.js:3105:24)',
+    '    at Timeout._onTimeout (/Applications/WAswitch.app/Contents/Resources/app.asar/src/main.js:3105:24)',
+    '[boot] boot->ready=1234ms 内存 812 MB，3 个号，10 分钟',
+    '出口 10.0.0.2 国家 DE，延迟 350 ms',
+  ]) assert.equal(s(keep), keep);
   for (const keep of [
     '2026-12-16T09:02:03.123Z [warn] net::ERR_TUNNEL_CONNECTION_FAILED',
     'at /Applications/WAswitch.app/Contents/Resources/app.asar/src/main.js:123:45',
@@ -43,7 +64,9 @@ test('脱敏：号码、邮箱、令牌、代理账号、网址参数、用户�
 });
 
 test('脱敏是线性的：大段没有分隔的字符也很快', () => {
-  const big = `${'a'.repeat(200000)}\n${'1'.repeat(200000)}\n${'http://'.repeat(50000)}\n${'x@'.repeat(100000)}\n`.repeat(3);
+  const line = (u) => u.repeat(Math.ceil(600 / u.length)).slice(0, 600);
+  const units = ['a', '1', 'http://', 'x@', 'a:b:', '1 ', '1-', '+1 ', 'a:b@', '1.2.', 'a.b:1:'];
+  const big = Array.from({ length: 2000 }, (_, i) => line(units[i % units.length])).join('\n');
   const t0 = process.hrtime.bigint();
   L.scrub(big);
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
@@ -139,6 +162,13 @@ test('运行记号：第一次、正常退出、没正常退出、出错重启',
   // 记号坏了也算没正常退出
   fs.writeFileSync(file, 'garbage');
   assert.equal(L.startRun({ file, pid: 6, version: '1.0.47', now: 8000 }).reason, 'unclean_exit');
+  // 去装更新：记号带 installing，退出时留着。下次启动版本没变 = 没装上；已经是新版本 = 装好了
+  L.markRun({ file, pid: 8, version: '1.0.46', now: 10000, installing: '1.0.47' });
+  const u = L.startRun({ file, pid: 9, version: '1.0.46', now: 11000, crashTimes: [10500] });
+  assert.deepEqual([u.reason, u.key], ['update_failed', '1.0.47:install']);
+  L.markRun({ file, pid: 9, version: '1.0.46', now: 12000, installing: '1.0.47' });
+  assert.equal(L.startRun({ file, pid: 10, version: '1.0.47', now: 13000 }), null, '装好了不传');
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).installing, undefined, '新的记号不带 installing');
   // 补写（更新没装上后）
   L.endRun(file);
   assert.equal(L.markRun({ file, pid: 6, version: '1.0.47', now: 9000 }), true);
@@ -216,6 +246,56 @@ test('上传：没登录不传；记着的那份第一次同步成功后传一�
   assert.equal((await old.trigger('requested')).status, 404);
   assert.deepEqual(await old.trigger('page_hung', 'x'), { skipped: true });
   assert.equal(n, 1);
+});
+
+test('更新失败：只传下载卡住和安装失败，按「版本:种类」算', () => {
+  assert.equal(L.updateFailKey({ version: '', kind: 'check' }, '1.0.46'), '');
+  assert.equal(L.updateFailKey({ version: '1.0.47', kind: 'check' }, '1.0.46'), '');
+  assert.equal(L.updateFailKey({ version: '1.0.47', kind: 'download' }, '1.0.46'), '1.0.47:download');
+  assert.equal(L.updateFailKey({ version: '', kind: 'install' }, '1.0.46'), '1.0.46:install');
+  const dir = tmp();
+  const lim = new L.Limiter({ file: path.join(dir, L.STATE_FILE), now: clock(new Date(2026, 11, 16, 10).getTime()) });
+  assert.equal(lim.take('update_failed', '1.0.47:download'), true);
+  assert.equal(lim.take('update_failed', '1.0.47:install'), true, '下载卡住不占安装失败那一份');
+  assert.equal(lim.take('update_failed', '1.0.47:install'), false);
+});
+
+test('上传：记着的那份在别的正在传时留到下次同步；同一次同步里后台要日志，传完记着的马上补 requested', async () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, L.logName(Date.now())), 'x\n');
+  const sent = [];
+  const gates = [];
+  const up = L.createUploader({
+    dir, stateFile: path.join(dir, L.STATE_FILE), canSend: () => true, meta: () => ({}),
+    send: (body) => new Promise((resolve) => { sent.push(body.reason); gates.push(() => resolve({ status: 200, data: { ok: true } })); }),
+  });
+  // 正在传页面问题时同步成功：记着的那份不丢
+  const p1 = up.trigger('page_hung', 'a');
+  up.remember('update_failed', '1.0.47:install');
+  assert.equal(up.onSyncOk(), null);
+  assert.equal(up.pending(), 'update_failed');
+  gates.shift()();
+  await p1;
+  // 下一次同步：先传记着的，同时后台要日志（同步回答里 want_logs）
+  const p2 = up.onSyncOk();
+  assert.ok(p2);
+  assert.deepEqual(await up.trigger('requested'), { skipped: true, busy: true });
+  assert.equal(up.pending(), '');
+  gates.shift()();
+  await p2;
+  for (let i = 0; i < 50 && sent.length < 3; i++) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(sent, ['page_hung', 'update_failed', 'requested']);
+  gates.shift()();
+});
+
+test('收集：先按 2 倍预算截尾再脱敏（大文件只脱敏尾部）', () => {
+  const dir = tmp();
+  const now = Date.UTC(2026, 11, 16, 9);
+  fs.writeFileSync(path.join(dir, L.logName(now)), `${'早期 4915112345678\n'.repeat(40000)}最后一行\n`);
+  const t0 = process.hrtime.bigint();
+  const text = L.collect({ dir, now, reason: 'requested', meta: {}, budget: 2000 });
+  assert.ok(Number(process.hrtime.bigint() - t0) / 1e6 < 200);
+  assert.ok(text.endsWith('最后一行') && !text.includes('4915112345678'));
 });
 
 test('看门进程的代理：只认 HTTP 代理，别的直连', () => {
