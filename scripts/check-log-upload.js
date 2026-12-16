@@ -245,3 +245,36 @@ test('team：同步回答带 want_logs 时调 onWantLogs，同步成功调 onSyn
   assert.ok((await team.syncNow()).ok);
   assert.deepEqual(calls, ['ok', 'ok', 'want']);
 });
+
+test('看门进程发送：经 HTTP 代理（CONNECT）发；代理连不上时直连', async () => {
+  const http = require('http');
+  const net = require('net');
+  const { postLogs } = require('../src/log-watchdog');
+  const got = [];
+  const srv = http.createServer((req, res) => { let raw = ''; req.on('data', (c) => { raw += c; }); req.on('end', () => { got.push({ url: req.url, auth: req.headers.authorization, body: JSON.parse(raw) }); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}'); }); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  let tunnels = 0;
+  const proxy = http.createServer();
+  proxy.on('connect', (req, sock, head) => {
+    tunnels += 1;
+    const [host, port] = req.url.split(':');
+    const up = net.connect(Number(port), host, () => { sock.write('HTTP/1.1 200 Connection Established\r\n\r\n'); up.write(head); up.pipe(sock); sock.pipe(up); });
+    up.on('error', () => sock.destroy());
+  });
+  await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
+  const dead = net.createServer();
+  await new Promise((r) => dead.listen(0, '127.0.0.1', r));
+  const deadPort = dead.address().port;
+  await new Promise((r) => dead.close(r));
+  try {
+    const cfg = { server: `http://127.0.0.1:${srv.address().port}`, token: 'TOKEN', proxy: `PROXY 127.0.0.1:${proxy.address().port}` };
+    const r1 = await postLogs(cfg, { v: 1, reason: 'main_stuck', meta: {}, text: 'x' });
+    assert.equal(r1.status, 200);
+    assert.equal(tunnels, 1, '经过了代理');
+    const r2 = await postLogs({ ...cfg, proxy: `PROXY 127.0.0.1:${deadPort}` }, { v: 1, reason: 'main_stuck', meta: {}, text: 'y' });
+    assert.equal(r2.status, 200, '代理连不上时直连');
+    assert.deepEqual(got.map((g) => [g.url, g.auth, g.body.text]), [['/api/device/logs', 'Bearer TOKEN', 'x'], ['/api/device/logs', 'Bearer TOKEN', 'y']]);
+  } finally {
+    srv.close(); proxy.close();
+  }
+});

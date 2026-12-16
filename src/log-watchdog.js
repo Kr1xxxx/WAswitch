@@ -180,4 +180,4 @@ function runChild() {
 
 if (require.main === module && process.parentPort) runChild();
 
-module.exports = { startHost, proxyUrl, BEAT_MS, TICK_MS };
+module.exports = { startHost, proxyUrl, postLogs, BEAT_MS, TICK_MS };
