@@ -7,7 +7,7 @@
 // 小号可以用“轻量模式”（src/lite）：不开网页，在一个共用的后台进程里直接连 WhatsApp，省内存。
 // 主号只能用网页版。轻量小号可以走代理，也可以直连（用户自己选，有风险提示）。
 // 走代理的轻量号在带网络护栏的后台进程里，任何直连都会被拦下；直连的轻量号在另一个单独的进程里。
-const { app, BaseWindow, WebContentsView, webContents, ipcMain, session, shell, Menu, Notification, dialog, powerMonitor, safeStorage, clipboard, ClipboardItem, screen, utilityProcess, net: electronNet } = require('electron');
+const { app, BaseWindow, WebContentsView, webContents, ipcMain, session, shell, Menu, Notification, dialog, powerMonitor, safeStorage, clipboard, ClipboardItem, screen, nativeImage, utilityProcess, net: electronNet } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -42,6 +42,7 @@ const { Unreplied, createUnrepliedOpener, createManualFollowupController, withTi
 const trSearch = require('./tr-search');
 const { ChatNames } = require('./chat-names');
 const { createSearchIpc } = require('./search-ipc');
+const { createShelf, folderPath: shelfFolderPath } = require('./shelf');
 const { createQuickOpen } = require('./quick-open');
 const { UnrepliedTr, zoneForEntry } = require('./unreplied-tr');
 const { Followup, chatOf } = require('./followup');
@@ -276,6 +277,7 @@ const SIDE_COLLAPSED = 64;
 const GAP = 8; // 右侧卡片和窗口边缘的间距
 const TOPBAR = 44; // 卡片顶栏高度
 const AIBAR = 44; // “AI 想切换账号”横幅的高度
+const SHELF = 132; // 顶栏下面「常用资料」那一条的高度（shell/shelf.css 的 #shelf 一样高）
 const PANEL_W = 350; // 右侧工作台（客户资料 / 翻译 / AI 回复）的宽度；要和 shell.css 的 #panel 一致
 // WhatsApp 页面在卡片里四边各收 4px，露出卡片的暖纸底；圆角 10 = 卡片圆角 --r-l（14）− 4，和卡片左下角同心。
 // Electron 只能四个角一起设圆角，所以四周都留边（顶栏底线、工作台左线在有 WhatsApp 页面时去掉，见 shell.css 的 body.wa-view）
@@ -1591,6 +1593,45 @@ function learnChatName(id, info) {
   const acc = findAcc(id);
   if (acc) chatNames().learn(acc.id, info, { lite: isLite(acc) });
 }
+// ---- 顶栏「常用资料」（shelf.js）：「文档/WAswitch 资料」里的文件列在顶栏下面，拖进聊天就能发 ----
+// 界面只给文件名，路径由 shelf.js 在资料文件夹里查（不认软链、..、分隔符）。所有处理锁着都不做；只把文件交给系统拖动，放到哪里由用户定，不替用户发。
+// 文件名不进日志、不进 pushState、不进诊断信息。开没开不存盘：重开软件是关着的。
+// 只在网页号的账号页显示；锁了、退出登录、换了人、离开账号页就关上；网页号之间切换保持开着，切到轻量号时藏起来（切回网页号再显示）
+let shelfOpen = false;
+let shelfInst = null;
+function shelfOffered() {
+  if (page !== 'account' || uiPrivacyLocked()) return false;
+  const acc = findAcc(activeId);
+  return !!acc && !isLite(acc);
+}
+function shelfShown() { return shelfOpen && shelfOffered(); }
+// 离开账号页、锁上：关掉（refresh() 每次先看一遍）
+function shelfSync() { if (shelfOpen && (page !== 'account' || uiPrivacyLocked())) shelfOpen = false; }
+// 退出登录、换了人、锁上：关掉；别处没跟着 refresh 的，下一轮补上页面位置
+function shelfClose() {
+  if (!shelfOpen) return;
+  shelfOpen = false;
+  setImmediate(() => { if (winAlive() && shellView) refresh(); });
+}
+function shelf() {
+  if (!shelfInst) {
+    shelfInst = createShelf({
+      dir: shelfFolderPath(app.getPath('documents')),
+      getFileIcon: (file) => app.getFileIcon(file, { size: 'normal' }),
+      fallbackIcon: nativeImage.createFromPath(path.join(__dirname, '..', 'assets', 'icon.png')).resize({ width: 32, height: 32 }),
+      startDrag: (item) => shellView.webContents.startDrag(item),
+      showItemInFolder: (p) => shell.showItemInFolder(p),
+      openPath: (p) => shell.openPath(p),
+      guards: {
+        locked: () => uiPrivacyLocked(),
+        page: () => page,
+        shelfOpen: () => shelfShown(),
+        isShellSender: (sender) => !!shellView && !shellView.webContents.isDestroyed() && sender === shellView.webContents,
+      },
+    });
+  }
+  return shelfInst;
+}
 const UNREPLIED_SCAN_MS = 60 * 1000;
 let unrepliedSig = '';
 let unrepliedScanning = false;
@@ -2006,7 +2047,7 @@ function setLocked(on) {
     mcp?.controller.clearAuth();
     undoSlot.clear();
     clearDownloadToast();
-    searchReset();
+    searchReset(); shelfClose();
     mcpModule?.closeSettings();
     if (typeof blindWatch !== 'undefined') blindWatch.pauseAll();
   }
@@ -2115,7 +2156,7 @@ function layout() {
   const { width, height } = win.getContentBounds();
   shellView.setBounds({ x: 0, y: 0, width, height });
   const side = sideWidth();
-  const top = TOPBAR + (aiRequest ? AIBAR : 0);
+  const top = TOPBAR + (aiRequest ? AIBAR : 0) + (shelfShown() ? SHELF : 0);
   const onAccount = page === 'account';
   // 不在账号页（设置、内存页等）时账号页面都藏着，保持原来的尺寸，回来时 WhatsApp 不用重新排版
   // 卡片里顶栏下面、工作台左边那块（#body 减去 #panel），四边再各收 VIEW_INSET
@@ -2314,6 +2355,7 @@ function pushState() {
     locked,
     panelOpen: panelShown(),
     panelTab,
+    shelfOpen: shelfShown(), // 只有开没开；文件名由界面自己 shelf:list 取，不放进状态
     lockChoices: memory.LOCK_CHOICES,
     popupChoices: memory.POPUP_SECONDS,
     // 分组：每组带上未读总数，折叠后组头上也能看到
@@ -2419,6 +2461,7 @@ function builtDateTaipei() {
 
 function refresh() {
   const upgNow = upgradeLocked();
+  shelfSync();
   layout();
   pushState();
   if (upgNow && !upgradeWasLocked) {
@@ -4359,7 +4402,7 @@ async function checkLoginLock() {
     mcp?.controller.clearAuth();
     undoSlot.clear();
     clearDownloadToast();
-    searchReset();
+    searchReset(); shelfClose();
     mcpModule?.closeSettings();
     paymentNotify?.reset();
     crmIpc?.reset();
@@ -4427,7 +4470,7 @@ function setupTeam() {
         urTr.clear();
         urZoneMemo.clear();
         crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
-        searchReset();
+        searchReset(); shelfClose();
       },
       onTokenGone: () => {
         abortConfirm();
@@ -4440,7 +4483,7 @@ function setupTeam() {
         urTr.clear();
         urZoneMemo.clear();
         crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
-        searchReset();
+        searchReset(); shelfClose();
       },
       onUpgradeRequired,
       onUpgradeCleared: () => updater?.clearForcedUpgrade(),
@@ -4548,6 +4591,8 @@ app.whenReady().then(async () => {
     // 锁着（聊天锁/登录锁/426 强更锁屏）时切回窗口：焦点放回壳层，绝不把轻量号消息标成已读
     if (uiPrivacyLocked()) { if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.focus(); return; }
     focusGuard.onWindowFocus();
+    // 常用资料开着：回到窗口时重新列一遍（用户可能刚往文件夹里放了文件）
+    if (shelfShown() && shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('shelf:refresh');
     const jid = liteOpen.get(activeId);
     if (jid && page === 'account' && isLite(findAcc(activeId))) liteHost.read(activeId, jid);
   });
@@ -4844,6 +4889,25 @@ handleShell('unreplied:open', async (data) => {
 // 侧栏「搜索」：守卫在 search-ipc.js（见上面 searchIpc）
 handleShell('search:run', (data) => searchIpc.run(data));
 handleShell('search:open', (data) => searchIpc.open(data));
+// 顶栏「常用资料」（见上面 shelf()）。on：true 开、false 关、不给就反过来；只在网页号的账号页能开
+onShell('shelf:toggle', (on) => {
+  const want = typeof on === 'boolean' ? on : !shelfShown();
+  if (want && !shelfOffered()) return;
+  if (want === shelfOpen && want === shelfShown()) return;
+  shelfOpen = want;
+  refresh();
+  if (!want) focusActive();
+});
+// 要用 IPC 事件的 sender（shelf.js 再查一遍是不是主壳）；fromShell 不对的直接不理
+const shelfSender = (e) => (fromShell(e) ? e.sender : null);
+ipcMain.handle('shelf:list', (e, opts) => shelf().list(shelfSender(e), { create: !!(opts && opts.create === true) }));
+ipcMain.handle('shelf:reveal', (e, name) => shelf().reveal(shelfSender(e), name));
+ipcMain.handle('shelf:openDir', (e) => shelf().openDir(shelfSender(e)));
+// 拖动要在 dragstart 这一次消息里同步调 startDrag，所以用 send 不用 invoke。出错只记类型，不记信息（里面可能有文件名）
+ipcMain.on('shelf:drag', (e, name) => {
+  if (!fromShell(e)) return;
+  try { shelf().drag(e.sender, name); } catch (err) { console.error(`常用资料拖动出错：${(err && err.name) || 'Error'}`); }
+});
 handleShell('unreplied:dismiss', (data) => {
   if (uiPrivacyLocked()) return false;
   if (!data || typeof data.accountId !== 'string' || typeof data.key !== 'string') return false;
@@ -5249,7 +5313,7 @@ handleShell('team:logout', async () => {
   notifier.clearPopups();
   undoSlot.clear();
   clearDownloadToast();
-  searchReset();
+  searchReset(); shelfClose();
   mcpModule?.closeSettings();
   paymentNotify?.reset();
   blindWatch.resetAll();
