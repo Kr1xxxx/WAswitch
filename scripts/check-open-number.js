@@ -150,7 +150,7 @@ const page = (title, msgs) => `<!doctype html><html><head><meta charset="utf-8">
     const onAccount = (id) => waitFor(async () => (await st('s.page')) === 'account' && (await st('s.activeId')) === id, 8000);
 
     // 1. 入口
-    check(await shell.evaluate("[...document.querySelectorAll('#side .tool-row')].map((b) => b.getAttribute('aria-label')).join(',')") === '翻译,待回复,开聊', '侧栏工具里有「开聊」，排在翻译、待回复后面');
+    check(await shell.evaluate("[...document.querySelectorAll('#side .tool-row')].map((b) => b.getAttribute('aria-label')).join(',')") === '翻译,待回复,开聊,搜索', '侧栏工具里有「开聊」，排在翻译、待回复后面、搜索前面');
     check(await st('s.activeId') === '1', '开始时在德国号上');
     await toPage();
     check(await st('s.page') === 'opennum', '点「开聊」打开开聊页');

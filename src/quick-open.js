@@ -1,7 +1,7 @@
 // 「待回复」网页号首屏唯一同名轻点秒切（C5 / #36；shen 2026-12-15 事项 757 C5 授权）。
 //
 // 窄口子边界：
-//   - 只由 main.js 注入给 createUnrepliedOpener，只在用户亲手点击「待回复」里的网页号客户时触发。
+//   - 只由 main.js 注入给两个 createUnrepliedOpener（「待回复」的 unrepliedOpener、侧栏「搜索」的 searchOpener），只在用户亲手点击「待回复」里的网页号客户或搜索结果里的对话时触发。
 //   - 隔离世界（wa-page.js 的 findQuickRow）只读扫描首屏唯一精确同名私聊行并校验命中元素，不改 DOM、不滚动、不派发页面事件。
 //   - 主进程确认双采样位置稳定、缩放换算与视图边界一致、账号可见未锁后，通过原生输入管道（wc.sendInputEvent）发一次 mouseMove→mouseDown→mouseUp。
 //   - 点后轮询验真右侧顶栏（含非群与号码校验），绝不点第二次；任何前置不满足或验真失败回退旧跳转路径，被打断（锁屏/切号/新点击）立即中止不回退。
