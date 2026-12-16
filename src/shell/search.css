@@ -1,0 +1,30 @@
+/* ---------- 侧栏「搜索」（search.js）：一个框加按钮，结果按号、按对话列出 ---------- */
+.page.sr-page { gap: 24px; }
+.sr-bar { display: flex; gap: 8px; }
+.sr-q { flex: 1; min-width: 0; height: var(--h-l); box-sizing: border-box; padding: 0 12px; border: var(--hair) solid var(--field); border-radius: var(--r-m); background: var(--white); font-size: var(--fs-m); color: var(--sand-12); }
+.sr-q::placeholder { color: var(--sand-9); opacity: 1; }
+.sr-q:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+.sr-go { flex: none; white-space: nowrap; }
+.sr-list { display: flex; flex-direction: column; gap: 20px; }
+.sr-acc { display: flex; flex-direction: column; }
+.sr-ah { display: flex; align-items: center; gap: 6px; height: 24px; margin-bottom: 4px; padding: 0 12px; min-width: 0; font-size: var(--fs-s); font-weight: var(--fw-strong); color: var(--sand-11); white-space: nowrap; }
+.sr-ah .sw { width: 8px; height: 8px; border-radius: var(--r-full); flex: none; }
+.sr-acc-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sr-chat { position: relative; display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 12px; border: 0; border-radius: var(--r-m); background: transparent; color: inherit; font: inherit; text-align: left; transition: background var(--fx) var(--fx-ease); }
+.sr-chat:hover:not(:disabled) { background: var(--white); }
+.sr-chat:disabled { cursor: default; }
+/* 分割线：和待回复一样，悬停的那一行上下不画 */
+.sr-chat + .sr-chat::before { content: ''; position: absolute; left: 12px; right: 12px; top: 0; height: var(--hair); background: var(--line); pointer-events: none; }
+.sr-chat:hover::before, .sr-chat:hover + .sr-chat::before { visibility: hidden; }
+.sr-l1 { display: flex; align-items: center; gap: 8px; min-width: 0; height: 20px; }
+.sr-name { min-width: 0; font-weight: var(--fw-strong); color: var(--sand-12); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sr-name.none { font-weight: var(--fw-regular); color: var(--sand-11); }
+.sr-n { flex: none; margin-left: auto; font-size: var(--fs-s); color: var(--sand-11); white-space: nowrap; }
+/* 一条命中：第一行中文（日期在右），第二行原文。片段最多六十来个字，放不下就折行，命中的字一定看得到 */
+.sr-hit { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; row-gap: 2px; }
+.sr-zh, .sr-orig { grid-column: 1; min-width: 0; line-height: 20px; overflow-wrap: anywhere; }
+.sr-zh { color: var(--sand-12); }
+.sr-orig { color: var(--sand-11); }
+.sr-date { grid-column: 2; grid-row: 1; font-size: var(--fs-s); line-height: 20px; color: var(--sand-11); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sr-page mark { background: var(--amber-3); color: inherit; }
+.sr-more { padding: 0 12px; }

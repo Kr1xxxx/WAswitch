@@ -194,7 +194,7 @@ app.whenReady().then(async () => {
       toolColor: cs(document.querySelector('#side .avatar.tool')).color,
     };
   });
-  assert.deepStrictEqual(tools.heights, [36, 36, 36], `工具行 36 高：${JSON.stringify(tools)}`);
+  assert.deepStrictEqual(tools.heights, [36, 36, 36, 36], `工具行（翻译、待回复、开聊、搜索）36 高：${JSON.stringify(tools)}`);
   assert(tools.gaps.every((g) => g === tools.accGap), `工具行行距和账号行一样：${JSON.stringify(tools)}`);
   assert.deepStrictEqual(tools.boxed, [], `工具图标、底部按钮、+ 不带边框和底色：${JSON.stringify(tools)}`);
   assert(tools.iconSizes.every((x) => x === '18'), `这些图标 18px：${JSON.stringify(tools)}`);

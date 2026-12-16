@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="../../src/seltr/card.css">
   <link rel="stylesheet" href="../../src/shell/shell.css">
   <link rel="stylesheet" href="../../src/shell/crm-card.css">
+  <link rel="stylesheet" href="../../src/shell/search.css">
   <link rel="stylesheet" href="components.css">
 </head>
 <body>
@@ -535,6 +536,32 @@
     <div style="display: flex; align-items: flex-start; gap: 16px">
       <div data-crm="unlinked" style="width: 350px; display: flex; flex-direction: column"></div>
       <div data-crm="unknown" style="width: 350px; display: flex; flex-direction: column"></div>
+    </div>
+  </section>
+  <!-- 放在最后：前面各块的位置不变。号的一组在软件里是 <section>，这里用 div（总览页给 section 加了底色和内边距） -->
+  <section data-shot="search">
+    <h2>搜索</h2>
+    <!-- 框和按钮；一个号的结果：有名字的对话（悬停、共几条、今天/今年/往年的日期、只有原文的语音转写）、没记下名字的对话；另一个号；结果较多的提示 -->
+    <div class="page narrow sr-page" style="width: 560px; max-width: none; margin: 0; padding: 0">
+      <div class="sr-bar"><input class="sr-q" type="text" value="schwarz" placeholder="客户说过的话，中文或原文" aria-label="搜索客户说过的话"><button type="button" class="btn primary sr-go">搜索</button></div>
+      <div class="sr-list">
+        <div class="sr-acc"><div class="sr-ah"><img class="emo" src="../../src/emoji/svg/avocado.svg" width="16" height="16" alt=""><span class="sr-acc-name">Sales DE</span></div>
+          <button type="button" class="sr-chat" data-force="hover"><div class="sr-l1"><span class="sr-name">Emma Schneider</span><span class="sr-n">共 5 条</span></div>
+            <div class="sr-hit"><div class="sr-zh">这款假睫毛有<mark>黑色</mark>的吗？</div><span class="sr-date">09:41</span><div class="sr-orig">Haben Sie diese Wimpern in <mark>Schwarz</mark>?</div></div>
+            <div class="sr-hit"><div class="sr-zh">…上次的黑色卖得很好</div><span class="sr-date">12月14日</span><div class="sr-orig">…die <mark>schwarzen</mark> haben sich gut verkauft</div></div>
+            <div class="sr-hit"><span class="sr-date">2025年11月11日</span><div class="sr-orig">Bitte nur <mark>schwarz</mark>, danke</div></div>
+          </button>
+          <button type="button" class="sr-chat"><div class="sr-l1"><span class="sr-name none">未记下名字的对话</span></div>
+            <div class="sr-hit"><div class="sr-zh">要黑色和棕色各一盒</div><span class="sr-date">12月11日</span><div class="sr-orig">Eine Packung <mark>schwarz</mark> und eine braun, bitte</div></div>
+          </button>
+        </div>
+        <div class="sr-acc"><div class="sr-ah"><span class="sw" style="background: var(--orange-9)"></span><span class="sr-acc-name">Lite FR</span></div>
+          <button type="button" class="sr-chat"><div class="sr-l1"><span class="sr-name">Sophie Martin-Lefèvre</span></div>
+            <div class="sr-hit"><div class="sr-zh">黑色的卷翘款还有货吗？</div><span class="sr-date">12月6日</span><div class="sr-orig">Le modèle recourbé, <mark>Schwarz</mark> comme la dernière fois ?</div></div>
+          </button>
+        </div>
+        <p class="empty-line sr-more">结果较多，只显示最近的 30 个对话。</p>
+      </div>
     </div>
   </section>
   <script src="ar-sections.js"></script>
