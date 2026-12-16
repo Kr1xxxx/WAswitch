@@ -110,9 +110,6 @@ try {
   assert.strictEqual(cn.lookup('w1', [ck(1)]), null);
   cn.flush();
   assert.deepStrictEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).accounts), ['w2'], '删号后盘上也没有');
-  cn.learn('w2', { chatKey: ck(3), title: 'Anna' });
-  cn.keepOnly(['w3']);
-  assert.strictEqual(cn.size('w2'), 0, 'keepOnly 只留还在的号');
 
   // ---- 上限：每个号 2000 个，最久没打开过的先删 ----
   assert.strictEqual(PER_ACC, 2000);

@@ -115,14 +115,6 @@ class ChatNames {
     else if (this.unread) this.touch(); // 盘上可能还有这个号：读到时再删
   }
 
-  // 只留这些号的（删号时 removeAccount 之外的情况：别处删的、文件里留下的）
-  keepOnly(ids) {
-    const keep = new Set(ids);
-    let changed = false;
-    for (const id of [...this.byAcc.keys()]) if (!keep.has(id)) { this.byAcc.delete(id); changed = true; }
-    if (changed) this.touch();
-  }
-
   size(accId) { return this.byAcc.get(accId)?.size || 0; }
 
   touch() {
