@@ -304,6 +304,8 @@ jobs:
         run: node scripts/check-disk-stats.js
       - name: 聊天完整同步只读探测纯 Node 自检（三重脱敏零损、零泄露、尾部搭车、分类与门控状态机）
         run: npm run check:sync-probe
+      - name: 只读探测这一版先关着（ENABLED 为 false、main.js 只在开着时创建和启动、关着时日志和诊断里没有探测摘要）
+        run: node scripts/check-sync-probe-off.js
       - name: 聊天完整同步只读探测 Electron 真实 IndexedDB 与 WebCrypto 自检
         run: xvfb-run -a npx electron --no-sandbox scripts/check-sync-probe-electron.js
 
