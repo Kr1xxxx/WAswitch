@@ -1,5 +1,5 @@
 // 顶栏精简（设计复查第 2 条）：没有锁图标和「web.whatsapp.com」，没有缩放和内存（挪进「⋯」菜单），
-// 客户时间不写星期；窗口窄放不下时按优先级整块藏起（备注 → 线路 → 时钟），不出现省略号，右边三个按钮一直在顶栏里。
+// 客户时间不写星期；窗口窄放不下时按优先级整块藏起（备注 → 线路 → 时钟），不出现省略号，右边的按钮（网页号四个）一直在顶栏里。
 // 真的 shell 页面 + 假的主进程（和侧栏 + 号自检共用假接口）。SHOT_DIR 设了就存截图。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-topbar-fit.js
 const path = require('path');
@@ -83,5 +83,22 @@ app.whenReady().then(async () => {
   await sizeTo(1400);
   r = await top();
   assert(r.note && r.exit && r.clock, `变宽后都该回来：${JSON.stringify(r)}`);
+
+  // 5) 常用资料开着、工作台开着（顶栏多一个按下的按钮）：一路变窄照样不溢出、不截断，右边四个按钮都在，900 宽时也一样
+  await js((s) => window.__cbs.state(s), { ...base, shelfOpen: true, panelOpen: true });
+  await wait(300);
+  const acts = () => js(() => [...document.querySelectorAll('#topbar .top-acts button')].map((b) => `${b.getAttribute('aria-label')}${b.getAttribute('aria-pressed') === 'true' ? '+' : ''}`));
+  assert.deepStrictEqual(await acts(), ['刷新', '常用资料+', '工作台+', '账号菜单'], '顶栏右边的按钮');
+  for (let width = 1400; width >= 420; width -= 40) {
+    await sizeTo(width);
+    r = await top();
+    assert(!r.overflow && r.actsInside && r.name, `${width} 宽时（常用资料开着）顶栏溢出或按钮被挤出去了：${JSON.stringify(r)}`);
+    assert.deepStrictEqual(r.cut.filter((c) => c !== 'who'), [], `${width} 宽时（常用资料开着）有文字被截成省略号：${r.cut}`);
+  }
+  await sizeTo(900);
+  r = await top();
+  assert(!r.overflow && r.actsInside && r.name, `900 宽（常用资料、工作台开着）：${JSON.stringify(r)}`);
+  assert.strictEqual((await acts()).length, 4, '900 宽时右边四个按钮都在');
+  await shot('topbar-shelf-900');
   done(0, 'check-topbar-fit OK');
 }).catch((e) => done(1, `check-topbar-fit FAIL: ${e.stack || e}`));

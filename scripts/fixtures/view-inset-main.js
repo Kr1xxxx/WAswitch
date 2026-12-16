@@ -7,6 +7,8 @@ const profile = process.env.WASWITCH_TEST_PROFILE;
 if (!profile || !fs.existsSync(profile)) throw new Error('Missing isolated view-inset profile');
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
+// 常用资料的文件夹建在临时目录里，不碰真的「文档」
+app.setPath('documents', require('path').join(profile, 'Documents'));
 Object.assign(process.env, teamOff(profile));
 
 const rec = new WeakMap(); // view -> { bounds, radius }
@@ -32,7 +34,7 @@ app.whenReady().then(async () => {
     const win = await waitFor(() => BaseWindow.getAllWindows().find((w) => w.contentView && w.contentView.children.length));
     const shell = await waitFor(() => win.contentView.children[0]);
     const js = (code) => shell.webContents.executeJavaScript(code);
-    await waitFor(async () => { try { return await js("typeof s === 'object' && !!s && s.page === 'account' && s.accounts.length === 1"); } catch { return false; } });
+    await waitFor(async () => { try { return await js("typeof s === 'object' && !!s && s.page === 'account' && s.accounts.length === 2 && s.activeId === '1'"); } catch { return false; } });
     const accView = await waitFor(() => win.contentView.children.slice(1).find((v) => rec.get(v) && rec.get(v).bounds));
     check(rec.get(accView).radius === 10, `WhatsApp 页面圆角 10（卡片 14 − 4），实际 ${rec.get(accView).radius}`);
     const state = () => js("({ collapsed: !!s.collapsed, panel: !!s.panelOpen })");
@@ -77,7 +79,63 @@ app.whenReady().then(async () => {
           check(!!r, `${w}×${h} 侧栏${collapsed ? '收起' : '展开'} 工作台${panel ? '开' : '关'}：页面四边各收 4px（${r ? `页面 ${JSON.stringify(rec.get(accView).bounds)}，卡片内容区 ${JSON.stringify(r)}` : `没对上：${await diag()}`}）`);
         }
       }
+      // 顶栏「常用资料」开着：WhatsApp 页面让出资料条（main.js 的 SHELF），还是贴着 #body 四边各收 4px；关上后回到原位
+      for (const panel of [true, false]) {
+        await js(`window.wa.panelToggle(${panel})`);
+        await js('window.wa.shelfToggle(true)');
+        const opened = await settle(async () => { const st = await js('({ shelf: !!s.shelfOpen, panel: !!s.panelOpen, h: document.getElementById("shelf").getBoundingClientRect().height })'); return st.shelf && st.panel === panel && st.h > 0 ? st : null; }, 15000);
+        check(!!opened, `${w}×${h} 工作台${panel ? '开' : '关'}：常用资料打开了（${JSON.stringify(opened)}）`);
+        const r = opened && await settle(async () => { const d = await dom(); return d.w === w && d.h === h && !!d.panel === panel && fits(rec.get(accView).bounds, d) ? d : null; }, 15000);
+        check(!!r, `${w}×${h} 常用资料开着 工作台${panel ? '开' : '关'}：页面在资料条下面、四边各收 4px（${r ? `页面 ${JSON.stringify(rec.get(accView).bounds)}，卡片内容区 ${JSON.stringify(r)}` : `没对上：${await diag()}`}）`);
+        await js('window.wa.shelfToggle(false)');
+        const back = await settle(async () => { const st = await js('!!s.shelfOpen'); const d = await dom(); return !st && !!d.panel === panel && fits(rec.get(accView).bounds, d) ? d : null; }, 15000);
+        check(!!back, `${w}×${h} 常用资料关上：页面回到顶栏下面（${back ? JSON.stringify(rec.get(accView).bounds) : await diag()}）`);
+      }
     }
+    // 打开过常用资料：文件夹建在临时的「文档」里
+    check(fs.existsSync(require('path').join(profile, 'Documents', 'WAswitch 资料')), '常用资料的文件夹建在临时的「文档」里');
+
+    // 主进程自己的「常用资料」拖动守卫（main.js 的 shelf:drag 和 shelf() 的 guards）：界面那层的 startDrag 换成只记下来，不真的拖。
+    // 每次 shelfDrag（send）后面跟一次 shelfList（invoke）：同一个页面的消息按顺序处理，invoke 回来时前面的拖动已经处理完，不用干等
+    const pathMod = require('path');
+    const shelfDir = pathMod.join(profile, 'Documents', 'WAswitch 资料');
+    fs.writeFileSync(pathMod.join(shelfDir, 'Price list 2026.pdf'), '%PDF-1.4 price list');
+    const realShelf = fs.realpathSync.native(shelfDir);
+    const drags = [];
+    shell.webContents.startDrag = (item) => { drags.push(item); };
+    const dragOnce = async () => {
+      const n = drags.length;
+      await js("window.wa.shelfDrag('Price list 2026.pdf'); window.wa.shelfList(false)");
+      return drags.slice(n);
+    };
+    const toggle = async (on) => { await js(`window.wa.shelfToggle(${on})`); await settle(async () => (await js('!!s.shelfOpen')) === on, 15000); };
+    await toggle(true);
+    let got = await dragOnce();
+    check(got.length === 1 && pathMod.dirname(got[0].file) === realShelf && pathMod.basename(got[0].file) === 'Price list 2026.pdf' && got[0].icon && !got[0].icon.isEmpty(),
+      `常用资料开着、在账号页：拖一次，文件在资料文件夹里（${got.length} 次，${got[0] ? pathMod.relative(pathMod.join(profile, 'Documents'), got[0].file) : '-'}）`);
+    await js('window.wa.lock(true)');
+    await settle(() => js('!!s.locked'), 15000);
+    check((await dragOnce()).length === 0, '锁着：不拖');
+    await js('window.wa.lock(false)');
+    await settle(() => js('!s.locked'), 15000);
+    await toggle(true);
+    await js("window.wa.showPage('settings')");
+    await settle(() => js("s.page === 'settings'"), 15000);
+    check((await dragOnce()).length === 0, '在设置页：不拖');
+    await js("window.wa.showPage('account')");
+    await settle(() => js("s.page === 'account'"), 15000);
+    await toggle(false);
+    check((await dragOnce()).length === 0, '资料条关着：不拖');
+    // 网页号开着资料条再切到轻量号：资料条藏起（开着的记号还在，切回网页号会再显示），这时也不拖
+    await toggle(true);
+    await js("window.wa.switchTo('2')");
+    await settle(() => js("s.activeId === '2' && s.page === 'account'"), 15000);
+    check(!(await js('!!s.shelfOpen')), '切到轻量号：资料条藏起');
+    check((await dragOnce()).length === 0, '轻量号：不拖');
+    await js("window.wa.switchTo('1')");
+    await settle(() => js("s.activeId === '1'"), 15000);
+    check(await settle(() => js('!!s.shelfOpen'), 15000), '切回网页号：资料条又显示');
+    check((await dragOnce()).length === 1, '切回网页号：又能拖');
   } catch (e) { out(`失败：${e.stack || e}`); bad += 1; }
   out(bad ? `VIEW-INSET FAIL ${bad}` : 'VIEW-INSET PASS');
   app.exit(bad ? 1 : 0);

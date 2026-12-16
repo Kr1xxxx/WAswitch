@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="../../src/shell/shell.css">
   <link rel="stylesheet" href="../../src/shell/crm-card.css">
   <link rel="stylesheet" href="../../src/shell/search.css">
+  <link rel="stylesheet" href="../../src/shell/shelf.css">
   <link rel="stylesheet" href="components.css">
 </head>
 <body>
@@ -562,6 +563,25 @@
         </div>
         <p class="empty-line sr-more">结果较多，只显示最近的 30 个对话。</p>
       </div>
+    </div>
+  </section>
+  <!-- 放在最后：前面各块的位置不变。顶栏下面的「常用资料」：六个文件（第二行悬停、长名字省略、按钮悬停）和空文件夹、打不开 -->
+  <section data-shot="shelf">
+    <h2>常用资料</h2>
+    <div style="width: 640px; display: flex; flex-direction: column; gap: 12px">
+      <div class="shelf">
+        <div class="sf-list" role="list" aria-label="常用资料">
+        <div class="sf-row" role="listitem" draggable="true" tabindex="0" title="拖进聊天发送"><span class="sf-name" title="Lash catalogue EN.pdf">Lash catalogue EN.pdf</span><button type="button" class="icon-btn sf-reveal" aria-label="在文件夹中显示"><i data-ico="folder-search" data-size="16"></i></button></div>
+        <div class="sf-row" role="listitem" draggable="true" tabindex="0" title="拖进聊天发送" data-force="hover"><span class="sf-name" title="Price list 2026.pdf">Price list 2026.pdf</span><button type="button" class="icon-btn sf-reveal" aria-label="在文件夹中显示"><i data-ico="folder-search" data-size="16"></i></button></div>
+        <div class="sf-row" role="listitem" draggable="true" tabindex="0" title="拖进聊天发送"><span class="sf-name" title="Product photos - Classic mink volume lashes, natural curl.jpg">Product photos - Classic mink volume lashes, natural curl.jpg</span><button type="button" class="icon-btn sf-reveal" aria-label="在文件夹中显示"><i data-ico="folder-search" data-size="16"></i></button></div>
+        <div class="sf-row" role="listitem" draggable="true" tabindex="0" title="拖进聊天发送"><span class="sf-name" title="Shipping rates Europe.xlsx">Shipping rates Europe.xlsx</span><button type="button" class="icon-btn sf-reveal" aria-label="在文件夹中显示"><i data-ico="folder-search" data-size="16"></i></button></div>
+        <div class="sf-row" role="listitem" draggable="true" tabindex="0" title="拖进聊天发送"><span class="sf-name" title="Sample order form DE.docx">Sample order form DE.docx</span><button type="button" class="icon-btn sf-reveal" aria-label="在文件夹中显示"><i data-ico="folder-search" data-size="16"></i></button></div>
+        <div class="sf-row" role="listitem" draggable="true" tabindex="0" title="拖进聊天发送"><span class="sf-name" title="Wholesale terms FR.pdf">Wholesale terms FR.pdf</span><button type="button" class="icon-btn sf-reveal" aria-label="在文件夹中显示"><i data-ico="folder-search" data-size="16"></i></button></div>
+        </div>
+        <div class="sf-side"><button type="button" class="btn sm sf-open" data-force="hover">打开资料文件夹</button></div>
+      </div>
+      <div class="shelf"><div class="sf-list"><p class="sf-msg">资料文件夹是空的。</p></div><div class="sf-side"><button type="button" class="btn sm sf-open">打开资料文件夹</button></div></div>
+      <div class="shelf"><div class="sf-list"><p class="sf-msg bad">资料文件夹打不开</p></div><div class="sf-side"><button type="button" class="btn sm sf-open">打开资料文件夹</button></div></div>
     </div>
   </section>
   <script src="ar-sections.js"></script>

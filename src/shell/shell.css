@@ -205,7 +205,7 @@ body.collapsed .foot .upd-check { display: none; }
 #aibar .grow.bad { color: var(--danger); }
 #topbar .who { color: var(--text); font-weight: var(--fw-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #topbar .who-note { color: var(--muted); font-size: var(--fs-s); white-space: nowrap; }
-/* 顶栏放不下时整块藏起放不下的（shell.js fitTop，顶栏自己宽度一变就重排），不缩成省略号；右边三个按钮永远留在顶栏里 */
+/* 顶栏放不下时整块藏起放不下的（shell.js fitTop，顶栏自己宽度一变就重排），不缩成省略号；右边的按钮永远留在顶栏里 */
 #topbar > * { flex-shrink: 0; }
 #topbar > .who { flex-shrink: 1; min-width: 0; }
 #topbar.fitting > .who { flex-shrink: 0; }
