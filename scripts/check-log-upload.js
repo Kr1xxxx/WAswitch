@@ -1,0 +1,247 @@
+// 运行日志上传（src/log-upload.js、src/log-watchdog.js）自检：脱敏、只留尾部和字节上限、限流（假时钟）、
+// 运行记号（正常退出、没正常退出、出错重启）、主进程卡住的计时（假时钟，不开进程）、上传结果的处理、team 的 want_logs 钩子。
+// 不需要 Electron，不联网。node scripts/check-log-upload.js
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const L = require('../src/log-upload');
+const { proxyUrl } = require('../src/log-watchdog');
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'wa-logup-'));
+const clock = (start) => { let t = start; const now = () => t; now.add = (ms) => { t += ms; }; now.set = (v) => { t = v; }; return now; };
+const MIN = 60 * 1000;
+const HOUR = 60 * MIN;
+
+test('脱敏：号码、邮箱、令牌、代理账号、网址参数、用户目录', () => {
+  const s = L.scrub;
+  assert.equal(s('客户 +4915112345678 来消息'), '客户 +***5678 来消息');
+  assert.equal(s('jid 4915112345678@c.us'), 'jid ***@c.us');
+  assert.equal(s('邮箱 emma.schulz@example.de 登录'), '邮箱 ***@example.de 登录');
+  assert.equal(s('Bearer AbCdEf0123456789abcdefGHIJKL_-xyz'), `Bearer ${L.HIDDEN}`);
+  assert.equal(s('sha512 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08'), `sha512 ${L.HIDDEN}`);
+  assert.equal(s('key aB3dE6gH9jK2mN5pQ8sT1vW4yZ7/+abc='), `key ${L.HIDDEN}`);
+  assert.equal(s('代理 socks5://max:geheim123@127.0.0.1:7890 连不上'), `代理 socks5://${L.HIDDEN}@127.0.0.1:7890 连不上`);
+  assert.equal(s('代理 http://user:pass@proxy.example.com:8080'), `代理 http://${L.HIDDEN}@proxy.example.com:8080`);
+  assert.equal(s('proxy max:geheim@10.0.0.2:1080'), `proxy ${L.HIDDEN}@10.0.0.2:1080`);
+  assert.equal(s('GET https://example.com/api/x?token=abc&phone=49151 失败'), 'GET https://example.com/api/x 失败');
+  assert.equal(s('C:\\Users\\Emma Schulz\\AppData\\Roaming\\WAswitch\\logs'), 'C:\\Users\\***\\AppData\\Roaming\\WAswitch\\logs');
+  assert.equal(s('"C:\\\\Users\\\\emma\\\\AppData"'), '"C:\\\\Users\\\\***\\\\AppData"');
+  assert.equal(s('at /Users/emma/Library/Application Support/WAswitch/x.js:1'), 'at /Users/***/Library/Application Support/WAswitch/x.js:1');
+  // 排查要看的留着
+  for (const keep of [
+    '2026-12-16T09:02:03.123Z [warn] net::ERR_TUNNEL_CONNECTION_FAILED',
+    'at /Applications/WAswitch.app/Contents/Resources/app.asar/src/main.js:123:45',
+    'WAswitch 1.0.46 启动，Electron 44.11.4，Chrome 146.0.7680.0，win32 x64',
+    'waswitch-2026-12-16.log 账号 3 页面暂时无响应',
+  ]) assert.equal(s(keep), keep);
+  // 每行最多 500 字
+  const long = s(`${'很长'.repeat(400)}\n短行`).split('\n');
+  assert.equal(long[0].length, L.LINE_MAX);
+  assert.equal(long[1], '短行');
+});
+
+test('脱敏是线性的：大段没有分隔的字符也很快', () => {
+  const big = `${'a'.repeat(200000)}\n${'1'.repeat(200000)}\n${'http://'.repeat(50000)}\n${'x@'.repeat(100000)}\n`.repeat(3);
+  const t0 = process.hrtime.bigint();
+  L.scrub(big);
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.ok(ms < 1000, `用了 ${ms} ms`);
+});
+
+test('收集：昨天在前、今天在后，只留末尾，JSON 字节数在上限内', () => {
+  const dir = tmp();
+  const now = Date.UTC(2026, 11, 16, 9, 0, 0);
+  const y = path.join(dir, L.logName(now - 24 * HOUR));
+  const d = path.join(dir, L.logName(now));
+  fs.writeFileSync(y, 'Y-first\nY-last\n');
+  fs.writeFileSync(d, 'D-first 号码 4915112345678\nD-last\n');
+  const meta = { app_version: '1.0.46', platform: 'win32', arch: 'x64', uptime_s: 12, mem_mb: 300 };
+  const text = L.collect({ dir, now, reason: 'crashed', meta });
+  assert.match(text, /^WAswitch 1\.0\.46 win32 x64\n原因 crashed\n运行 12 秒，内存 300 MB\n本机时间 .+ UTC[+-]\d\d:\d\d\n----\n/);
+  const body = text.split('----\n')[1];
+  assert.equal(body, 'Y-first\nY-last\nD-first 号码 ***5678\nD-last');
+
+  // 很大的日志（中文、反斜杠、控制字符都会让 JSON 变长）：留的是最后一行，整个请求体 ≤ 256 KB
+  const line = (i) => `${i} C:\\x\\y 中文中文中文中文 "引号" \u0001 第${i}行`;
+  fs.writeFileSync(d, Array.from({ length: 30000 }, (_, i) => line(i)).join('\n') + '\n');
+  const big = L.collect({ dir, now, reason: 'main_stuck', meta });
+  assert.ok(Buffer.byteLength(JSON.stringify(big)) <= L.TEXT_BUDGET + 2, '正文 JSON 字节数在 200 KB 内');
+  assert.ok(big.endsWith(L.scrubLine(line(29999))), '留的是最后的部分');
+  assert.ok(!big.includes('Y-first'), '今天的已经够多，昨天的不要');
+  const req = L.buildBody('main_stuck', meta, big);
+  assert.ok(Buffer.byteLength(JSON.stringify(req)) <= L.MAX_BODY_BYTES);
+  assert.deepEqual(Object.keys(req), ['v', 'reason', 'meta', 'text']);
+  assert.deepEqual(req.meta, { app_version: '1.0.46', platform: 'win', uptime_s: 12, mem_mb: 300 });
+  // 兜底：传进来的正文本身就超了也砍到上限内
+  assert.ok(Buffer.byteLength(JSON.stringify(L.buildBody('requested', meta, '中'.repeat(200000)))) <= L.MAX_BODY_BYTES);
+
+  // 从文件中间开始读：第一行半截不要
+  const tail = L.readTail(d, 1000);
+  assert.ok(!tail.startsWith(line(0)) && /^\d+ C:/.test(tail));
+  assert.equal(L.readTail(path.join(dir, 'missing.log'), 1000), '');
+});
+
+test('限流：每天 6 份、同一版本一次、同一个号每小时一次、requested 10 分钟一次且不算数、429 今天停', () => {
+  const dir = tmp();
+  const now = clock(new Date(2026, 11, 16, 10, 0, 0).getTime());
+  const file = path.join(dir, L.STATE_FILE);
+  const lim = new L.Limiter({ file, now });
+  assert.equal(lim.take('update_failed', '1.0.46'), true);
+  assert.equal(lim.take('update_failed', '1.0.46'), false, '同一版本只一次');
+  assert.equal(lim.take('page_hung', 'acc-1'), true);
+  assert.equal(lim.take('page_crashed', 'acc-1'), false, '同一个号一小时内只一次');
+  assert.equal(lim.take('page_crashed', 'acc-2'), true);
+  assert.equal(lim.take('requested'), true);
+  assert.equal(lim.take('requested'), false, 'requested 10 分钟一次');
+  now.add(10 * MIN);
+  assert.equal(lim.take('requested'), true);
+  now.add(50 * MIN);
+  assert.equal(lim.take('page_hung', 'acc-1'), true, '过了一小时又可以');
+  assert.equal(lim.take('main_stuck'), true);
+  assert.equal(lim.take('crashed'), true, '第 6 份');
+  assert.equal(lim.take('main_stuck'), false, '一天最多 6 份');
+  assert.equal(lim.take('requested'), true, 'requested 不算在 6 份里');
+  assert.equal(lim.take('requested'), false, 'requested 还在 10 分钟里');
+  // 另一个进程（看门进程）读同一个文件，也看到用完了
+  assert.equal(new L.Limiter({ file, now }).take('main_stuck'), false);
+  // 第二天（本地时间）重新算；同一版本仍然只一次
+  now.set(new Date(2026, 11, 17, 0, 1, 0).getTime());
+  assert.equal(lim.take('main_stuck'), true);
+  assert.equal(lim.take('update_failed', '1.0.46'), false);
+  lim.block();
+  assert.equal(lim.take('crashed'), false, '429 之后今天不再传');
+  assert.equal(lim.take('requested'), false);
+  now.set(new Date(2026, 11, 18, 8, 0, 0).getTime());
+  assert.equal(lim.take('crashed'), true);
+  // 文件坏了不崩，当作新的
+  fs.writeFileSync(file, '{bad');
+  assert.equal(new L.Limiter({ file, now }).take('crashed'), true);
+});
+
+test('运行记号：第一次、正常退出、没正常退出、出错重启', () => {
+  const dir = tmp();
+  const file = path.join(dir, L.MARKER_FILE);
+  assert.equal(L.startRun({ file, pid: 1, version: '1.0.46', now: 1000 }), null, '第一次启动');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { pid: 1, version: '1.0.46', started_at: 1000 });
+  L.endRun(file);
+  assert.equal(L.startRun({ file, pid: 2, version: '1.0.46', now: 2000 }), null, '上次正常退出');
+  // 没删就又启动 = 没正常退出；读的是上次的记号，再写这次的
+  const r = L.startRun({ file, pid: 3, version: '1.0.47', now: 3000 });
+  assert.equal(r.reason, 'unclean_exit');
+  assert.equal(r.prev.pid, 2);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).pid, 3);
+  // 出错后自动重启：参数里的出错时间晚于上次启动
+  assert.equal(L.startRun({ file, pid: 4, version: '1.0.47', now: 5000, crashTimes: [4000] }).reason, 'crashed');
+  // 参数里只有更早的出错（之前那次重启留下的）：不算
+  assert.equal(L.startRun({ file, pid: 5, version: '1.0.47', now: 7000, crashTimes: [4000] }).reason, 'unclean_exit');
+  // 记号坏了也算没正常退出
+  fs.writeFileSync(file, 'garbage');
+  assert.equal(L.startRun({ file, pid: 6, version: '1.0.47', now: 8000 }).reason, 'unclean_exit');
+  // 补写（更新没装上后）
+  L.endRun(file);
+  assert.equal(L.markRun({ file, pid: 6, version: '1.0.47', now: 9000 }), true);
+  assert.equal(L.startRun({ file, pid: 7, version: '1.0.47', now: 9500 }).reason, 'unclean_exit');
+});
+
+test('主进程卡住的计时：3 分钟没心跳传一次，心跳回来再算；睡眠和醒来不算卡住', () => {
+  const now = clock(0);
+  const w = L.createStuckWatch({ now });
+  const run = (ms) => { let fired = 0; for (let t = 0; t < ms; t += 10000) { now.add(10000); if (w.tick()) fired += 1; } return fired; };
+  for (let i = 0; i < 20; i++) { now.add(10000); assert.equal(w.tick(), false); if (i % 3 === 0) w.beat(); }
+  w.beat();
+  assert.equal(run(170 * 1000), 0, '不到 3 分钟不传');
+  assert.equal(run(20 * 1000), 1, '满 3 分钟传一次');
+  assert.equal(run(30 * MIN), 0, '一直卡着也只传一次');
+  w.beat();
+  assert.equal(run(170 * 1000), 0);
+  assert.equal(run(20 * 1000), 1, '心跳回来后又卡住，再传一次');
+  // 系统睡眠：主进程转告 suspend，多久都不算
+  w.beat();
+  w.suspend();
+  assert.equal(run(2 * HOUR), 0);
+  w.resume();
+  assert.equal(run(170 * 1000), 0, '醒来后重新给 3 分钟');
+  assert.equal(run(20 * 1000), 1, '醒来后还是没心跳才算卡住');
+  // 主进程没来得及转告：看门进程自己也被冻住，醒来时两次 tick 隔了很久，当作刚醒
+  w.beat();
+  now.add(5 * HOUR);
+  assert.equal(w.tick(), false);
+  assert.equal(run(170 * 1000), 0);
+  assert.equal(run(20 * 1000), 1);
+  // 时钟往回调了也不误报
+  w.beat();
+  now.add(-HOUR);
+  assert.equal(w.tick(), false);
+});
+
+test('上传：没登录不传；记着的那份第一次同步成功后传一次；429 停、404 不再试、失败不排队', async () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, L.logName(Date.now())), 'hello 4915112345678\n');
+  const sent = [];
+  let reply = { status: 200, data: { ok: true } };
+  let enrolled = false;
+  const up = L.createUploader({
+    dir,
+    stateFile: path.join(dir, L.STATE_FILE),
+    canSend: () => enrolled,
+    meta: () => ({ app_version: '1.0.46', platform: 'darwin', arch: 'arm64', uptime_s: 5, mem_mb: 100 }),
+    send: async (body) => { sent.push(body); if (reply instanceof Error) throw reply; return reply; },
+  });
+  up.remember('unclean_exit');
+  assert.deepEqual(await up.trigger('page_hung', 'a'), { skipped: true }, '没登录团队不传');
+  enrolled = true;
+  assert.ok((await up.onSyncOk()).ok);
+  assert.equal(sent.length, 2 - 1);
+  assert.equal(sent[0].reason, 'unclean_exit');
+  assert.equal(sent[0].meta.platform, 'mac');
+  assert.match(sent[0].text, /hello \*\*\*5678/);
+  assert.equal(up.onSyncOk(), null, '只传一次');
+  assert.deepEqual(await up.trigger('bogus'), { skipped: true });
+  // 失败不排队
+  reply = new Error('fetch failed');
+  assert.ok((await up.trigger('page_hung', 'a')).failed);
+  reply = { status: 200, data: { ok: true } };
+  assert.ok((await up.trigger('page_hung', 'b')).ok);
+  assert.equal(sent.filter((b) => b.reason === 'page_hung').length, 2, '失败的那份没有再发');
+  // 429：今天不再传
+  reply = { status: 429, data: { error: 'too_many' } };
+  assert.equal((await up.trigger('update_failed', '1.0.47')).status, 429);
+  assert.ok((await up.trigger('requested')).limited);
+  // 旧后台没有这个接口：这次运行不再试
+  const dir2 = tmp();
+  let n = 0;
+  const old = L.createUploader({ dir: dir2, stateFile: path.join(dir2, L.STATE_FILE), canSend: () => true, meta: () => ({}), send: async () => { n += 1; return { status: 404, data: null }; } });
+  assert.equal((await old.trigger('requested')).status, 404);
+  assert.deepEqual(await old.trigger('page_hung', 'x'), { skipped: true });
+  assert.equal(n, 1);
+});
+
+test('看门进程的代理：只认 HTTP 代理，别的直连', () => {
+  assert.equal(proxyUrl('PROXY 127.0.0.1:7890'), 'http://127.0.0.1:7890');
+  assert.equal(proxyUrl('PROXY 127.0.0.1:7890; DIRECT'), 'http://127.0.0.1:7890');
+  assert.equal(proxyUrl('HTTPS proxy.example.com:443'), 'https://proxy.example.com:443');
+  assert.equal(proxyUrl('DIRECT'), '');
+  assert.equal(proxyUrl('SOCKS5 127.0.0.1:1080'), '');
+  assert.equal(proxyUrl(''), '');
+});
+
+test('team：同步回答带 want_logs 时调 onWantLogs，同步成功调 onSyncOk', async () => {
+  const { TeamSync } = require('../src/team/index.js');
+  const dir = tmp();
+  const fakeSafe = { isEncryptionAvailable: () => true, encryptString: (t) => Buffer.from(`fake:${t}`), decryptString: (b) => Buffer.from(b).toString().replace(/^fake:/, '') };
+  fs.writeFileSync(path.join(dir, 'team.json'), JSON.stringify({ server: 'https://team.example.com', policy: 'off', deviceId: '11111111-2222-4333-8444-555555555555', token: Buffer.from('fake:TOKEN').toString('base64'), lastOkAt: Date.now() }));
+  let want = false;
+  const calls = [];
+  const fetchImpl = async () => new Response(JSON.stringify({ ok: true, seats: [], cursor: 0, next_sync_s: 120, login: 'off', ...(want ? { want_logs: true } : {}) }), { headers: { 'content-type': 'application/json' } });
+  const timers = { setTimeout: () => ({ unref() {} }), clearTimeout() {} };
+  const team = new TeamSync({
+    dir, safeStorage: fakeSafe, server: 'https://team.example.com', fetchImpl, timers,
+    hooks: { accounts: () => [], save() {}, statusOf: () => ({}), deviceInfo: () => ({}), park() {}, unpark() {}, createSeat() {}, refresh() {}, onSyncOk: () => calls.push('ok'), onWantLogs: () => calls.push('want') },
+  });
+  assert.ok((await team.syncNow()).ok);
+  want = true;
+  assert.ok((await team.syncNow()).ok);
+  assert.deepEqual(calls, ['ok', 'ok', 'want']);
+});
