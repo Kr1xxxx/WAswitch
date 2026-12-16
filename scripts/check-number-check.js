@@ -475,6 +475,17 @@ function makeH(doc) {
     ['2-tone ombre wig', '双色渐变假发', { sourceLang: 'en', targetLang: 'zh' }],
     ['2-way stretch', '双向弹力', { sourceLang: 'en', targetLang: 'zh' }],
     ['2 tone', '双色', { sourceLang: 'en', targetLang: 'zh' }],
+    // 贴着汉字的连字符日期、不带重音或别的拼法的月份
+    ['ETA 15-Dec-26', '预计15-Dec-26到', { sourceLang: 'en', targetLang: 'zh' }],
+    ['code 15-Dec-2026-A', '代码15-Dec-2026-A', { sourceLang: 'en', targetLang: 'zh' }],
+    ['livraison le 15-decembre', '12月15日送达', { sourceLang: 'fr', targetLang: 'zh' }],
+    ['livraison 3-fevr', '2月3日送达', { sourceLang: 'fr', targetLang: 'zh' }],
+    ['livraison 15-fevrier', '2月15日送达', { sourceLang: 'fr', targetLang: 'zh' }],
+    ['livraison 15-aout', '8月15日送达', { sourceLang: 'fr', targetLang: 'zh' }],
+    ['entrega 15-marco', '3月15日送达', { sourceLang: 'pt', targetLang: 'zh' }],
+    ['Lieferung 15-Maerz', '3月15日送达', { sourceLang: 'de', targetLang: 'zh' }],
+    ['consegna 15-febb', '2月15日送达', { sourceLang: 'it', targetLang: 'zh' }],
+    ['3-set bundle', '3套装', { sourceLang: 'en', targetLang: 'zh' }],
   ];
   for (const [src, dst, opts] of okCases) {
     const res = NC.checkNumbers(src, dst, opts);
@@ -542,6 +553,9 @@ function makeH(doc) {
     ['16 pulgadas', '18英寸', { sourceLang: 'es', targetLang: 'zh' }, ['16 pulgadas', '18英寸']],
     ['16in wig', '18英寸假发', { sourceLang: 'en', targetLang: 'zh' }, ['16in', '18英寸']],
     ['16吋', '18 inches', { sourceLang: 'zh', targetLang: 'en' }, ['16吋', '18 inches']],
+    // 「数字-单词」照常是硬数字；双方 不是 2
+    ['12-month plan', '6个月套餐', { sourceLang: 'en', targetLang: 'zh' }, ['12', '6']],
+    ['Both sides agree, 2 pcs', '双方同意', { sourceLang: 'en', targetLang: 'zh' }, ['2']],
     ['30 percent deposit', '50%定金', { sourceLang: 'en', targetLang: 'zh' }, ['30 percent', '50%']],
     ['百分之30定金', '50% deposit', { sourceLang: 'zh', targetLang: 'en' }, ['百分之30', '50%']],
     ['30% deposit', '百分之五十定金', { sourceLang: 'en', targetLang: 'zh' }, ['30%']],
@@ -602,6 +616,11 @@ function makeH(doc) {
   {
     const res = NC.checkNumbers('SKU-500, 500 pcs', 'SKU-500，400个', { sourceLang: 'en', targetLang: 'zh' });
     assert.deepStrictEqual([res.missing, res.extra], [['500'], ['400']], `编号互抵: ${JSON.stringify(res)}`);
+  }
+  // 不带重音的月份也是日期，同句的数量照常比
+  {
+    const res = NC.checkNumbers('15-decembre, 20 pcs', '12月15日，30个', { sourceLang: 'fr', targetLang: 'zh' });
+    assert.deepStrictEqual([res.missing, res.extra], [['20'], ['30']], `不带重音的月份: ${JSON.stringify(res)}`);
   }
   // 连字符日期不出数字，同句的数量照常比
   {
@@ -975,15 +994,23 @@ function makeH(doc) {
       // [审计 7 复审] 同值不同币种 / 不同规格单位：整桶不兼容时不能每个源数字重扫一遍（O(N^2) 时 4x 规模约 12-16x）
       ['usd-eur', '$5 '.repeat(333), '€5 '.repeat(333), '$5 '.repeat(1333), '€5 '.repeat(1333), { sourceLang: 'en', targetLang: 'en' }],
       ['mm-cm', '5mm '.repeat(333), '5cm '.repeat(333), '5mm '.repeat(1333), '5cm '.repeat(1333), { sourceLang: 'en', targetLang: 'en' }],
+      // 连字符单位、紧贴的 in、百分比的文字写法：两边数量相同
+      ['hyphen-d', '3-d '.repeat(333), '3D '.repeat(333), '3-d '.repeat(1333), '3D '.repeat(1333), { sourceLang: 'en', targetLang: 'zh' }],
+      ['in', '16in '.repeat(333), '16英寸 '.repeat(333), '16in '.repeat(1333), '16英寸 '.repeat(1333), { sourceLang: 'en', targetLang: 'zh' }],
+      // 「5 percent 」x1333 超过 8000 字上限会被截断，这里用 200 对 800（同样 4 倍）
+      ['percent', '5 percent '.repeat(200), '5% '.repeat(200), '5 percent '.repeat(800), '5% '.repeat(800), { sourceLang: 'en', targetLang: 'zh' }],
+      ['pct-prefix', '百分之3'.repeat(333), '3% '.repeat(333), '百分之3'.repeat(1333), '3% '.repeat(1333), { sourceLang: 'zh', targetLang: 'en' }],
     ]) {
-      // usd-eur / mm-cm 用「预热后 7 次取最小值」：机器忙时只会变慢，最小值最稳；
+      // 除 es-1500 / 1-repeat 外用「预热后 7 次取最小值」：机器忙时只会变慢，最小值最稳；
       // 实测线性实现约 3-5x，旧的 O(N^2) 实现约 12-16x
-      const useMin = name === 'usd-eur' || name === 'mm-cm';
+      const mustDiffer = name === 'usd-eur' || name === 'mm-cm';
+      const useMin = name !== 'es-1500' && name !== '1-repeat';
       if (useMin) for (let w = 0; w < 10; w += 1) NC.checkNumbers(s1, d1, opts);
       const t1 = useMin ? minMs(s1, d1, opts).dt : medianMs(s1, d1, opts).dt;
       const r4 = useMin ? minMs(s4, d4, opts) : medianMs(s4, d4, opts);
       const t4 = r4.dt;
-      if (useMin) assert.strictEqual(r4.res.ok, false, `[审计 7] ${name} 必须检出差异`);
+      if (mustDiffer) assert.strictEqual(r4.res.ok, false, `[审计 7] ${name} 必须检出差异`);
+      else if (useMin) assert.strictEqual(r4.res.ok, true, `${name} 两边一致，不应报`);
       const ratio = t4 / Math.max(t1, 0.2);
       assert(ratio < 10, `[B-1] ${name} 4x 规模放大倍率 ${ratio.toFixed(2)}x 过高 (t1=${t1.toFixed(2)}ms, t4=${t4.toFixed(2)}ms)`);
     }

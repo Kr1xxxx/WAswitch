@@ -121,7 +121,8 @@
     'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'sept', 'october', 'november', 'december',
     'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec',
     'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'setiembre', 'octubre', 'noviembre', 'diciembre',
-    'ene', 'abr', 'ago', 'set', 'dic',
+    // 'set'（西、葡、意的九月缩写）不放进来：3-set 多半是「3 套」，交给第 6 步按编号抹掉、留下软数字
+    'ene', 'abr', 'ago', 'dic',
     'janeiro', 'fevereiro', 'março', 'maio', 'junho', 'julho', 'setembro', 'outubro', 'novembro', 'dezembro', 'fev', 'out', 'dez',
     'gennaio', 'febbraio', 'aprile', 'maggio', 'giugno', 'luglio', 'settembre', 'ottobre', 'dicembre', 'gen', 'mag', 'giu', 'lug', 'ott',
     'januar', 'februar', 'märz', 'juni', 'juli', 'oktober', 'dezember', 'mär', 'mrz', 'mai', 'okt',
@@ -130,10 +131,18 @@
   const MONTH_ALT = [...new Set(MONTH_WORDS)].sort((a, b) => b.length - a.length).join('|');
   const YEAR_TAIL = '(?:-(?:\\d{4}|\\d{2}))?';
   const HYPHEN_DATE_RE = new RegExp(
-    `(?<![\\p{L}\\d])(?:\\d{1,2}-(?:${MONTH_ALT})\\.?${YEAR_TAIL}|(?:${MONTH_ALT})\\.?-(?:\\d{4}|\\d{1,2}${YEAR_TAIL})|\\d{4}-(?:${MONTH_ALT})\\.?(?:-\\d{1,2})?)(?![\\p{L}\\d])`,
+    `(?<![\\d\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}])(?:\\d{1,2}-(?:${MONTH_ALT})\\.?${YEAR_TAIL}|(?:${MONTH_ALT})\\.?-(?:\\d{4}|\\d{1,2}${YEAR_TAIL})|\\d{4}-(?:${MONTH_ALT})\\.?(?:-\\d{1,2})?)(?![\\d\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}])`,
     'giu',
   );
   const HYPHEN_DATE_HINT = /\d-\p{L}|\p{L}\.?-\d/u;
+  // 月份的前三个字母：「15-decembre」「3-fevr」「15-Maerz」这类不带重音或别的拼法不保留成「数字-单词」
+  const MONTH_STEMS = new Set('jan feb fev mar mae apr avr abr may mai mag jun jui giu jul lug aug ago aou sep set oct okt out ott nov dec dez dic ene gen'.split(' '));
+  function isDayMonthToken(m) {
+    let i = 0;
+    while (i < m.length && i < 3 && isDigitCode(m.charCodeAt(i))) i += 1;
+    if (i < 1 || i > 2 || m.charCodeAt(i) !== 45) return false;
+    return MONTH_STEMS.has(m.slice(i + 1, i + 4).toLowerCase());
+  }
   // 拉丁、希腊、西里尔字母或数字（不含汉字、假名、韩文：16-inch假发、3D睫毛 照常认）；ASCII 走快路径
   const WORD_LETTER = /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]/u;
   function isWordCharAt(str, i) {
@@ -240,7 +249,7 @@
           return m;
         }
         // 「数字-单词」只在单词到此为止时保留（2-días、15-déc 被非 ASCII 字母截断的照旧抹掉）
-        if (KEEP_NUM_WORD.test(m) && !isWordCharAt(full, off + m.length)) {
+        if (KEEP_NUM_WORD.test(m) && !isWordCharAt(full, off + m.length) && !isDayMonthToken(m)) {
           return m;
         }
         return blankSoft(m);
@@ -652,10 +661,10 @@
     for (let pos = 0; pos < bodyLen; ) {
       const ch = body.charCodeAt(pos);
       if (ch < 48 || ch > 57) {
-        // 单独的「双」「雙」当软数字 2（双色 = 2-tone）；2双、两双、一双 里的是量词，不算
+        // 单独的「双」「雙」当软数字 2（双色 = 2-tone）；2双、两双、一双 里的是量词，双方 不是数，都不算
         if ((ch === 0x53cc || ch === 0x96d9) && pos >= hardEnd) {
           const pc = pos > 0 ? body.charCodeAt(pos - 1) : 0;
-          if (!isDigitCode(pc) && !isCnNumCode(pc)) addSoft(soft, '', 2);
+          if (!isDigitCode(pc) && !isCnNumCode(pc) && body.charCodeAt(pos + 1) !== 0x65b9) addSoft(soft, '', 2);
           pos += 1;
           continue;
         }
