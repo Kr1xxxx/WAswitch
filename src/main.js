@@ -2451,7 +2451,7 @@ function parkAccount(acc) {
   hangGuard.forget(acc.id);
   netWatch.forget(acc.id);
   blindWatch.forget(acc.id);
-  syncProbe?.abortAccount(acc.id);
+  if (typeof syncProbe !== 'undefined') syncProbe?.abortAccount(acc.id);
   dropBootQueued(acc.id);
   if (isLite(acc)) liteHost.stop(acc.id); else destroyView(acc.id);
   clearRetry(acc.id);
@@ -2759,7 +2759,7 @@ async function checkLogin(acc) {
       return hadNetDown;
     }
     if (state === 'needs_qr') {
-      syncProbe?.noteAccountNeedsQr(acc.id);
+      if (typeof syncProbe !== 'undefined') syncProbe?.noteAccountNeedsQr(acc.id);
       mcp?.controller.gate.clearAccount(acc.id);
       if (typeof notifier.update === 'function') notifier.update(acc, 0, { isActive: false });
       if (typeof rememberUnread === 'function') rememberUnread(acc.id, 0);
@@ -3300,7 +3300,7 @@ function destroyView(id) {
   hangGuard.resetHang(id);
   netWatch.forget(id);
   blindWatch.forget(id);
-  syncProbe?.abortAccount(id);
+  if (typeof syncProbe !== 'undefined') syncProbe?.abortAccount(id);
   phoneRead.delete(id);
   blankCount.delete(id);
   loadStartedAt.delete(id);
@@ -3767,7 +3767,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
   hangGuard.forget(id);
   netWatch.forget(id);
   blindWatch.forget(id);
-  syncProbe?.abortAccount(id);
+  if (typeof syncProbe !== 'undefined') syncProbe?.abortAccount(id);
   dropBootQueued(id);
   const lite = isLite(acc);
   if (lite) await liteHost.logout(id); else destroyView(id);
@@ -4301,7 +4301,7 @@ async function checkLoginLock() {
   loginWasLocked = now;
   if (now) {
     console.warn('团队后台要求登录：所有账号停下，显示登录页');
-    syncProbe?.abortAll();
+    if (typeof syncProbe !== 'undefined') syncProbe?.abortAll();
     cancelBootByGen();
     abortConfirm();
     closeContextMenu();
