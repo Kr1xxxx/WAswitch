@@ -1,6 +1,6 @@
 // 自检：WhatsApp 页面在卡片里四边各收 4px、圆角 10（main.js 的 layout()、VIEW_INSET、VIEW_RADIUS）。
 // 用真的主进程：窗口 1440×900 和最小的 900×600，侧栏展开、收起，工作台开、关，各看一遍 layout() 给页面的位置，
-// 和软件界面里卡片内容区（#body 减去 #panel）对一下。账号的代理指向关着的端口，不联网。
+// 和软件界面里卡片内容区（#body 减去 #panel）对一下；顶栏「常用资料」开着时也一样（页面在资料条下面）。账号的代理指向关着的端口，不联网。
 // 运行：xvfb-run -a -s "-screen 0 1920x1200x24" node scripts/check-view-inset.js
 const { spawn } = require('child_process');
 const fs = require('fs');

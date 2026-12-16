@@ -7,6 +7,8 @@ const profile = process.env.WASWITCH_TEST_PROFILE;
 if (!profile || !fs.existsSync(profile)) throw new Error('Missing isolated view-inset profile');
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
+// 常用资料的文件夹建在临时目录里，不碰真的「文档」
+app.setPath('documents', require('path').join(profile, 'Documents'));
 Object.assign(process.env, teamOff(profile));
 
 const rec = new WeakMap(); // view -> { bounds, radius }
@@ -77,7 +79,21 @@ app.whenReady().then(async () => {
           check(!!r, `${w}×${h} 侧栏${collapsed ? '收起' : '展开'} 工作台${panel ? '开' : '关'}：页面四边各收 4px（${r ? `页面 ${JSON.stringify(rec.get(accView).bounds)}，卡片内容区 ${JSON.stringify(r)}` : `没对上：${await diag()}`}）`);
         }
       }
+      // 顶栏「常用资料」开着：WhatsApp 页面让出资料条（main.js 的 SHELF），还是贴着 #body 四边各收 4px；关上后回到原位
+      for (const panel of [true, false]) {
+        await js(`window.wa.panelToggle(${panel})`);
+        await js('window.wa.shelfToggle(true)');
+        const opened = await settle(async () => { const st = await js('({ shelf: !!s.shelfOpen, panel: !!s.panelOpen, h: document.getElementById("shelf").getBoundingClientRect().height })'); return st.shelf && st.panel === panel && st.h > 0 ? st : null; }, 15000);
+        check(!!opened, `${w}×${h} 工作台${panel ? '开' : '关'}：常用资料打开了（${JSON.stringify(opened)}）`);
+        const r = opened && await settle(async () => { const d = await dom(); return d.w === w && d.h === h && !!d.panel === panel && fits(rec.get(accView).bounds, d) ? d : null; }, 15000);
+        check(!!r, `${w}×${h} 常用资料开着 工作台${panel ? '开' : '关'}：页面在资料条下面、四边各收 4px（${r ? `页面 ${JSON.stringify(rec.get(accView).bounds)}，卡片内容区 ${JSON.stringify(r)}` : `没对上：${await diag()}`}）`);
+        await js('window.wa.shelfToggle(false)');
+        const back = await settle(async () => { const st = await js('!!s.shelfOpen'); const d = await dom(); return !st && !!d.panel === panel && fits(rec.get(accView).bounds, d) ? d : null; }, 15000);
+        check(!!back, `${w}×${h} 常用资料关上：页面回到顶栏下面（${back ? JSON.stringify(rec.get(accView).bounds) : await diag()}）`);
+      }
     }
+    // 打开过常用资料：文件夹建在临时的「文档」里
+    check(fs.existsSync(require('path').join(profile, 'Documents', 'WAswitch 资料')), '常用资料的文件夹建在临时的「文档」里');
   } catch (e) { out(`失败：${e.stack || e}`); bad += 1; }
   out(bad ? `VIEW-INSET FAIL ${bad}` : 'VIEW-INSET PASS');
   app.exit(bad ? 1 : 0);
