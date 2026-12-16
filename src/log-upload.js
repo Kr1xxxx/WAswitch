@@ -27,8 +27,8 @@ const HIDDEN = '[已隐藏]';
 const RE_WIN_USER = /([A-Za-z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/))[^\\/\r\n"'<>|:*?]+/gi;
 const RE_MAC_USER = /(\/Users\/)[^/\r\n"'<>|:*?]+/g;
 const RE_LINUX_USER = /(\/home\/)[^/\r\n"'<>|:*?]+/g;
-// 账号密码一直遮到主机名前最后一个 @（密码里也可能有 @）
-const RE_URL_CRED = /\b([a-z][a-z0-9+.-]{0,15}:\/\/)[^\s/?#]{1,256}@(?=[A-Za-z0-9[])/gi;
+// 账号密码一直遮到主机名前最后一个 @（密码里也可能有 @）。密码里还可能有 /：账号后面有冒号时，冒号后面的 / 也算密码
+const RE_URL_CRED = /\b([a-z][a-z0-9+.-]{0,15}:\/\/)(?:[^\s/?#]{1,256}|[^\s/?#:@]{1,128}:[^\s?#]{1,256})@(?=[A-Za-z0-9[])/gi;
 const RE_BARE_CRED = /(^|[\s"'=(,])[^\s:@/"'=(,]{1,128}:[^\s/"']{1,128}@(?=[A-Za-z0-9[])/g;
 // 代理的另两种写法：主机:端口:账号:密码、账号:密码:主机:端口
 const HOST = String.raw`((?:\d{1,3}\.){3}\d{1,3}|(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,63})`;
@@ -40,6 +40,11 @@ const RE_URL_QUERY = /\b([a-z][a-z0-9+.-]{0,15}:\/\/[^\s?#"'<>]*)\?[^\s#"'<>]*/g
 const RE_EMAIL = /[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,63})\b/g;
 const RE_TOKEN = /[A-Za-z0-9+/_=-]{24,}/g;
 const RE_DIGITS = /\d{7,}/g;
+// 不当号码遮的数：退出码、错误码（exitCode=-1073741819、code: 3221225477、signal=0xC0000005）和
+// 三段以上的版本号（152.0.7977.169、1.0.46）。前面是 + 或 +国家码 的是号码（+44.20.7946.0958、+44 20.7946.0958）
+const RE_KEEP_CODE = /(?<![A-Za-z0-9_])(?:exitcode[=:] ?|exit code |code[=:] ?|code |status=|signal=|errno[=:] ?)-?(?:0x[0-9a-f]+|\d+)/gi;
+const RE_KEEP_VERSION = /(?<![\w.+])(?<!\+[\d ()-]{1,8})\d+(?:\.\d+){2,}(?!\w)/g;
+const RE_KEPT = /\u0000([\uE000-\uF8FF])\u0000/g;
 
 // 24 位以上的串：像令牌、密钥（字母和数字混着，或没有斜杠且大小写混着）才遮；
 // ERR_TUNNEL_CONNECTION_FAILED、/Applications/WAswitch/Contents 这类留着，排查要看
@@ -70,8 +75,13 @@ function scrubLine(line) {
   s = s.replace(RE_URL_QUERY, '$1');
   s = s.replace(RE_EMAIL, '***@$1');
   s = s.replace(RE_TOKEN, (m) => (tokenLike(m) ? HIDDEN : m));
+  // 留着的数先换成不含数字的记号，遮完号码再换回来
+  const kept = [];
+  const keep = (m) => (kept.length < 0x1900 ? `\u0000${String.fromCharCode(0xE000 + kept.push(m) - 1)}\u0000` : m);
+  s = s.replace(RE_KEEP_CODE, keep).replace(RE_KEEP_VERSION, keep);
   s = s.replace(RE_PHONE, (m) => (phoneLike(m) ? `${m[0] === '+' ? '+' : ''}***${m.replace(/\D/g, '').slice(-4)}` : m));
   s = s.replace(RE_DIGITS, (m) => `***${m.slice(-4)}`);
+  if (kept.length) s = s.replace(RE_KEPT, (m, c) => kept[c.charCodeAt(0) - 0xE000] ?? m);
   return s.length > LINE_MAX ? s.slice(0, LINE_MAX) : s;
 }
 

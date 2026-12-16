@@ -63,9 +63,54 @@ test('脱敏：号码、邮箱、令牌、代理账号、网址参数、用户�
   assert.equal(long[1], '短行');
 });
 
+test('脱敏：密码里有 / @ = 的代理网址整段遮；退出码、错误码和版本号留着；号码照样遮', () => {
+  const s = L.scrubLine;
+  const H = L.HIDDEN;
+  for (const [raw, want] of [
+    ['socks5://admin:Zx/9q@203.0.113.4:1080', `socks5://${H}@203.0.113.4:1080`],
+    ['代理 socks5://admin:Zx/9q@203.0.113.4:1080 连不上', `代理 socks5://${H}@203.0.113.4:1080 连不上`],
+    ['http://user:p@ss@proxy.example.com:80', `http://${H}@proxy.example.com:80`],
+    ['http://user:pa=ss@proxy.example.com:80', `http://${H}@proxy.example.com:80`],
+    ['http://user:a/b/c@proxy.example.com:80/x', `http://${H}@proxy.example.com:80/x`],
+    // 网址路径里的 @ 不动主机名
+    ['GET https://example.com/u/@name/x', 'GET https://example.com/u/@name/x'],
+  ]) assert.equal(s(raw), want, raw);
+  for (const keep of [
+    'exitCode=-1073741819',
+    'exitCode: -1073741819',
+    'renderer gone exitCode:3221225477 reason=crashed',
+    'process exit code 3221225477',
+    'code: 3221225477',
+    'Code=3221225477',
+    'code 3221225477',
+    'status=1073741819',
+    'signal=0xC0000005',
+    'errno=-4058',
+    'errno: -4058',
+    '152.0.7977.169',
+    '1.0.46',
+    'Electron 39.2.3',
+    'version check 1.0.46 < 1.0.47 (152.0.7977.169)',
+    'Chrome/152.0.7977.169',
+  ]) assert.equal(s(keep), keep, keep);
+  for (const [raw, want] of [
+    ['+44 7700 900123', '+***0123'],
+    ['(415) 555-0134', '***0134'],
+    ['415-555-0134', '***0134'],
+    ['8613800138000', '***8000'],
+    ['tel +44 20.7946.0958', 'tel +***0958'],
+    ['+49.151.1234.5678', '+***5678'],
+    // 关键字后面只留紧跟的那个数，不是关键字的词照样遮
+    ['code: 3221225477 tel 8613800138000', 'code: 3221225477 tel ***8000'],
+    ['barcode 8613800138000', 'barcode ***8000'],
+    ['status: 8613800138000', 'status: ***8000'],
+    ['10.0.0.2:7890', '10.0.0.2:7890'],
+  ]) assert.equal(s(raw), want, raw);
+});
+
 test('脱敏是线性的：大段没有分隔的字符也很快', () => {
   const line = (u) => u.repeat(Math.ceil(600 / u.length)).slice(0, 600);
-  const units = ['a', '1', 'http://', 'x@', 'a:b:', '1 ', '1-', '+1 ', 'a:b@', '1.2.', 'a.b:1:'];
+  const units = ['a', '1', 'http://', 'x@', 'a:b:', '1 ', '1-', '+1 ', 'a:b@', '1.2.', 'a.b:1:', 'a:b/', '://a:', 'x://a:b/', 'code 1', '1.2.3 '];
   const big = Array.from({ length: 2000 }, (_, i) => line(units[i % units.length])).join('\n');
   const t0 = process.hrtime.bigint();
   L.scrub(big);
