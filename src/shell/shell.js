@@ -680,7 +680,7 @@ setInterval(() => {
 }, 20000);
 
 // 顶栏放不下时按优先级整块藏起来，不出现省略号（设计复查第 2 条）。
-// data-fit 小的先藏：备注 → 线路 → 时钟 → 有问题的线路。账号名和右边三个按钮一直留着
+// data-fit 小的先藏：备注 → 线路 → 时钟 → 有问题的线路。账号名和右边的按钮（刷新、常用资料、工作台、账号菜单）一直留着
 function fitTop() {
   if ($top.hidden) return;
   const items = [...$top.querySelectorAll('[data-fit]')].sort((x, y) => x.dataset.fit - y.dataset.fit);
@@ -736,9 +736,11 @@ function renderTop() {
     h('span', { class: 'grow' }),
     exit,
     clock,
-    // 右边三个按钮放成一组：刷新、工作台、账号菜单（shen 2026-10-27 把刷新挪到最前）
+    // 右边的按钮放成一组：刷新、常用资料（只有网页号）、工作台、账号菜单（shen 2026-10-27 把刷新挪到最前）
     h('span', { class: 'top-acts' },
       h('button', { class: 'icon-btn', title: lite ? '重新连接' : '刷新', 'aria-label': lite ? '重新连接' : '刷新', onclick: () => window.wa.reload(acc.id) }, icon('rotate-cw', 18)),
+      // 常用资料（shelf-ui.js）：只有网页号有
+      lite ? null : h('button', { class: `icon-btn shelf-btn${s.shelfOpen ? ' on' : ''}`, title: '常用资料', 'aria-label': '常用资料', 'aria-pressed': String(!!s.shelfOpen), onclick: () => window.wa.shelfToggle() }, icon('folder-open', 18)),
       h('button', { class: `icon-btn${s.panelOpen ? ' on' : ''}`, title: `工作台：客户资料、翻译、AI 回复（${s.platform === 'darwin' ? 'Cmd' : 'Ctrl'} + Shift + K）`, 'aria-label': '工作台', 'aria-pressed': String(!!s.panelOpen), onclick: () => window.wa.panelToggle() }, icon('panel-right', 18)),
       h('button', { class: 'icon-btn', title: '账号菜单（右键账号也可以打开）', 'aria-label': '账号菜单', onclick: () => window.wa.context(acc.id, 'top') }, icon('ellipsis', 18)))));
   fitTop();
@@ -3414,6 +3416,7 @@ function render(forceContent = false) {
   renderSide();
   renderAi();
   renderTop();
+  renderShelf();
   renderLock();
   renderPanel();
   if (s.locked || isUpgradePage() || s.loginLocked) hideUndo();

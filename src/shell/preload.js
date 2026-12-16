@@ -110,6 +110,13 @@ contextBridge.exposeInMainWorld('wa', {
   searchRun: (q) => ipcRenderer.invoke('search:run', { q: String(q || '') }),
   searchOpen: (accountId, chatKey) => ipcRenderer.invoke('search:open', { accountId, chatKey }),
   onSearchReset: (cb) => ipcRenderer.on('search:reset', () => cb()),
+  // 顶栏「常用资料」：界面只给文件名，路径由主进程在资料文件夹里查。拖动用 send：主进程要在这一次消息里同步开始拖
+  shelfToggle: (on) => ipcRenderer.send('shelf:toggle', typeof on === 'boolean' ? on : null),
+  shelfList: (create) => ipcRenderer.invoke('shelf:list', { create: create === true }),
+  shelfDrag: (name) => ipcRenderer.send('shelf:drag', String(name || '')),
+  shelfReveal: (name) => ipcRenderer.invoke('shelf:reveal', String(name || '')),
+  shelfOpenDir: () => ipcRenderer.invoke('shelf:openDir'),
+  onShelfRefresh: (cb) => ipcRenderer.on('shelf:refresh', () => cb()),
   // 删除、清空、解散分组以后的“撤销”
   onUndoOffer: (cb) => ipcRenderer.on('undo:offer', (_e, o) => cb(o)),
   undo: (token) => ipcRenderer.invoke('undo:run', token),
