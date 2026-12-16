@@ -1,5 +1,5 @@
 // 纯本地确定性数字核对（零外部依赖、零 AI 费用）：
-// 比对原文与译文中的数量、金额与美睫/假发行业规格（0.07mm、12mm、3D/10D、D curl、C/CC/D 卷度、8-15mm、#613 色号等）。
+// 比对原文与译文中的数量、金额与美睫/假发行业规格（0.07mm、12mm、3D/10D、D curl、C/CC/D 卷度、8-15mm、#613 色号等）；30 percent、百分之30 都算 30%。
 // 严格跳过时间、日期、URL、邮箱、7-15 位手机号、>=8 位纯数字订单号与单个「1」；16-inch、2-day 这类「数字-单词」照常比对。
 // 订单 #2085、#1 / No.3 / 第3款 / 2号序号与字母数字混排编号（PO-4471、ORD20261214）里的数字不报，只当软数字抵消另一边同值的数字（不论单位）。
 // 按源/目标语言区解析小数点与千分位；遇歧义（如西语 1,500）两种解释均算一致（宁漏报不误报）。
@@ -149,8 +149,9 @@
       s = s.replace(/(?<!\d)(?:0?[1-9]|1[0-2])\s*月/g, blank);
     }
     if (hasAlpha) {
-      s = s.replace(/\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+(?:19|20)\d{2})?\b/gi, blank);
-      s = s.replace(/\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?(?:,?\s+(?:19|20)\d{2})?\b/gi, blank);
+      // 月和日之间可以是空格或一个连字符（Dec 15、Dec-15、15 Dec、15-Dec、15-Dec-2026）
+      s = s.replace(/\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?(?:\s+|-)\d{1,2}(?:st|nd|rd|th)?(?:(?:,?\s+|-)(?:19|20)\d{2})?\b/gi, blank);
+      s = s.replace(/\b\d{1,2}(?:st|nd|rd|th)?(?:\s+(?:of\s+)?|-)(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?(?:(?:,?\s+|-)(?:19|20)\d{2})?\b/gi, blank);
     }
 
     // 3. 时间（10:30 / 10am / 10点30分）
@@ -314,6 +315,9 @@
   }
 
   const INCH_WORD_RE = /^(?:英吋|吋|pulgadas?|pouces?|polegadas?|pollic[ei]|inç|дюйм(?:а|ов)?|インチ|인치)$/u;
+  const PERCENT_WORD_RE = /^(?:percent|per\s+cento?|pct|prozent|pour\s?cent|por\s+c(?:i?ento)|процент(?:а|ов)?)$/u;
+  // 紧挨在数字前的「百分之」：百分之30 = 30%
+  const isPctPrefixAt = (body, pos) => pos >= 3 && body.charCodeAt(pos - 1) === 0x4e4b && body.charCodeAt(pos - 2) === 0x5206 && body.charCodeAt(pos - 3) === 0x767e;
   function parseSuffixUnit(after, numStr) {
     // 紧贴的 3D / 10D / 3-D（不跨空格，避免误抓独立字母 D）
     const dMatch = /^-?([dD])(?![A-Za-z0-9])/.exec(after);
@@ -327,15 +331,15 @@
     const quoteMatch = /^"/.exec(after);
     if (quoteMatch) return { unit: 'inch', text: '"', len: 1 };
 
-    // 行业与物理规格单位（数字后紧跟一个连字符的 16-inch、12-mm、18-Zoll 也算）
-    const specMatch = /^(?:-(?=(?:mm|cm|inch|inches|zoll|kg|g|oz|ml)\b)|\s*)(mm\b|毫米|cm\b|厘米|公分|inches\b|inch\b|zoll\b|英寸|英吋|寸|吋|pulgadas?\b|pouces?\b|polegadas?\b|pollic[ei]\b|inç(?!\p{L})|дюйм(?:а|ов)?(?!\p{L})|インチ|인치|%|kg\b|公斤|千克|g\b|克|oz\b|盎司|ml\b|毫升)/iu.exec(after);
+    // 行业与物理规格单位（数字后紧跟一个连字符的 16-inch、12-mm、18-Zoll、50-percent 也算）
+    const specMatch = /^(?:-(?=(?:mm|cm|inch|inches|zoll|kg|g|oz|ml|percent|pct|prozent|pourcent)\b)|\s*)(percent\b|per\s+cento?\b|pct(?![A-Za-z])|prozent\b|pour\s?cent\b|por\s+c(?:i?ento)\b|процент(?:а|ов)?(?!\p{L})|mm\b|毫米|cm\b|厘米|公分|inches\b|inch\b|zoll\b|英寸|英吋|寸|吋|pulgadas?\b|pouces?\b|polegadas?\b|pollic[ei]\b|inç(?!\p{L})|дюйм(?:а|ов)?(?!\p{L})|インチ|인치|%|kg\b|公斤|千克|g\b|克|oz\b|盎司|ml\b|毫升)/iu.exec(after);
     if (specMatch) {
       const u = specMatch[1].toLowerCase();
       let unit = '';
       if (u === 'mm' || u === '毫米') unit = 'mm';
       else if (u === 'cm' || u === '厘米' || u === '公分') unit = 'cm';
       else if (u === 'inch' || u === 'inches' || u === 'zoll' || u === '英寸' || u === '寸' || INCH_WORD_RE.test(u)) unit = 'inch';
-      else if (u === '%') unit = '%';
+      else if (u === '%' || PERCENT_WORD_RE.test(u)) unit = '%';
       else if (u === 'kg' || u === '公斤' || u === '千克') unit = 'kg';
       else if (u === 'g' || u === '克') unit = 'g';
       else if (u === 'oz' || u === '盎司') unit = 'oz';
@@ -635,7 +639,7 @@
           while (ap < bodyLen && body.charCodeAt(ap) === 32) ap += 1;
           const suf = ap < bodyLen && isSoftUnitEdge(body.charCodeAt(ap))
             ? parseSuffixUnit(body.slice(runEnd, runEnd + 24), '') : NO_SUFFIX;
-          addSoft(soft, suf.unit || pre.unit, v);
+          addSoft(soft, suf.unit || pre.unit || (isPctPrefixAt(body, runStart) ? '%' : ''), v);
           continue;
         }
         pos += 1;
@@ -741,12 +745,14 @@
         }
       }
 
-      const unit = suffix.unit || prefixCur.unit;
+      const pctPrefix = !suffix.unit && !prefixCur.unit && isPctPrefixAt(body, start);
+      const unit = suffix.unit || prefixCur.unit || (pctPrefix ? '%' : '');
       if (SPEC_UNITS.has(unit)) hasSpecUnit = true;
       const values = scale.mult === 1 ? baseVals : baseVals.map((v) => cleanFloat(v * scale.mult));
 
       // 展示用的精简原文片段（保留规格单位空格写法如 12mm / 24 Zoll，以及假发色号前缀 #613）
       let display = start > 0 && body.charCodeAt(start - 1) === 35 ? `#${numStr}` : numStr;
+      if (pctPrefix) display = `百分之${display}`;
       if (scale.text) display = `${display}${scale.text}`;
       const rawUnit = SPEC_UNITS.has(unit) && suffix.text ? after.slice(scale.len, scale.len + suffix.len) : '';
       if (rawUnit) display = `${display}${rawUnit}`;

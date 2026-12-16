@@ -439,6 +439,21 @@ function makeH(doc) {
     ['$1,467.50 for 16-inch', '16英寸的1467.50美元', { sourceLang: 'en', targetLang: 'zh' }],
     // 隔着空格的 in 不是英寸
     ['16 in stock', '有16件现货', { sourceLang: 'en', targetLang: 'zh' }],
+    // 月和日用连字符连着的写法也是日期
+    ['Ship on 15-Dec', '12月15日发货', { sourceLang: 'en', targetLang: 'zh' }],
+    ['ETA 5-Jan', '预计1月5日到', { sourceLang: 'en', targetLang: 'zh' }],
+    ['3-May', '5月3日', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Ship on 15-Dec-2026', '2026年12月15日发货', { sourceLang: 'en', targetLang: 'zh' }],
+    // 百分比的文字写法：percent、Prozent、pour cent、por ciento、百分之
+    ['30 percent deposit', '30%定金', { sourceLang: 'en', targetLang: 'zh' }],
+    ['30% deposit', '百分之30定金', { sourceLang: 'en', targetLang: 'zh' }],
+    ['30% deposit', '百分之三十定金', { sourceLang: 'en', targetLang: 'zh' }],
+    ['30 Prozent Anzahlung', '30%定金', { sourceLang: 'de', targetLang: 'zh' }],
+    ['pay 50-percent deposit', '付50%定金', { sourceLang: 'en', targetLang: 'zh' }],
+    ['30 pour cent', '30%', { sourceLang: 'fr', targetLang: 'zh' }],
+    ['30 por ciento', '30%', { sourceLang: 'es', targetLang: 'zh' }],
+    ['定金百分之30，尾款百分之70', '30% deposit, 70% balance', { sourceLang: 'zh', targetLang: 'en' }],
+    ['30% deposit, 70% balance', '定金百分之30，尾款百分之70', { sourceLang: 'en', targetLang: 'zh' }],
   ];
   for (const [src, dst, opts] of okCases) {
     const res = NC.checkNumbers(src, dst, opts);
@@ -494,6 +509,9 @@ function makeH(doc) {
     ['12-mm lashes', '12厘米睫毛', { sourceLang: 'en', targetLang: 'zh' }, ['12-mm', '12厘米']],
     ['12-mm lashes', '15毫米睫毛', { sourceLang: 'en', targetLang: 'zh' }, ['12-mm', '15毫米']],
     ['SKU-500, 500 pcs', 'SKU-500，400个', { sourceLang: 'en', targetLang: 'zh' }, ['400']],
+    ['30 percent deposit', '50%定金', { sourceLang: 'en', targetLang: 'zh' }, ['30 percent', '50%']],
+    ['百分之30定金', '50% deposit', { sourceLang: 'zh', targetLang: 'en' }, ['百分之30', '50%']],
+    ['30% deposit', '百分之五十定金', { sourceLang: 'en', targetLang: 'zh' }, ['30%']],
   ];
   for (const [src, dst, opts, wantParts] of badCases) {
     const res = NC.checkNumbers(src, dst, opts);
@@ -536,6 +554,11 @@ function makeH(doc) {
   {
     const res = NC.checkNumbers('Order #2085, 500 pcs', '订单号2085，400个', { sourceLang: 'en', targetLang: 'zh' });
     assert(![...res.missing, ...res.extra].includes('2085') && !res.message.includes('2085'), `订单号不应报: ${JSON.stringify(res)}`);
+  }
+  // 连字符日期不出数字，同句的数量照常比
+  {
+    const res = NC.checkNumbers('20-Dec delivery, 20 pcs', '12月20日交货，30个', { sourceLang: 'en', targetLang: 'zh' });
+    assert.deepStrictEqual([res.missing, res.extra], [['20'], ['30']], `连字符日期: ${JSON.stringify(res)}`);
   }
   // 抹掉的序号只抵消一次：ticket #88 对两个 88 仍报一个
   assert.deepStrictEqual(
