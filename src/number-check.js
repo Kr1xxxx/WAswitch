@@ -1,7 +1,7 @@
 // 纯本地确定性数字核对（零外部依赖、零 AI 费用）：
 // 比对原文与译文中的数量、金额与美睫/假发行业规格（0.07mm、12mm、3D/10D、D curl、C/CC/D 卷度、8-15mm、#613 色号等）；30 percent、百分之30 都算 30%。
 // 严格跳过时间、日期、URL、邮箱、7-15 位手机号、>=8 位纯数字订单号与单个「1」；16-inch、2-day 这类「数字-单词」照常比对。
-// 订单 #2085、#1 / No.3 / 第3款 / 2号序号与字母数字混排编号（PO-4471、ORD20261214）里的数字不报，只当软数字抵消另一边同值的数字（不论单位）。
+// 订单 #2085、#1 / No.3 / 第3款 / 2号序号与字母数字混排编号（PO-4471、ORD20261214）里的数字不报，只当软数字：两边的编号先互相抵消，剩下的只抵消另一边同值的无单位数字。
 // 按源/目标语言区解析小数点与千分位；遇歧义（如西语 1,500）两种解释均算一致（宁漏报不误报）。
 // 主进程通过 require('./number-check') 加载，渲染层通过 <script> 挂在 window.NumberCheck。
 (function (root) {
@@ -116,6 +116,33 @@
   }
 
   // soft（可选）：收集被抹掉的序号、订单号、编号里的数字
+  // 连字符日期（15-Dec、Dec-15-26、2026-Dec-15、15-dic、3-févr）：英、西、葡、意、德、法月份全名与缩写
+  const MONTH_WORDS = [
+    'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'sept', 'october', 'november', 'december',
+    'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec',
+    'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'setiembre', 'octubre', 'noviembre', 'diciembre',
+    'ene', 'abr', 'ago', 'set', 'dic',
+    'janeiro', 'fevereiro', 'março', 'maio', 'junho', 'julho', 'setembro', 'outubro', 'novembro', 'dezembro', 'fev', 'out', 'dez',
+    'gennaio', 'febbraio', 'aprile', 'maggio', 'giugno', 'luglio', 'settembre', 'ottobre', 'dicembre', 'gen', 'mag', 'giu', 'lug', 'ott',
+    'januar', 'februar', 'märz', 'juni', 'juli', 'oktober', 'dezember', 'mär', 'mrz', 'mai', 'okt',
+    'janvier', 'février', 'mars', 'avril', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre', 'janv', 'févr', 'fév', 'avr', 'juil', 'déc',
+  ];
+  const MONTH_ALT = [...new Set(MONTH_WORDS)].sort((a, b) => b.length - a.length).join('|');
+  const YEAR_TAIL = '(?:-(?:\\d{4}|\\d{2}))?';
+  const HYPHEN_DATE_RE = new RegExp(
+    `(?<![\\p{L}\\d])(?:\\d{1,2}-(?:${MONTH_ALT})\\.?${YEAR_TAIL}|(?:${MONTH_ALT})\\.?-(?:\\d{4}|\\d{1,2}${YEAR_TAIL})|\\d{4}-(?:${MONTH_ALT})\\.?(?:-\\d{1,2})?)(?![\\p{L}\\d])`,
+    'giu',
+  );
+  const HYPHEN_DATE_HINT = /\d-\p{L}|\p{L}\.?-\d/u;
+  // 拉丁、希腊、西里尔字母或数字（不含汉字、假名、韩文：16-inch假发、3D睫毛 照常认）；ASCII 走快路径
+  const WORD_LETTER = /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]/u;
+  function isWordCharAt(str, i) {
+    if (i >= str.length) return false;
+    const c = str.charCodeAt(i);
+    if (c < 128) return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+    return WORD_LETTER.test(str.charAt(i));
+  }
+
   function maskNoise(text, locale, soft) {
     let s = text;
     const blankSoft = (m) => { addSoftDigits(soft, m); return blank(m); };
@@ -133,6 +160,7 @@
 
     // 2. 日期（ISO / 斜杠 / 点分 / 中文年月日 / 英文月份；后跟规格单位时如 10/12 mm、8/10/12 mm 不当日期抹掉）
     if (hasDateSep) {
+      if (HYPHEN_DATE_HINT.test(s)) s = s.replace(HYPHEN_DATE_RE, blank);
       const maskShortDate = (m, off, full) => (DATE_SPEC_FOLLOW.test(full.slice(off + m.length, off + m.length + 16)) ? m : blank(m));
       s = s.replace(/\b(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01])\b/g, blank);
       s = s.replace(/\b(?:0?[1-9]|[12]\d|3[01])[-/.](?:0?[1-9]|1[0-2])[-/.](?:(?:19|20)?\d{2})\b/g, maskShortDate);
@@ -206,9 +234,13 @@
 
     // 6. 字母数字混排订单号 / 运单号 / SKU（如 ORD20261214、SKU-9981；里面的数字记成软数字）
     if (hasAlpha) {
-      s = s.replace(/(?<![A-Za-z0-9.])([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?![A-Za-z0-9.])/g, (m) => {
+      s = s.replace(/(?<![A-Za-z0-9.])([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?![A-Za-z0-9.])/g, (m, _g, off, full) => {
         if (!/[A-Za-z]/.test(m) || !/\d/.test(m)) return m;
-        if (KEEP_PREFIX_CURRENCY.test(m) || KEEP_NUM_SUFFIX.test(m) || KEEP_RANGE_SPEC.test(m) || KEEP_DIM.test(m) || KEEP_CURL_HYPHEN.test(m) || KEEP_SPEC_COMPOUND.test(m) || KEEP_NUM_WORD.test(m)) {
+        if (KEEP_PREFIX_CURRENCY.test(m) || KEEP_NUM_SUFFIX.test(m) || KEEP_RANGE_SPEC.test(m) || KEEP_DIM.test(m) || KEEP_CURL_HYPHEN.test(m) || KEEP_SPEC_COMPOUND.test(m)) {
+          return m;
+        }
+        // 「数字-单词」只在单词到此为止时保留（2-días、15-déc 被非 ASCII 字母截断的照旧抹掉）
+        if (KEEP_NUM_WORD.test(m) && !isWordCharAt(full, off + m.length)) {
           return m;
         }
         return blankSoft(m);
@@ -299,7 +331,7 @@
   }
 
   function parseScale(after) {
-    const m = /^(?:\s*(千万|百万|十万|亿|億|万|萬|千|百)|\s*([kK])(?![A-Za-z])|\s+(thousand|million)\b)/i.exec(after);
+    const m = /^(?:\s*(千万|百万|十万|亿|億|万|萬|千|百(?!分之))|\s*([kK])(?![A-Za-z])|\s+(thousand|million)\b)/i.exec(after);
     if (!m) return { mult: 1, len: 0, text: '' };
     const matched = m[0];
     const token = (m[1] || m[2] || m[3] || '').toLowerCase();
@@ -320,8 +352,8 @@
   const isPctPrefixAt = (body, pos) => pos >= 3 && body.charCodeAt(pos - 1) === 0x4e4b && body.charCodeAt(pos - 2) === 0x5206 && body.charCodeAt(pos - 3) === 0x767e;
   function parseSuffixUnit(after, numStr) {
     // 紧贴的 3D / 10D / 3-D（不跨空格，避免误抓独立字母 D）
-    const dMatch = /^-?([dD])(?![A-Za-z0-9])/.exec(after);
-    if (dMatch && /^\d{1,2}$/.test(numStr)) {
+    const dMatch = /^-?([dD])/.exec(after);
+    if (dMatch && /^\d{1,2}$/.test(numStr) && !isWordCharAt(after, dMatch[0].length)) {
       const n = Number(numStr);
       if (n >= 2 && n <= 30) return { unit: 'd', text: dMatch[1], len: dMatch[0].length };
     }
@@ -620,6 +652,13 @@
     for (let pos = 0; pos < bodyLen; ) {
       const ch = body.charCodeAt(pos);
       if (ch < 48 || ch > 57) {
+        // 单独的「双」「雙」当软数字 2（双色 = 2-tone）；2双、两双、一双 里的是量词，不算
+        if ((ch === 0x53cc || ch === 0x96d9) && pos >= hardEnd) {
+          const pc = pos > 0 ? body.charCodeAt(pos - 1) : 0;
+          if (!isDigitCode(pc) && !isCnNumCode(pc)) addSoft(soft, '', 2);
+          pos += 1;
+          continue;
+        }
         if (ch >= 0x3007 && pos >= hardEnd && isCnNumCode(ch)) {
           const runStart = pos;
           let runEnd = pos + 1;
@@ -1076,8 +1115,9 @@
       let units = t.unit === '' ? UNITS_FOR_BARE : CURRENCY_PEERS.get(t.unit) || [t.unit];
       if (t.altUnits) units = units.concat(t.altUnits);
       let hit = false;
-      for (let u = 0; u <= units.length && !hit; u += 1) {
-        // 最后试「任意单位」桶（抹掉的序号、订单号、编号）
+      // 最后试「任意单位」桶（抹掉的序号、订单号、编号）；编号不会是英寸、毫米、百分比或金额，只给无单位的数字用
+      const lastU = t.unit === '' ? units.length : units.length - 1;
+      for (let u = 0; u <= lastU && !hit; u += 1) {
         const byVal = soft.get(u < units.length ? units[u] : SOFT_ANY);
         if (!byVal) continue;
         for (let v = 0; v < t.values.length && !hit; v += 1) {
@@ -1088,6 +1128,20 @@
         }
       }
       if (hit) matched[i] = 1;
+    }
+  }
+
+  // 两边同值的编号软数字先互相抵消（#4 对 4号），不去抵消另一边的数量
+  function pairOffSoftAny(a, b) {
+    const ma = a.get(SOFT_ANY);
+    const mb = b.get(SOFT_ANY);
+    if (!ma || !mb) return;
+    for (const [v, ca] of ma) {
+      const cb = mb.get(v);
+      if (!ca || !cb) continue;
+      const k = Math.min(ca, cb);
+      ma.set(v, ca - k);
+      mb.set(v, cb - k);
     }
   }
 
@@ -1115,6 +1169,7 @@
     const dstTokens = dst.tokens;
     if (!srcTokens.length && !dstTokens.length) return { ok: true, message: '', missing: [], extra: [] };
     const { matchedL, matchedR } = matchTokens(srcTokens, dstTokens);
+    pairOffSoftAny(src.soft, dst.soft);
     cancelWithSoft(srcTokens, matchedL, dst.soft);
     cancelWithSoft(dstTokens, matchedR, src.soft);
     const missing = [];

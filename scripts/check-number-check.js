@@ -454,6 +454,27 @@ function makeH(doc) {
     ['30 por ciento', '30%', { sourceLang: 'es', targetLang: 'zh' }],
     ['定金百分之30，尾款百分之70', '30% deposit, 70% balance', { sourceLang: 'zh', targetLang: 'en' }],
     ['30% deposit, 70% balance', '定金百分之30，尾款百分之70', { sourceLang: 'en', targetLang: 'zh' }],
+    // 连字符日期（两位年份、年份在前、其他语言的月份）不出数字
+    ['Dec-15', '12月15日', { sourceLang: 'en', targetLang: 'zh' }],
+    ['ETA 15-Dec-26', '预计12月15日到', { sourceLang: 'en', targetLang: 'zh' }],
+    ['ETA 15-Dec-26', '预计26年12月15日到', { sourceLang: 'en', targetLang: 'zh' }],
+    ['ETA Dec-15-26', '预计12月15日到', { sourceLang: 'en', targetLang: 'zh' }],
+    ['ETA 2026-Dec-15', '预计2026年12月15日到', { sourceLang: 'en', targetLang: 'zh' }],
+    ['ETA 2026-Dec', '预计2026年12月', { sourceLang: 'en', targetLang: 'zh' }],
+    ['Envío el 15-dic', '12月15日发货', { sourceLang: 'es', targetLang: 'zh' }],
+    ['Entrega 3-ene', '1月3日送达', { sourceLang: 'es', targetLang: 'zh' }],
+    ['Consegna 15-dic', '12月15日送达', { sourceLang: 'it', targetLang: 'zh' }],
+    ['Entrega 15-dez', '12月15日送达', { sourceLang: 'pt', targetLang: 'zh' }],
+    ['Lieferung am 15-Dez', '12月15日送达', { sourceLang: 'de', targetLang: 'zh' }],
+    ['Lieferung 15-Okt', '10月15日送达', { sourceLang: 'de', targetLang: 'zh' }],
+    ['Lieferung 15-Mär', '3月15日送达', { sourceLang: 'de', targetLang: 'zh' }],
+    ['livraison 15-mai', '5月15日送达', { sourceLang: 'fr', targetLang: 'zh' }],
+    ['Livraison 3-févr', '2月3日送达', { sourceLang: 'fr', targetLang: 'zh' }],
+    ['Livraison le 15-déc', '12月15日送达', { sourceLang: 'fr', targetLang: 'zh' }],
+    // 「双」当 2：双色 = 2-tone
+    ['2-tone ombre wig', '双色渐变假发', { sourceLang: 'en', targetLang: 'zh' }],
+    ['2-way stretch', '双向弹力', { sourceLang: 'en', targetLang: 'zh' }],
+    ['2 tone', '双色', { sourceLang: 'en', targetLang: 'zh' }],
   ];
   for (const [src, dst, opts] of okCases) {
     const res = NC.checkNumbers(src, dst, opts);
@@ -508,7 +529,19 @@ function makeH(doc) {
     ['2-day shipping', '3天送达', { sourceLang: 'en', targetLang: 'zh' }, ['2', '3']],
     ['12-mm lashes', '12厘米睫毛', { sourceLang: 'en', targetLang: 'zh' }, ['12-mm', '12厘米']],
     ['12-mm lashes', '15毫米睫毛', { sourceLang: 'en', targetLang: 'zh' }, ['12-mm', '15毫米']],
-    ['SKU-500, 500 pcs', 'SKU-500，400个', { sourceLang: 'en', targetLang: 'zh' }, ['400']],
+    // 两边同一个编号先互相抵消，不再顶掉数量
+    ['SKU-500, 500 pcs', 'SKU-500，400个', { sourceLang: 'en', targetLang: 'zh' }, ['500', '400']],
+    ['#4 color, 4 pcs', '4号色', { sourceLang: 'en', targetLang: 'zh' }, ['4']],
+    ['#12 wig 12 inch', '12号假发', { sourceLang: 'en', targetLang: 'zh' }, ['12 inch']],
+    ['Order #3 3 boxes', '3号订单', { sourceLang: 'en', targetLang: 'zh' }, ['3']],
+    ['#10 color, 10mm', '10号色', { sourceLang: 'en', targetLang: 'zh' }, ['10mm']],
+    ['SKU-16, 16 inch', 'SKU-16', { sourceLang: 'en', targetLang: 'zh' }, ['16 inch']],
+    ['No. 30, 30% deposit', '30号', { sourceLang: 'en', targetLang: 'zh' }, ['30%']],
+    ['#12, $12', '12号', { sourceLang: 'en', targetLang: 'zh' }, ['$12']],
+    // 英寸的其他写法照常报错数
+    ['16 pulgadas', '18英寸', { sourceLang: 'es', targetLang: 'zh' }, ['16 pulgadas', '18英寸']],
+    ['16in wig', '18英寸假发', { sourceLang: 'en', targetLang: 'zh' }, ['16in', '18英寸']],
+    ['16吋', '18 inches', { sourceLang: 'zh', targetLang: 'en' }, ['16吋', '18 inches']],
     ['30 percent deposit', '50%定金', { sourceLang: 'en', targetLang: 'zh' }, ['30 percent', '50%']],
     ['百分之30定金', '50% deposit', { sourceLang: 'zh', targetLang: 'en' }, ['百分之30', '50%']],
     ['30% deposit', '百分之五十定金', { sourceLang: 'en', targetLang: 'zh' }, ['30%']],
@@ -554,6 +587,21 @@ function makeH(doc) {
   {
     const res = NC.checkNumbers('Order #2085, 500 pcs', '订单号2085，400个', { sourceLang: 'en', targetLang: 'zh' });
     assert(![...res.missing, ...res.extra].includes('2085') && !res.message.includes('2085'), `订单号不应报: ${JSON.stringify(res)}`);
+  }
+  // 「双」只抵消 2：2-tone 对 三色 仍报 2
+  assert.deepStrictEqual(
+    NC.checkNumbers('2-tone wig', '三色假发', { sourceLang: 'en', targetLang: 'zh' }).missing,
+    ['2']
+  );
+  // 百分之 后面的「百」不是量级
+  assert.deepStrictEqual(
+    NC.extractNumbers('百分之30百分之40', 'zh').map((t) => [t.raw, t.unit, t.values]),
+    [['百分之30', '%', [30]], ['百分之40', '%', [40]]]
+  );
+  // 两边的编号先互相抵消；SKU-500 的数量漏译照报
+  {
+    const res = NC.checkNumbers('SKU-500, 500 pcs', 'SKU-500，400个', { sourceLang: 'en', targetLang: 'zh' });
+    assert.deepStrictEqual([res.missing, res.extra], [['500'], ['400']], `编号互抵: ${JSON.stringify(res)}`);
   }
   // 连字符日期不出数字，同句的数量照常比
   {
@@ -880,6 +928,15 @@ function makeH(doc) {
       ['cn-space-1250', '一 '.repeat(1250), '两 '.repeat(1250), { sourceLang: 'zh', targetLang: 'zh' }],
       ['cn-run-8000', '一'.repeat(8000), 'Price $2.35', { sourceLang: 'zh', targetLang: 'en' }],
       ['ordinal-800', '15th '.repeat(800), '15日 '.repeat(800), { sourceLang: 'en', targetLang: 'zh' }],
+      // 连字符单位与日期、英寸、百分比、编号软数字：不出硬数字的写到约 8000 字；带单位的硬数字每边 500 个
+      // （带单位的数字每个都要认单位、走签名桶：在这里跑，旧写法 3D x800 的中位数就要 2-5ms，和新规则无关）
+      ['hyphen-d-500', '3-d '.repeat(500), '3D '.repeat(500), { sourceLang: 'en', targetLang: 'zh' }],
+      ['in-500', '16in '.repeat(500), '16英寸 '.repeat(500), { sourceLang: 'en', targetLang: 'zh' }],
+      ['hyphen-date-800', '15-Dec-26 '.repeat(800), '12月15日 '.repeat(800), { sourceLang: 'en', targetLang: 'zh' }],
+      ['percent-500', '5 percent '.repeat(500), '5% '.repeat(500), { sourceLang: 'en', targetLang: 'zh' }],
+      ['pct-prefix-500', '百分之3'.repeat(500), '3% '.repeat(500), { sourceLang: 'zh', targetLang: 'en' }],
+      ['hash-2000', '#12 '.repeat(2000), '12号 '.repeat(2000), { sourceLang: 'en', targetLang: 'zh' }],
+      ['a1-hyphen-2666', 'a1-'.repeat(2666), 'a1-'.repeat(2666), { sourceLang: 'en', targetLang: 'zh' }],
     ];
     const maxMs = process.env.CI ? 20 : 5;
     const medianMs = (src, dst, opts) => {
