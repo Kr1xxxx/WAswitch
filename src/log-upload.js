@@ -13,6 +13,7 @@ const ENDPOINT = '/api/device/logs';
 const MAX_BODY_BYTES = 256 * 1024; // 后台收的整个请求体上限
 const TEXT_BUDGET = 200 * 1024; // 日志正文（JSON 编码后的字节）最多这么多，给头和 meta 留足余量
 const READ_TAIL_BYTES = 512 * 1024; // 每个日志文件最多读末尾这么多（文件可能很大）
+const PROBE_TAIL_MAX = 4 * 1024; // 尾部强制搭车保留的探测摘要上限（JSON 字节）
 const LINE_MAX = 500;
 const AUTO_PER_DAY = 6; // 自动上传每个本地日最多几份（requested 不算）
 const REQUESTED_GAP_MS = 10 * 60 * 1000;
@@ -157,16 +158,36 @@ function header(reason, meta, now) {
   ].join('\n');
 }
 
-// 昨天和今天的日志（先旧后新），脱敏，留最后的部分，前面加一小段头
-function collect({ dir, now, reason, meta = {}, fsi = fs, budget = TEXT_BUDGET }) {
+function readProbeLines(probeFile, fsi = fs) {
+  if (!probeFile) return '';
+  try {
+    const raw = fsi.readFileSync(probeFile, 'utf8');
+    const parsed = JSON.parse(raw);
+    const lines = parsed && Array.isArray(parsed.summaryLines)
+      ? parsed.summaryLines.filter((l) => typeof l === 'string' && l.trim())
+      : [];
+    if (!lines.length) return '';
+    const cleaned = scrub(lines.join('\n')).trim();
+    return cleaned ? keepEnd(cleaned, PROBE_TAIL_MAX) : '';
+  } catch {
+    return '';
+  }
+}
+
+// 昨天和今天的日志（先旧后新），脱敏，留最后的部分，前面加一小段头；有 probeFile 时预留尾部预算强制附在末尾
+function collect({ dir, now, reason, meta = {}, probeFile = '', fsi = fs, budget = TEXT_BUDGET }) {
   const parts = [];
   for (const ms of [now - 24 * 3600 * 1000, now]) {
     const t = readTail(path.join(dir, logName(ms)), READ_TAIL_BYTES, fsi);
     if (t) parts.push(t.replace(/\n$/, ''));
   }
   const head = header(reason, meta, now);
+  const probeTail = readProbeLines(probeFile, fsi);
+  const tailCost = probeTail ? jsonBytes(probeTail) + 2 : 0;
+  const mainBudget = Math.max(0, budget - jsonBytes(head) - 2 - tailCost);
   // 先按 2 倍预算留尾部再脱敏，不在一大段日志上跑正则
-  const body = keepEnd(scrub(keepEnd(parts.join('\n'), budget * 2)), budget - jsonBytes(head) - 2);
+  const body = mainBudget > 0 ? keepEnd(scrub(keepEnd(parts.join('\n'), budget * 2)), mainBudget) : '';
+  if (probeTail) return body ? `${head}\n${body}\n${probeTail}` : `${head}\n${probeTail}`;
   return `${head}\n${body}`;
 }
 
@@ -332,7 +353,7 @@ const TIMED_OUT = Symbol('timed out');
 // send(body) -> Promise<{ status, data }>（主进程用 team.post，401/403 交给 handleAuthFailure）
 // canSend() 登录了团队、有令牌；meta() 当前的版本、系统、运行时长、内存
 const SEND_TIMEOUT_MS = 60 * 1000; // 请求一直不结束（网络进程重开后可能连取消都不回）：最多等这么久，算没传上
-function createUploader({ dir, stateFile, now = Date.now, send, canSend, meta, log = () => {}, timers = { setTimeout, clearTimeout }, sendTimeoutMs = SEND_TIMEOUT_MS }) {
+function createUploader({ dir, stateFile, probeFile = '', now = Date.now, send, canSend, meta, log = () => {}, timers = { setTimeout, clearTimeout }, sendTimeoutMs = SEND_TIMEOUT_MS }) {
   const limiter = new Limiter({ file: stateFile, now });
   let pending = null; // { reason, key }：unclean_exit / crashed / 装更新后没装上，等这次运行同步成功后传
   let busy = false;
@@ -348,7 +369,7 @@ function createUploader({ dir, stateFile, now = Date.now, send, canSend, meta, l
   async function send1(reason) {
     try {
       const m = meta();
-      const body = buildBody(reason, m, collect({ dir, now: now(), reason, meta: m }));
+      const body = buildBody(reason, m, collect({ dir, now: now(), reason, meta: m, probeFile }));
       let r;
       let timer = null;
       let sending = null;
@@ -421,7 +442,7 @@ function createUploader({ dir, stateFile, now = Date.now, send, canSend, meta, l
 }
 
 module.exports = {
-  REASONS, PAGE_REASONS, ENDPOINT, SEND_TIMEOUT_MS, MAX_BODY_BYTES, TEXT_BUDGET, LINE_MAX, AUTO_PER_DAY, REQUESTED_GAP_MS, PAGE_GAP_MS,
+  REASONS, PAGE_REASONS, ENDPOINT, SEND_TIMEOUT_MS, MAX_BODY_BYTES, TEXT_BUDGET, PROBE_TAIL_MAX, LINE_MAX, AUTO_PER_DAY, REQUESTED_GAP_MS, PAGE_GAP_MS,
   STATE_FILE, MARKER_FILE, HIDDEN,
   scrub, scrubLine, readTail, keepEnd, collect, buildBody, logName, localDay, tzOffset,
   Limiter, startRun, markRun, endRun, createStuckWatch, createUploader, updateFailKey,
