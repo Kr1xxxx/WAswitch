@@ -20,7 +20,7 @@ if (JSON.stringify(heights) !== JSON.stringify(want)) bad.push(`tokens.css 的�
 // 2. 控件的高度
 const CONTROLS = new Set([
   'chip', 'back', 'preset', 'login-code', 'tb-tab', 'dk-lang', 'dk-mini', 'dk-swap', 'dk-newpill', 'tp-icon', 'tp-open2', 'tp-btn',
-  'op-acc', 'ar-link', 'ar-put', 'ar-regen', 'ar-copy', 'ar-send', 'ar-quick', 'ar-model-trig', 'ar-msgs-sel', 'ob-side-settings', 'lite-send',
+  'op-acc', 'ar-link', 'ar-put', 'ar-regen', 'ar-copy', 'ar-send', 'ar-quick', 'ar-model-trig', 'ar-msgs-sel', 'ar-msgs-opt', 'ob-side-settings', 'lite-send',
   'lc-ghost', 'lc-primary', 'lc-secondary', 'lc-pill', 'lc-in', 'lc-sel', 'lc-tagin', 'lc-addtag', 'lc-chipedit', 'sc-go',
   'emoji-cell', 'emoji-btn', 'lc-copy', 'lite-tr-edit', 'dk-tool',
 ]);

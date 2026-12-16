@@ -1,6 +1,6 @@
 // 工作台「AI 回复」自然滚动对话流版 Electron 自检（src/shell/ai-reply.js）：
 // 覆盖：
-// 1) 页签那一行只放页签；读最近 10/20/40 条 + 新对话在输入框左下（没有对话时不显示新对话），彻底无「留 N 轮」下拉框；
+// 1) 页签那一行只放页签；读最近 10/20/40 条在模型菜单最下面一行（没有模型菜单时是输入框左下的下拉框），新对话在输入框左下（没有对话时不显示），彻底无「留 N 轮」下拉框；
 // 2) 未开聊（0 轮）：客户刚发来最近 3 句（无重复起草大按钮），支持有原话/无原话两种空态，底部输入框支持直接打字回车、空框 Tab 或点「帮我回」开聊；
 // 3) 纯 say（先问后答/拒答）无白卡无按钮；say + reply + zh 混合同轮合一；
 // 4) 开聊后（>= 1 轮）：隐藏顶部客户原话区，所有轮次从旧到新全部自然展开滚动，彻底无折叠条；历史建议卡可直接点「放进输入框 / 换一版 / 复制」；
@@ -58,6 +58,10 @@ const helpers = () => {
   window.__tab = (t) => { window.__st.panelTab = t; window.__cbs.state({ ...window.__st }); };
   window.__asked = () => { const a = window.__panelTabs || []; return a.length ? a[a.length - 1] : null; };
   window.__wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 真按键：主进程看到 __keyReq 就逐个 sendInputEvent，发完设 __keyDone（见下面的 pump）
+  window.__keys = async (keys) => { window.__keyDone = false; window.__keyReq = keys; while (!window.__keyDone) await window.__wait(20); await window.__wait(80); };
+  // 截图 7 个模型时打开的菜单（设了 SNAP_DIR 才截，否则直接过）
+  window.__snap7 = async () => { window.__snapDone = false; window.__snapReq = true; while (!window.__snapDone) await window.__wait(20); };
   window.__type = (sel, str) => { const el = document.querySelector(sel); el.focus(); for (const c of str) { el.value += c; el.dispatchEvent(new Event('input', { bubbles: true })); } };
   window.__clear = (sel) => { const el = document.querySelector(sel); el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); };
   window.__btn = (text) => [...document.querySelectorAll('#panel button')].find((x) => x.textContent.trim() === text || (!x.textContent.trim() && x.getAttribute('aria-label') === text));
@@ -76,8 +80,27 @@ const helpers = () => {
     const trig = document.querySelector('.ar-model-trig');
     const right = document.querySelector('.ar-box-right');
     const barOverlap = !!(right && right.offsetParent && [trig, leftLast].some((el) => el && el.offsetParent && el.getBoundingClientRect().right > right.getBoundingClientRect().left + 0.5));
+    // 左下各块（模型、条数下拉、新对话）按「看得到的内容」算右边：内容被挤出按钮也算（按钮自己的框不叠，字叠在别的块上也不行）
+    const leftKids = left ? [...left.children].filter((el) => el.offsetParent) : [];
+    const leftCollide = leftKids.some((el, i) => {
+      const next = leftKids[i + 1];
+      if (!next) return false;
+      const r = el.getBoundingClientRect();
+      return Math.max(r.right, r.left + el.scrollWidth) > next.getBoundingClientRect().left + 0.5;
+    });
+    // 模型名在按钮里看得到的宽度至少 6 个字（名字本来就短的按名字本身）
+    const nameEl = document.querySelector('.ar-box-left .ar-model-name');
+    let nameShort = false;
+    if (nameEl && nameEl.offsetParent && trig) {
+      const nr = nameEl.getBoundingClientRect();
+      const seen = Math.min(nr.right, trig.getBoundingClientRect().right) - nr.left;
+      const need = Math.min(6 * parseFloat(getComputedStyle(nameEl).fontSize), nameEl.scrollWidth);
+      nameShort = Math.min(seen, nameEl.clientWidth) < need - 1;
+    }
     return {
       pw: Math.round(panel.width),
+      leftCollide,
+      nameShort,
       fits: tabs.scrollWidth <= tabs.clientWidth,
       wrapped: labels.filter((el) => !one(el)).map((el) => el.textContent.trim()),
       clipped: clipped.map((el) => el.textContent.trim()),
@@ -98,22 +121,21 @@ const run = async () => {
   window.__push({ aiReply: false });
   await window.__wait(200);
   out.noCap = window.__tabs();
-  out.toolsOnTranslate = !!document.querySelector('#panel .ar-msgs-sel, #panel .ar-new-chat');
+  out.toolsOnTranslate = !!document.querySelector('#panel .ar-msgs-sel, #panel .ar-msgs-row, #panel .ar-new-chat');
   window.__push({ aiReply: true });
   await window.__wait(100);
   out.cap = window.__tabs();
   window.__tab('ai');
   await window.__wait(200);
 
-  // 2) 未开聊 0 轮：无独立 .ar-head 子顶栏；10/20/40 条在输入框左下，没有对话时不显示新对话；无「留 N 轮」；底部一层白输入框 + 多模型触发器
+  // 2) 未开聊 0 轮：无独立 .ar-head 子顶栏；有模型菜单时左下没有条数下拉（条数在模型菜单里），没有对话时不显示新对话；无「留 N 轮」；底部一层白输入框 + 多模型触发器
   const sels = [...document.querySelectorAll('#panel .ar-msgs-sel')];
   const boxCs = getComputedStyle(document.querySelector('.ar-box'));
   const barCs = getComputedStyle(document.querySelector('.ar-box-bar'));
   out.idle = {
     hasOldHead: !!document.querySelector('.ar-head'),
     tabRowOnlyTabs: [...document.querySelector('.wb-tabs').children].every((el) => el.classList.contains('tb-tab')),
-    selsInBox: sels.every((x) => !!x.closest('.ar-box .ar-box-left')),
-    sels: sels.map((x) => ({ value: x.value, text: x.selectedOptions[0].textContent })),
+    sels: sels.length,
     hasKeep: document.body.textContent.includes('留 5 轮') || document.querySelectorAll('.ar-foot select').length > 0,
     newBtnHidden: window.__btn('新对话').hidden && !window.__btn('新对话').offsetParent,
     quotes: [...document.querySelectorAll('.ar-empty .ar-q')].map((x) => x.textContent),
@@ -148,7 +170,7 @@ const run = async () => {
   const trig0 = document.querySelector('.ar-model-trig');
   trig0.click();
   await window.__wait(50);
-  const menuOpenItems = [...document.querySelectorAll('.ar-model-menu [role="menuitemradio"]')].map((x) => ({
+  const menuOpenItems = [...document.querySelectorAll('.ar-model-menu .ar-model-item')].map((x) => ({
     id: x.dataset.modelId,
     checked: x.getAttribute('aria-checked'),
   }));
@@ -170,6 +192,133 @@ const run = async () => {
   const pickedModelPrefs = window.__aiPrefs.slice();
   const trigAfterPick = document.querySelector('.ar-model-name').textContent;
   const refocusedAfterPick = document.activeElement === document.querySelector('.ar-model-trig');
+  // 模型菜单最下面一行「读最近消息」10 / 20 / 40 条：点「40 条」发 aiPrefs、选中挪过去、菜单收起、焦点回到模型按钮
+  window.__aiPrefs = [];
+  document.querySelector('.ar-model-trig').click();
+  await window.__wait(50);
+  const row = document.querySelector('.ar-model-menu .ar-msgs-row');
+  const optState = () => [...document.querySelectorAll('.ar-model-menu .ar-msgs-opt')].map((x) => `${x.textContent}:${x.getAttribute('aria-checked')}`);
+  const rowCs = row ? getComputedStyle(row) : null;
+  const fontOf = (sel) => { const cs = getComputedStyle(document.querySelector(sel)); return `${cs.fontSize}/${cs.fontWeight}`; };
+  const msgsRow = {
+    role: row && row.getAttribute('role'),
+    label: row && row.getAttribute('aria-label'),
+    text: row && row.querySelector('.ar-msgs-label').textContent,
+    roles: [...row.querySelectorAll('.ar-msgs-opt')].map((x) => x.getAttribute('role')),
+    before: optState(),
+    sepTop: rowCs && rowCs.borderTopStyle,
+    fitsMenu: (() => { const m = document.querySelector('.ar-model-menu'); const o = row.querySelector('.ar-msgs-opts').getBoundingClientRect(); return o.right <= m.getBoundingClientRect().right - 1 && row.scrollWidth <= row.clientWidth + 1; })(),
+    optH: Math.round(row.querySelector('.ar-msgs-opt').getBoundingClientRect().height),
+    labelFs: fontOf('.ar-model-menu .ar-msgs-label'),
+    optFs: [fontOf('.ar-model-menu .ar-msgs-opt[aria-checked="false"]'), fontOf('.ar-model-menu .ar-msgs-opt[aria-checked="true"]')],
+  };
+  row.querySelector('.ar-msgs-opt[data-msgs="40"]').click();
+  await window.__wait(80);
+  msgsRow.prefs = window.__aiPrefs.slice();
+  msgsRow.menuClosed = document.querySelector('.ar-model-menu').hidden;
+  msgsRow.refocused = document.activeElement === document.querySelector('.ar-model-trig');
+  msgsRow.after = optState();
+  // 主进程推来的条数也跟到菜单里（菜单收着也一样），看完放回 20 条
+  window.__push({ aiPrefs: { msgs: 10, model: 'gemini:gemini-3.8-flash' } });
+  await window.__wait(80);
+  msgsRow.pushed = optState();
+  // 菜单开着时主进程推来 40 条：选中跟过去，菜单不收起
+  document.querySelector('.ar-model-trig').click();
+  await window.__wait(50);
+  window.__push({ aiPrefs: { msgs: 40, model: 'gemini:gemini-3.8-flash' } });
+  await window.__wait(80);
+  msgsRow.pushedOpen = { opts: optState(), menuOpen: !document.querySelector('.ar-model-menu').hidden };
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await window.__wait(40);
+  window.__push({ aiPrefs: { msgs: 20, model: 'gemini:gemini-3.8-flash' } });
+  await window.__wait(80);
+  // 两组单选分开读：模型一组、读最近消息一组
+  const listEl = document.querySelector('.ar-model-menu .ar-model-list');
+  msgsRow.modelGroup = { role: listEl && listEl.getAttribute('role'), label: listEl && listEl.getAttribute('aria-label'), items: listEl ? listEl.querySelectorAll('.ar-model-item').length : 0, menuLabel: document.querySelector('.ar-model-menu').getAttribute('aria-label') };
+
+  // 键盘（真按键，主进程 sendInputEvent）：回车打开菜单焦点到选中的模型；下键一路走到「40 条」，回车选中，菜单收起、焦点回到模型按钮
+  window.__aiPrefs = [];
+  const kTrig = document.querySelector('.ar-model-trig');
+  kTrig.focus();
+  await window.__keys(['Enter']);
+  const kb = {};
+  const act = () => { const a = document.activeElement; return a && a.classList.contains('ar-model-item') ? `model:${a.dataset.modelId}` : (a && a.classList.contains('ar-msgs-opt') ? `msgs:${a.dataset.msgs}` : (a === document.querySelector('.ar-model-trig') ? 'trig' : (a && a.className) || '')); };
+  kb.openEnter = { open: !document.querySelector('.ar-model-menu').hidden, focus: act() };
+  const order = [...document.querySelectorAll('.ar-model-menu .ar-model-item, .ar-model-menu .ar-msgs-opt')];
+  const downs = order.length - 1 - order.indexOf(document.activeElement);
+  await window.__keys(Array(downs).fill('Down'));
+  kb.afterDowns = act();
+  await window.__keys(['Down']);
+  kb.wrapDown = act();
+  await window.__keys(['End']);
+  kb.end = act();
+  await window.__keys(['Home']);
+  kb.home = act();
+  await window.__keys(['Up']);
+  kb.wrapUp = act();
+  await window.__keys(['Enter']);
+  kb.prefs = window.__aiPrefs.slice();
+  kb.closed = document.querySelector('.ar-model-menu').hidden;
+  kb.focusAfter = act();
+  kb.opts = optState();
+  // 上键在模型按钮上直接打开菜单；Esc 照旧收起并把焦点还给模型按钮
+  await window.__keys(['Up']);
+  kb.upOpen = { open: !document.querySelector('.ar-model-menu').hidden, focus: act() };
+  await window.__keys(['Escape']);
+  kb.esc = { closed: document.querySelector('.ar-model-menu').hidden, focus: act() };
+  // 鼠标点开（click 不带键盘）：焦点不挪进菜单
+  document.querySelector('.ar-model-trig').focus();
+  document.querySelector('.ar-model-trig').click();
+  await window.__wait(50);
+  kb.mouseOpen = { open: !document.querySelector('.ar-model-menu').hidden, focus: act() };
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await window.__wait(40);
+  // 空格按下后焦点走了（没有 click）：下次鼠标点开，焦点还在模型按钮上
+  document.querySelector('.ar-model-trig').focus();
+  document.querySelector('.ar-model-trig').dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+  document.querySelector('.ar-ask').focus();
+  document.querySelector('.ar-model-trig').focus();
+  document.querySelector('.ar-model-trig').click();
+  await window.__wait(50);
+  kb.staleSpace = { open: !document.querySelector('.ar-model-menu').hidden, focus: act() };
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await window.__wait(40);
+  msgsRow.kb = kb;
+  window.__push({ aiPrefs: { msgs: 20, model: 'gemini:gemini-3.8-flash' } });
+  await window.__wait(80);
+
+  // 7 个模型：模型那一段自己滚，「读最近消息」一行整个在菜单看得到的框里
+  const prevModels7 = window.__over.aiModels || window.__base({}).aiModels;
+  window.__push({ aiModels: [
+    { id: 'auto', label: '自动', hint: '推荐' },
+    { id: 'gemini:gemini-3.8-flash', label: 'Gemini 3.8 Flash', hint: '均衡' },
+    { id: 'deepseek:deepseek-chat', label: 'DeepSeek Chat', hint: '均衡' },
+    { id: 'claude:claude-sonnet-5-5', label: 'Claude Sonnet 5.5', hint: '均衡' },
+    { id: 'qwen:qwen-max', label: 'Qwen Max', hint: '均衡' },
+    { id: 'kimi:kimi-k2', label: 'Kimi K2', hint: '快速' },
+    { id: 'glm:glm-5', label: 'GLM 5', hint: '快速' },
+  ] });
+  await window.__wait(80);
+  document.querySelector('.ar-model-trig').click();
+  await window.__wait(60);
+  {
+    const m = document.querySelector('.ar-model-menu');
+    const l = m.querySelector('.ar-model-list');
+    const mr = m.getBoundingClientRect();
+    const rr = m.querySelector('.ar-msgs-row').getBoundingClientRect();
+    msgsRow.seven = {
+      items: l.querySelectorAll('.ar-model-item').length,
+      rowInside: rr.top >= mr.top - 0.5 && rr.bottom <= mr.bottom + 0.5 && rr.height > 20,
+      listScrolls: l.scrollHeight > l.clientHeight + 1 && getComputedStyle(l).overflowY === 'auto',
+      menuNoScroll: m.scrollHeight <= m.clientHeight + 1,
+      menuH: Math.round(mr.height),
+    };
+  }
+  await window.__snap7();
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await window.__wait(40);
+  window.__push({ aiModels: prevModels7 });
+  await window.__wait(80);
   // I-2 回归：展开模型菜单后不经过 pointerdown 直接收起工作台或切走页签，Escape 不被误吞，再回到 AI 页菜单保持收起
   document.querySelector('.ar-model-trig').click();
   await window.__wait(40);
@@ -225,7 +374,7 @@ const run = async () => {
     menuOpenItems, menuHiddenWhenOpen, closedByOutside, closedByEsc,
     pickedModelPrefs, trigAfterPick, refocusedAfterPick,
     escSwallowedWhenHidden, menuClosedAfterReopen, escSwallowedOnOtherTab, menuClosedAfterReturnTab,
-    hiddenOnSingle, hiddenOnLegacy, fallbackToAuto,
+    hiddenOnSingle, hiddenOnLegacy, fallbackToAuto, msgsRow,
   };
 
   // 0 轮直接打字回车即可发给 AI 开聊（先测纯 say：先问后答，无白卡无放进输入框按钮；同时检查具体模型等待文案）
@@ -295,7 +444,7 @@ const run = async () => {
       copy: fs('.ar-latest .ar-copy'),
       quick: fs('.ar-quick'),
       gapNote: fs('.ar-latest .ar-gap-note'),
-      msgsSel: fs('.ar-box-left .ar-msgs-sel'),
+      msgsOpt: fs('.ar-model-menu .ar-msgs-opt[aria-checked="false"]'),
       newChat: fs('.ar-box-left .ar-new-chat'),
     },
     lay: window.__layout(),
@@ -449,9 +598,26 @@ const run = async () => {
     hasQuotesAfterUndo: !!document.querySelector('.ar-q'),
   };
 
-  // 10) 输入框左下切换「40 条」发送 aiPrefs；重画后新的下拉框还是 40 条、焦点还在它上面
+  // 10) 没有模型菜单（只有一个模型、老服务端）：条数下拉在输入框左下「读最近 N 条消息」，有了对话「新对话」也在，350 宽放得下；
+  //     切换「40 条」发送 aiPrefs；重画后新的下拉框还是 40 条、焦点还在它上面
+  const prevModels = window.__over.aiModels;
+  window.__push({ aiModels: [] });
+  await window.__wait(100);
   window.__aiPrefs = [];
   const msgSel = document.querySelector('.ar-box-left .ar-msgs-sel');
+  out.noPicker = {
+    hasTrig: !!document.querySelector('.ar-model-trig'),
+    hasRow: !!document.querySelector('.ar-msgs-row'),
+    inBox: !!msgSel.closest('.ar-box .ar-box-left'),
+    text: msgSel.selectedOptions[0].textContent,
+    options: [...msgSel.options].map((o) => `${o.value}:${o.textContent}`),
+    aria: msgSel.getAttribute('aria-label'),
+    hasTitle: msgSel.hasAttribute('title'),
+    font: fs('.ar-box-left .ar-msgs-sel'),
+    newChatShown: !!document.querySelector('.ar-new-chat') && !document.querySelector('.ar-new-chat').hidden,
+    selW: Math.round(msgSel.getBoundingClientRect().width),
+    lay: { ...window.__layout(), leftOverflow: (() => { const l = document.querySelector('.ar-box-left'); return l.scrollWidth > l.clientWidth + 1; })() },
+  };
   msgSel.focus();
   msgSel.value = '40';
   msgSel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -468,7 +634,7 @@ const run = async () => {
   window.__push({ aiPrefs: prevPrefs });
   await window.__wait(100);
 
-  // 11) 额度用完与恢复
+  // 11) 额度用完与恢复（没有模型菜单时下拉框变灰；有模型菜单时模型按钮变灰，菜单打不开）
   window.__push({ aiOver: true });
   await window.__wait(100);
   out.over = {
@@ -478,9 +644,17 @@ const run = async () => {
     regenDisabled: document.querySelector('.ar-latest .ar-regen').disabled,
     quickDisabled: document.querySelector('.ar-quick').disabled,
   };
+  window.__push({ aiModels: prevModels });
+  await window.__wait(100);
+  out.over.trigDisabled = document.querySelector('.ar-model-trig').disabled;
+  out.over.menuHidden = document.querySelector('.ar-model-menu').hidden;
+  window.__push({ aiModels: [] });
+  await window.__wait(100);
   window.__push({ aiOver: false });
   await window.__wait(100);
   out.overRecover = { hasAsk: !!document.querySelector('.ar-ask'), selDisabled: document.querySelector('.ar-box-left .ar-msgs-sel').disabled };
+  window.__push({ aiModels: prevModels });
+  await window.__wait(100);
 
   // 12) 客户写中文时不重复渲染中文意思
   window.__push({
@@ -900,7 +1074,35 @@ app.whenReady().then(async () => {
   w.webContents.on('console-message', (e) => { const m = e.message || ''; if (e.level === 'error' || /Error/.test(m)) errs.push(m); });
   await w.loadFile(path.join(__dirname, '..', 'src', 'shell', 'index.html'));
   await w.webContents.executeJavaScript(`window.__QUOTES = ${JSON.stringify(QUOTES)}; (${helpers})(); window.__R1 = ${JSON.stringify(R1)}; window.__Z1 = ${JSON.stringify(Z1)}; 1`);
+  w.focus();
+  w.webContents.focus();
+  let stop = false;
+  const pump = (async () => {
+    while (!stop) {
+      const req = await w.webContents.executeJavaScript('(() => { const k = window.__keyReq; const sn = window.__snapReq; window.__keyReq = null; window.__snapReq = false; return { k, sn }; })()');
+      if (req.k) {
+        for (const key of req.k) {
+          w.webContents.sendInputEvent({ type: 'keyDown', keyCode: key });
+          if (key === 'Enter') w.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
+          w.webContents.sendInputEvent({ type: 'keyUp', keyCode: key });
+          await new Promise((res) => setTimeout(res, 40));
+        }
+        await w.webContents.executeJavaScript('window.__keyDone = true');
+      }
+      if (req.sn) {
+        if (process.env.SNAP_DIR) {
+          const rc = await w.webContents.executeJavaScript('(() => { const c = document.querySelector(".ar-composer").getBoundingClientRect(); const m = document.querySelector(".ar-model-menu").getBoundingClientRect(); return { x: Math.floor(c.left) - 4, y: Math.floor(Math.min(c.top, m.top)) - 4, width: Math.ceil(c.width) + 8, height: Math.ceil(c.bottom - Math.min(c.top, m.top)) + 8 }; })()');
+          const img = await w.webContents.capturePage(rc);
+          require('fs').writeFileSync(path.join(process.env.SNAP_DIR, 'final-menu7.png'), img.toPNG());
+        }
+        await w.webContents.executeJavaScript('window.__snapDone = true');
+      }
+      await new Promise((res) => setTimeout(res, 20));
+    }
+  })();
   const r = await w.webContents.executeJavaScript(`(${run})()`);
+  stop = true;
+  await pump;
 
   assert.deepStrictEqual(errs, [], `控制台有报错：${JSON.stringify(errs)}`);
   assert(!r.noCap.includes('AI 回复') && r.cap.includes('AI 回复'));
@@ -909,8 +1111,7 @@ app.whenReady().then(async () => {
   // 0 轮空态 + 暖纸双层同心底盒 + 页签栏末尾槽位校验
   assert.strictEqual(r.idle.hasOldHead, false, '彻底移除独立 36px .ar-head 子顶栏');
   assert.strictEqual(r.idle.tabRowOnlyTabs, true, '页签那一行只放页签');
-  assert.strictEqual(r.idle.selsInBox, true, '条数下拉在输入框左下');
-  assert.deepStrictEqual(r.idle.sels, [{ value: '20', text: '20 条' }]);
+  assert.strictEqual(r.idle.sels, 0, '有模型菜单时输入框左下没有条数下拉（条数在模型菜单里）');
   assert.strictEqual(r.idle.hasKeep, false, '彻底移除留 N 轮下拉框');
   assert.strictEqual(r.idle.newBtnHidden, true, '没有对话时不显示「新对话」（不是置灰）');
   assert.strictEqual(r.idle.quotes.length, 3, '最多展示客户刚发来最近 3 句');
@@ -923,7 +1124,7 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.idle.boxRadius, '14px', '输入框圆角 14px');
   assert.strictEqual(r.idle.barTopBorder, '0px', '底栏无内部水平分割线');
   assert(r.idle.modelTrigText.includes('自动') && r.idle.modelTrigText.includes('推荐'), `左下角显示模型触发器：${r.idle.modelTrigText}`);
-  assert.deepStrictEqual([r.idle.lay.pw, r.idle.lay.fits, r.idle.lay.wrapped, r.idle.lay.clipped, r.idle.lay.barOverlap, r.idle.lay.pinned, r.idle.lay.noXScroll], [350, true, [], [], false, true, true], JSON.stringify(r.idle.lay));
+  assert.deepStrictEqual([r.idle.lay.pw, r.idle.lay.fits, r.idle.lay.wrapped, r.idle.lay.clipped, r.idle.lay.barOverlap, r.idle.lay.leftCollide, r.idle.lay.nameShort, r.idle.lay.pinned, r.idle.lay.noXScroll], [350, true, [], [], false, false, false, true, true], JSON.stringify(r.idle.lay));
   assert.deepStrictEqual(
     [r.idleNoQuotes.hasEmpty, r.idleNoQuotes.quoteCount, r.idleNoQuotes.hasCtxHead, r.idleNoQuotes.hasDraftCta, r.idleNoQuotes.hasQuickBtn, r.idleNoQuotes.lay.pinned, r.idleNoQuotes.lay.noXScroll],
     [true, 0, false, false, true, true, true],
@@ -933,6 +1134,32 @@ app.whenReady().then(async () => {
   // 多模型选择器交互、隐藏与下线回落校验
   assert.strictEqual(r.modelPicker.menuHiddenWhenOpen, false);
   assert.strictEqual(r.modelPicker.menuOpenItems.length, 4);
+  {
+    const M = r.modelPicker.msgsRow;
+    assert.deepStrictEqual([M.role, M.label, M.text, M.roles], ['group', '读最近消息', '读最近消息', ['menuitemradio', 'menuitemradio', 'menuitemradio']], `模型菜单最下面一行「读最近消息」：${JSON.stringify(M)}`);
+    assert.deepStrictEqual(M.before, ['10 条:false', '20 条:true', '40 条:false'], '菜单里当前选中 20 条');
+    assert.strictEqual(M.sepTop, 'solid', '「读最近消息」上面有一条细线');
+    assert.strictEqual(M.fitsMenu, true, '「读最近消息」一行在菜单里放得下');
+    assert.strictEqual(M.optH, 26, '10 / 20 / 40 条按钮高 26');
+    assert.deepStrictEqual([M.labelFs, M.optFs], ['12px/400', ['12px/400', '12px/600']], '小字 12px，选中的加粗');
+    assert.deepStrictEqual(M.prefs, [{ msgs: 40 }], '点「40 条」发 aiPrefs');
+    assert.deepStrictEqual([M.menuClosed, M.refocused], [true, true], '点了条数菜单收起、焦点回到模型按钮');
+    assert.deepStrictEqual(M.after, ['10 条:false', '20 条:false', '40 条:true'], '选中挪到 40 条');
+    assert.deepStrictEqual(M.pushed, ['10 条:true', '20 条:false', '40 条:false'], '主进程推来的条数跟到菜单里');
+    assert.deepStrictEqual(M.pushedOpen, { opts: ['10 条:false', '20 条:false', '40 条:true'], menuOpen: true }, '菜单开着时推来 40 条：选中跟过去，菜单不收起');
+    assert.deepStrictEqual(M.modelGroup, { role: 'group', label: '模型', items: 4, menuLabel: '选择 AI 模型' }, '模型一组、读最近消息一组分开');
+    const K = M.kb;
+    assert.deepStrictEqual(K.openEnter, { open: true, focus: 'model:gemini:gemini-3.8-flash' }, `回车打开菜单，焦点到选中的模型：${JSON.stringify(K)}`);
+    assert.strictEqual(K.afterDowns, 'msgs:40', `下键一路走到「40 条」：${JSON.stringify(K)}`);
+    assert.deepStrictEqual([K.wrapDown, K.end, K.home, K.wrapUp], ['model:auto', 'msgs:40', 'model:auto', 'msgs:40'], `下键到底回到第一个，End、Home、上键从头到尾：${JSON.stringify(K)}`);
+    assert.deepStrictEqual([K.prefs, K.closed, K.focusAfter], [[{ msgs: 40 }], true, 'trig'], `回车选「40 条」：发 aiPrefs、菜单收起、焦点回模型按钮：${JSON.stringify(K)}`);
+    assert.deepStrictEqual(K.opts, ['10 条:false', '20 条:false', '40 条:true']);
+    assert.deepStrictEqual(K.upOpen, { open: true, focus: 'model:gemini:gemini-3.8-flash' }, `模型按钮上按上键打开菜单：${JSON.stringify(K)}`);
+    assert.deepStrictEqual(K.esc, { closed: true, focus: 'trig' }, 'Esc 收起菜单，焦点回模型按钮');
+    assert.deepStrictEqual(K.mouseOpen, { open: true, focus: 'trig' }, '鼠标点开菜单时焦点不挪');
+    assert.deepStrictEqual(K.staleSpace, { open: true, focus: 'trig' }, '空格按下后焦点走了，再用鼠标点开：焦点不挪进菜单');
+    assert.deepStrictEqual(M.seven, { items: 7, rowInside: true, listScrolls: true, menuNoScroll: true, menuH: M.seven.menuH }, `7 个模型：模型那一段自己滚，「读最近消息」一直看得到：${JSON.stringify(M.seven)}`);
+  }
   assert.strictEqual(r.modelPicker.menuOpenItems[0].checked, 'true');
   assert.strictEqual(r.modelPicker.closedByOutside, true, '点击外部关闭模型菜单');
   assert.strictEqual(r.modelPicker.closedByEsc, true, '按 Esc 关闭模型菜单并将焦点还回触发器');
@@ -987,7 +1214,7 @@ app.whenReady().then(async () => {
     copy: '12px/400',
     quick: '12px/400',
     gapNote: '12px/400',
-    msgsSel: '12px/400',
+    msgsOpt: '12px/400',
     newChat: '12px/400',
   }, `AI 回复对话区字号与字重必须严格统一 14px 正文 / 12px 按钮元信息：${JSON.stringify(r.round2Mixed.typo)}`);
   assert.deepStrictEqual([r.round2Mixed.lay.wrapped, r.round2Mixed.lay.clipped, r.round2Mixed.lay.pinned, r.round2Mixed.lay.noXScroll], [[], [], true, true], JSON.stringify(r.round2Mixed.lay));
@@ -1049,6 +1276,15 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.clearUndo.hasQuotesAfterUndo, false);
 
   // 顶栏读最近 40 条偏好
+  {
+    const N = r.noPicker;
+    assert.deepStrictEqual([N.hasTrig, N.hasRow, N.inBox], [false, false, true], '没有模型菜单时条数下拉在输入框左下');
+    assert.strictEqual(N.text, '读最近 20 条消息');
+    assert.deepStrictEqual(N.options, ['10:读最近 10 条消息', '20:读最近 20 条消息', '40:读最近 40 条消息']);
+    assert.deepStrictEqual([N.aria, N.hasTitle, N.font], ['读最近几条消息', false, '12px/400']);
+    assert.strictEqual(N.newChatShown, true, '这一步有对话，「新对话」在');
+    assert.deepStrictEqual([N.lay.wrapped, N.lay.clipped, N.lay.barOverlap, N.lay.leftCollide, N.lay.leftOverflow], [[], [], false, false, false], `没有模型菜单 + 新对话：350 宽放得下「读最近 20 条消息」：${JSON.stringify(N)}`);
+  }
   assert.deepStrictEqual(r.prefsChange, [{ msgs: 40 }]);
   assert.deepStrictEqual(r.prefsSelAfter, { value: '40', focused: true }, '换了条数重画后，新的下拉框是 40 条、焦点还在它上面');
   assert.strictEqual(r.prefsSyncNoFocus, '10', '主进程推来的条数跟到输入框左下的下拉框');
@@ -1059,6 +1295,7 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.over.putStillEnabled, true);
   assert.strictEqual(r.over.regenDisabled, true, '额度用完时换一版禁用');
   assert.strictEqual(r.over.quickDisabled, true, '额度用完时帮我回禁用');
+  assert.deepStrictEqual([r.over.trigDisabled, r.over.menuHidden], [true, true], '额度用完时模型按钮变灰，条数菜单打不开');
   assert.deepStrictEqual(r.overRecover, { hasAsk: true, selDisabled: false });
 
   // 中文回复不重复列中文意思
@@ -1083,17 +1320,17 @@ app.whenReady().then(async () => {
 
   // 21) 常驻「帮我回」+ 350px 窄栏长模型名 / 单模型隐藏校验
   assert.strictEqual(r.quickDraft.quickText, '帮我回');
-  assert.deepStrictEqual([r.quickDraft.layLongModel.wrapped, r.quickDraft.layLongModel.clipped, r.quickDraft.layLongModel.barOverlap, r.quickDraft.layLongModel.noXScroll], [[], [], false, true], `长模型名 350px 窄栏不换行不裁切不重叠：${JSON.stringify(r.quickDraft.layLongModel)}`);
+  assert.deepStrictEqual([r.quickDraft.layLongModel.wrapped, r.quickDraft.layLongModel.clipped, r.quickDraft.layLongModel.barOverlap, r.quickDraft.layLongModel.leftCollide, r.quickDraft.layLongModel.nameShort, r.quickDraft.layLongModel.noXScroll], [[], [], false, false, false, true], `长模型名 350px 窄栏不换行不裁切不重叠：${JSON.stringify(r.quickDraft.layLongModel)}`);
   {
     const L = r.quickDraft.layLongModelTurn;
     assert.strictEqual(L.newChatShown, true, '有了对话「新对话」在输入框左下');
-    assert.deepStrictEqual([L.clipped, L.barOverlap, L.leftOverflow, L.hintShown], [[], false, false, false], `长模型名 + 新对话：不裁、不叠、左边不溢出、先不显示「快速」小字：${JSON.stringify(L)}`);
+    assert.deepStrictEqual([L.clipped, L.barOverlap, L.leftCollide, L.nameShort, L.leftOverflow, L.hintShown], [[], false, false, false, false, false], `长模型名 + 新对话：不裁、不叠、左边不溢出、先不显示「快速」小字：${JSON.stringify(L)}`);
     assert(L.nameW >= L.nameFontPx * 6 - 1, `长模型名 + 新对话：模型名至少留 6 个字宽（${L.nameW}px）`);
     assert(r.quickDraft.layLongModel.nameW >= L.nameFontPx * 6 - 1 && r.quickDraft.layLongModel.hintShown, `长模型名、还没对话：模型名至少 6 个字宽，小字照常显示：${JSON.stringify(r.quickDraft.layLongModel)}`);
   }
   assert.deepStrictEqual(r.quickDraft.quickBusyState, { quickDisabled: true, stopEnabled: true, meLabel: '帮我回' });
   assert(r.quickDraft.quickCall && r.quickDraft.quickCall.ask.includes('起草') && r.quickDraft.quickCall.model === 'gemini:gemini-3-flash', `点击「帮我回」应带起草意图与当前模型：${JSON.stringify(r.quickDraft.quickCall)}`);
-  assert.deepStrictEqual([r.quickDraft.layNoModel.wrapped, r.quickDraft.layNoModel.clipped, r.quickDraft.layNoModel.barOverlap], [[], [], false], `单模型/老服务端隐藏选择器时「帮我回」排版正常：${JSON.stringify(r.quickDraft.layNoModel)}`);
+  assert.deepStrictEqual([r.quickDraft.layNoModel.wrapped, r.quickDraft.layNoModel.clipped, r.quickDraft.layNoModel.barOverlap, r.quickDraft.layNoModel.leftCollide], [[], [], false, false], `单模型/老服务端隐藏选择器时「帮我回」排版正常：${JSON.stringify(r.quickDraft.layNoModel)}`);
   assert.strictEqual(r.quickDraft.hasCardPutAndRegen, true);
 
   // 22) 空框 Tab 触发与全边界不劫持校验
