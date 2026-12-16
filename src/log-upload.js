@@ -29,11 +29,14 @@ const RE_MAC_USER = /(\/Users\/)[^/\r\n"'<>|:*?]+/g;
 const RE_LINUX_USER = /(\/home\/)[^/\r\n"'<>|:*?]+/g;
 // 账号密码一直遮到主机名前最后一个 @（密码里也可能有 @）。密码里还可能有 /：账号后面有冒号时，冒号后面的 / 也算密码
 const RE_URL_CRED = /\b([a-z][a-z0-9+.-]{0,15}:\/\/)(?:[^\s/?#]{1,256}|[^\s/?#:@]{1,128}:[^\s?#]{1,256})@(?=[A-Za-z0-9[])/gi;
-const RE_BARE_CRED = /(^|[\s"'=(,])[^\s:@/"'=(,]{1,128}:[^\s/"']{1,128}@(?=[A-Za-z0-9[])/g;
 // 代理的另两种写法：主机:端口:账号:密码、账号:密码:主机:端口
 const HOST = String.raw`((?:\d{1,3}\.){3}\d{1,3}|(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,63})`;
+// 没写 scheme:// 的账号:密码@主机。密码里有 / 时：不能以 / 开头（不碰 https://、C:/），@ 后面要像主机（IPv4 或带点的域名）
+const RE_BARE_CRED = new RegExp(String.raw`(^|[\s"'=(,])[^\s:@/"'=(,]{1,128}:(?:[^\s/"']{1,128}@(?=[A-Za-z0-9[])|[^\s/"'][^\s"']{0,255}@(?=${HOST}))`, 'g');
 const RE_PROXY_HOST_FIRST = new RegExp(String.raw`(?<![\w.-])${HOST}:(\d{2,5}):[^\s:@"']{1,128}:[^\s@"']{1,128}`, 'g');
 const RE_PROXY_USER_FIRST = new RegExp(String.raw`(?<![\w.-])[^\s:@/"'=]{1,128}:[^\s@/"']{1,128}:${HOST}:(\d{2,5})\b`, 'g');
+// 先看有没有「:主机:端口」再跑上一条：它在没有空格的长行（整行中文）上每个位置都要往后看 128 个字，很慢
+const RE_HAS_HOST_PORT = new RegExp(String.raw`:${HOST}:\d`);
 // 带分隔的号码：+ 或数字开头，数字中间夹空格、点、横线、括号；整体至少 7 位数字（是不是号码见 phoneLike）
 const RE_PHONE = /(?<![\w.:/#+-])\+?\(?\d[\d ().-]{5,30}\d(?![\w:]|\.\d)/g;
 const RE_URL_QUERY = /\b([a-z][a-z0-9+.-]{0,15}:\/\/[^\s?#"'<>]*)\?[^\s#"'<>]*/gi;
@@ -67,10 +70,12 @@ function phoneLike(m) {
 
 function scrubLine(line) {
   let s = line.length > LINE_MAX ? line.slice(0, LINE_MAX) : line;
+  // 下面留数用 \u0000 做记号：原文里的 \u0000 先换掉，伪造的记号就换不回别的东西
+  if (s.includes('\u0000')) s = s.replace(/\u0000/g, '\uFFFD');
   s = s.replace(RE_WIN_USER, '$1***').replace(RE_MAC_USER, '$1***').replace(RE_LINUX_USER, '$1***');
   s = s.replace(RE_URL_CRED, `$1${HIDDEN}@`);
   s = s.replace(RE_PROXY_HOST_FIRST, `$1:$2:${HIDDEN}`);
-  s = s.replace(RE_PROXY_USER_FIRST, `${HIDDEN}:$1:$2`);
+  if (RE_HAS_HOST_PORT.test(s)) s = s.replace(RE_PROXY_USER_FIRST, `${HIDDEN}:$1:$2`);
   s = s.replace(RE_BARE_CRED, `$1${HIDDEN}@`);
   s = s.replace(RE_URL_QUERY, '$1');
   s = s.replace(RE_EMAIL, '***@$1');

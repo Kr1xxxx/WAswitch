@@ -74,6 +74,15 @@ test('脱敏：密码里有 / @ = 的代理网址整段遮；退出码、错误�
     ['http://user:a/b/c@proxy.example.com:80/x', `http://${H}@proxy.example.com:80/x`],
     // 网址路径里的 @ 不动主机名
     ['GET https://example.com/u/@name/x', 'GET https://example.com/u/@name/x'],
+    // 没写 scheme:// 的：密码里有 / 也整段遮
+    ['proxy=bob:Zx/9q@10.0.0.2', `proxy=${H}@10.0.0.2`],
+    ['proxy=bob:Zx/9q@10.0.0.2:1080', `proxy=${H}@10.0.0.2:1080`],
+    ['代理 bob:Zx/9q@proxy.example.com:1080 连不上', `代理 ${H}@proxy.example.com:1080 连不上`],
+    // 路径一样的写法不遮（和以前一样）
+    ['see a:b/c@d', 'see a:b/c@d'],
+    ['a:b/c@d/e', 'a:b/c@d/e'],
+    ['at C:/x/y@z', 'at C:/x/y@z'],
+    ['file:///a/b@c', 'file:///a/b@c'],
   ]) assert.equal(s(raw), want, raw);
   for (const keep of [
     'exitCode=-1073741819',
@@ -108,9 +117,27 @@ test('脱敏：密码里有 / @ = 的代理网址整段遮；退出码、错误�
   ]) assert.equal(s(raw), want, raw);
 });
 
+test('脱敏：原文里伪造的留数记号不出错，也不让号码漏出来', () => {
+  const s = L.scrubLine;
+  for (const c of ['\uE000', '\uE001', '\uF8FF']) {
+    const forged = `call \u0000${c}\u0000 8613800138000 code: 1`;
+    let out;
+    assert.doesNotThrow(() => { out = s(forged); });
+    assert.ok(!out.includes('8613800138000'), out);
+    assert.ok(out.includes('***8000'), out);
+    assert.ok(!out.includes('\u0000'), out);
+    assert.ok(out.includes('code: 1'), out);
+    // 记号拼在号码中间也拼不回去
+    const split = s(`86138\u0000${c}\u000000138000 status=7`);
+    assert.ok(!split.includes('8613800138000'), split);
+  }
+  assert.doesNotThrow(() => s('\u0000'.repeat(600)));
+  assert.doesNotThrow(() => s(Array.from({ length: 200 }, (_, i) => `\u0000${String.fromCharCode(0xE000 + i)}\u0000`).join('')));
+});
+
 test('脱敏是线性的：大段没有分隔的字符也很快', () => {
   const line = (u) => u.repeat(Math.ceil(600 / u.length)).slice(0, 600);
-  const units = ['a', '1', 'http://', 'x@', 'a:b:', '1 ', '1-', '+1 ', 'a:b@', '1.2.', 'a.b:1:', 'a:b/', '://a:', 'x://a:b/', 'code 1', '1.2.3 '];
+  const units = ['a', '1', 'http://', 'x@', 'a:b:', '1 ', '1-', '+1 ', 'a:b@', '1.2.', 'a.b:1:', 'a:b/', '://a:', 'x://a:b/', 'code 1', '1.2.3 ', 'proxy=a:b/', ' a:b/c@', '\u0000\uE000\u0000', '中'];
   const big = Array.from({ length: 2000 }, (_, i) => line(units[i % units.length])).join('\n');
   const t0 = process.hrtime.bigint();
   L.scrub(big);
