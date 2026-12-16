@@ -88,6 +88,7 @@ function renderShelf() {
   const acc = typeof active === 'function' ? active() : null;
   const want = !!(s && s.shelfOpen && s.page === 'account' && acc && acc.mode !== 'lite' && !s.locked && !s.loginLocked && !isUpgradePage());
   $shelf.hidden = !want;
+  document.body.classList.toggle('shelf-on', want);
   if (want && !sh.open) {
     sh.open = true;
     sh.files = null;

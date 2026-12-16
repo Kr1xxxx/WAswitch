@@ -1,6 +1,9 @@
 /* ---------- 顶栏「常用资料」（shelf-ui.js）：顶栏下面固定 132px 一条（main.js 的 SHELF），WhatsApp 页面往下让 ---------- */
-.shelf { flex: none; height: 132px; box-sizing: border-box; display: flex; gap: 12px; padding: 10px 10px 10px 14px; border-top: var(--hair) solid var(--line); background: var(--paper); }
+.shelf { flex: none; height: 132px; box-sizing: border-box; display: flex; gap: 12px; padding: 10px 10px 10px 14px; border-top: var(--hair) solid var(--line); border-bottom: var(--hair) solid var(--line); background: var(--paper); }
 #shelf[hidden] { display: none; }
+/* 上下各一条细线；顶栏自己的底线这时不画（不叠两条）。下面盖着 WhatsApp 页面时下线也不画，页面四周的留白就是分隔（和顶栏一样） */
+body.shelf-on #topbar { border-bottom-color: transparent; }
+body.wa-view #shelf { border-bottom-color: transparent; }
 .sf-list { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); grid-auto-rows: 34px; gap: 4px 8px; align-content: start; overflow-y: auto; }
 /* 一行：文件名（一行放不下就省略，悬停看全名）加右边「在文件夹中显示」。行高 34、四边留 4，里面的小按钮圆角 10 − 4 = 6 */
 .sf-row { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 0 4px 0 10px; border: var(--hair) solid var(--line); border-radius: var(--r-m); background: var(--white); color: var(--sand-12); cursor: grab; transition: border-color var(--fx) var(--fx-ease); }
