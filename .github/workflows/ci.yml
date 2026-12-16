@@ -296,6 +296,10 @@ jobs:
         run: node scripts/check-diag-copy.js
       - name: 本机文件大小自检（待传文件、译文记录只记大小和个数，整行过日志脱敏不变，定时与诊断超时）
         run: node scripts/check-disk-stats.js
+      - name: 聊天完整同步只读探测纯 Node 自检（三重脱敏零损、零泄露、尾部搭车、分类与门控状态机）
+        run: npm run check:sync-probe
+      - name: 聊天完整同步只读探测 Electron 真实 IndexedDB 与 WebCrypto 自检
+        run: xvfb-run -a npx electron --no-sandbox scripts/check-sync-probe-electron.js
 
   # 汇总：名字仍叫 checks，PR 上看到的检查名不变。三组都成功才算过，有一组失败、取消或没跑都算失败。
   checks:

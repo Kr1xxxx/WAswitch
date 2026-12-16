@@ -476,6 +476,12 @@ function buildDiagReport(input = {}) {
     events.length ? `最近连接记录（共 ${events.length} 条，最多 ${MAX_EVENTS} 条）：` : '最近连接记录：无',
     ...eventLines,
   ];
+  const probeLines = Array.isArray(input.probeLines)
+    ? input.probeLines.filter((l) => typeof l === 'string' && l.trim()).map((l) => l.trim())
+    : [];
+  if (probeLines.length) {
+    lines.push('', '存储探测摘要：', ...probeLines);
+  }
 
   const text = stripPii(lines.join('\n'));
   return { text, count: events.length };
