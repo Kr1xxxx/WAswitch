@@ -4778,7 +4778,8 @@ app.whenReady().then(async () => {
   if (order.length) cacheTrimmer.runAfter(bootPromise);
   else cacheTrimmer.schedule();
   memoryManager.start();
-  syncProbe = syncProbeMod.createSyncProbe({
+  // 只读探测先关着（sync-probe.js 的 ENABLED）：关着时 syncProbe 留 null，别处都是 syncProbe?. 调用
+  syncProbe = syncProbeMod.ENABLED ? syncProbeMod.createSyncProbe({
     file: path.join(app.getPath('userData'), syncProbeMod.STATE_FILE),
     appVersion: () => app.getVersion(),
     isTeamReady: () => !!(team && team.enrolled() && !upgradeLocked() && team.state && team.state.lastOkAt > 0),
@@ -4802,8 +4803,8 @@ app.whenReady().then(async () => {
       return v && !v.webContents.isDestroyed() ? v.webContents : null;
     },
     isAccountBusy: (id) => pendingLoad.has(id) || rebuilding.has(id) || problems.has(id) || viewStarting.has(id),
-  });
-  syncProbe.start();
+  }) : null;
+  if (syncProbeMod.ENABLED && syncProbe) syncProbe.start();
   setInterval(checkOffline, OFFLINE_TICK_MS);
   setInterval(recheckUnread, RECHECK_MS);
   setInterval(checkLogins, LOGIN_CHECK_MS);

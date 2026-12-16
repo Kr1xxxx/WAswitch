@@ -7,6 +7,9 @@ const { writeJsonAtomic, readJsonRetry } = require('./atomic');
 const waPage = require('./wa-page');
 const probePage = require('./sync-probe-page');
 
+// 开关：1.0.47 起先关着，代码原样保留；要发的时候把这里改成 true（2026-12-16 产品负责人定）。
+// 关着时 main.js 不创建、不启动探测，不写 sync-probe.json，日志和诊断信息里也没有探测摘要
+const ENABLED = false;
 const STATE_FILE = 'sync-probe.json';
 const TICK_MS = 60 * 1000;
 const PROBE_INTERVAL_MS = 7 * 24 * 3600 * 1000;
@@ -529,6 +532,7 @@ function createSyncProbe(opts = {}) {
 }
 
 module.exports = {
+  ENABLED,
   STATE_FILE,
   TICK_MS,
   PROBE_INTERVAL_MS,
