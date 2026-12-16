@@ -193,7 +193,8 @@ function makeHarness(overrides = {}) {
     webContents: () => (state.destroyed ? null : wc),
     waPage: {
       readChatPeer: async () => (overrides.readChatPeer ? overrides.readChatPeer(state) : state.beforePeer),
-      lookupPeerPhone: overrides.searchStyle ? async () => ({ digits: '' }) : async (_wc, { title }) => {
+      // 搜索的开法和 main.js 的 searchOpener 一样：查号码的这一步不读页面，直接说查不到（记下被调过）
+      lookupPeerPhone: overrides.searchStyle ? async (_wc, { title }) => { calls.push(['lookupStub', title]); return { digits: '' }; } : async (_wc, { title }) => {
         calls.push(['lookupPeerPhone', title]);
         if (overrides.lookupPeerPhone) return overrides.lookupPeerPhone(title, state);
         return { digits: state.lookup };
@@ -671,7 +672,8 @@ const runPromise = (async () => {
     h = makeHarness({ searchStyle: true, store, trackActiveId: true });
     h.state.scans = [{ ok: false, reason: 'none' }];
     assert.deepStrictEqual(await h.opener.open('w1', '0000000000000001'), { result: 'switched' }, 'U23: 不是号码的名字只切号');
-    assert(!h.calls.some(([c]) => ['lookupPeerPhone', 'composeState', 'openNumber', 'restoreUnreplied'].includes(c)), `U23: 不查号码、不刷新 ${JSON.stringify(h.calls)}`);
+    assert.deepStrictEqual(h.calls.filter(([c]) => c === 'lookupStub'), [['lookupStub', 'Sophie Martin']], `U23: 查号码只问到不读页面的替身 ${JSON.stringify(h.calls)}`);
+    assert(!h.calls.some(([c]) => ['composeState', 'openNumber', 'restoreUnreplied'].includes(c)), `U23: 不刷新 ${JSON.stringify(h.calls)}`);
     // 名字是号码、输入框有字：not_empty，不刷新、不恢复待回复页
     h = makeHarness({ searchStyle: true, store, trackActiveId: true });
     h.state.scans = [{ ok: false, reason: 'none' }];
