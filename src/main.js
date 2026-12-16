@@ -195,7 +195,8 @@ const runFile = path.join(app.getPath('userData'), logUpload.MARKER_FILE);
 const runOwned = isPrimary && !movingData; // 第二个实例不碰记号
 let logUploader = null;
 let logWatch = null;
-if (runOwned) {
+let installingVersion = ''; // 正要去装的新版本：退出时留着记号，下次启动看装没装上
+if (runOwned) try {
   const crashTimes = [...crashHistory(), crashedAtFromArgv()].filter(Boolean);
   const prevRun = logUpload.startRun({ file: runFile, pid: process.pid, version: app.getVersion(), now: Date.now(), crashTimes });
   logUploader = logUpload.createUploader({
@@ -213,9 +214,11 @@ if (runOwned) {
     log: (m) => console.log(m),
   });
   if (prevRun) {
-    console.warn(`上次没有正常退出（${prevRun.reason}）`);
-    logUploader.remember(prevRun.reason);
+    console.warn(prevRun.reason === 'update_failed' ? `上次去装的新版本 ${prevRun.prev.installing} 没装上` : `上次没有正常退出（${prevRun.reason}）`);
+    logUploader.remember(prevRun.reason, prevRun.key || '');
   }
+} catch (e) {
+  console.warn(`运行日志上传没开起来：${e && e.message ? e.message : e}`);
 }
 function logMemMb() {
   try { return Math.round(memoryManager.totalMB() || 0); } catch { return 0; }
@@ -225,8 +228,9 @@ function pageLogs(reason, acc) {
   if (acc && logUploader) logUploader.trigger(reason, acc.id).catch(() => {});
 }
 function endRunMarker() {
-  logWatch?.stop();
-  if (runOwned) logUpload.endRun(runFile);
+  try { logWatch?.stop(); } catch {}
+  // 去装更新：记号留着（带 installing），下次启动时看新版本装没装上
+  if (runOwned && !installingVersion) logUpload.endRun(runFile);
 }
 app.on('will-quit', endRunMarker);
 
@@ -4073,6 +4077,10 @@ function setupUpdater() {
     idleReason: updateAwayReason,
     busyReason: updateBusyReason,
     beforeInstall: async () => {
+      if (runOwned) {
+        installingVersion = (updater && updater.state.version) || 'unknown';
+        logUpload.markRun({ file: runFile, pid: process.pid, version: app.getVersion(), now: Date.now(), installing: installingVersion });
+      }
       if (!winAlive() || !win.isVisible()) fs.writeFileSync(updateMarker(), String(Date.now()));
       quitting = true;
       // 和正常退出一样，先让轻量模式后台进程把凭据和聊天缓存写盘
@@ -4085,6 +4093,7 @@ function setupUpdater() {
     installFailed: async () => {
       quitting = false;
       // 退出时已经删掉的运行记号补回来
+      installingVersion = '';
       if (runOwned) logUpload.markRun({ file: runFile, pid: process.pid, version: app.getVersion(), now: Date.now() });
       liteFlushed = false;
       fs.rmSync(updateMarker(), { force: true });
@@ -4098,8 +4107,11 @@ function setupUpdater() {
     // 更新从来财下，带团队登录的设备令牌；没登录团队时是空的，不检查
     deviceToken: () => (team ? team.tokenPlain() : ''),
     upgradeRequired: () => !!(team && team.upgradeRequired),
-    // 更新没装上：传一份运行日志（同一个新版本只传一次；还不知道新版本号时按本机版本算）
-    onFail: ({ version }) => { logUploader?.trigger('update_failed', version || app.getVersion()).catch(() => {}); },
+    // 下载卡住、安装没启动或没装成：传一份运行日志（同一个新版本、同一种失败只传一次）。检查失败（没网、后台出错）不传
+    onFail: (info) => {
+      const key = logUpload.updateFailKey(info, app.getVersion());
+      if (key) logUploader?.trigger('update_failed', key).catch(() => {});
+    },
   });
   updater.start();
   setInterval(maybeMoveData, 10 * 60 * 1000).unref?.();
@@ -4603,7 +4615,7 @@ app.whenReady().then(async () => {
   }
   applyLoginItem();
   setupTeam();
-  setupLogWatchdog();
+  try { setupLogWatchdog(); } catch (e) { console.warn(`看门进程没开起来：${e && e.message ? e.message : e}`); }
   activeId = (findAcc(settings.lastAccountId) || visibleAccounts()[0])?.id ?? null;
   // 锁着（必须登录而没登录）：visibleAccounts() 是空的，下面一个号都不启动，只显示登录页
   page = loginLocked() || promptLogin() ? 'login' : visibleAccounts().length ? 'account' : 'welcome';
