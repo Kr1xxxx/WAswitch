@@ -332,30 +332,41 @@ function createUploader({ dir, stateFile, now = Date.now, send, canSend, meta, l
   let wantAfter = false; // 正在传别的时后台要日志：传完马上补一份 requested（后台的记号已经用掉，不能等下次同步）
   let unsupported = false; // 后台还没有这个接口（404/405）：这次运行不再试
 
+  // 后台的回答：429 今天不再传，404/405 这次运行不再试（超时以后才到的回答也算）
+  function onStatus(status) {
+    if (status === 429) limiter.block();
+    if (status === 404 || status === 405) unsupported = true;
+  }
+
   async function send1(reason) {
     try {
       const m = meta();
       const body = buildBody(reason, m, collect({ dir, now: now(), reason, meta: m }));
       let r;
       let timer = null;
+      let sending = null;
       const late = new Promise((resolve) => {
         timer = timers.setTimeout(() => resolve(TIMED_OUT), sendTimeoutMs);
         if (timer && timer.unref) timer.unref();
       });
       try {
-        r = await Promise.race([send(body), late]);
+        sending = send(body);
+        r = await Promise.race([sending, late]);
       } catch (e) {
         log(`运行日志没传上（${reason}）：${e && e.message ? e.message : e}`);
         return { failed: true };
       } finally {
         timers.clearTimeout(timer);
       }
-      if (r === TIMED_OUT) { log(`运行日志没传上（${reason}，超时）`); return { failed: true, timeout: true }; }
+      if (r === TIMED_OUT) {
+        log(`运行日志没传上（${reason}，超时）`);
+        Promise.resolve(sending).then((x) => onStatus(x && x.status), () => {});
+        return { failed: true, timeout: true };
+      }
       const status = r && r.status;
       if (status === 200 && r.data && r.data.ok === true) { log(`运行日志已传到后台（${reason}）`); return { ok: true }; }
-      if (status === 429) limiter.block();
-      if (status === 404 || status === 405) unsupported = true;
-      else log(`运行日志没传上（${reason}，${status}）`);
+      onStatus(status);
+      if (status !== 404 && status !== 405) log(`运行日志没传上（${reason}，${status}）`);
       return { failed: true, status };
     } catch (e) {
       log(`运行日志没传上（${reason}）：${e && e.message ? e.message : e}`);
@@ -371,11 +382,12 @@ function createUploader({ dir, stateFile, now = Date.now, send, canSend, meta, l
       return Promise.resolve({ skipped: true, busy: true });
     }
     if (!canSend()) return Promise.resolve({ skipped: true });
-    if (!taken && !limiter.take(reason, key)) return Promise.resolve({ limited: true });
+    // 重试那份不再占一份，但后台回过 429 的那天也不传
+    if (taken ? limiter.load().blockedDay === localDay(now()) : !limiter.take(reason, key)) return Promise.resolve({ limited: true });
     busy = true;
     return send1(reason).then((res) => {
-      // 超时：记着的那几种（没正常退出、出错重启、更新没装上）留到下次同步成功再传一次，别的丢掉
-      if (res.timeout && HELD.includes(reason) && !pending) pending = { reason, key, taken: true };
+      // 超时：记着的那几种（没正常退出、出错重启、更新没装上）留到下次同步成功再传一次，别的丢掉；重试的那次再超时就不再留
+      if (res.timeout && HELD.includes(reason) && !taken && !pending) pending = { reason, key, taken: true };
       return res;
     }).finally(() => {
       busy = false;

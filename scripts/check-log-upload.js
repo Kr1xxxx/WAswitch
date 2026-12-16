@@ -326,6 +326,70 @@ test('上传：请求一直不结束时 60 秒算失败，busy 放开；记着�
   assert.equal(up.limiter.load().count, 2, '重试不再算一份');
 });
 
+test('上传：超时只重试一次；超时后才到的 429 今天不再传、404 不再试', async () => {
+  const setup = () => {
+    const dir = tmp();
+    fs.writeFileSync(path.join(dir, L.logName(Date.now())), 'x\n');
+    const due = new Map();
+    let seq = 0;
+    const timers = { setTimeout: (fn, ms) => { const id = ++seq; due.set(id, { fn, ms }); return id; }, clearTimeout: (id) => { due.delete(id); } };
+    const calls = []; // 每次发送的 { resolve, reject }，测试里决定什么时候回答
+    const up = L.createUploader({
+      dir, stateFile: path.join(dir, L.STATE_FILE), canSend: () => true, meta: () => ({}), timers,
+      send: () => new Promise((resolve, reject) => { calls.push({ resolve, reject }); }),
+    });
+    // 等到计时开始，再让它到点
+    const timeOut = async (p) => {
+      for (let i = 0; i < 20 && !due.size; i++) await new Promise((r) => setImmediate(r));
+      for (const [id, t] of [...due]) { due.delete(id); t.fn(); }
+      return p;
+    };
+    const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+    return { up, calls, timeOut, settle };
+  };
+
+  // (a) 重试的那次也超时：不再留，不发第三次；晚到的出错也不会变成没处理的 rejection
+  {
+    const { up, calls, timeOut, settle } = setup();
+    up.remember('crashed');
+    assert.ok((await timeOut(up.onSyncOk())).timeout);
+    assert.equal(up.pending(), 'crashed');
+    assert.ok((await timeOut(up.onSyncOk())).timeout);
+    assert.equal(up.pending(), '', '重试的那次超时后不再留');
+    assert.equal(up.onSyncOk(), null);
+    assert.equal(calls.length, 2);
+    calls[0].reject(new Error('late'));
+    calls[1].reject(new Error('late'));
+    await settle();
+  }
+
+  // (b) 超时以后才回 429：今天不再传，记着的那份重试也不发
+  {
+    const { up, calls, timeOut, settle } = setup();
+    up.remember('unclean_exit');
+    assert.ok((await timeOut(up.onSyncOk())).timeout);
+    assert.equal(up.pending(), 'unclean_exit');
+    calls[0].resolve({ status: 429, data: { error: 'too_many' } });
+    await settle();
+    assert.equal(up.limiter.load().blockedDay, L.localDay(Date.now()));
+    assert.deepEqual(await up.onSyncOk(), { limited: true });
+    assert.equal(calls.length, 1, '重试没有发');
+    assert.equal(up.limiter.load().count, 1, '没有多占一份');
+  }
+
+  // (c) 超时以后才回 404：这次运行不再试
+  {
+    const { up, calls, timeOut, settle } = setup();
+    up.remember('update_failed', '1.0.47:install');
+    assert.ok((await timeOut(up.onSyncOk())).timeout);
+    calls[0].resolve({ status: 404, data: null });
+    await settle();
+    assert.equal(up.onSyncOk(), null);
+    assert.deepEqual(await up.trigger('requested'), { skipped: true });
+    assert.equal(calls.length, 1);
+  }
+});
+
 test('收集：先按 2 倍预算截尾再脱敏（大文件只脱敏尾部）', () => {
   const dir = tmp();
   const now = Date.UTC(2026, 11, 16, 9);
