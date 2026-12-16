@@ -241,6 +241,7 @@ class Updater {
   //   installFailed() -> Promise,       安装没成功（恢复轻量模式、取消退出状态）
   //   notify(title, body, onClick),     系统通知
   //   deviceToken() -> string,          团队登录的设备令牌；空字符串表示没登录团队（不检查）
+  //   onFail({ version, message }),     可选：一次失败之后（传运行日志用）
   // }
   constructor(hooks) {
     this.hooks = hooks;
@@ -325,6 +326,10 @@ class Updater {
     console.warn(`检查更新失败：${msg}`);
     const { text, detail } = updateErrorText(e, msg);
     this.set({ status: 'error', lastCheckAt: Date.now(), lastResult: `失败：${text}`, errorText: text, lastDetail: detail, failures: this.state.failures + 1, percent: 0, userAsked: false, forced: false, waitReason: '' });
+    // 给主进程传运行日志用（只通知，不影响更新本身）
+    if (this.hooks.onFail) {
+      try { this.hooks.onFail({ version: this.state.version || '', message: msg }); } catch { /* 不影响更新 */ }
+    }
   }
 
   succeed(status, lastResult, patch = {}) {
