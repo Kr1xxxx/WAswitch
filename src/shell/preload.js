@@ -106,6 +106,10 @@ contextBridge.exposeInMainWorld('wa', {
   unrepliedManualOptions: (accountId) => ipcRenderer.invoke('unreplied:manual-options', { accountId }),
   unrepliedManualSet: (accountId, preset) => ipcRenderer.invoke('unreplied:manual-set', { accountId, preset }),
   unrepliedManualCancel: (accountId, key) => ipcRenderer.invoke('unreplied:manual-cancel', { accountId, key }),
+  // 侧栏「搜索」：号由主进程定，界面只给查的字；点结果只给号和对话 hash。锁了、换了人时主进程发 search:reset
+  searchRun: (q) => ipcRenderer.invoke('search:run', { q: String(q || '') }),
+  searchOpen: (accountId, chatKey) => ipcRenderer.invoke('search:open', { accountId, chatKey }),
+  onSearchReset: (cb) => ipcRenderer.on('search:reset', () => cb()),
   // 删除、清空、解散分组以后的“撤销”
   onUndoOffer: (cb) => ipcRenderer.on('undo:offer', (_e, o) => cb(o)),
   undo: (token) => ipcRenderer.invoke('undo:run', token),

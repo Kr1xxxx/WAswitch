@@ -5,6 +5,7 @@
 //   2. 列表往下滚以后，拖动区跟着标题滚走，顶上露出来的行照常点
 //   3. 翻译页：标题那一条拖窗口；语言下拉框照常点
 //   4. 总览页：顶上空白拖窗口
+//   5. 搜索页：顶上空白、标题拖窗口；输入框照常点
 // 运行：xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-drag-top.js
 const path = require('path');
 const fs = require('fs');
@@ -102,6 +103,11 @@ window.wa = new Proxy({}, { get: (_t, k) => {
     check(!(await pageGets('.page > h1')), '开聊：标题能拖');
     check(await pageGets('.op-box .op-num'), '开聊：号码框照常点');
     check(await pageGets('.op-acc'), '开聊：账号按钮照常点');
+
+    await push({ page: 'search' });
+    check(!(await pageGets('#content', 10)), '搜索：顶上空白能拖');
+    check(!(await pageGets('.page > h1')), '搜索：标题能拖');
+    check(await pageGets('.sr-bar .sr-q'), '搜索：输入框照常点');
   } catch (e) {
     console.log(`失败：${e && e.stack}`);
     failures += 1;

@@ -1,4 +1,4 @@
-// 「待回复」网页号首屏唯一同名秒切（C5 / #36）纯 Node 单测：U1–U22。
+// 「待回复」网页号首屏唯一同名秒切（C5 / #36）纯 Node 单测：U1–U23（U23 是「搜索」的第二个开法）。
 // 用法：node scripts/check-quick-open.js（亦由 scripts/check-unreplied.js 自动串联运行）
 const assert = require('assert');
 const fs = require('fs');
@@ -185,7 +185,7 @@ function makeHarness(overrides = {}) {
   });
 
   const opener = createUnrepliedOpener({
-    store: () => store,
+    store: () => overrides.store || store,
     findAcc: (id) => ({ w1: { id: 'w1', mode: 'web' }, l1: { id: 'l1', mode: 'lite' } })[id] || null,
     isLite: (a) => a.mode === 'lite',
     locked: () => state.locked,
@@ -193,7 +193,8 @@ function makeHarness(overrides = {}) {
     webContents: () => (state.destroyed ? null : wc),
     waPage: {
       readChatPeer: async () => (overrides.readChatPeer ? overrides.readChatPeer(state) : state.beforePeer),
-      lookupPeerPhone: async (_wc, { title }) => {
+      // 搜索的开法和 main.js 的 searchOpener 一样：查号码的这一步不读页面，直接说查不到（记下被调过）
+      lookupPeerPhone: overrides.searchStyle ? async (_wc, { title }) => { calls.push(['lookupStub', title]); return { digits: '' }; } : async (_wc, { title }) => {
         calls.push(['lookupPeerPhone', title]);
         if (overrides.lookupPeerPhone) return overrides.lookupPeerPhone(title, state);
         return { digits: state.lookup };
@@ -205,11 +206,11 @@ function makeHarness(overrides = {}) {
       state.page = 'account';
       state.waViewVisible = true;
     },
-    restoreUnreplied: () => {
+    ...(overrides.searchStyle ? {} : { restoreUnreplied: () => {
       calls.push(['restoreUnreplied']);
       state.page = 'unreplied';
       state.waViewVisible = false;
-    },
+    } }),
     liteOpen: (id, jid) => { calls.push(['liteOpen', id, jid]); },
     openNumber: async (id, digits) => { calls.push(['openNumber', id, digits]); return state.openResult; },
     onDigits: () => { calls.push(['onDigits']); },
@@ -575,22 +576,30 @@ const runPromise = (async () => {
     const withQuickOpenProp = files.filter((f) => /\bquickOpen\s*:/.test(fs.readFileSync(f, 'utf8'))).map(rel);
     assert.deepStrictEqual(withQuickOpenProp, ['src/main.js'], `U19: quickOpen: 仅允许出现在 src/main.js，实际：${JSON.stringify(withQuickOpenProp)}`);
 
+    // 「待回复」和「搜索」两个开法都用 createUnrepliedOpener；quickOpen: 只能注入进这两个参数块，每块一次
     const mainSrc = fs.readFileSync(path.join(ROOT, 'src/main.js'), 'utf8');
-    const openerStart = mainSrc.indexOf('createUnrepliedOpener({');
-    assert(openerStart !== -1, 'U19: main.js 应包含 createUnrepliedOpener({');
-    let depth = 0;
-    let openerEnd = -1;
-    for (let i = mainSrc.indexOf('{', openerStart); i < mainSrc.length; i += 1) {
-      if (mainSrc[i] === '{') depth += 1;
-      else if (mainSrc[i] === '}') {
-        depth -= 1;
-        if (depth === 0) { openerEnd = i; break; }
+    const blocks = [];
+    for (const m of mainSrc.matchAll(/createUnrepliedOpener\(\{/g)) {
+      const openerStart = m.index;
+      let depth = 0;
+      let openerEnd = -1;
+      for (let i = mainSrc.indexOf('{', openerStart); i < mainSrc.length; i += 1) {
+        if (mainSrc[i] === '{') depth += 1;
+        else if (mainSrc[i] === '}') {
+          depth -= 1;
+          if (depth === 0) { openerEnd = i; break; }
+        }
       }
+      assert(openerEnd > openerStart, 'U19: 应定位到 createUnrepliedOpener 参数块结束');
+      blocks.push([openerStart, openerEnd]);
     }
-    assert(openerEnd > openerStart, 'U19: 应定位到 createUnrepliedOpener 参数块结束');
+    assert.strictEqual(blocks.length, 2, `U19: main.js 应有两个 createUnrepliedOpener({（待回复、搜索），实际 ${blocks.length}`);
     const matches = [...mainSrc.matchAll(/\bquickOpen\s*:/g)];
-    assert.strictEqual(matches.length, 1, `U19: main.js 中 quickOpen: 只能出现 1 次，实际 ${matches.length}`);
-    assert(matches[0].index > openerStart && matches[0].index < openerEnd, 'U19: quickOpen: 必须在 createUnrepliedOpener({ 参数块内');
+    assert.strictEqual(matches.length, blocks.length, `U19: main.js 中 quickOpen: 只能出现 ${blocks.length} 次，实际 ${matches.length}`);
+    for (const [a, b] of blocks) {
+      const inside = matches.filter((m) => m.index > a && m.index < b).length;
+      assert.strictEqual(inside, 1, 'U19: 每个 createUnrepliedOpener({ 参数块内恰好一个 quickOpen:');
+    }
   }
 
   // U20: 只读静态检查（QUICK_ROW_CODE 不含任何 P0-6 禁用词）
@@ -643,6 +652,52 @@ const runPromise = (async () => {
     const res2 = await h.opener.open('w1', 'Hans Becker', true);
     assert.deepStrictEqual(res2, { result: 'opened' }, 'U22: force=true 打开');
     assert.strictEqual(h.calls.filter(([c]) => c === 'activate').length, 1, 'U22: force=true 激活 1 次');
+  }
+
+  // U23: 「搜索」的第二个开法（main.js 的 searchOpener）：名字和 jid 来自对话名字表，digits 为空；
+  //      不注入 restoreUnreplied，名字不是号码时不去页面查号码。输入框有字只回 not_empty（主进程只切号），绝不走 openNumber 刷新页面
+  {
+    const names = {
+      'w1/0000000000000001': { name: 'Sophie Martin', jid: '', digits: '' },
+      'w1/0000000000000002': { name: '+44 7700 900123', jid: '', digits: '' },
+      'l1/0000000000000003': { name: 'Lena Fischer', jid: '4915112345678@s.whatsapp.net', digits: '' },
+    };
+    const store = { entry: (id, key) => names[`${id}/${key}`] || null };
+    // 秒切成功
+    let h = makeHarness({ searchStyle: true, store, trackActiveId: true });
+    h.state.scans = [okScan(), okScan()];
+    h.state.peers = [{ title: 'Sophie Martin', chat: '33611111111@c.us' }];
+    assert.deepStrictEqual(await h.opener.open('w1', '0000000000000001'), { result: 'opened', via: 'click' }, 'U23: 搜索结果秒切');
+    // 名字不是号码、秒切不成：只切号，不查号码、不刷新
+    h = makeHarness({ searchStyle: true, store, trackActiveId: true });
+    h.state.scans = [{ ok: false, reason: 'none' }];
+    assert.deepStrictEqual(await h.opener.open('w1', '0000000000000001'), { result: 'switched' }, 'U23: 不是号码的名字只切号');
+    assert.deepStrictEqual(h.calls.filter(([c]) => c === 'lookupStub'), [['lookupStub', 'Sophie Martin']], `U23: 查号码只问到不读页面的替身 ${JSON.stringify(h.calls)}`);
+    assert(!h.calls.some(([c]) => ['composeState', 'openNumber', 'restoreUnreplied'].includes(c)), `U23: 不刷新 ${JSON.stringify(h.calls)}`);
+    // 名字是号码、输入框有字：not_empty，不刷新、不恢复待回复页
+    h = makeHarness({ searchStyle: true, store, trackActiveId: true });
+    h.state.scans = [{ ok: false, reason: 'none' }];
+    h.state.compose = { box: true, empty: false };
+    assert.deepStrictEqual(await h.opener.open('w1', '0000000000000002'), { result: 'not_empty' }, 'U23: 输入框有字只回 not_empty');
+    assert(!h.calls.some(([c]) => c === 'openNumber' || c === 'restoreUnreplied'), `U23: not_empty 不刷新页面 ${JSON.stringify(h.calls)}`);
+    // 名字是号码、输入框空：走号码打开
+    h = makeHarness({ searchStyle: true, store, trackActiveId: true });
+    h.state.scans = [{ ok: false, reason: 'none' }];
+    assert.deepStrictEqual(await h.opener.open('w1', '0000000000000002'), { result: 'opened' }, 'U23: 号码名字走号码打开');
+    assert(h.calls.some(([c, , d]) => c === 'openNumber' && d === '447700900123'));
+    // 轻量号：用记下的 jid 打开
+    h = makeHarness({ searchStyle: true, store, trackActiveId: true });
+    h.state.activeId = 'l1';
+    assert.deepStrictEqual(await h.opener.open('l1', '0000000000000003'), { result: 'opened' });
+    assert(h.calls.some(([c, id, jid]) => c === 'liteOpen' && id === 'l1' && jid === '4915112345678@s.whatsapp.net'), 'U23: 轻量号用 jid 打开');
+    // 没记下的对话：gone
+    h = makeHarness({ searchStyle: true, store });
+    assert.deepStrictEqual(await h.opener.open('w1', '00000000000000ff'), { result: 'gone' });
+    // 锁着：gone，0 事件
+    h = makeHarness({ searchStyle: true, store });
+    h.state.locked = true;
+    assert.deepStrictEqual(await h.opener.open('w1', '0000000000000001'), { result: 'gone' });
+    assert.strictEqual(h.mouse.length, 0);
   }
 
   // R1-I1a: lookupPeerPhone 期间触发 locked() → 返回 gone，且零 setDigits / 零 onDigits / 零 openNumber
