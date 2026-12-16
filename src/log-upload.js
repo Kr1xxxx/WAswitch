@@ -27,8 +27,15 @@ const HIDDEN = '[已隐藏]';
 const RE_WIN_USER = /([A-Za-z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/))[^\\/\r\n"'<>|:*?]+/gi;
 const RE_MAC_USER = /(\/Users\/)[^/\r\n"'<>|:*?]+/g;
 const RE_LINUX_USER = /(\/home\/)[^/\r\n"'<>|:*?]+/g;
-const RE_URL_CRED = /\b([a-z][a-z0-9+.-]{0,15}:\/\/)[^\s/@?#]{1,256}@/gi;
-const RE_BARE_CRED = /(^|[\s"'=(,])[^\s:@/"'=(,]{1,128}:[^\s:@/"']{1,128}@(?=[A-Za-z0-9[])/g;
+// 账号密码一直遮到主机名前最后一个 @（密码里也可能有 @）
+const RE_URL_CRED = /\b([a-z][a-z0-9+.-]{0,15}:\/\/)[^\s/?#]{1,256}@(?=[A-Za-z0-9[])/gi;
+const RE_BARE_CRED = /(^|[\s"'=(,])[^\s:@/"'=(,]{1,128}:[^\s/"']{1,128}@(?=[A-Za-z0-9[])/g;
+// 代理的另两种写法：主机:端口:账号:密码、账号:密码:主机:端口
+const HOST = String.raw`((?:\d{1,3}\.){3}\d{1,3}|(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,63})`;
+const RE_PROXY_HOST_FIRST = new RegExp(String.raw`(?<![\w.-])${HOST}:(\d{2,5}):[^\s:@"']{1,128}:[^\s@"']{1,128}`, 'g');
+const RE_PROXY_USER_FIRST = new RegExp(String.raw`(?<![\w.-])[^\s:@/"'=]{1,128}:[^\s@/"']{1,128}:${HOST}:(\d{2,5})\b`, 'g');
+// 带分隔的号码：+ 或数字开头，数字中间夹空格、点、横线、括号；整体至少 7 位数字（是不是号码见 phoneLike）
+const RE_PHONE = /(?<![\w.:/#+-])\+?\(?\d[\d ().-]{5,30}\d(?![\w:]|\.\d)/g;
 const RE_URL_QUERY = /\b([a-z][a-z0-9+.-]{0,15}:\/\/[^\s?#"'<>]*)\?[^\s#"'<>]*/gi;
 const RE_EMAIL = /[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,63})\b/g;
 const RE_TOKEN = /[A-Za-z0-9+/_=-]{24,}/g;
@@ -43,14 +50,27 @@ function tokenLike(s) {
   return !s.includes('/') && /[a-z]/.test(s) && /[A-Z]/.test(s);
 }
 
+// 时间（2026-12-16）、版本（152.0.7977.169）、地址（10.0.0.2）不是号码
+function phoneLike(m) {
+  const digits = m.replace(/\D/g, '').length;
+  if (digits < 7 || digits > 20) return false;
+  if (m[0] === '+' || m.includes('(')) return true;
+  if (m.includes('.')) return false;
+  if (/^\d{4}-\d{1,2}-\d{1,2}(?!\d)/.test(m)) return false;
+  return /[ -]/.test(m);
+}
+
 function scrubLine(line) {
   let s = line.length > LINE_MAX ? line.slice(0, LINE_MAX) : line;
   s = s.replace(RE_WIN_USER, '$1***').replace(RE_MAC_USER, '$1***').replace(RE_LINUX_USER, '$1***');
   s = s.replace(RE_URL_CRED, `$1${HIDDEN}@`);
+  s = s.replace(RE_PROXY_HOST_FIRST, `$1:$2:${HIDDEN}`);
+  s = s.replace(RE_PROXY_USER_FIRST, `${HIDDEN}:$1:$2`);
   s = s.replace(RE_BARE_CRED, `$1${HIDDEN}@`);
   s = s.replace(RE_URL_QUERY, '$1');
   s = s.replace(RE_EMAIL, '***@$1');
   s = s.replace(RE_TOKEN, (m) => (tokenLike(m) ? HIDDEN : m));
+  s = s.replace(RE_PHONE, (m) => (phoneLike(m) ? `${m[0] === '+' ? '+' : ''}***${m.replace(/\D/g, '').slice(-4)}` : m));
   s = s.replace(RE_DIGITS, (m) => `***${m.slice(-4)}`);
   return s.length > LINE_MAX ? s.slice(0, LINE_MAX) : s;
 }
@@ -138,7 +158,8 @@ function collect({ dir, now, reason, meta = {}, fsi = fs, budget = TEXT_BUDGET }
     if (t) parts.push(t.replace(/\n$/, ''));
   }
   const head = header(reason, meta, now);
-  const body = keepEnd(scrub(parts.join('\n')), budget - jsonBytes(head) - 2);
+  // 先按 2 倍预算留尾部再脱敏，不在一大段日志上跑正则
+  const body = keepEnd(scrub(keepEnd(parts.join('\n'), budget * 2)), budget - jsonBytes(head) - 2);
   return `${head}\n${body}`;
 }
 
@@ -240,20 +261,27 @@ class Limiter {
 
 // ---------- 运行记号（userData/run.json） ----------
 // 启动时写，正常退出时删。启动时发现上次的还在 = 上次没正常退出。
-// crashTimes：这次启动参数 --crash-history 里的出错时间；有比上次启动晚的 = 上次是出错后自动重启的
+// crashTimes：这次启动参数 --crash-history 里的出错时间；有比上次启动晚的 = 上次是出错后自动重启的。
+// 上次是去装更新（记号里有 installing = 新版本号，退出时没删）：这次的版本还不是那个 = 更新没装上（update_failed）；
+// 已经是那个版本 = 装好了，什么都不传
 function startRun({ file, pid, version, now, crashTimes = [] }) {
   const got = readJsonRetry(file);
   const prev = got.missing ? null : (got.value && typeof got.value === 'object' ? got.value : {});
   markRun({ file, pid, version, now });
   if (!prev) return null;
+  if (typeof prev.installing === 'string' && prev.installing) {
+    if (prev.installing === version) return null;
+    return { reason: 'update_failed', key: `${prev.installing}:install`, prev };
+  }
   const since = Number(prev.started_at) || 0;
   const crashed = crashTimes.some((t) => Number.isFinite(t) && t >= since);
   return { reason: crashed ? 'crashed' : 'unclean_exit', prev };
 }
 
 // 写（或补写）这次运行的记号。写不进去：下次就当正常退出
-function markRun({ file, pid, version, now }) {
-  try { writeJsonAtomic(file, { pid, version, started_at: now }); return true; } catch { return false; }
+// installing：要去装的新版本号（安装前写上，退出时留着这个记号）
+function markRun({ file, pid, version, now, installing = '' }) {
+  try { writeJsonAtomic(file, { pid, version, started_at: now, ...(installing ? { installing } : {}) }); return true; } catch { return false; }
 }
 
 function endRun(file) {
@@ -284,20 +312,24 @@ function createStuckWatch({ now = Date.now, timeoutMs = 3 * 60 * 1000, jumpMs = 
   };
 }
 
+// updater 的 onFail({ version, kind })：只有下载卡住、安装没启动或没装成才传，检查失败（没网、后台出错，很常见）不传。
+// 限流按「版本:种类」算，一次检查失败不会占掉真正安装失败的那一份
+function updateFailKey({ version, kind } = {}, current = '') {
+  if (kind !== 'install' && kind !== 'download') return '';
+  return `${version || current}:${kind}`;
+}
+
 // ---------- 主进程用的上传 ----------
 // send(body) -> Promise<{ status, data }>（主进程用 team.post，401/403 交给 handleAuthFailure）
 // canSend() 登录了团队、有令牌；meta() 当前的版本、系统、运行时长、内存
 function createUploader({ dir, stateFile, now = Date.now, send, canSend, meta, log = () => {} }) {
   const limiter = new Limiter({ file: stateFile, now });
-  let pending = ''; // unclean_exit / crashed：等这次运行第一次同步成功后传
+  let pending = null; // { reason, key }：unclean_exit / crashed / 装更新后没装上，等这次运行同步成功后传
   let busy = false;
+  let wantAfter = false; // 正在传别的时后台要日志：传完马上补一份 requested（后台的记号已经用掉，不能等下次同步）
   let unsupported = false; // 后台还没有这个接口（404/405）：这次运行不再试
 
-  async function upload(reason, key) {
-    if (!REASONS.includes(reason) || unsupported || busy) return { skipped: true };
-    if (!canSend()) return { skipped: true };
-    if (!limiter.take(reason, key)) return { limited: true };
-    busy = true;
+  async function send1(reason) {
     try {
       const m = meta();
       const body = buildBody(reason, m, collect({ dir, now: now(), reason, meta: m }));
@@ -309,22 +341,42 @@ function createUploader({ dir, stateFile, now = Date.now, send, canSend, meta, l
       if (status === 404 || status === 405) unsupported = true;
       else log(`运行日志没传上（${reason}，${status}）`);
       return { failed: true, status };
-    } finally {
-      busy = false;
+    } catch (e) {
+      log(`运行日志没传上（${reason}）：${e && e.message ? e.message : e}`);
+      return { failed: true };
     }
+  }
+
+  // 同步判断能不能开始；开始了就 busy，直到这份传完
+  function upload(reason, key = '') {
+    if (!REASONS.includes(reason) || unsupported) return Promise.resolve({ skipped: true });
+    if (busy) {
+      if (reason === 'requested') wantAfter = true;
+      return Promise.resolve({ skipped: true, busy: true });
+    }
+    if (!canSend()) return Promise.resolve({ skipped: true });
+    if (!limiter.take(reason, key)) return Promise.resolve({ limited: true });
+    busy = true;
+    return send1(reason).finally(() => {
+      busy = false;
+      if (wantAfter) {
+        wantAfter = false;
+        upload('requested').catch(() => {});
+      }
+    });
   }
 
   return {
     limiter,
     trigger: (reason, key = '') => upload(reason, key),
-    remember(reason) { if (reason === 'unclean_exit' || reason === 'crashed') pending = reason; },
-    pending: () => pending,
-    // 每次同步成功都调；只有第一次会把记着的那份传掉（成没成都不再留）
+    remember(reason, key = '') { if (['unclean_exit', 'crashed', 'update_failed'].includes(reason)) pending = { reason, key }; },
+    pending: () => (pending ? pending.reason : ''),
+    // 每次同步成功都调。记着的那份真开始传了才不再留（正在传别的、还没登录时留到下次同步）；只传一次，成没成都一样
     onSyncOk() {
-      if (!pending) return null;
-      const r = pending;
-      pending = '';
-      return upload(r, '');
+      if (!pending || busy || unsupported || !canSend()) return null;
+      const p = pending;
+      pending = null;
+      return upload(p.reason, p.key);
     },
   };
 }
@@ -333,5 +385,5 @@ module.exports = {
   REASONS, PAGE_REASONS, ENDPOINT, MAX_BODY_BYTES, TEXT_BUDGET, LINE_MAX, AUTO_PER_DAY, REQUESTED_GAP_MS, PAGE_GAP_MS,
   STATE_FILE, MARKER_FILE, HIDDEN,
   scrub, scrubLine, readTail, keepEnd, collect, buildBody, logName, localDay, tzOffset,
-  Limiter, startRun, markRun, endRun, createStuckWatch, createUploader,
+  Limiter, startRun, markRun, endRun, createStuckWatch, createUploader, updateFailKey,
 };
