@@ -268,6 +268,17 @@ function extractDiagCopyHandler(src) {
     assert.strictEqual(rev.text, text, '正序/倒序 netLog 输入必须产出一致的最新 20 条诊断文本');
 
     // 空账号 + 空日志边界
+    const diskRep = buildDiagReport({
+      version: '1.0.44', platform: 'darwin', arch: 'arm64', accounts: [{ id: 'a1', mode: 'web', status: 'ready' }], netLog: [],
+      disk: { queueKb: 5e9, files: 1234, totalMb: 204, maxKb: 1873, over500: 3 },
+    }).text;
+    const diskLines = diskRep.split('\n');
+    const accIdx = diskLines.findIndex((l) => l.startsWith('- 账号 1'));
+    const diskIdx = diskLines.indexOf('本机文件：待传文件 999999 KB；译文文件 1234 个，共 204 MB，最大 1873 KB，超过 500 KB 的 3 个');
+    assert.ok(accIdx >= 0 && diskIdx > accIdx, `本机文件一行要在账号几行后面、数字封顶 999999：\n${diskRep}`);
+    assert.ok(diskIdx < diskLines.findIndex((l) => l.startsWith('最近连接记录')), '本机文件一行在连接记录前面');
+    const nullRep = buildDiagReport({ version: '1.0.44', platform: 'darwin', arch: 'arm64', accounts: [], netLog: [], disk: null }).text;
+    assert.ok(nullRep.split('\n').includes('本机文件：没量到'), nullRep);
     const empty = buildDiagReport({ version: '1.0.44', platform: 'darwin', arch: 'arm64', accounts: [], netLog: [] });
     assert.strictEqual(empty.count, 0);
     assertZeroPii(empty.text);
@@ -313,15 +324,23 @@ function extractDiagCopyHandler(src) {
   await test('5. 锁屏拦截与 copyText 复核实测（真实 main.js diag:copy 处理器）：三态锁屏零读业务零写剪贴板，复核失败返 false', async () => {
     const fnCode = extractDiagCopyHandler(mainSrc);
 
-    const runHandler = async ({ locked = false, loginLockedVal = false, upgradeLockedVal = false, copyOk = true } = {}) => {
+    const runHandler = async ({ locked = false, loginLockedVal = false, upgradeLockedVal = false, copyOk = true, disk = null, lockDuringDisk = false } = {}) => {
       let copyCalls = 0;
       let copyTextArg = '';
       let copyMaxLenArg = null;
       let visibleReads = 0;
       let netLogReads = 0;
 
+      let diskReads = 0;
       const sandbox = {
         uiPrivacyLocked: () => locked || loginLockedVal || upgradeLockedVal,
+        diskWatch: {
+          forDiag: async () => {
+            diskReads += 1;
+            if (lockDuringDisk) locked = true; // 等量文件的时候锁了屏
+            return disk;
+          },
+        },
         electronNet: { isOnline: () => true },
         visibleAccounts: () => {
           visibleReads += 1;
@@ -364,7 +383,7 @@ function extractDiagCopyHandler(src) {
       const fn = vm.runInNewContext(`(${fnCode})`, sandbox);
       const rawRes = await fn();
       const res = rawRes && typeof rawRes === 'object' ? { ...rawRes } : rawRes;
-      return { res, copyCalls, copyTextArg, copyMaxLenArg, visibleReads, netLogReads };
+      return { res, copyCalls, copyTextArg, copyMaxLenArg, visibleReads, netLogReads, diskReads };
     };
 
     // 三种锁屏态全部严格拒绝且零读取、零调用 copyText
@@ -378,7 +397,22 @@ function extractDiagCopyHandler(src) {
       assert.strictEqual(r.copyCalls, 0, `${label} 锁屏严禁调用 copyText`);
       assert.strictEqual(r.visibleReads, 0, `${label} 锁屏严禁读取账号数据`);
       assert.strictEqual(r.netLogReads, 0, `${label} 锁屏严禁读取 netLog`);
+      assert.strictEqual(r.diskReads, 0, `${label} 锁屏不量本机文件`);
     }
+
+    // 等量本机文件期间锁了屏：不写剪贴板
+    const lockedMid = await runHandler({ lockDuringDisk: true });
+    assert.deepStrictEqual(lockedMid.res, { ok: false }, '量文件时锁屏必须返回 { ok: false }');
+    assert.strictEqual(lockedMid.copyCalls, 0, '量文件时锁屏不写剪贴板');
+    assert.strictEqual(lockedMid.visibleReads, 0, '先量文件再读账号：锁了就不读账号');
+    assert.strictEqual(lockedMid.netLogReads, 0, '先量文件再读连接记录：锁了就不读');
+
+    // 量到了：诊断里有本机文件那一行；没量到：写「没量到」
+    const diskRun = await runHandler({ disk: { queueKb: 3225, files: 1234, totalMb: 204, maxKb: 1873, over500: 3 } });
+    assert.strictEqual(diskRun.diskReads, 1);
+    assert.ok(diskRun.copyTextArg.includes('本机文件：待传文件 3225 KB；译文文件 1234 个，共 204 MB，最大 1873 KB，超过 500 KB 的 3 个'), diskRun.copyTextArg);
+    const noDisk = await runHandler({ disk: null });
+    assert.ok(noDisk.copyTextArg.includes('本机文件：没量到'), noDisk.copyTextArg);
 
     // 剪贴板读回校验失败时返回 { ok: false }，绝不谎报成功
     const failRun = await runHandler({ copyOk: false });

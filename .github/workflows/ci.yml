@@ -288,6 +288,8 @@ jobs:
         run: node scripts/check-boot-queue.js
       - name: 设置 › 连接记录一键复制脱敏诊断信息自检（零 PII、20 条上限、三态锁屏拦截与界面接线，#31）
         run: node scripts/check-diag-copy.js
+      - name: 本机文件大小自检（待传文件、译文记录只记大小和个数，整行过日志脱敏不变，定时与诊断超时）
+        run: node scripts/check-disk-stats.js
 
   # 汇总：名字仍叫 checks，PR 上看到的检查名不变。三组都成功才算过，有一组失败、取消或没跑都算失败。
   checks:
