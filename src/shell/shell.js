@@ -489,7 +489,9 @@ function renderSide() {
         h('span', { class: 'avatar tool' }, icon('languages', 18)), s.collapsed ? null : h('span', { class: 'name' }, '翻译')),
       unrepliedRow(),
       h('button', { class: `row tool-row${s.page === 'opennum' ? ' on' : ''}`, title: '开聊', 'aria-label': '开聊', 'aria-current': s.page === 'opennum' ? 'page' : null, onclick: () => window.wa.showPage('opennum') },
-        h('span', { class: 'avatar tool' }, icon('message-circle-plus', 18)), s.collapsed ? null : h('span', { class: 'name' }, '开聊'))),
+        h('span', { class: 'avatar tool' }, icon('message-circle-plus', 18)), s.collapsed ? null : h('span', { class: 'name' }, '开聊')),
+      h('button', { class: `row tool-row${s.page === 'search' ? ' on' : ''}`, title: '搜索', 'aria-label': '搜索', 'aria-current': s.page === 'search' ? 'page' : null, onclick: () => window.wa.showPage('search') },
+        h('span', { class: 'avatar tool' }, icon('search', 18)), s.collapsed ? null : h('span', { class: 'name' }, '搜索'))),
     h('div', { class: 'grow' })));
   const upd = updateCard();
   if (upd) $side.append(upd);
@@ -3387,8 +3389,8 @@ function renderLock() {
     if (!was) fxPlay(el, 'fx-fade');
     return;
   }
-  // 翻译页也盖住：译文和最近记录里有客户原话
-  const on = !!s.locked && (s.page === 'account' || s.page === 'translate');
+  // 翻译页、搜索页也盖住：译文、最近记录和搜索结果里有客户原话
+  const on = !!s.locked && (s.page === 'account' || s.page === 'translate' || s.page === 'search');
   const was = !$lock.hidden && $lock.firstElementChild?.classList.contains('lockpage') && !$lock.firstElementChild?.classList.contains('upgrade-page');
   $lock.hidden = !on;
   $content.hidden = on;
@@ -3416,6 +3418,8 @@ function render(forceContent = false) {
   renderPanel();
   if (s.locked || isUpgradePage() || s.loginLocked) hideUndo();
   else placeUndo(); // 换页、开关面板以后“撤销”跟着挪
+  // 搜索页的查的字和结果：锁了、登录页、强制更新页都清掉（search.js）
+  if (s.locked || s.loginLocked || isUpgradePage() || s.page === 'login') srClear();
   if (s.locked || s.page === 'login' || isUpgradePage()) clearAllDownloadToasts();
   else {
     const aliveIds = new Set((s.accounts || []).map((a) => a.id));
@@ -3470,6 +3474,10 @@ function render(forceContent = false) {
     if (forceContent || key !== shown || !typing) $content.replaceChildren(openNumPage(key !== shown));
     // 用键盘在账号里换：重画以后焦点留在选中的那个号上
     if (onAcc && key === shown) $content.querySelector('.op-acc.on')?.focus();
+  } else if (s.page === 'search') {
+    // 搜索页（search.js）：换进来、自己的状态或号变了才重画；打字时主进程推状态不打断输入
+    const sig = searchSig();
+    if (forceContent || key !== shown || sig !== sr.sig) { sr.sig = sig; $content.replaceChildren(searchPage(key !== shown)); }
   } else if (s.page === 'translate') {
     // 翻译页：同一个元素原地更新，不重建（打字、按钮动画不会被打断）
     const el = trPage(key !== shown);
