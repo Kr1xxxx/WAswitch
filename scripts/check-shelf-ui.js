@@ -2,7 +2,7 @@
 //   1. 顶栏按钮在「刷新」和「工作台」之间，aria-pressed 跟着开没开；轻量号没有这个按钮，资料条也不显示
 //   2. 资料条的高度和 main.js 的 SHELF 一样（WhatsApp 页面往下让的就是这么多）；打开时列一次（建文件夹）
 //   3. 每一行都在资料条里，不被裁，文件名一行、放不下省略、悬停看全名；「打开资料文件夹」不折行
-//   4. 文件名按文字放，不当 HTML；空文件夹、打不开的提示
+//   4. 文件名按文字放，不当 HTML，显示时去掉方向控制字符；空文件夹、打不开的提示
 //   5. dragstart 不让网页自己拖，把这一行的名字交给主进程；行上按回车在文件夹中显示（选字时的回车不算）；Esc 关
 //   6. 主进程发 shelf:refresh 时重新列；锁了、离开账号页就藏起
 // 截图：设了 SHOT_DIR 就把 900×600 和 1440×900 的资料条存下来。
@@ -28,6 +28,8 @@ const FILES = [
   'Shipping rates Europe.xlsx',
   'Sample order form <b>DE</b>.docx',
   'Wholesale terms FR.pdf',
+  // 名字里藏了从右往左的控制字符：显示时去掉，交给主进程的还是原名
+  'Invoice \u202Efdp.jpg',
 ];
 
 app.whenReady().then(async () => {
@@ -62,7 +64,7 @@ app.whenReady().then(async () => {
         const n = r.querySelector('.sf-name');
         const b = r.querySelector('.sf-reveal');
         return { name: r.dataset.name, text: n.textContent, title: n.title, rowTitle: r.title, drag: r.draggable, box: box(r), btn: box(b), btnLabel: b.getAttribute('aria-label'),
-          nameOneLine: n.getBoundingClientRect().height <= 24, cut: n.scrollWidth > n.clientWidth, ws: getComputedStyle(n).whiteSpace, to: getComputedStyle(n).textOverflow };
+          nameOneLine: n.getBoundingClientRect().height <= 24, cut: n.scrollWidth > n.clientWidth, ws: getComputedStyle(n).whiteSpace, to: getComputedStyle(n).textOverflow, bidi: getComputedStyle(n).unicodeBidi };
       }),
       bold: bar.querySelectorAll('.sf-row b').length,
       msg: [...bar.querySelectorAll('.sf-msg')].map((m) => ({ text: m.textContent, bad: m.classList.contains('bad') })),
@@ -103,8 +105,10 @@ app.whenReady().then(async () => {
           assert.ok(r.box.w >= 200, `${W}×${H}「${r.name}」太窄 ${r.box.w}`);
           assert.ok(r.btn.l >= r.box.l && r.btn.r <= r.box.r && r.btn.t >= r.box.t && r.btn.b <= r.box.b, `${W}×${H}「${r.name}」的按钮出了行`);
           assert.ok(r.nameOneLine && r.ws === 'nowrap' && r.to === 'ellipsis', `${W}×${H}「${r.name}」名字要一行、放不下省略`);
-          assert.strictEqual(r.title, r.name);
-          assert.strictEqual(r.text, r.name);
+          const shown = r.name.replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '');
+          assert.strictEqual(r.title, shown);
+          assert.strictEqual(r.text, shown);
+          assert.strictEqual(r.bidi, 'isolate', `「${r.name}」名字要和两边隔开排方向`);
           assert.strictEqual(r.rowTitle, '拖进聊天发送');
           assert.strictEqual(r.btnLabel, '在文件夹中显示');
           assert.ok(r.drag, '行要能拖');
@@ -126,6 +130,9 @@ app.whenReady().then(async () => {
     await clearCalls();
     assert.strictEqual(await rowEv(1, 'drag'), true, 'dragstart 要 preventDefault');
     assert.deepStrictEqual(await calls(), [['shelfDrag', 'Price list 2026.pdf']]);
+    await clearCalls();
+    await rowEv(6, 'drag');
+    assert.deepStrictEqual(await calls(), [['shelfDrag', 'Invoice \u202Efdp.jpg']], '拖动交原名（带控制字符的也一样）');
     await clearCalls();
     await rowEv(0, 'key', { key: 'Enter', isComposing: true });
     await rowEv(0, 'key', { key: 'Enter', keyCode: 229 });

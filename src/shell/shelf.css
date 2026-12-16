@@ -9,7 +9,7 @@ body.wa-view #shelf { border-bottom-color: transparent; }
 .sf-row { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 0 4px 0 10px; border: var(--hair) solid var(--line); border-radius: var(--r-m); background: var(--white); color: var(--sand-12); cursor: grab; transition: border-color var(--fx) var(--fx-ease); }
 .sf-row:hover { border-color: var(--sand-8); }
 .sf-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
-.sf-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-m); }
+.sf-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-m); unicode-bidi: isolate; }
 .shelf .sf-reveal { flex: none; width: var(--h-s); height: var(--h-s); border-radius: var(--r-s); }
 .sf-msg { grid-column: 1 / -1; margin: 0; line-height: 34px; font-size: var(--fs-m); color: var(--sand-11); white-space: nowrap; }
 .sf-msg.bad { color: var(--danger); }

@@ -47,6 +47,10 @@ async function shOpenDir() {
 
 const shClose = () => { if (shFn('shelfToggle')) window.wa.shelfToggle(false); };
 
+// 显示用的名字去掉方向控制字符：名字里藏一个从右往左（U+202E）就能把「gpj.exe」显示成别的样子。交给主进程的还是原名
+const SH_BIDI = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+const shShown = (name) => name.replace(SH_BIDI, '');
+
 function shRow(name) {
   const row = h('div', {
     class: 'sf-row', role: 'listitem', draggable: 'true', tabindex: '0', title: '拖进聊天发送', 'data-name': name,
@@ -59,7 +63,7 @@ function shRow(name) {
       shReveal(name);
     },
   },
-  h('span', { class: 'sf-name', title: name }, name),
+  h('span', { class: 'sf-name', title: shShown(name) }, shShown(name)),
   h('button', { class: 'icon-btn sf-reveal', type: 'button', draggable: 'false', title: '在文件夹中显示', 'aria-label': '在文件夹中显示', onclick: () => shReveal(name) }, icon('folder-search', 16)));
   return row;
 }
