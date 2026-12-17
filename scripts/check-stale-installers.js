@@ -4,6 +4,7 @@
 // 2. findStale：只看最上一层；名字像安装包的文件夹、链接跳过；同一个文件夹只看一次；文件夹不存在不抛错。
 // 3. parseInstalledFrom：UTF-16LE 带 BOM、不带 BOM、UTF-8（带不带 BOM）、结尾 CRLF、空文件、乱码、相对路径。
 // 4. sweep：先处理 installed-from.txt 指的安装包（读完删掉 txt；名字对不上、不是普通文件的不动；txt 没有时不报），
+//    txt 指的只在用户自己的文件夹（home）里面才动，网络共享、home 外面的不动，C:\Users\al 不算包含 C:\Users\alice；
 //    再扫桌面和下载，同一个文件不移两次；交给 trash 的是完整路径；日志只写文件名；一个失败照样处理下一个；
 //    失败原因里不留文件夹路径。
 // 5. main.js：只在 Windows 打包版上、启动一分钟后跑一次（退出中不跑），txt 在 exe 旁边，用 shell.trashItem。
@@ -13,7 +14,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { isStaleInstaller, parseInstalledFrom, findStale, sweep } = require('../src/stale-installers');
+const { isStaleInstaller, parseInstalledFrom, isInside, findStale, sweep } = require('../src/stale-installers');
 
 let failures = 0;
 async function test(name, fn) {
@@ -120,7 +121,11 @@ function recorder(failIf = () => false) {
     const cn = 'D:\\下载\\WAswitch-Setup-1.0.45 (1).exe';
     assert.strictEqual(parseInstalledFrom(utf16(`${cn}\r\n`)), cn);
     assert.strictEqual(parseInstalledFrom(Buffer.from(cn, 'utf8')), cn);
-    assert.strictEqual(parseInstalledFrom(Buffer.from('\\\\server\\share\\WAswitch-Setup-1.0.45.exe')), '\\\\server\\share\\WAswitch-Setup-1.0.45.exe');
+    // 网络共享和 \\?\ 一律不认
+    for (const unc of ['\\\\nas\\share\\WAswitch-Setup-1.0.45.exe', '\\\\?\\C:\\Users\\Example\\WAswitch-Setup-1.0.45.exe', '\\\\.\\C:\\WAswitch-Setup-1.0.45.exe', '//nas/share/WAswitch-Setup-1.0.45.exe', '\\/nas/WAswitch-Setup-1.0.45.exe']) {
+      assert.strictEqual(parseInstalledFrom(utf16(unc)), null, unc);
+      assert.strictEqual(parseInstalledFrom(Buffer.from(unc)), null, unc);
+    }
     assert.strictEqual(parseInstalledFrom(Buffer.from('/tmp/WAswitch-Setup-1.0.45.exe\n')), '/tmp/WAswitch-Setup-1.0.45.exe');
     // 读不出路径
     assert.strictEqual(parseInstalledFrom(Buffer.alloc(0)), null);
@@ -199,7 +204,7 @@ function recorder(failIf = () => false) {
     put('Desktop2/WAswitch-Setup-1.0.40.exe');
     fs.writeFileSync(txt, utf16(`${setup}\r\n`));
     const r = recorder();
-    const moved = await sweep({ dirs: [path.join(tmp, 'Desktop2')], installedFrom: txt, version: '1.0.48', trash: r.trash, log: r.log, warn: r.warn });
+    const moved = await sweep({ dirs: [path.join(tmp, 'Desktop2')], installedFrom: txt, home: tmp, version: '1.0.48', trash: r.trash, log: r.log, warn: r.warn });
     assert.strictEqual(moved, 2);
     assert.ok(!fs.existsSync(txt), 'txt 读完要删掉');
     assert.deepStrictEqual(r.trashed, [setup, path.join(tmp, 'Desktop2', 'WAswitch-Setup-1.0.40.exe')]);
@@ -211,7 +216,7 @@ function recorder(failIf = () => false) {
     const setup = put('Elsewhere/WAswitch-Setup-1.0.46 (1).exe');
     fs.writeFileSync(txt, `${setup}\n`, 'utf8');
     const r = recorder();
-    await sweep({ dirs: [], installedFrom: txt, version: '1.0.48', trash: r.trash, log: r.log, warn: r.warn });
+    await sweep({ dirs: [], installedFrom: txt, home: tmp, version: '1.0.48', trash: r.trash, log: r.log, warn: r.warn });
     assert.deepStrictEqual(r.trashed, [setup]);
     assert.deepStrictEqual(r.logs, ['安装包已移到回收站：WAswitch-Setup-1.0.46 (1).exe']);
     assert.ok(!fs.existsSync(txt));
@@ -234,7 +239,7 @@ function recorder(failIf = () => false) {
     for (const ref of cases) {
       fs.writeFileSync(txt, utf16(ref));
       const r = recorder();
-      const moved = await sweep({ dirs: [], installedFrom: txt, version: '1.0.48', trash: r.trash, log: r.log, warn: r.warn });
+      const moved = await sweep({ dirs: [], installedFrom: txt, home: tmp, version: '1.0.48', trash: r.trash, log: r.log, warn: r.warn });
       assert.strictEqual(moved, 0, ref);
       assert.deepStrictEqual([r.trashed, r.logs, r.warns], [[], [], []], ref);
       assert.ok(!fs.existsSync(txt), `txt 要删掉：${ref}`);
@@ -242,17 +247,70 @@ function recorder(failIf = () => false) {
     for (const body of [Buffer.alloc(0), Buffer.from([0xc3, 0x28, 0xa0, 0xa1]), utf16('\r\n')]) {
       fs.writeFileSync(txt, body);
       const r = recorder();
-      assert.strictEqual(await sweep({ dirs: [], installedFrom: txt, version: '1.0.48', trash: r.trash, log: r.log, warn: r.warn }), 0);
+      assert.strictEqual(await sweep({ dirs: [], installedFrom: txt, home: tmp, version: '1.0.48', trash: r.trash, log: r.log, warn: r.warn }), 0);
       assert.deepStrictEqual([r.trashed, r.logs, r.warns], [[], [], []]);
       assert.ok(!fs.existsSync(txt));
     }
     assert.ok(fs.existsSync(other) && fs.existsSync(renamed) && fs.existsSync(newer));
   });
 
+  await test('isInside：按「home + 分隔符」比，不分大小写', () => {
+    const w = path.win32;
+    assert.strictEqual(isInside('C:\\Users\\alice\\Desktop\\WAswitch-Setup-1.0.45.exe', 'C:\\Users\\alice', w), true);
+    assert.strictEqual(isInside('c:\\users\\ALICE\\Downloads\\WAswitch-Setup-1.0.45.exe', 'C:\\Users\\Alice', w), true);
+    assert.strictEqual(isInside('C:\\Users\\alice\\WAswitch-Setup-1.0.45.exe', 'C:\\Users\\alice\\', w), true);
+    assert.strictEqual(isInside('C:\\Users\\alice\\Desktop\\WAswitch-Setup-1.0.45.exe', 'C:\\Users\\al', w), false);
+    assert.strictEqual(isInside('C:\\Users\\al\\Desktop\\WAswitch-Setup-1.0.45.exe', 'C:\\Users\\alice', w), false);
+    assert.strictEqual(isInside('C:\\Users\\alice', 'C:\\Users\\alice', w), false);
+    assert.strictEqual(isInside('C:\\Users\\alice\\..\\bob\\WAswitch-Setup-1.0.45.exe', 'C:\\Users\\alice', w), false);
+    assert.strictEqual(isInside('Z:\\Soft\\WAswitch-Setup-1.0.45.exe', 'C:\\Users\\alice', w), false);
+    assert.strictEqual(isInside('D:\\Users\\alice\\WAswitch-Setup-1.0.45.exe', 'C:\\Users\\alice', w), false);
+    assert.strictEqual(isInside('C:\\Users\\alice\\x.exe', '', w), false);
+    assert.strictEqual(isInside('C:\\Users\\alice\\x.exe', null, w), false);
+    assert.strictEqual(isInside('/home/alice/Desktop/x.exe', '/home/alice', path.posix), true);
+    assert.strictEqual(isInside('/home/alice/Desktop/x.exe', '/home/al', path.posix), false);
+  });
+
+  await test('installed-from.txt：只动 home 里面的；网络共享、home 外面、前缀相同的别的文件夹都不动，txt 都删掉', async () => {
+    const homeAl = path.join(tmp, 'Users', 'al');
+    const inHome = put('Users/al/Downloads/WAswitch-Setup-1.0.45.exe');
+    const sibling = put('Users/alice/Desktop/WAswitch-Setup-1.0.45.exe'); // 前缀一样，不是 home 里面
+    const otherRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'stale-installers-other-'));
+    const outside = path.join(otherRoot, 'WAswitch-Setup-1.0.45.exe');
+    fs.writeFileSync(outside, 'x');
+    try {
+      const run = async (body, homeDir) => {
+        fs.writeFileSync(txt, body);
+        const r = recorder();
+        const moved = await sweep({ dirs: [], installedFrom: txt, home: homeDir, version: '1.0.48', trash: r.trash, log: r.log, warn: r.warn });
+        assert.ok(!fs.existsSync(txt), 'txt 要删掉');
+        assert.deepStrictEqual(r.warns, [], '不报');
+        return { moved, r };
+      };
+      let res = await run(utf16(`${sibling}\r\n`), homeAl);
+      assert.strictEqual(res.moved, 0, 'home 前缀相同的别的文件夹');
+      res = await run(utf16(outside), homeAl);
+      assert.strictEqual(res.moved, 0, 'home 外面');
+      res = await run(utf16(inHome), null);
+      assert.strictEqual(res.moved, 0, '拿不到 home');
+      res = await run(utf16('\\\\nas\\share\\WAswitch-Setup-1.0.45.exe\r\n'), homeAl);
+      assert.strictEqual(res.moved, 0, '网络共享');
+      res = await run(utf16(`\\\\?\\${inHome}`), homeAl);
+      assert.strictEqual(res.moved, 0, '\\\\?\\ 开头');
+      res = await run(utf16(inHome), `${homeAl}${path.sep}`);
+      assert.strictEqual(res.moved, 1, 'home 里面的要移走');
+      assert.deepStrictEqual(res.r.trashed, [inHome]);
+      assert.deepStrictEqual(res.r.logs, ['安装包已移到回收站：WAswitch-Setup-1.0.45.exe']);
+      assert.ok(fs.existsSync(sibling) && fs.existsSync(outside));
+    } finally {
+      fs.rmSync(otherRoot, { recursive: true, force: true });
+    }
+  });
+
   await test('installed-from.txt 读不了（是个文件夹）时不报、不移', async () => {
     fs.mkdirSync(txt);
     const r = recorder();
-    assert.strictEqual(await sweep({ dirs: [], installedFrom: txt, version: '1.0.48', trash: r.trash, log: r.log, warn: r.warn }), 0);
+    assert.strictEqual(await sweep({ dirs: [], installedFrom: txt, home: tmp, version: '1.0.48', trash: r.trash, log: r.log, warn: r.warn }), 0);
     assert.deepStrictEqual([r.trashed, r.logs, r.warns], [[], [], []]);
     fs.rmdirSync(txt);
   });
@@ -267,6 +325,7 @@ function recorder(failIf = () => false) {
     assert.ok(/setTimeout\(\(\) => \{\s*if \(quitting\) return;/.test(block), block);
     assert.ok(block.includes('shell.trashItem('), block);
     assert.ok(block.includes("path.join(path.dirname(process.execPath), 'installed-from.txt')"), block);
+    assert.ok(block.includes("app.getPath('home')") && /sweep\(\{[^}]*\bhome\b/.test(block), block);
     assert.ok(block.includes('60 * 1000'), block);
     assert.ok(!/unlink|rmSync|\.rm\(/.test(block), block);
     for (const k of ["'desktop'", "'downloads'"]) assert.ok(block.includes(k), k);

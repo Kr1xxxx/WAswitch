@@ -4752,7 +4752,9 @@ app.whenReady().then(async () => {
       if (quitting) return;
       const dirs = ['desktop', 'downloads'].map((k) => { try { return app.getPath(k); } catch { return null; } });
       const installedFrom = path.join(path.dirname(process.execPath), 'installed-from.txt');
-      require('./stale-installers').sweep({ dirs, installedFrom, version: app.getVersion(), trash: (p) => shell.trashItem(p) })
+      let home = null;
+      try { home = app.getPath('home'); } catch { /* 拿不到就不动 txt 指的那个 */ }
+      require('./stale-installers').sweep({ dirs, installedFrom, home, version: app.getVersion(), trash: (p) => shell.trashItem(p) })
         .catch((e) => console.warn(`清旧安装包出错：${e && e.message ? e.message : e}`));
     }, 60 * 1000).unref?.();
   }
