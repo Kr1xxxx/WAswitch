@@ -15,6 +15,7 @@
 ; 打包卸载程序的那一遍也会展开这个宏，那一遍没有用到这些函数，NSIS 的「函数没用到」警告会被当成错误，所以只在安装程序里定义
 !macro customHeader
 !ifndef BUILD_UNINSTALLER
+  !include "WordFunc.nsh"
   Function WASwitchDFixed
     Push $1
     StrCpy $1 "0"
@@ -57,6 +58,53 @@
     Pop $0
   FunctionEnd
 
+  ; 不往回装：电脑上已经装着比这个安装包新的版本时，不安装，直接打开已经装好的 WAswitch 然后退出，不弹窗、不显示向导。
+  ; 有人把旧安装包当成软件图标反复双击，每次都会关掉正在用的新版、装回旧版，再等自动更新升回去。
+  ; 要在关软件、卸载旧版之前判断，所以放在 customInit 最前面。自动更新（--updated）不走这里；版本一样照常安装（修复）；
+  ; 注册表里的版本号读不到、不是只有数字和点，或者登记的位置里已经没有程序，都当作没有更新的版本，照常安装。
+  Function WASwitchNoDowngrade
+    ${if} ${isUpdated}
+      Return
+    ${endif}
+    Push $0
+    Push $1
+    Push $2
+    Push $3
+    ReadRegStr $0 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ReadRegStr $1 HKCU "${UNINSTALL_REGISTRY_KEY}" DisplayVersion
+    ${if} $0 == ""
+      ReadRegStr $0 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
+      ReadRegStr $1 HKLM "${UNINSTALL_REGISTRY_KEY}" DisplayVersion
+    ${endif}
+    ; $2 = "1" 表示已装的更新
+    StrCpy $2 "0"
+    ${if} $0 != ""
+    ${andIf} $1 != ""
+    ${andIf} ${FileExists} "$0\${APP_EXECUTABLE_FILENAME}"
+      ; 只认数字和点：去掉这些字符后应当什么都不剩
+      ${WordReplace} "$1" "." "" "+" $3
+      ${for} $2 0 9
+        ${WordReplace} "$3" "$2" "" "+" $3
+      ${next}
+      StrCpy $2 "0"
+      ${if} $3 == ""
+        ${VersionCompare} "$1" "${VERSION}" $3
+        ${if} $3 == 1
+          StrCpy $2 "1"
+        ${endif}
+      ${endif}
+    ${endif}
+    ${if} $2 == "1"
+      ; 软件开着时这只是把它的窗口叫到前面（main.js 的 second-instance），没开就启动
+      ${StdUtils.ExecShellAsUser} $3 "$0\${APP_EXECUTABLE_FILENAME}" "open" ""
+      Quit
+    ${endif}
+    Pop $3
+    Pop $2
+    Pop $1
+    Pop $0
+  FunctionEnd
+
   ; 向导里「为谁安装」页之后会把 $INSTDIR 重置回默认位置，所以在它后面再选一次；这一页不显示（Abort）
   Function WASwitchDirPage
     Call WASwitchPickDir
@@ -66,7 +114,9 @@
 !macroend
 
 ; 静默安装（/S，包括自动更新）没有页面，在这里选。initMultiUser 已经跑过。
+; 先看是不是往回装（WASwitchNoDowngrade）：这时还没有关软件，也没有显示任何页面。
 !macro customInit
+  Call WASwitchNoDowngrade
   Call WASwitchPickDir
 !macroend
 
@@ -75,9 +125,20 @@
 !macroend
 
 ; 老电脑自动更新到这一版时也建 D:\WAswitch，软件靠它判断译文能不能放 D 盘
+; 手动安装（不是自动更新）时把安装包自己的完整路径记在 installed-from.txt 里，软件装好后靠它把用过的安装包删掉。
+; 用带 BOM 的 UTF-16LE 写，用户文件夹名里有中文也不会坏。自动更新不写；卸载、重装时会跟着安装文件夹一起清掉。
 !macro customInstall
   Push $0
   Call WASwitchDFixed
+  ${ifNot} ${isUpdated}
+    ClearErrors
+    FileOpen $0 "$INSTDIR\installed-from.txt" w
+    ${ifNot} ${Errors}
+      FileWriteWord $0 0xFEFF
+      FileWriteUTF16LE $0 "$EXEPATH"
+      FileClose $0
+    ${endif}
+  ${endif}
   Pop $0
 !macroend
 
