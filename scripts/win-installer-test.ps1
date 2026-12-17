@@ -214,7 +214,8 @@ RunBlocked '/S' '已装更新的版本，静默安装'
 RunBlocked $null '已装更新的版本，双击安装包'
 # 软件正开着：旧安装包不关它（同一个进程还活着），已装的程序也不动
 $app = Start-Process -FilePath "$DApp\WAswitch.exe" -PassThru
-Check (WaitFor { $null -ne (Get-Process -Id $app.Id -ErrorAction SilentlyContinue) } 60 'WAswitch 启动') '软件开着：WAswitch 已经启动'
+# 等到它有窗口：这时它已经占住了「只开一个」的锁，安装包再打开的那一个会让给它
+Check (WaitFor { [Wiz]::Windows([uint32]$app.Id).Count -gt 0 } 60 'WAswitch 窗口') '软件开着：WAswitch 已经启动（有窗口）'
 Set-Content $Mark 'x'
 $p = Start-Process -FilePath $Setup -ArgumentList '/S' -PassThru
 if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force; Fail '软件开着：安装包 60 秒没退出' }
