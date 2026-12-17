@@ -573,7 +573,17 @@ test('启动行：程序文件夹和打开方式，上传时用户名仍被隐�
   assert.equal(startLine({ ...base, execPath: win, argv: [win] }), `${head}，程序 C:\\Users\\Alice\\AppData\\Local\\Programs\\WAswitch，打开方式 手动`);
   assert.match(startLine({ ...base, execPath: win, argv: [win, '--crashed-at=123', '--hidden'] }), /打开方式 出错重启$/);
   assert.match(startLine({ ...base, execPath: win, argv: [win, '--move-data=4242', '--hidden'] }), /打开方式 换数据位置后$/);
-  assert.match(startLine({ ...base, execPath: win, argv: [win, '--hidden', '--crashed-at=1', '--updated'] }), /打开方式 更新后$/);
+  assert.match(startLine({ ...base, execPath: win, argv: [win, '--hidden', '--crashed-at=1', '--updated'] }), /打开方式 出错重启$/);
+  assert.match(startLine({ ...base, execPath: win, argv: [win, '--updated', '--move-data=1', '--hidden'] }), /打开方式 换数据位置后$/);
+  assert.match(startLine({ ...base, execPath: win, argv: [win, '--updated', '--hidden'] }), /打开方式 更新后$/);
+
+  // 弹窗路径的出错重启只带 --crash-history：最新一次在 2 分钟内算出错重启，旧的不算
+  const now = 1_800_000_000_000;
+  const hist = (...t) => `--crash-history=${t.join(',')}`;
+  assert.match(startLine({ ...base, now, execPath: win, argv: [win, hist(now - 5 * 60_000, now - 30_000)] }), /打开方式 出错重启$/);
+  assert.match(startLine({ ...base, now, execPath: win, argv: [win, hist(now - 5 * 60_000)] }), /打开方式 手动$/);
+  assert.match(startLine({ ...base, now, execPath: win, argv: [win, hist(now - 9 * 60_000), '--hidden'] }), /打开方式 后台（开机或重启）$/);
+  assert.match(startLine({ ...base, now, execPath: win, argv: [win, hist(now + 60_000)] }), /打开方式 手动$/);
   assert.equal(
     startLine({ ...base, platform: 'darwin', arch: 'arm64', execPath: '/Applications/WAswitch.app/Contents/MacOS/WAswitch', argv: ['/x'] }),
     'WAswitch 1.0.44 启动，Electron 44.11.4，Chrome 152.0.7977.169，darwin arm64，程序 /Applications/WAswitch.app，打开方式 手动',
@@ -584,4 +594,19 @@ test('启动行：程序文件夹和打开方式，上传时用户名仍被隐�
   assert.match(L.scrub(startLine({ ...base, execPath: win, argv: [win, '--updated'] })), /程序 C:\\Users\\\*\*\*\\AppData\\Local\\Programs\\WAswitch，打开方式 更新后$/);
   assert.equal(L.scrub('C:\\Users\\Alice\\AppData\\Local\\Programs\\WAswitch'), 'C:\\Users\\***\\AppData\\Local\\Programs\\WAswitch');
   assert.equal(L.scrub('D:\\WAswitch\\app'), 'D:\\WAswitch\\app');
+});
+
+test('--updated 只算一次：搬家重启不带，出错重启排在更新后前面', () => {
+  const { startLine } = require('../src/start-line');
+  const datadir = require('../src/datadir');
+  const exe = 'C:\\Users\\Alice\\AppData\\Local\\Programs\\WAswitch\\WAswitch.exe';
+  const now = Date.now();
+  // 出错重启的参数在 main.js 里（check-self-heal.js 测）；这里确认下一次启动按出错重启记，不记成更新后
+  const next = [exe, '--updated', `--crash-history=${now}`];
+  assert.match(startLine({ version: '1', electron: '1', chrome: '1', platform: 'win32', arch: 'x64', execPath: exe, argv: next, now }), /打开方式 出错重启$/);
+  // 搬家那次没拿到锁，重开时带的参数
+  const relaunched = [];
+  const fake = { requestSingleInstanceLock: () => false, relaunch: (o) => relaunched.push(o.args), exit() {} };
+  datadir.takeLock(fake, [exe, '--updated', '--move-data=1'], true, { ms: 0, wait: () => {} });
+  assert.deepEqual(relaunched, [['--hidden']]);
 });
