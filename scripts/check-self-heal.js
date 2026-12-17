@@ -262,6 +262,15 @@ function makeFakeSafeStorage() {
     assert.deepStrictEqual(r.exits, [1], '应以退出码 1 结束旧进程');
   });
 
+  await test('1a2. 出错重启不带 --updated（安装程序的一次性记号），静默和弹窗两条路都一样', () => {
+    const now = 1_700_000_500_000;
+    for (const [winVisible, idleSeconds] of [[false, 10], [true, 0]]) {
+      const r = runFatalHarness({ argv: ['electron', 'app', '--updated', '--hidden'], uptime: 180, now, winVisible, idleSeconds });
+      assert.strictEqual(r.relaunches.length, 1, '应触发 app.relaunch');
+      assert.ok(!r.relaunches[0].args.includes('--updated'), `重启参数里不应有 --updated（${r.relaunches[0].args}）`);
+    }
+  });
+
   await test('1b. 无人隐藏窗口（缩在托盘、原 argv 无 --hidden）：静默重启自动带上 --hidden 不弹主窗', () => {
     const now = 1_700_000_500_000;
     const r = runFatalHarness({
