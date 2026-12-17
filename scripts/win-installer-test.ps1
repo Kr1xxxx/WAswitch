@@ -206,6 +206,17 @@ function CheckInstalled($what) {
 SetVer '99.0.0'
 RunBlocked '/S' '已装更新的版本，静默安装'
 RunBlocked $null '已装更新的版本，双击安装包'
+# 软件正开着：旧安装包不关它（同一个进程还活着），已装的程序也不动
+$app = Start-Process -FilePath "$DApp\WAswitch.exe" -PassThru
+Check (WaitFor { $null -ne (Get-Process -Id $app.Id -ErrorAction SilentlyContinue) } 60 'WAswitch 启动') '软件开着：WAswitch 已经启动'
+Set-Content $Mark 'x'
+$p = Start-Process -FilePath $Setup -ArgumentList '/S' -PassThru
+if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force; Fail '软件开着：安装包 60 秒没退出' }
+Check ($null -ne (Get-Process -Id $app.Id -ErrorAction SilentlyContinue)) "软件开着：原来的 WAswitch 进程（$($app.Id)）还活着"
+Check (Test-Path $Mark) '软件开着：已装的程序没被动（记号文件还在）'
+Check ((Ver) -eq '99.0.0') '软件开着：注册表版本没被改回去'
+StopApp
+WaitDeletable "$DApp\WAswitch.exe"
 # 自动更新不受影响
 Run '--updated /S'
 CheckInstalled '已装更新的版本，自动更新'
@@ -213,6 +224,11 @@ CheckInstalled '已装更新的版本，自动更新'
 Set-Content $Mark 'x'
 Run '/S'
 CheckInstalled '版本一样重装'
+# 已装的比安装包旧：手动升级照常装
+SetVer '0.0.1'
+Set-Content $Mark 'x'
+Run '/S'
+CheckInstalled '已装旧版本，手动升级'
 # 注册表说有更新的版本，但程序已经不在了：照常装
 SetVer '99.0.0'
 Set-Content $Mark 'x'
