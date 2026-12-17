@@ -558,3 +558,30 @@ test('看门进程发送：经 HTTP 代理（CONNECT）发；代理连不上时�
     srv.close(); proxy.close();
   }
 });
+
+test('启动行：程序文件夹和打开方式，上传时用户名仍被隐藏', () => {
+  const { startLine } = require('../src/start-line');
+  const base = { version: '1.0.44', electron: '44.11.4', chrome: '152.0.7977.169', platform: 'win32', arch: 'x64' };
+  const head = 'WAswitch 1.0.44 启动，Electron 44.11.4，Chrome 152.0.7977.169，win32 x64';
+  const win = 'C:\\Users\\Alice\\AppData\\Local\\Programs\\WAswitch\\WAswitch.exe';
+
+  assert.equal(
+    startLine({ ...base, execPath: win, argv: [win, '--updated'] }),
+    `${head}，程序 C:\\Users\\Alice\\AppData\\Local\\Programs\\WAswitch，打开方式 更新后`,
+  );
+  assert.equal(startLine({ ...base, execPath: win, argv: [win, '--hidden'] }), `${head}，程序 C:\\Users\\Alice\\AppData\\Local\\Programs\\WAswitch，打开方式 后台（开机或重启）`);
+  assert.equal(startLine({ ...base, execPath: win, argv: [win] }), `${head}，程序 C:\\Users\\Alice\\AppData\\Local\\Programs\\WAswitch，打开方式 手动`);
+  assert.match(startLine({ ...base, execPath: win, argv: [win, '--crashed-at=123', '--hidden'] }), /打开方式 出错重启$/);
+  assert.match(startLine({ ...base, execPath: win, argv: [win, '--move-data=4242', '--hidden'] }), /打开方式 换数据位置后$/);
+  assert.match(startLine({ ...base, execPath: win, argv: [win, '--hidden', '--crashed-at=1', '--updated'] }), /打开方式 更新后$/);
+  assert.equal(
+    startLine({ ...base, platform: 'darwin', arch: 'arm64', execPath: '/Applications/WAswitch.app/Contents/MacOS/WAswitch', argv: ['/x'] }),
+    'WAswitch 1.0.44 启动，Electron 44.11.4，Chrome 152.0.7977.169，darwin arm64，程序 /Applications/WAswitch.app，打开方式 手动',
+  );
+  assert.match(startLine({ ...base, execPath: 'D:\\WAswitch\\app\\WAswitch.exe', argv: [] }), /程序 D:\\WAswitch\\app，/);
+
+  // 上传前：用户目录里的名字被隐藏，别的盘的路径原样保留
+  assert.match(L.scrub(startLine({ ...base, execPath: win, argv: [win, '--updated'] })), /程序 C:\\Users\\\*\*\*\\AppData\\Local\\Programs\\WAswitch，打开方式 更新后$/);
+  assert.equal(L.scrub('C:\\Users\\Alice\\AppData\\Local\\Programs\\WAswitch'), 'C:\\Users\\***\\AppData\\Local\\Programs\\WAswitch');
+  assert.equal(L.scrub('D:\\WAswitch\\app'), 'D:\\WAswitch\\app');
+});
