@@ -46,8 +46,18 @@ function parseInstalledFrom(buf) {
   else text = buf.toString('utf8');
   const line = text.replace(/^\uFEFF/, '').split(/\r?\n/)[0].trim();
   if (!line || /[\u0000-\u001f\uFFFD]/.test(line)) return null;
+  if (/^[\\/]{2}/.test(line)) return null; // 网络共享（\\nas\…、//nas/…）和 \\?\ 一律不认
   if (!path.win32.isAbsolute(line) && !path.posix.isAbsolute(line)) return null;
   return line;
+}
+
+// target 在 home 文件夹里面（不分大小写；按「home + 分隔符」比，C:\Users\al 不算包含 C:\Users\alice 里的文件）
+function isInside(target, home, p = path) {
+  if (!target || !home) return false;
+  const t = p.resolve(String(target)).toLowerCase();
+  const h = p.resolve(String(home)).toLowerCase();
+  const prefix = h.endsWith(p.sep) ? h : h + p.sep;
+  return t.length > prefix.length && t.startsWith(prefix);
 }
 
 async function isRegularFile(p, fsImpl) {
@@ -82,9 +92,10 @@ async function takeInstalledFrom(file, fsImpl = fs.promises) {
   return parseInstalledFrom(buf);
 }
 
-// 先处理 installed-from.txt 指的安装包，再扫桌面和下载。trash 由调用方给（main.js 里是 shell.trashItem）。
+// 先处理 installed-from.txt 指的安装包（只在用户自己的文件夹 home 里面才动：
+// 网络共享、别的盘上的那份可能是公用的），再扫桌面和下载。trash 由调用方给（main.js 里是 shell.trashItem）。
 // 日志只写文件名，不写带用户名的路径。返回移走了几个。
-async function sweep({ dirs, version, trash, installedFrom, log = console.log, warn = console.warn, fsImpl = fs.promises } = {}) {
+async function sweep({ dirs, version, trash, installedFrom, home, log = console.log, warn = console.warn, fsImpl = fs.promises } = {}) {
   const done = new Set();
   let moved = 0;
   const move = async (file, okText) => {
@@ -100,7 +111,7 @@ async function sweep({ dirs, version, trash, installedFrom, log = console.log, w
     }
   };
   const from = await takeInstalledFrom(installedFrom, fsImpl);
-  if (from && isStaleInstaller(baseName(from), version) && await isRegularFile(from, fsImpl)) {
+  if (from && isInside(from, home) && isStaleInstaller(baseName(from), version) && await isRegularFile(from, fsImpl)) {
     await move(from, '安装包已移到回收站：');
   }
   for (const file of await findStale(dirs, version, fsImpl)) {
@@ -110,4 +121,4 @@ async function sweep({ dirs, version, trash, installedFrom, log = console.log, w
   return moved;
 }
 
-module.exports = { isStaleInstaller, parseInstalledFrom, takeInstalledFrom, findStale, sweep, INSTALLED_FROM };
+module.exports = { isStaleInstaller, parseInstalledFrom, takeInstalledFrom, isInside, findStale, sweep, INSTALLED_FROM };
