@@ -133,6 +133,7 @@ function buildCrashRelaunchArgs(argv, history, now, { silent = false, keepHidden
     typeof a === 'string'
     && !a.startsWith('--crash-history=')
     && !a.startsWith('--crashed-at=')
+    && a !== '--updated'
     && (silent ? true : a !== '--hidden')
   ));
   if (silent && keepHidden && !args.includes('--hidden')) args.push('--hidden');
@@ -185,7 +186,7 @@ if (dataStart.fallback) console.warn(`D 盘打不开（${dataStart.wanted}），
 else if (dataStart.shared) console.warn(`${dataStart.shared} 是这台电脑另一个 Windows 用户的账号数据，不再共用，改用 C 盘`);
 else if (dataStart.dir !== dataStart.home) console.log(`账号数据在 ${dataStart.dir}`);
 if (movingData) {
-  const args = process.argv.slice(1).filter((a) => !a.startsWith('--move-data') && !a.startsWith('--crashed-at=') && a !== '--hidden');
+  const args = process.argv.slice(1).filter((a) => !a.startsWith('--move-data') && !a.startsWith('--crashed-at=') && a !== '--hidden' && a !== '--updated');
   app.relaunch({ args: [...args, '--hidden'] });
   app.exit(0);
 }
@@ -4029,7 +4030,7 @@ function setSetting(key, value) {
 async function relaunchApp() {
   // 有下好的更新：退出时 electron-updater 会静默装但装完不重新打开，所以直接走更新安装（装完自动打开）
   if (updater && await updater.restartWithUpdate()) return;
-  const args = process.argv.slice(1).filter((a) => typeof a === 'string' && !a.startsWith('--crashed-at=') && a !== '--hidden');
+  const args = process.argv.slice(1).filter((a) => typeof a === 'string' && !a.startsWith('--crashed-at=') && a !== '--hidden' && a !== '--updated');
   app.relaunch({ args });
   quitting = true;
   app.quit();
@@ -4246,7 +4247,7 @@ function maybeMoveData() {
   datadir.noteAttempt(dataStart.home);
   if (datadir.readState(dataStart.home).tries === before) return; // 记不下来就不搬，免得反复重启
   console.log('空闲，重启一次把账号数据搬到 D 盘');
-  const args = process.argv.slice(1).filter((a) => !a.startsWith('--crash-history=') && !a.startsWith('--crashed-at=') && !a.startsWith('--move-data') && a !== '--hidden');
+  const args = process.argv.slice(1).filter((a) => !a.startsWith('--crash-history=') && !a.startsWith('--crashed-at=') && !a.startsWith('--move-data') && a !== '--hidden' && a !== '--updated');
   app.relaunch({ args: [...args, `--move-data=${process.pid}`, '--hidden'] });
   quitting = true;
   app.quit();

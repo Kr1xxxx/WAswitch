@@ -5,6 +5,7 @@ const { app } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const util = require('util');
+const { startLine } = require('./start-line');
 
 const KEEP_DAYS = 7;
 let dir = null;
@@ -55,7 +56,15 @@ function init(onFatal) {
   process.on('uncaughtException', uncaughtHandler);
   // 异步操作失败（比如某个账号的代理测试出错）只记录，不影响其他账号
   process.on('unhandledRejection', unhandledHandler);
-  console.log(`WAswitch ${app.getVersion()} 启动，Electron ${process.versions.electron}，Chrome ${process.versions.chrome}，${process.platform} ${process.arch}`);
+  console.log(startLine({
+    version: app.getVersion(),
+    electron: process.versions.electron,
+    chrome: process.versions.chrome,
+    platform: process.platform,
+    arch: process.arch,
+    execPath: process.execPath,
+    argv: process.argv,
+  }));
 }
 
 module.exports = { init, logDir };
