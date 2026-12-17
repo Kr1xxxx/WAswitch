@@ -306,7 +306,7 @@ jobs:
         run: node scripts/check-diag-copy.js
       - name: 本机文件大小自检（待传文件、译文记录只记大小和个数，整行过日志脱敏不变，定时与诊断超时）
         run: node scripts/check-disk-stats.js
-      - name: 桌面、下载里的旧安装包（只认比这一版旧的 WAswitch-Setup-x.y.z.exe，只看最上一层，移到回收站，日志只写文件名）
+      - name: 用过的安装包移到回收站（installed-from.txt 记的那个、桌面和下载里不比这一版新的 WAswitch-Setup-x.y.z.exe，名字对不上不动，日志只写文件名）
         run: npm run check:stale-installers
       - name: 聊天完整同步只读探测纯 Node 自检（三重脱敏零损、零泄露、尾部搭车、分类与门控状态机）
         run: npm run check:sync-probe
