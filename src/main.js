@@ -4746,6 +4746,16 @@ app.whenReady().then(async () => {
   if (accountsFileOk && dataStart.dir !== dataStart.home && dataStart.pointer?.cleanC) {
     setTimeout(() => datadir.cleanOld(dataStart.home, { log: (m) => console.log(m) }).catch((e) => console.warn(`删 C 盘旧数据出错：${e.message}`)), 2 * 60 * 1000).unref?.();
   }
+  // 用过的安装包（安装目录 installed-from.txt 记的那个，桌面、下载里不比这一版新的）：一分钟后移到回收站，免得被当成软件双击装回旧版（stale-installers.js）
+  if (process.platform === 'win32' && app.isPackaged) {
+    setTimeout(() => {
+      if (quitting) return;
+      const dirs = ['desktop', 'downloads'].map((k) => { try { return app.getPath(k); } catch { return null; } });
+      const installedFrom = path.join(path.dirname(process.execPath), 'installed-from.txt');
+      require('./stale-installers').sweep({ dirs, installedFrom, version: app.getVersion(), trash: (p) => shell.trashItem(p) })
+        .catch((e) => console.warn(`清旧安装包出错：${e && e.message ? e.message : e}`));
+    }, 60 * 1000).unref?.();
+  }
   applyLoginItem();
   setupTeam();
   try { setupLogWatchdog(); } catch (e) { console.warn(`看门进程没开起来：${e && e.message ? e.message : e}`); }
