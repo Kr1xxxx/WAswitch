@@ -125,9 +125,20 @@
 !macroend
 
 ; 老电脑自动更新到这一版时也建 D:\WAswitch，软件靠它判断译文能不能放 D 盘
+; 手动安装（不是自动更新）时把安装包自己的完整路径记在 installed-from.txt 里，软件装好后靠它把用过的安装包删掉。
+; 用带 BOM 的 UTF-16LE 写，用户文件夹名里有中文也不会坏。自动更新不写；卸载、重装时会跟着安装文件夹一起清掉。
 !macro customInstall
   Push $0
   Call WASwitchDFixed
+  ${ifNot} ${isUpdated}
+    ClearErrors
+    FileOpen $0 "$INSTDIR\installed-from.txt" w
+    ${ifNot} ${Errors}
+      FileWriteWord $0 0xFEFF
+      FileWriteUTF16LE $0 "$EXEPATH"
+      FileClose $0
+    ${endif}
+  ${endif}
   Pop $0
 !macroend
 

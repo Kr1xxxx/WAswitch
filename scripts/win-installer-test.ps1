@@ -157,13 +157,19 @@ Check (Test-Path "$DApp\WAswitch.exe") '静默安装：D:\WAswitch\app\WAswitch.
 Check ((InstallLocation) -eq $DApp) "注册表 InstallLocation 是 $DApp"
 Check (Test-Path 'D:\WAswitch') 'D:\WAswitch 在'
 Check (-not (Test-Path "$CApp\WAswitch.exe")) 'C 盘没有装'
+# 手动安装会记下安装包自己的路径（软件靠它删掉用过的安装包）
+$From = "$DApp\installed-from.txt"
+Check (Test-Path $From) '静默安装：installed-from.txt 在'
+Check ((Get-Content $From -Encoding Unicode -Raw) -eq $Setup) "installed-from.txt 里是安装包的完整路径（$Setup）"
 
 # 2. 自动更新：原地装，译文还在
 New-Item -ItemType Directory -Force (Split-Path $Tr) | Out-Null
 Set-Content $Tr '{"k":1}'
 StopApp
+Remove-Item $From -Force
 Run '--updated /S'
 StopApp
+Check (-not (Test-Path $From)) '自动更新不写 installed-from.txt'
 Check (Test-Path "$DApp\WAswitch.exe") '自动更新后程序还在 D:\WAswitch\app'
 Check (Test-Path $Tr) '自动更新后 D:\WAswitch\translations 里的译文还在'
 Check ((InstallLocation) -eq $DApp) '自动更新后位置没变'
