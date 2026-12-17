@@ -1,5 +1,6 @@
 # Windows 安装包实测（只在 CI 的 windows-latest 上跑，见 .github/workflows/installer-win.yml）。
 # 验证：第一次安装默认装到 D:\WAswitch\app；自动更新（--updated /S）原地装、不动 D:\WAswitch 里的译文；
+# 电脑上已经装着更新的版本时，旧安装包（双击或 /S）不安装、不关软件，只把已装的打开；自动更新、同版本重装照常装；
 # 卸载只删程序（卸载前先等 WAswitch.exe 能删，跑完以注册表位置清掉为准）；已经装在 C 盘的老电脑更新后程序不挪；向导（有页面）安装同样装到 D 盘；
 # 同一台电脑另一个用户已经装在 D:\WAswitch\app 时装到 C 盘。
 # 用法：pwsh scripts/win-installer-test.ps1 <安装包.exe>
@@ -166,6 +167,64 @@ StopApp
 Check (Test-Path "$DApp\WAswitch.exe") '自动更新后程序还在 D:\WAswitch\app'
 Check (Test-Path $Tr) '自动更新后 D:\WAswitch\translations 里的译文还在'
 Check ((InstallLocation) -eq $DApp) '自动更新后位置没变'
+
+# 2b. 不往回装：注册表里的版本比安装包新时，安装包不动已装的程序，只把它打开然后退出；自动更新和同版本重装照常装。
+# 安装时会先卸掉旧的（清空安装文件夹），所以放一个记号文件：记号还在就是没装，记号没了就是装过了。
+$UnKey = (Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { $_.GetValue('DisplayName') -match 'WAswitch' } | Select-Object -First 1).PSPath
+Check ($null -ne $UnKey) '找到卸载信息的注册表项'
+$RealVer = (Get-ItemProperty $UnKey).DisplayVersion
+Check ($RealVer -match '^\d+\.\d+\.\d+$') "装好后 DisplayVersion 是版本号（$RealVer）"
+$Mark = "$DApp\no-downgrade.mark"
+function SetVer($v) { Set-ItemProperty $UnKey DisplayVersion $v }
+function Ver { (Get-ItemProperty $UnKey -ErrorAction SilentlyContinue).DisplayVersion }
+# 不用 Run：被挡下的安装包会打开软件，不能连软件一起等；60 秒内退出才算（正常应当一两秒）
+function RunBlocked($exeArgs, $what) {
+  Set-Content $Mark 'x'
+  $sp = @{ FilePath = $Setup; PassThru = $true }
+  if ($exeArgs) { $sp.ArgumentList = $exeArgs }
+  $p = Start-Process @sp
+  if (-not $p.WaitForExit(60000)) {
+    Write-Host ([Wiz]::Dump([uint32]$p.Id))
+    Stop-Process -Id $p.Id -Force
+    Fail "${what}：安装包 60 秒没退出"
+  }
+  Check (Test-Path $Mark) "${what}：已装的程序没被动（记号文件还在）"
+  Check (Test-Path "$DApp\WAswitch.exe") "${what}：WAswitch.exe 还在"
+  Check ((InstallLocation) -eq $DApp) "${what}：注册表位置没变"
+  Check ((Ver) -eq '99.0.0') "${what}：注册表版本没被改回去"
+  Check (WaitFor { $null -ne (Get-Process WAswitch -ErrorAction SilentlyContinue) } 60 '已装的 WAswitch 被打开') "${what}：打开了已装的 WAswitch"
+  StopApp
+  WaitDeletable "$DApp\WAswitch.exe"
+}
+function CheckInstalled($what) {
+  StopApp
+  Check (-not (Test-Path $Mark)) "${what}：装了（记号文件没了）"
+  Check (Test-Path "$DApp\WAswitch.exe") "${what}：WAswitch.exe 在"
+  Check ((Ver) -eq $RealVer) "${what}：注册表版本是 $RealVer"
+  Check ((InstallLocation) -eq $DApp) "${what}：位置没变"
+}
+SetVer '99.0.0'
+RunBlocked '/S' '已装更新的版本，静默安装'
+RunBlocked $null '已装更新的版本，双击安装包'
+# 自动更新不受影响
+Run '--updated /S'
+CheckInstalled '已装更新的版本，自动更新'
+# 版本一样：照常装（修复）
+Set-Content $Mark 'x'
+Run '/S'
+CheckInstalled '版本一样重装'
+# 注册表说有更新的版本，但程序已经不在了：照常装
+SetVer '99.0.0'
+Set-Content $Mark 'x'
+WaitDeletable "$DApp\WAswitch.exe"
+Remove-Item "$DApp\WAswitch.exe" -Force
+Run '/S'
+CheckInstalled '注册表有更新的版本但程序不在'
+# 注册表里的版本号不像版本号：照常装
+SetVer '99.x'
+Set-Content $Mark 'x'
+Run '/S'
+CheckInstalled '注册表版本号读不懂'
 
 # 3. 卸载：删程序，不删译文
 Uninstall $DApp
