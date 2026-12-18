@@ -587,6 +587,12 @@ function arMostlyZh(text) {
 }
 
 const arZhText = (zh) => String(zh || '').split(/(【[^】\n]{1,20}】)/).map((x, i) => (i % 2 ? h('span', { class: 'ar-tok' }, x) : x)).filter(Boolean);
+// 改过的稿子和中文意思对不上了：藏起中文意思。只填了待填项的不算（中文意思跟着填，见 arGapEnd）
+function arZhStale(v) {
+  if (typeof v.aiText !== 'string' || v.reply === v.aiText) return false;
+  const parts = v.aiText.split(/【[^】\n]{1,20}】/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return parts.length < 2 || !new RegExp(`^${parts.join('[\\s\\S]*?')}$`).test(v.reply);
+}
 const arShowZh = (v) => { const zh = String(v.zh || '').trim(); return !!zh && zh !== String(v.reply || '').trim() && !arMostlyZh(v.reply); };
 
 // 建议回复卡：顶上「回复 + 对话名 + 复制」，中间暖纸框里是外文回复（直接改，待填项标黄），下面中文意思，最下面「换一版」和「放进输入框」
@@ -640,10 +646,11 @@ function arDraftCard(v, idx) {
     copy);
 
   const acts = h('div', { class: 'ar-acts' }, regen, gapNote, put);
+  const zhEl = arShowZh(v) ? h('div', { class: 'ar-zh', hidden: arZhStale(v) }, arZhText(v.zh)) : null;
   const card = h('div', { class: 'ar-card', 'data-turn-idx': String(idx) },
     head,
     edit,
-    arShowZh(v) ? h('div', { class: 'ar-zh' }, arZhText(v.zh)) : null,
+    zhEl,
     acts);
 
   box.addEventListener('input', () => {
@@ -651,6 +658,7 @@ function arDraftCard(v, idx) {
     if (typeof v.aiText !== 'string') v.aiText = v.reply;
     v.reply = box.value;
     if (v.reply === v.aiText) delete v.aiText;
+    if (zhEl) zhEl.hidden = arZhStale(v);
     arMirror(edit, v.reply);
     const g = ar.gap;
     const inGap = g && g.i === idx && v.reply.startsWith(g.before) && v.reply.endsWith(g.after) && v.reply.length >= g.before.length + g.after.length;

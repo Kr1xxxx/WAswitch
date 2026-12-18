@@ -777,6 +777,7 @@ const run = async () => {
     diffPersonAsk,
     gapSelected,
     zhSynced: document.querySelector('.ar-latest .ar-zh').textContent,
+    zhShownAfterGap: !!document.querySelector('.ar-latest .ar-zh').offsetParent,
     savedDraft: (() => { const t = window.__last() && window.__last().d.turns.find((x) => x.kind === 'draft'); return t ? { aiText: t.aiText, edited: t.edited } : null; })(),
   };
 
@@ -1131,7 +1132,10 @@ const run = async () => {
     while (mid) { mid = mid.slice(0, -1); put(); }
     for (const ch of val.slice(i, val.length - j)) { mid += ch; put(); }
   };
+  const zhEl = () => document.querySelector('.ar-card[data-turn-idx="1"] .ar-zh');
+  const zhShownBefore = !!zhEl().offsetParent;
   editTo(rb, A1);
+  const zhHiddenLive = zhEl().hidden && !zhEl().offsetParent;
   const editedVal = rb.value;
   const focusRing = (() => { const cs = getComputedStyle(document.querySelector('.ar-latest .ar-edit')); return `${cs.outlineStyle} ${cs.outlineWidth}`; })();
   rb.blur();
@@ -1148,6 +1152,7 @@ const run = async () => {
   await window.__wait(150);
   window.__trReply = null;
   const sayCall = draftOf(window.__replyCalls[n0]);
+  const zhHiddenRerender = zhEl().hidden;
   const savedAfterSay = await saved();
 
   // 失败：aiText 留着，下次照样发
@@ -1201,7 +1206,9 @@ const run = async () => {
   const rb2 = document.querySelector('.ar-latest .ar-reply');
   rb2.focus();
   editTo(rb2, A1);
+  const zhHiddenEdit2 = document.querySelector('.ar-latest .ar-zh').hidden;
   editTo(rb2, A0);
+  const zhShownRevert = !document.querySelector('.ar-latest .ar-zh').hidden && !!document.querySelector('.ar-latest .ar-zh').offsetParent;
   rb2.blur();
   const revertSaved = (await saved())[0];
   n0 = callsAt();
@@ -1213,6 +1220,7 @@ const run = async () => {
   const revertCall = draftOf(window.__replyCalls[n0]);
 
   out.card = {
+    zhShownBefore, zhHiddenLive, zhHiddenRerender, zhHiddenEdit2, zhShownRevert,
     cardLay1, cardLayLong, copyDone, copyBack, editedVal, focusRing, savedAfterEdit,
     sayCall, savedAfterSay, failCall, cancelCall, regenCall, savedAfterNew, afterNewCall, revertSaved, revertCall,
   };
@@ -1533,6 +1541,9 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(C.copyDone, { label: '已复制', text: '已复制', copied: [A0] }, '点复制后显示「已复制」');
   assert.deepStrictEqual(C.copyBack, { label: '复制', text: '' }, '1.2 秒后回到复制图标');
   assert.strictEqual(C.editedVal, A1);
+  assert.deepStrictEqual([C.zhShownBefore, C.zhHiddenLive, C.zhHiddenRerender], [true, true, true], '改了稿子，中文意思边打边藏起来，重画后也不出来');
+  assert.deepStrictEqual([C.zhHiddenEdit2, C.zhShownRevert], [true, true], '改回原样，中文意思又出来');
+  assert.strictEqual(r.emptyAndGapSync.zhShownAfterGap, true, '只填了待填项，中文意思照样显示');
   assert.strictEqual(C.focusRing, 'solid 2px', '焦点环在暖纸框上');
   assert.deepStrictEqual([C.savedAfterEdit.reply, C.savedAfterEdit.aiText, C.savedAfterEdit.edited], [A1, A0, true], '改稿后存下 AI 原文');
   assert.deepStrictEqual(C.sayCall.map((t) => [t.reply, t.aiText]), [[A1, A0]], `改稿后发给 AI 带原文：${JSON.stringify(C.sayCall)}`);
