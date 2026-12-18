@@ -357,7 +357,12 @@ async function arSend(text, label = '') {
   ar.turns.push(mine);
   if (replyText) {
     // AI 已经看过改后的稿子并写了新的一版：旧稿不再带 aiText（只回话、失败、取消时留着，下次再告诉它）
-    for (const t of ar.turns) if (t.kind === 'draft') delete t.aiText;
+    // 中文意思已经和改过的稿子对不上：一并清掉，不再显示
+    for (const t of ar.turns) {
+      if (t.kind !== 'draft') continue;
+      if (arZhStale(t)) t.zh = '';
+      delete t.aiText;
+    }
     const draft = { who: 'ai', kind: 'draft', reply: replyText, zh: (r.zh || '').trim(), edited: false };
     if (sayText) draft.say = sayText;
     ar.turns.push(draft);
@@ -587,11 +592,34 @@ function arMostlyZh(text) {
 }
 
 const arZhText = (zh) => String(zh || '').split(/(【[^】\n]{1,20}】)/).map((x, i) => (i % 2 ? h('span', { class: 'ar-tok' }, x) : x)).filter(Boolean);
+// 比较时不管空白：首尾空白去掉，连着的空白算一个空格（AI 那边也不管空白）
+const arFlat = (t) => String(t || '').trim().replace(/\s+/g, ' ');
+// 只填了待填项：AI 原文里【】以外的字都在、顺序不变，每个空填的不超过 40 字、不换行。逐段 indexOf，线性时间（每次按键都跑）
+function arGapOnly(aiText, reply) {
+  const tidy = (t) => String(t || '').trim().replace(/[^\S\n]+/g, ' ').replace(/ ?\n[\s]*/g, '\n');
+  const a = tidy(aiText);
+  const r = tidy(reply);
+  const parts = a.split(/【[^】\n]{1,20}】/);
+  if (parts.length < 2) return false;
+  const first = parts[0];
+  const last = parts[parts.length - 1];
+  if (r.length < first.length + last.length || !r.startsWith(first) || !r.endsWith(last)) return false;
+  const end = r.length - last.length;
+  const fills = [];
+  let pos = first.length;
+  for (let i = 1; i < parts.length - 1; i++) {
+    const at = r.indexOf(parts[i], pos);
+    if (at < 0 || at + parts[i].length > end) return false;
+    fills.push(r.slice(pos, at));
+    pos = at + parts[i].length;
+  }
+  fills.push(r.slice(pos, end));
+  return fills.every((f) => f.length <= 40 && !f.includes('\n'));
+}
 // 改过的稿子和中文意思对不上了：藏起中文意思。只填了待填项的不算（中文意思跟着填，见 arGapEnd）
 function arZhStale(v) {
-  if (typeof v.aiText !== 'string' || v.reply === v.aiText) return false;
-  const parts = v.aiText.split(/【[^】\n]{1,20}】/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  return parts.length < 2 || !new RegExp(`^${parts.join('[\\s\\S]*?')}$`).test(v.reply);
+  if (typeof v.aiText !== 'string' || arFlat(v.reply) === arFlat(v.aiText)) return false;
+  return !arGapOnly(v.aiText, v.reply);
 }
 const arShowZh = (v) => { const zh = String(v.zh || '').trim(); return !!zh && zh !== String(v.reply || '').trim() && !arMostlyZh(v.reply); };
 
@@ -657,7 +685,7 @@ function arDraftCard(v, idx) {
     // aiText：AI 上次看到的这版原文，只在改过、和原文不一样时留着（发给 AI 时告诉它改了什么）
     if (typeof v.aiText !== 'string') v.aiText = v.reply;
     v.reply = box.value;
-    if (v.reply === v.aiText) delete v.aiText;
+    if (arFlat(v.reply) === arFlat(v.aiText)) delete v.aiText;
     if (zhEl) zhEl.hidden = arZhStale(v);
     arMirror(edit, v.reply);
     const g = ar.gap;

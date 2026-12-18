@@ -1187,7 +1187,9 @@ const run = async () => {
   await window.__wait(150);
   window.__trReply = null;
   const regenCall = draftOf(window.__replyCalls[n0]);
-  const savedAfterNew = (await saved()).map((t) => 'aiText' in t);
+  const savedNew = await saved();
+  const savedAfterNew = savedNew.map((t) => 'aiText' in t);
+  const zhAfterNew = { shown: !!(zhEl() && zhEl().offsetParent), saved: savedNew[0].zh };
   n0 = callsAt();
   window.__type('.ar-ask', '好');
   window.__trReply = async () => ({ say: '好的。' });
@@ -1209,6 +1211,11 @@ const run = async () => {
   const zhHiddenEdit2 = document.querySelector('.ar-latest .ar-zh').hidden;
   editTo(rb2, A0);
   const zhShownRevert = !document.querySelector('.ar-latest .ar-zh').hidden && !!document.querySelector('.ar-latest .ar-zh').offsetParent;
+  // 只多了空白（末尾换行、两个空格）：不算改过
+  editTo(rb2, `${A0.replace('Box', 'Box ')}\n`);
+  const zhShownSpace = !!document.querySelector('.ar-latest .ar-zh').offsetParent;
+  const spaceSaved = (await saved())[0];
+  editTo(rb2, A0);
   rb2.blur();
   const revertSaved = (await saved())[0];
   n0 = callsAt();
@@ -1219,7 +1226,47 @@ const run = async () => {
   window.__trReply = null;
   const revertCall = draftOf(window.__replyCalls[n0]);
 
+  // 待填项：填一小段照样显示中文意思；填进换行或很长的一段算改稿
+  const G0 = 'Hi Emma, it is 【单价】 per box and 【运费】 for shipping.';
+  window.__push({
+    chatKey: 'abababababababab',
+    aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: G0, zh: 'Emma 你好，每盒【单价】，运费【运费】。', edited: false }], ask: '', seenIncoming: 'sig-card-3' },
+    aiCtx: { last: ['Price?'], incomingSig: 'sig-card-3' },
+  });
+  await window.__wait(150);
+  const gb = document.querySelector('.ar-latest .ar-reply');
+  const gzh = () => !!document.querySelector('.ar-latest .ar-zh').offsetParent;
+  gb.focus();
+  editTo(gb, G0.replace('【单价】', '5 USD').replace('【运费】', '50 USD'));
+  const gapShort = gzh();
+  editTo(gb, G0.replace('【单价】', '5 USD').replace('【运费】', '50 USD.\nWe can ship tomorrow'));
+  const gapNewline = gzh();
+  editTo(gb, G0.replace('【单价】', '5 USD, and if you order more than 500 boxes we give 10% off,'));
+  const gapLong = gzh();
+  gb.blur();
+  // 六个空、1600 字对不上的稿子：每次按键都要很快
+  const P0 = '【a】 【b】 【c】 【d】 【e】 【f】.';
+  window.__push({
+    chatKey: 'cdcdcdcdcdcdcdcd',
+    aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: P0, zh: '价格', edited: false }], ask: '', seenIncoming: 'sig-card-4' },
+    aiCtx: { last: ['Price?'], incomingSig: 'sig-card-4' },
+  });
+  await window.__wait(150);
+  const pb = document.querySelector('.ar-latest .ar-reply');
+  pb.focus();
+  pb.value = 'x '.repeat(800);
+  let t0 = performance.now();
+  pb.dispatchEvent(new Event('input', { bubbles: true }));
+  const slowMs = performance.now() - t0;
+  pb.value += 'y';
+  t0 = performance.now();
+  pb.dispatchEvent(new Event('input', { bubbles: true }));
+  const slowMs2 = performance.now() - t0;
+  const perfZhHidden = !document.querySelector('.ar-latest .ar-zh').offsetParent;
+  pb.blur();
+
   out.card = {
+    zhAfterNew, zhShownSpace, spaceHasAiText: 'aiText' in spaceSaved, gapShort, gapNewline, gapLong, slowMs, slowMs2, perfZhHidden,
     zhShownBefore, zhHiddenLive, zhHiddenRerender, zhHiddenEdit2, zhShownRevert,
     cardLay1, cardLayLong, copyDone, copyBack, editedVal, focusRing, savedAfterEdit,
     sayCall, savedAfterSay, failCall, cancelCall, regenCall, savedAfterNew, afterNewCall, revertSaved, revertCall,
@@ -1543,6 +1590,11 @@ app.whenReady().then(async () => {
   assert.strictEqual(C.editedVal, A1);
   assert.deepStrictEqual([C.zhShownBefore, C.zhHiddenLive, C.zhHiddenRerender], [true, true, true], '改了稿子，中文意思边打边藏起来，重画后也不出来');
   assert.deepStrictEqual([C.zhHiddenEdit2, C.zhShownRevert], [true, true], '改回原样，中文意思又出来');
+  assert.deepStrictEqual(C.zhAfterNew, { shown: false, saved: '' }, 'AI 写出新稿后，改过的旧稿不再显示过时的中文意思，存下的也清掉');
+  assert.deepStrictEqual([C.zhShownSpace, C.spaceHasAiText], [true, false], '只多了空白不算改过');
+  assert.deepStrictEqual([C.gapShort, C.gapNewline, C.gapLong], [true, false, false], '填一小段算填空，带换行或超过 40 字算改稿');
+  assert(C.slowMs < 50 && C.slowMs2 < 50, `六个空、1600 字的稿子每次按键要快：${C.slowMs.toFixed(1)} / ${C.slowMs2.toFixed(1)} ms`);
+  assert.strictEqual(C.perfZhHidden, true);
   assert.strictEqual(r.emptyAndGapSync.zhShownAfterGap, true, '只填了待填项，中文意思照样显示');
   assert.strictEqual(C.focusRing, 'solid 2px', '焦点环在暖纸框上');
   assert.deepStrictEqual([C.savedAfterEdit.reply, C.savedAfterEdit.aiText, C.savedAfterEdit.edited], [A1, A0, true], '改稿后存下 AI 原文');
