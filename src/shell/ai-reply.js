@@ -15,6 +15,7 @@ const AR_MODEL_RE = /^(?:auto|[a-z0-9_-]{1,32}:[a-zA-Z0-9._:/-]{1,96})$/;
 const AR_QUICK_DRAFT_ASK = '结合最近聊天，帮我直接起草一条自然得体的回复';
 const AR_QUICK_DRAFT_LABEL = '帮我回';
 const AR_REGEN_LABEL = '换一版';
+const AR_SHORTER_LABEL = '简洁点';
 const AR_MSGS = [10, 20, 40]; // AI 读最近几条消息（ai-replies.js 的 MSGS_CHOICES）
 
 const ar = {
@@ -82,6 +83,19 @@ function arRegen(turnIdx) {
   if (!v || v.kind !== 'draft' || !arCanQuickDraft()) return;
   arGapEnd();
   arSend(arRegenAsk(v.reply), AR_REGEN_LABEL);
+}
+
+function arShorterAsk(replyText) {
+  const prev = String(replyText || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+  if (!prev) return '请把上一版回复改得更简短，只留要紧的话。';
+  return `请把这版回复改得更简短，只留要紧的话，意思和里面的金额、数量、日期不变：「${prev}」`;
+}
+
+function arShorter(turnIdx) {
+  const v = ar.turns[turnIdx];
+  if (!v || v.kind !== 'draft' || !arCanQuickDraft()) return;
+  arGapEnd();
+  arSend(arShorterAsk(v.reply), AR_SHORTER_LABEL);
 }
 
 function arCleanModels(raw) {
@@ -621,6 +635,13 @@ function arDraftCard(v, idx) {
     onclick: () => arRegen(idx),
   }, AR_REGEN_LABEL);
 
+  const shorter = h('button', {
+    class: 'ar-regen ar-shorter',
+    type: 'button',
+    disabled: !arCanQuickDraft(),
+    onclick: () => arShorter(idx),
+  }, AR_SHORTER_LABEL);
+
   const copyIdle = () => { copy.classList.remove('ok'); copy.replaceChildren(icon('copy', 14)); copy.setAttribute('aria-label', '复制'); copy.title = '复制'; };
   const copy = h('button', {
     class: 'ar-copy',
@@ -645,7 +666,7 @@ function arDraftCard(v, idx) {
     to ? h('span', { class: 'ar-card-to', title: to }, to) : null,
     copy);
 
-  const acts = h('div', { class: 'ar-acts' }, regen, gapNote, put);
+  const acts = h('div', { class: 'ar-acts' }, regen, shorter, gapNote, put);
   const zhEl = arShowZh(v) ? h('div', { class: 'ar-zh', hidden: arZhStale(v) }, arZhText(v.zh)) : null;
   const card = h('div', { class: 'ar-card', 'data-turn-idx': String(idx) },
     head,
