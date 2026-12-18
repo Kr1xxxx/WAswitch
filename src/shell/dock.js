@@ -429,20 +429,12 @@ async function dockTranslate(insert = false, fresh = false) {
   const req = { text: dk.text, modeId, target, source, ctxAccount: dk.st.accountId, fresh };
   return dockRun({ req, insert, acc: dk.st.accountId, title: dk.st.title });
 }
-const DOCK_NUM_PREFIX = (typeof NumberCheck !== 'undefined' && NumberCheck.PREFIX) || '数字和原文不一样：';
 function dockWarnText(list, incoming = false) {
   if (!Array.isArray(list) || !list.length) return '';
-  const nums = list.filter((w) => typeof w === 'string' && w.startsWith(DOCK_NUM_PREFIX));
-  const contacts = list.filter((w) => typeof w === 'string' && w && !w.startsWith(DOCK_NUM_PREFIX));
-  const parts = [];
-  if (contacts.length) parts.push(`${incoming ? '注意：译文里有原文没有的内容：' : '原文没有：'}${contacts.slice(0, 3).join('、')}`);
-  if (nums.length) parts.push(nums[0]);
-  return parts.join('；');
+  const contacts = list.filter((w) => typeof w === 'string' && w);
+  return contacts.length ? `${incoming ? '注意：译文里有原文没有的内容：' : '原文没有：'}${contacts.slice(0, 3).join('、')}` : '';
 }
-function dockWarnSay(list) {
-  const hasContacts = Array.isArray(list) && list.some((w) => typeof w === 'string' && w && !w.startsWith(DOCK_NUM_PREFIX));
-  const hasNums = Array.isArray(list) && list.some((w) => typeof w === 'string' && w.startsWith(DOCK_NUM_PREFIX));
-  if (hasNums && !hasContacts) return '译文数字和原文不一样，先看一眼再点「放进输入框」';
+function dockWarnSay() {
   return '译文里有原文没有的内容，先看一眼再点「放进输入框」';
 }
 async function dockRun(p) {
@@ -911,25 +903,14 @@ function dockCompose() {
   const out = h('textarea', { class: 'dk-out', rows: '3', 'aria-label': '译文（可以直接改）' }, dk.out);
   out.addEventListener('focus', dockFocused);
   const warnText = dockWarnText(dk.warn, false);
-  let warnBox = warnText ? h('div', { class: 'tr-warn' }, warnText) : null;
+  const warnBox = warnText ? h('div', { class: 'tr-warn' }, warnText) : null;
   const acts = h('div', { class: 'dk-acts' },
     h('button', { class: 'btn dk-insert', title: '放进当前聊天框（会占用剪贴板），不会发送，发送自己按', onclick: dockInsertKey }, '放进输入框'));
   out.addEventListener('input', () => {
     dockTyped();
     dockHistExit();
     dk.out = out.value;
-    if (typeof NumberCheck !== 'undefined' && (dk.src || dk.text)) {
-      const keep = (dk.warn || []).filter((w) => typeof w === 'string' && !w.startsWith(DOCK_NUM_PREFIX));
-      const langs = dk.st ? dockLangs(dk.src || dk.text) : { source: '', target: '' };
-      const nums = NumberCheck.numberWarn(dk.src || dk.text, dk.out, { sourceLang: langs.source, targetLang: langs.target });
-      dk.warn = nums.length ? keep.concat(nums) : keep;
-      dk.warnAck = false;
-      const nextText = dockWarnText(dk.warn, false);
-      if (nextText) {
-        if (!warnBox) { warnBox = h('div', { class: 'tr-warn' }, nextText); compose.insertBefore(warnBox, acts); }
-        else warnBox.textContent = nextText;
-      } else if (warnBox) { warnBox.remove(); warnBox = null; }
-    }
+    dk.warnAck = false; // 改了译文：提醒重新生效，下次点「放进输入框」先提醒
     dockDraftQueue();
     if (!dk.edited) { dk.edited = true; editedTag.hidden = false; status.querySelectorAll('.dk-fixed, .dk-dim').forEach((x) => x.remove()); }
     dockActsSync(compose);
@@ -952,14 +933,8 @@ function dockCompose() {
     dockField(out, () => out.value, status),
     dk.suggest ? dockSuggestBox(dk.suggest, () => {
       dk.out = dk.suggest;
-      let nextWarn = Array.isArray(dk.suggestWarn) ? dk.suggestWarn.slice() : [];
-      if (typeof NumberCheck !== 'undefined' && (dk.text || dk.src)) {
-        const keep = nextWarn.filter((w) => typeof w === 'string' && !w.startsWith(DOCK_NUM_PREFIX));
-        const langs = dk.st ? dockLangs(dk.text || dk.src) : { source: '', target: '' };
-        const nums = NumberCheck.numberWarn(dk.text || dk.src, dk.out, { sourceLang: langs.source, targetLang: langs.target });
-        nextWarn = nums.length ? keep.concat(nums) : keep;
-      }
-      dk.suggest = ''; dk.suggestWarn = []; dk.edited = false; dk.fixed = true; dk.warn = nextWarn; dk.warnAck = false; dockRender(true);
+      dk.warn = Array.isArray(dk.suggestWarn) ? dk.suggestWarn.slice() : [];
+      dk.suggest = ''; dk.suggestWarn = []; dk.edited = false; dk.fixed = true; dk.warnAck = false; dockRender(true);
     }, () => { dk.suggest = ''; dk.suggestWarn = []; dockRender(true); }) : null,
     warnBox,
     acts);

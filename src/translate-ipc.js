@@ -5,7 +5,7 @@ const path = require('path');
 const fs = require('fs');
 const waPage = require('./wa-page');
 const { matchChatCustomer } = require('./chatlang');
-const { extraContacts, translationWarns } = require('./translate');
+const { extraContacts } = require('./translate');
 const { TrStore, pickDir: pickTrDir, migrate: migrateTr } = require('./trstore');
 const { FloatCore, inlineEntry, inlineClicks, fromLite, msgHash, VOICE_MAX_S, aiMsgs } = require('./floatcore');
 const RADIX = require('./colors/radix');
@@ -77,7 +77,7 @@ function setupTranslateIpc(ctx) {
   const outTranslate = makeOutTranslate({
     store: () => trStore,
     translate: (a) => userTranslate(a),
-    warnOf: (text, tr, a) => translationWarns(text, tr, { source: a && a.source, target: a && a.target }),
+    warnOf: extraContacts,
     extra: () => ctx.translator.roleText(),
   });
   // 来财太忙要等着重试时，告诉界面还要等几毫秒（按钮上倒计时）；lane：dock = 工作台，page = 翻译页
