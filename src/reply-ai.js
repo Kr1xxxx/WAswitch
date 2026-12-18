@@ -207,17 +207,136 @@ function lastTexts(msgs) {
 }
 const lastLines = (msgs) => lastTexts(msgs).map((t) => `客户：${esc(t)}`);
 
+// 业务员改过的草稿：AI 上次看到的原文（before）和改后的（after）-> 「A」改成「B」；加了「B」；删了「A」，用 ；连起来。
+// 压成一行后一样返回 ''；改动太多、太长、太散（超过 5 处、超过 maxChars 字、超过 1500 个词、一半以上的词变了）返回「多处」。
+const EDIT_ITEMS = 5;
+const EDIT_SIDE = 40;
+const EDIT_TOKENS = 1500;
+const EDIT_WIDEN = 12;
+const EDIT_MANY = '多处';
+const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u;
+const wordish = (c) => !!c && !/\s/.test(c) && !CJK_RE.test(c);
+let segmenter = null;
+const words = (t) => {
+  if (!segmenter) segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
+  const toks = [];
+  const offs = [];
+  for (const x of segmenter.segment(t)) { toks.push(x.segment); offs.push(x.index); }
+  offs.push(t.length);
+  return { toks, offs };
+};
+const capSide = (t) => (t.length > EDIT_SIDE ? `${safeSlice(t, EDIT_SIDE - 1)}…` : t);
+
+function draftEdits(before, after, maxChars = 160) {
+  const a = oneLine(before);
+  const b = oneLine(after);
+  if (a === b) return '';
+  const A = words(a);
+  const B = words(b);
+  const n = A.toks.length;
+  const m = B.toks.length;
+  if (n > EDIT_TOKENS || m > EDIT_TOKENS) return EDIT_MANY;
+  // 先去掉相同的头尾，中间做 LCS
+  let p = 0;
+  while (p < n && p < m && A.toks[p] === B.toks[p]) p++;
+  let q = 0;
+  while (q < n - p && q < m - p && A.toks[n - 1 - q] === B.toks[m - 1 - q]) q++;
+  const an = n - p - q;
+  const bn = m - p - q;
+  const w = bn + 1;
+  const dp = new Uint16Array((an + 1) * w); // dp[i][j] = a[p+i..] 和 b[p+j..] 的 LCS 长度
+  for (let i = an - 1; i >= 0; i--) {
+    for (let j = bn - 1; j >= 0; j--) {
+      dp[i * w + j] = A.toks[p + i] === B.toks[p + j] ? dp[(i + 1) * w + j + 1] + 1 : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
+    }
+  }
+  const same = p + q + dp[0];
+  if ((n - same) + (m - same) > (n + m) / 2) return EDIT_MANY;
+  // 走一遍对齐，连续不同的词合成一段；两段之间只隔着空白的也合起来
+  const hunks = [];
+  let i = 0;
+  let j = 0;
+  let cur = null;
+  while (i < an || j < bn) {
+    if (i < an && j < bn && A.toks[p + i] === B.toks[p + j]) {
+      if (cur && !/^\s*$/.test(A.toks[p + i])) { hunks.push(cur); cur = null; }
+      i++; j++;
+      continue;
+    }
+    if (!cur) cur = { a0: p + i, a1: p + i, b0: p + j, b1: p + j };
+    if (i < an && (j >= bn || dp[(i + 1) * w + j] >= dp[i * w + j + 1])) i++;
+    else j++;
+    cur.a1 = p + i;
+    cur.b1 = p + j;
+  }
+  if (cur) hunks.push(cur);
+  // 词号 -> 字的位置；收掉两边相同的空白，再往两边扩到整个词（数字、价格、单位），最多 12 个字
+  const spans = [];
+  for (const h of hunks) {
+    let as = A.offs[h.a0];
+    let ae = A.offs[h.a1];
+    let bs = B.offs[h.b0];
+    let be = B.offs[h.b1];
+    while (as < ae && bs < be && a[as] === b[bs] && /\s/.test(a[as])) { as++; bs++; }
+    while (as < ae && bs < be && a[ae - 1] === b[be - 1] && /\s/.test(a[ae - 1])) { ae--; be--; }
+    // 改动本身以空白开头（或结尾）的一边，不和旁边的词连着，那一头不扩
+    const edge = (t, s0, s1, at) => s0 === s1 || !/\s/.test(t[at]);
+    const gluedL = edge(a, as, ae, as) && edge(b, bs, be, bs);
+    const gluedR = edge(a, as, ae, ae - 1) && edge(b, bs, be, be - 1);
+    let k = 0;
+    while (gluedL && k < EDIT_WIDEN && as - k > 0 && bs - k > 0 && a[as - k - 1] === b[bs - k - 1] && wordish(a[as - k - 1])) k++;
+    while (k > 0 && /[([{"'“‘]/.test(a[as - k])) k--;
+    if (k > 0 && /[\uDC00-\uDFFF]/.test(a[as - k])) k--; // 不从半个 emoji 开始
+    as -= k; bs -= k;
+    k = 0;
+    while (gluedR && k < EDIT_WIDEN && ae + k < a.length && be + k < b.length && a[ae + k] === b[be + k] && wordish(a[ae + k])) k++;
+    while (k > 0 && /[.,!?;:)\]}"'”’]/.test(a[ae + k - 1])) k--;
+    if (k > 0 && /[\uD800-\uDBFF]/.test(a[ae + k - 1])) k--; // 不在半个 emoji 处结束
+    ae += k; be += k;
+    const prev = spans[spans.length - 1];
+    if (prev && as <= prev.ae) { prev.ae = Math.max(prev.ae, ae); prev.be = Math.max(prev.be, be); continue; }
+    spans.push({ as, ae, bs, be });
+  }
+  // 只差空白的一段不算改动；全是空白返回 ''
+  const items = [];
+  for (const s of spans) {
+    const x0 = oneLine(a.slice(s.as, s.ae));
+    const y0 = oneLine(b.slice(s.bs, s.be));
+    if (x0 === y0) continue;
+    const x = capSide(x0);
+    const y = capSide(y0);
+    if (x === y) return EDIT_MANY; // 改在 40 字以后，截出来看不出差别
+    if (x && y) items.push(`「${x}」改成「${y}」`);
+    else if (y) items.push(`加了「${y}」`);
+    else if (x) items.push(`删了「${x}」`);
+  }
+  if (!items.length) return '';
+  if (items.length > EDIT_ITEMS) return EDIT_MANY;
+  const out = items.join('；');
+  return out.length > maxChars ? EDIT_MANY : esc(out);
+}
+
 // 此前对话记录（[{ who: 'me'|'ai', kind, text, say, reply }]，从旧到新）-> 按轮分组，裁的时候整轮去掉
+// 业务员改过的草稿，只给最新 EDIT_DRAFTS 条算改了哪里，更早的标「多处」（省得每轮算 20 遍）
+const EDIT_DRAFTS = 3;
+const isEdited = (t) => !!t && typeof t === 'object' && t.who === 'ai' && t.kind === 'draft' && typeof t.aiText === 'string' && oneLine(t.aiText) !== oneLine(t.reply);
 function talkRounds(turns) {
   const rounds = [];
-  for (const t of (Array.isArray(turns) ? turns : []).slice(-TALK_TURNS)) {
+  const list = (Array.isArray(turns) ? turns : []).slice(-TALK_TURNS);
+  const precise = new Set(list.filter(isEdited).slice(-EDIT_DRAFTS));
+  for (const t of list) {
     if (!t || typeof t !== 'object') continue;
     const lines = [];
     if (t.who === 'me') {
       lines.push(`业务员：${esc(oneLine(t.text).slice(0, TALK_TEXT)) || '（起草一条回复）'}`);
     } else if (t.who === 'ai' && t.kind === 'draft' && oneLine(t.reply)) {
       if (oneLine(t.say)) lines.push(`AI 说明：${esc(oneLine(t.say).slice(0, TALK_TEXT))}`);
-      lines.push(`AI 回复草稿：${esc(oneLine(t.reply).slice(0, DRAFT_CHARS))}`);
+      const text = esc(oneLine(t.reply).slice(0, DRAFT_CHARS));
+      // 最长一行 14 + 160 + 2 + 4000 = 4176 字，不超过服务端 talk 单条上限 4200
+      const edits = !isEdited(t) ? '' : (precise.has(t) ? draftEdits(t.aiText, t.reply) : EDIT_MANY);
+      if (edits === EDIT_MANY) lines.push(`AI 回复草稿（业务员已改多处）：${text}`);
+      else if (edits) lines.push(`AI 回复草稿（业务员已改：${edits}）：${text}`);
+      else lines.push(`AI 回复草稿：${text}`);
     } else if (t.who === 'ai' && (t.kind === 'answer' || !t.kind) && oneLine(t.text || t.say)) {
       lines.push(`AI：${esc(oneLine(t.text || t.say).slice(0, TALK_TEXT))}`);
     }
@@ -325,6 +444,6 @@ function parseReply(text) {
 }
 
 module.exports = {
-  buildReplyContext, formatCustomerSummary, replyBody, parseReply, replyChat, chatLines, lastLines, lastTexts, talkRounds, bodyBytes, chars,
+  buildReplyContext, formatCustomerSummary, replyBody, parseReply, replyChat, chatLines, lastLines, lastTexts, talkRounds, draftEdits, bodyBytes, chars,
   REPLY_PROTOCOL, REPLY_TEMP, REPLY_MAX_TOKENS, BODY_MAX, CONTENT_MAX, CUSTOMER_MAX_CHARS, NOTE_CHARS, MSGS, MSGS_MAX, CHAT_CHARS, DRAFT_CHARS, ASK_CHARS, LAST_MAX, TALK_TURNS,
 };

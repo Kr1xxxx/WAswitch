@@ -75,6 +75,22 @@ try {
   s = new A.AiReplyStore(file, clock);
   assert.strictEqual(s.get('a1', K1).turns[1].zh, '你好 Emma，第 1 版');
 
+  // 2b) 业务员改过的草稿：aiText（AI 上次看到的原文）和 reply 不一样才留，写盘再读还在；没有这个字段的旧记录照常读
+  const ai = 'Hi Emma, the price is $3.2/box.';
+  assert.strictEqual(A.cleanTurn(draft(1, { aiText: ai })).aiText, ai);
+  assert.strictEqual('aiText' in A.cleanTurn(draft(1, { aiText: 'Hi Emma, version 1' })), false, '和 reply 一样：丢掉');
+  for (const bad of ['', '   ', 42, null, { t: 1 }]) assert.strictEqual('aiText' in A.cleanTurn(draft(1, { aiText: bad })), false, `不是非空字符串：丢掉 ${JSON.stringify(bad)}`);
+  assert.strictEqual(A.cleanTurn(draft(1, { aiText: 'x'.repeat(9000) })).aiText.length, A.TEXT_CHARS);
+  assert.strictEqual('aiText' in A.cleanTurn(draft(1)), false);
+  assert.strictEqual('aiText' in A.cleanTurn(me('报价', { aiText: ai })), false, '只有草稿带 aiText');
+  s.set('a1', K2, { turns: [me('报价'), draft(1, { aiText: ai }), me('短一点'), draft(2)] });
+  assert.strictEqual(s.flush(), true);
+  const s2 = new A.AiReplyStore(file, clock);
+  assert.deepStrictEqual(s2.get('a1', K2).turns.map((x) => x.aiText), [undefined, ai, undefined, undefined]);
+  s.set('a1', K2, null);
+  s.flush();
+  s = new A.AiReplyStore(file, clock);
+
   // 3) 兼容旧磁盘：旧 _prefs.keep、旧 sel 字段、以及 1.0.26 versions 结构均不崩溃
   const ver = (n, extra = {}) => ({ n, reply: `Hi Emma, version ${n}`, zh: `你好 Emma，第 ${n} 版`, by: n === 1 ? '报价 5 美金' : '短一点', edited: n === 2, ...extra });
   fs.writeFileSync(file, JSON.stringify({
