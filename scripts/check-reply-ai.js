@@ -112,12 +112,46 @@ assert.strictEqual(longSide, `「x」改成「${'y'.repeat(39)}…」`, '每边�
   E(noSpace, `${noSpace.slice(0, 3999)}y`);
   const mid = Array.from({ length: 700 }, (_, i) => `w${i}`).join(' ');
   assert.strictEqual(E(mid, mid.replace(' w350 ', ' w351x ')), '「w350」改成「w351x」', '1400 个词内照样精确');
+  // 1499×1499 个词、头尾都不同：整张 LCS 表都要算
+  const big = (tag) => Array.from({ length: 750 }, (_, i) => (i === 0 || i === 749 ? `${tag}${i}` : `w${i}`)).join(' ');
+  const bigA = big('a');
+  const bigB = big('b');
+  const seg = new Intl.Segmenter(undefined, { granularity: 'word' });
+  assert.strictEqual([...seg.segment(bigA)].length, 1499);
+  assert.strictEqual(E(bigA, bigB), '「a0」改成「b0」；「a749」改成「b749」');
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   assert(ms < 200, `4000×4000 字要在 200ms 内：${ms.toFixed(1)}ms`);
 }
+// 只差空白不算改；半个 emoji 不出现；截到 40 字后两边一样时标多处
+assert.strictEqual(E('Hi Emma,thanks for asking.', 'Hi Emma, thanks for asking.'), '', '加个空格：不算改');
+assert.strictEqual(E('Total:5 boxes', 'Total: 5 boxes'), '');
+assert.strictEqual(E('$5/box', '$5 / box'), '');
+assert.strictEqual(E('Hi Emma,the price is $3.2/box and MOQ is 100.', 'Hi Emma, the price is $5/box and MOQ is 100.'), '「$3.2/box」改成「$5/box」', '空格加的不列出来');
+{
+  const e = '😊'.repeat(6);
+  const out = E(`Hi Emma, price ${e}/3.2/${e} per box today, thanks.`, `Hi Emma, price ${e}/5/${e} per box today, thanks.`);
+  assert(out.includes('3.2') && out.includes('5'), out);
+  assert(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(out), `扩的时候切开了 emoji：${out}`);
+}
+assert.strictEqual(E(`Note: ${'x'.repeat(50)}1 end`, `Note: ${'x'.repeat(50)}2 end`), '多处', '截断后两边看着一样');
 const edited = { who: 'ai', kind: 'draft', reply: 'Hi Emma,\nthe price is $5/box.', zh: '', aiText: 'Hi Emma, the price is $3.2/box.', edited: false };
 assert.deepStrictEqual(R.talkRounds([me('报价'), edited]), [['业务员：报价', 'AI 回复草稿（业务员已改：「$3.2/box」改成「$5/box」）：Hi Emma, the price is $5/box.']]);
 assert.deepStrictEqual(R.talkRounds([me('报价'), { ...edited, aiText: 'Hello there' , reply: 'Totally different words here now' }])[0][1], 'AI 回复草稿（业务员已改多处）：Totally different words here now');
+{
+  // 只给最新 3 条改过的草稿算改了哪里，更早的标多处
+  const turns = [];
+  for (let i = 1; i <= 5; i++) turns.push(me(`第 ${i} 版`), { ...edited, reply: `Hi Emma, the price is $${i}/box.`, aiText: `Hi Emma, the price is $${i}.5/box.` });
+  turns.push(me('再来'), { ...edited, aiText: undefined });
+  const marks = R.talkRounds(turns).map((r) => r[1].replace(/：Hi Emma.*$/, ''));
+  assert.deepStrictEqual(marks, [
+    'AI 回复草稿（业务员已改多处）',
+    'AI 回复草稿（业务员已改多处）',
+    'AI 回复草稿（业务员已改：「$3.5/box」改成「$3/box」）',
+    'AI 回复草稿（业务员已改：「$4.5/box」改成「$4/box」）',
+    'AI 回复草稿（业务员已改：「$5.5/box」改成「$5/box」）',
+    'AI 回复草稿',
+  ]);
+}
 assert.deepStrictEqual(R.talkRounds([me('报价'), { ...edited, aiText: undefined }])[0][1], 'AI 回复草稿：Hi Emma, the price is $5/box.', '没改：行不变');
 assert.deepStrictEqual(R.talkRounds([me('报价'), { ...edited, aiText: 'Hi Emma, the price is  $5/box. ' }])[0][1], 'AI 回复草稿：Hi Emma, the price is $5/box.', '只差空白：行不变');
 {

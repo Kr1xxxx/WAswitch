@@ -286,32 +286,45 @@ function draftEdits(before, after, maxChars = 160) {
     let k = 0;
     while (gluedL && k < EDIT_WIDEN && as - k > 0 && bs - k > 0 && a[as - k - 1] === b[bs - k - 1] && wordish(a[as - k - 1])) k++;
     while (k > 0 && /[([{"'“‘]/.test(a[as - k])) k--;
+    if (k > 0 && /[\uDC00-\uDFFF]/.test(a[as - k])) k--; // 不从半个 emoji 开始
     as -= k; bs -= k;
     k = 0;
     while (gluedR && k < EDIT_WIDEN && ae + k < a.length && be + k < b.length && a[ae + k] === b[be + k] && wordish(a[ae + k])) k++;
     while (k > 0 && /[.,!?;:)\]}"'”’]/.test(a[ae + k - 1])) k--;
+    if (k > 0 && /[\uD800-\uDBFF]/.test(a[ae + k - 1])) k--; // 不在半个 emoji 处结束
     ae += k; be += k;
     const prev = spans[spans.length - 1];
     if (prev && as <= prev.ae) { prev.ae = Math.max(prev.ae, ae); prev.be = Math.max(prev.be, be); continue; }
     spans.push({ as, ae, bs, be });
   }
+  // 只差空白的一段不算改动；全是空白返回 ''
   const items = [];
   for (const s of spans) {
-    const x = capSide(oneLine(a.slice(s.as, s.ae)));
-    const y = capSide(oneLine(b.slice(s.bs, s.be)));
+    const x0 = oneLine(a.slice(s.as, s.ae));
+    const y0 = oneLine(b.slice(s.bs, s.be));
+    if (x0 === y0) continue;
+    const x = capSide(x0);
+    const y = capSide(y0);
+    if (x === y) return EDIT_MANY; // 改在 40 字以后，截出来看不出差别
     if (x && y) items.push(`「${x}」改成「${y}」`);
     else if (y) items.push(`加了「${y}」`);
     else if (x) items.push(`删了「${x}」`);
   }
-  if (!items.length || items.length > EDIT_ITEMS) return EDIT_MANY;
+  if (!items.length) return '';
+  if (items.length > EDIT_ITEMS) return EDIT_MANY;
   const out = items.join('；');
   return out.length > maxChars ? EDIT_MANY : esc(out);
 }
 
 // 此前对话记录（[{ who: 'me'|'ai', kind, text, say, reply }]，从旧到新）-> 按轮分组，裁的时候整轮去掉
+// 业务员改过的草稿，只给最新 EDIT_DRAFTS 条算改了哪里，更早的标「多处」（省得每轮算 20 遍）
+const EDIT_DRAFTS = 3;
+const isEdited = (t) => !!t && typeof t === 'object' && t.who === 'ai' && t.kind === 'draft' && typeof t.aiText === 'string' && oneLine(t.aiText) !== oneLine(t.reply);
 function talkRounds(turns) {
   const rounds = [];
-  for (const t of (Array.isArray(turns) ? turns : []).slice(-TALK_TURNS)) {
+  const list = (Array.isArray(turns) ? turns : []).slice(-TALK_TURNS);
+  const precise = new Set(list.filter(isEdited).slice(-EDIT_DRAFTS));
+  for (const t of list) {
     if (!t || typeof t !== 'object') continue;
     const lines = [];
     if (t.who === 'me') {
@@ -319,7 +332,8 @@ function talkRounds(turns) {
     } else if (t.who === 'ai' && t.kind === 'draft' && oneLine(t.reply)) {
       if (oneLine(t.say)) lines.push(`AI 说明：${esc(oneLine(t.say).slice(0, TALK_TEXT))}`);
       const text = esc(oneLine(t.reply).slice(0, DRAFT_CHARS));
-      const edits = typeof t.aiText === 'string' ? draftEdits(t.aiText, t.reply) : '';
+      // 最长一行 14 + 160 + 2 + 4000 = 4176 字，不超过服务端 talk 单条上限 4200
+      const edits = !isEdited(t) ? '' : (precise.has(t) ? draftEdits(t.aiText, t.reply) : EDIT_MANY);
       if (edits === EDIT_MANY) lines.push(`AI 回复草稿（业务员已改多处）：${text}`);
       else if (edits) lines.push(`AI 回复草稿（业务员已改：${edits}）：${text}`);
       else lines.push(`AI 回复草稿：${text}`);
