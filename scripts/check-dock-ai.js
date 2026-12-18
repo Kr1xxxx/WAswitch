@@ -1073,20 +1073,36 @@ const run = async () => {
   });
   await window.__wait(150);
   // 按钮行：放进输入框、换一版、简洁点、复制（含待填项在最后），350 宽里一行放得下
-  const actsRow = () => {
+  const actsMeasure = () => {
     const acts = document.querySelector('.ar-latest .ar-acts');
     const kids = [...acts.children].filter((el) => el.offsetParent);
-    const cr = acts.closest('.ar-card').getBoundingClientRect();
+    const btns = kids.filter((el) => el.tagName === 'BUTTON');
+    const cs = getComputedStyle(acts);
+    const ar0 = acts.getBoundingClientRect();
+    const right = ar0.right - parseFloat(cs.borderRightWidth) - parseFloat(cs.paddingRight);
+    const left = ar0.left + parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft);
+    const note = acts.querySelector('.ar-gap-note');
     return {
       order: kids.map((el) => el.textContent.trim()),
-      oneRow: new Set(kids.map((el) => { const r = el.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2); })).size === 1,
-      inside: kids.every((el) => { const r = el.getBoundingClientRect(); return r.left >= cr.left - 0.5 && r.right <= cr.right + 0.5; }),
-      noOverlap: kids.every((el, i) => i === 0 || kids[i - 1].getBoundingClientRect().right <= el.getBoundingClientRect().left + 0.5),
+      buttonsOneRow: new Set(btns.map((el) => { const r = el.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2); })).size === 1,
+      noScroll: acts.scrollWidth <= acts.clientWidth,
+      inRow: kids.every((el) => { const r = el.getBoundingClientRect(); return r.left >= left - 0.5 && r.right <= right + 0.5; }),
+      noteRight: note && note.offsetParent ? Math.abs(note.getBoundingClientRect().right - right) <= 0.5 : null,
       clipped: kids.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className),
       lay: window.__layout(),
     };
   };
-  const cardRow1 = actsRow();
+  // 平时和点了复制（「已复制」更宽）两种样子都量
+  const actsRow = async () => {
+    const rest = actsMeasure();
+    window.__copyOk = true;
+    document.querySelector('.ar-latest .ar-copy').click();
+    await window.__wait(60);
+    const copied = { ...actsMeasure(), copyText: document.querySelector('.ar-latest .ar-copy').textContent.trim() };
+    await window.__wait(1300);
+    return { rest, copied };
+  };
+  const cardRow1 = await actsRow();
 
   // 改稿：4 改 5、40 改 50（一个个字打进去）
   const rb = document.querySelector('.ar-latest .ar-reply');
@@ -1264,7 +1280,7 @@ const run = async () => {
     aiCtx: { last: ['Was kostet eine Box?'], incomingSig: 'sig-card-3' },
   });
   await window.__wait(150);
-  const gapRow = actsRow();
+  const gapRow = await actsRow();
 
   out.card = {
     zhAfterNew, zhShownSpace, spaceHasAiText: 'aiText' in spaceSaved, gapShort, gapNewline, gapLong, slowMs, slowMs2, perfZhHidden,
@@ -1579,8 +1595,13 @@ app.whenReady().then(async () => {
   const A0 = 'Hallo Frau Schmidt, eine Box kostet 4 USD, der Versand 40 USD.';
   const A1 = 'Hallo Frau Schmidt, eine Box kostet 5 USD, der Versand 50 USD.';
   const ROW = ['放进输入框', '换一版', '简洁点', '复制'];
-  assert.deepStrictEqual(C.cardRow1.order, ROW, `按钮行顺序：${JSON.stringify(C.cardRow1)}`);
-  assert.deepStrictEqual([C.cardRow1.oneRow, C.cardRow1.inside, C.cardRow1.noOverlap, C.cardRow1.clipped, C.cardRow1.lay.pw, C.cardRow1.lay.wrapped, C.cardRow1.lay.clipped, C.cardRow1.lay.noXScroll], [true, true, true, [], 350, [], [], true], `350 宽里按钮行不换行不裁切：${JSON.stringify(C.cardRow1)}`);
+  const rowOk = (m, what) => {
+    assert.deepStrictEqual([m.buttonsOneRow, m.noScroll, m.inRow, m.clipped, m.lay.pw, m.lay.wrapped, m.lay.clipped, m.lay.noXScroll], [true, true, true, [], 350, [], [], true], `350 宽里${what}：按钮同一行，不出按钮行、不裁切：${JSON.stringify(m)}`);
+  };
+  assert.deepStrictEqual(C.cardRow1.rest.order, ROW, `按钮行顺序：${JSON.stringify(C.cardRow1)}`);
+  assert.strictEqual(C.cardRow1.copied.copyText, '已复制');
+  rowOk(C.cardRow1.rest, '平时');
+  rowOk(C.cardRow1.copied, '点了复制');
   assert.strictEqual(C.editedVal, A1);
   assert.deepStrictEqual([C.zhShownBefore, C.zhHiddenLive, C.zhHiddenRerender], [true, true, true], '改了稿子，中文意思边打边藏起来，重画后也不出来');
   assert.deepStrictEqual([C.zhHiddenEdit2, C.zhShownRevert], [true, true], '改回原样，中文意思又出来');
@@ -1600,8 +1621,10 @@ app.whenReady().then(async () => {
   assert(C.shorterCalls.ask.startsWith('请把这版回复改得更简短') && C.shorterCalls.ask.includes(A1) && !C.shorterCalls.ask.includes('4 USD'), `「简洁点」带当前改过的稿子：${C.shorterCalls.ask}`);
   assert.deepStrictEqual(C.shorterCalls.drafts, [[A1, A0]], '改过的卡点简洁点，aiText 照样发');
   assert.strictEqual(C.shorterMe, '简洁点', '用户气泡显示「简洁点」');
-  assert.deepStrictEqual(C.gapRow.order, [...ROW, '含待填项'], `有待填项时按钮行顺序：${JSON.stringify(C.gapRow)}`);
-  assert.deepStrictEqual([C.gapRow.oneRow, C.gapRow.inside, C.gapRow.noOverlap, C.gapRow.clipped, C.gapRow.lay.pw, C.gapRow.lay.wrapped, C.gapRow.lay.clipped, C.gapRow.lay.noXScroll], [true, true, true, [], 350, [], [], true], `350 宽里带待填项也不换行不裁切：${JSON.stringify(C.gapRow)}`);
+  assert.deepStrictEqual(C.gapRow.rest.order, [...ROW, '含待填项'], `有待填项时按钮行顺序：${JSON.stringify(C.gapRow)}`);
+  rowOk(C.gapRow.rest, '带待填项');
+  rowOk(C.gapRow.copied, '带待填项点了复制');
+  assert.deepStrictEqual([C.gapRow.rest.noteRight, C.gapRow.copied.noteRight], [true, true], '含待填项靠右');
   assert.deepStrictEqual(C.regenCall.map((t) => [t.reply, t.aiText]), [[A1, A0]], '取消后、改过的卡点换一版都带 aiText');
   assert.deepStrictEqual(C.savedAfterNew, [false, false], 'AI 写出新稿后旧稿不再有 aiText');
   assert.deepStrictEqual(C.afterNewCall.map((t) => 'aiText' in t), [false, false], '新稿之后的请求不带 aiText');

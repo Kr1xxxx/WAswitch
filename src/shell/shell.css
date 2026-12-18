@@ -942,7 +942,7 @@ body.wa-view #panel { border-left-color: transparent; }
 .ar-mark { position: absolute; box-sizing: content-box; margin-top: -2px; padding-block: 2px; border-radius: var(--r-s); background: var(--amber-3); box-shadow: 0 0 0 var(--hair) var(--amber-7); }
 .ar-zh { padding-top: 8px; border-top: var(--hair) solid var(--gold-4); font-size: var(--fs-m); font-weight: var(--fw-regular); line-height: 1.55; color: var(--sand-11); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .ar-tok { display: inline-block; max-width: 100%; color: var(--amber-11); font-weight: var(--fw-regular); text-spacing-trim: space-all; }
-.ar-acts { display: flex; align-items: center; gap: 6px; margin-top: 2px; min-width: 0; white-space: nowrap; }
+.ar-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; row-gap: 6px; margin-top: 2px; min-width: 0; white-space: nowrap; }
 .ar-put { flex: none; display: inline-flex; align-items: center; height: var(--h-m); padding: 0 10px; border: 0; border-radius: var(--r-m); font: inherit; font-size: var(--fs-s); font-weight: var(--fw-regular); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
 .ar-put.btn.primary { font-size: var(--fs-s); font-weight: var(--fw-strong); }
 .ar-put.done { background: var(--green-9); color: var(--white); }
