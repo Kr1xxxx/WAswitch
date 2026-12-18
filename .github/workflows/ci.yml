@@ -296,8 +296,8 @@ jobs:
         run: node scripts/check-security-723.js
       - name: 单号超时隔离、busy 复位、后台卡死自愈、10 分钟 3 次重建限频与事件白名单自检（#27）
         run: node scripts/check-timeout-hang.js
-      - name: 翻译数字核对自检（零误报/必报矩阵、outcache 缓存重算与上下文隔离、翻译页签/AI 回复/气泡三条链路）
-        run: node scripts/check-number-check.js
+      - name: 翻译提醒自检（原文没有的链接、电话、邮箱；outcache 缓存重算与上下文隔离、翻译页签/AI 回复/气泡三条链路；数字不再核对）
+        run: node scripts/check-tr-warn.js
       - name: 线路中途断线检测（零覆盖 webRequest、独立 netDown、电脑没网）与开机 loading 状态自检（#28、#33）
         run: node scripts/check-net-watch.js
       - name: 开机与解锁非阻塞错峰启动队列、缓存清点后置与冷启动耗时打点自检（#46）

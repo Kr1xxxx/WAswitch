@@ -15,6 +15,7 @@ const AR_MODEL_RE = /^(?:auto|[a-z0-9_-]{1,32}:[a-zA-Z0-9._:/-]{1,96})$/;
 const AR_QUICK_DRAFT_ASK = '结合最近聊天，帮我直接起草一条自然得体的回复';
 const AR_QUICK_DRAFT_LABEL = '帮我回';
 const AR_REGEN_LABEL = '换一版';
+const AR_SHORTER_LABEL = '简洁点';
 const AR_MSGS = [10, 20, 40]; // AI 读最近几条消息（ai-replies.js 的 MSGS_CHOICES）
 
 const ar = {
@@ -82,6 +83,19 @@ function arRegen(turnIdx) {
   if (!v || v.kind !== 'draft' || !arCanQuickDraft()) return;
   arGapEnd();
   arSend(arRegenAsk(v.reply), AR_REGEN_LABEL);
+}
+
+function arShorterAsk(replyText) {
+  const prev = String(replyText || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+  if (!prev) return '请把上一版回复改得更简短，只留要紧的话。';
+  return `请把这版回复改得更简短，只留要紧的话，意思和里面的金额、数量、日期不变：「${prev}」`;
+}
+
+function arShorter(turnIdx) {
+  const v = ar.turns[turnIdx];
+  if (!v || v.kind !== 'draft' || !arCanQuickDraft()) return;
+  arGapEnd();
+  arSend(arShorterAsk(v.reply), AR_SHORTER_LABEL);
 }
 
 function arCleanModels(raw) {
@@ -426,7 +440,7 @@ function arMirror(edit, text) {
   const node = mirror.firstChild;
   const marks = [];
   if (node && edit.isConnected) {
-    const at = layer.getBoundingClientRect(); // 标黄层贴着框的内边距盒，按它算位置
+    const at = edit.getBoundingClientRect();
     arGaps(text).forEach((g, i) => {
       const r = document.createRange();
       r.setStart(node, g.start);
@@ -623,7 +637,7 @@ function arZhStale(v) {
 }
 const arShowZh = (v) => { const zh = String(v.zh || '').trim(); return !!zh && zh !== String(v.reply || '').trim() && !arMostlyZh(v.reply); };
 
-// 建议回复卡：顶上「回复 + 对话名 + 复制」，中间暖纸框里是外文回复（直接改，待填项标黄），下面中文意思，最下面「换一版」和「放进输入框」
+// 建议回复白卡：外文回复（支持微调与复制，待填项标黄）+ 中文意思 + 独立「放进输入框」「换一版」「简洁点」与「复制」
 function arDraftCard(v, idx) {
   const box = h('textarea', { class: 'ar-reply', 'data-k': `reply-${idx}`, maxlength: '4000', readonly: ar.busy, 'aria-label': '回复' }, v.reply);
   const edit = h('div', { class: 'ar-edit' }, h('div', { class: 'ar-mirror', 'aria-hidden': 'true' }), h('div', { class: 'ar-marks', 'aria-hidden': 'true' }), box);
@@ -649,34 +663,29 @@ function arDraftCard(v, idx) {
     onclick: () => arRegen(idx),
   }, AR_REGEN_LABEL);
 
-  const copyIdle = () => { copy.classList.remove('ok'); copy.replaceChildren(icon('copy', 14)); copy.setAttribute('aria-label', '复制'); copy.title = '复制'; };
+  const shorter = h('button', {
+    class: 'ar-regen ar-shorter',
+    type: 'button',
+    disabled: !arCanQuickDraft(),
+    onclick: () => arShorter(idx),
+  }, AR_SHORTER_LABEL);
+
   const copy = h('button', {
     class: 'ar-copy',
     type: 'button',
-    'aria-label': '复制',
-    title: '复制',
     onclick: async () => {
       if (box.value && await window.wa.panelCopy(box.value)) {
         copy.classList.add('ok');
-        copy.replaceChildren(icon('check', 14), h('span', null, '已复制'));
-        copy.setAttribute('aria-label', '已复制');
-        copy.title = '已复制';
+        copy.textContent = '已复制';
         clearTimeout(copy._t);
-        copy._t = setTimeout(copyIdle, 1200);
+        copy._t = setTimeout(() => { copy.classList.remove('ok'); copy.textContent = '复制'; }, 1200);
       }
     },
-  }, icon('copy', 14));
+  }, '复制');
 
-  const to = dk.st && typeof dk.st.title === 'string' ? dk.st.title.trim() : '';
-  const head = h('div', { class: 'ar-card-head' },
-    h('span', { class: 'ar-card-title' }, '回复'),
-    to ? h('span', { class: 'ar-card-to', title: to }, to) : null,
-    copy);
-
-  const acts = h('div', { class: 'ar-acts' }, regen, gapNote, put);
+  const acts = h('div', { class: 'ar-acts' }, put, regen, shorter, copy, gapNote);
   const zhEl = arShowZh(v) ? h('div', { class: 'ar-zh', hidden: arZhStale(v) }, arZhText(v.zh)) : null;
   const card = h('div', { class: 'ar-card', 'data-turn-idx': String(idx) },
-    head,
     edit,
     zhEl,
     acts);
@@ -1085,7 +1094,7 @@ function arRender(force = false) {
   const base = JSON.stringify([st.accountId, st.chatKey, hint]);
   const overFlag = st.aiOver ? '1' : '0';
   const overChanged = host.dataset.over !== undefined && overFlag !== host.dataset.over;
-  const sig = JSON.stringify([base, st.title || '', !!st.aiOver, st.aiCtx ? st.aiCtx.last : null, arIncomingSig(st), ar.hasNewIncoming, ar.prefs, ar.models, arTarget(st)]);
+  const sig = JSON.stringify([base, !!st.aiOver, st.aiCtx ? st.aiCtx.last : null, arIncomingSig(st), ar.hasNewIncoming, ar.prefs, ar.models, arTarget(st)]);
   const modelsSig = JSON.stringify(ar.models);
   const modelsChanged = host.dataset.models !== undefined && modelsSig !== host.dataset.models;
   arSyncBoxTools();

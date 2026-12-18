@@ -11,9 +11,7 @@
 const crypto = require('crypto');
 const { textKey, cleanVia, VIEW_MAX } = require('./trstore');
 const { isChinese } = require('./langdetect');
-const { PREFIX: NUM_WARN_PREFIX, numberWarn } = require('./number-check');
 const TrInfo = require('./shell/tr-info');
-const restoredWarn = (text, tr, edited) => (!edited && text && tr ? numberWarn(text, tr, { targetLang: '中文' }) : []);
 
 const KEEP_PER_ACCOUNT = 200;
 const BACKFILL = 5; // 打开自动翻译或切到一个对话时，最近 5 条没翻的照常自动翻（算额度）
@@ -213,12 +211,8 @@ function inlineClicks(clicks, list, accId, activeId, counts) {
 
 function inlineWarnText(list) {
   if (!Array.isArray(list) || !list.length) return '';
-  const nums = list.filter((w) => typeof w === 'string' && w.startsWith(NUM_WARN_PREFIX));
-  const contacts = list.filter((w) => typeof w === 'string' && w && !w.startsWith(NUM_WARN_PREFIX));
-  const parts = [];
-  if (contacts.length) parts.push(`译文里有原文没有的内容：${contacts.slice(0, 3).join('、')}`);
-  if (nums.length) parts.push(nums[0]);
-  return parts.join('；');
+  const contacts = list.filter((w) => typeof w === 'string' && w);
+  return contacts.length ? `译文里有原文没有的内容：${contacts.slice(0, 3).join('、')}` : '';
 }
 
 // 一条消息下面显示什么：k = done（译文）| busy（翻译中）| error（原因 + 重试）| manual（「翻译」按钮）；不用翻的（skip）不显示
@@ -529,7 +523,7 @@ class FloatCore {
         const saved = this.deps.store ? this.deps.store.getKey(accId, item.ck, item.k) : null;
         if (saved && typeof saved.text === 'string' && saved.text.trim()) {
           const tr = saved.edited ? saved.tr : dropGist(saved.tr);
-          Object.assign(item, { state: 'done', text: saved.text, tr, edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved), warn: restoredWarn(saved.text, tr, saved.edited) });
+          Object.assign(item, { state: 'done', text: saved.text, tr, edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved), warn: [] });
         }
         else {
           // 转过、还没翻成的：用存着的文字照常翻，不再转；以前没听出话的显示原因，用户点「重试」才再转
@@ -552,7 +546,7 @@ class FloatCore {
       }
       if (skip) item.state = 'skip';
       else if (saved) {
-        item.state = 'done'; item.tr = saved.edited || this.keepGist(item.text) ? saved.tr : dropGist(saved.tr); item.edited = !!saved.edited; item.fixed = !!saved.fixed; item.via = viaOf(saved); item.warn = restoredWarn(item.text, item.tr, saved.edited);
+        item.state = 'done'; item.tr = saved.edited || this.keepGist(item.text) ? saved.tr : dropGist(saved.tr); item.edited = !!saved.edited; item.fixed = !!saved.fixed; item.via = viaOf(saved); item.warn = [];
         if (!saved.text) this.deps.store.fillText(accId, item.ck, textKey(item.text), item.text); // 以前存的没有原文：这次读到了，补上
       }
       st.items.set(h, item);
@@ -628,7 +622,7 @@ class FloatCore {
     const saved = this.deps.store && item.ck ? this.deps.store.get(accId, item.ck, item.text) : null;
     if (saved) {
       const tr = saved.edited || this.keepGist(item.text) ? saved.tr : dropGist(saved.tr);
-      Object.assign(item, { state: 'done', tr, edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved), warn: restoredWarn(item.text, tr, saved.edited) });
+      Object.assign(item, { state: 'done', tr, edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved), warn: [] });
       return;
     }
     item.redo = (item.redo || 0) + 1;
@@ -755,7 +749,7 @@ class FloatCore {
         const voice = typeof x.v === 'number';
         const text = typeof rec.text === 'string' && (voice || textKey(rec.text) === x.k) ? rec.text : '';
         const tr = rec.edited || this.keepGist(text) ? rec.tr : dropGist(rec.tr);
-        item = { h: x.h, ck, k: x.k, text, t: x.t, state: 'done', tr, edited: !!rec.edited, fixed: !!rec.fixed, via: viaOf(rec), err: '', warn: restoredWarn(text, tr, rec.edited), note: '', ...(voice ? { voice: x.v } : {}) };
+        item = { h: x.h, ck, k: x.k, text, t: x.t, state: 'done', tr, edited: !!rec.edited, fixed: !!rec.fixed, via: viaOf(rec), err: '', warn: [], note: '', ...(voice ? { voice: x.v } : {}) };
         st.items.set(x.h, item);
       }
       out.push(x.h);
@@ -885,9 +879,7 @@ class FloatCore {
       item.edited = false;
       item.fixed = true;
       const baseWarn = Array.isArray(item.suggestWarn) ? item.suggestWarn : [];
-      const keep = baseWarn.filter((w) => typeof w === 'string' && !w.startsWith(NUM_WARN_PREFIX));
-      const nums = item.text ? numberWarn(item.text, item.tr, { targetLang: '中文' }) : [];
-      item.warn = nums.length ? keep.concat(nums) : keep;
+      item.warn = baseWarn.filter((w) => typeof w === 'string' && w);
       item.via = item.suggestVia || item.via;
       this.save(accId, item);
     }
@@ -934,7 +926,6 @@ class FloatCore {
   fillItem(accId, item, text, quiet = false) {
     if (item.text || !item.k || !text.trim() || textKey(text) !== item.k) return false;
     item.text = text;
-    if (item.tr && !item.edited) item.warn = restoredWarn(item.text, item.tr, item.edited);
     if (this.deps.store && item.ck) this.deps.store.fillText(accId, item.ck, item.k, text);
     if (!quiet) this.onChange(accId);
     return true;
@@ -1264,7 +1255,7 @@ class FloatCore {
       const saved = store ? store.getKey(accId, item.ck, item.k) : null;
       if (saved && typeof saved.text === 'string' && saved.text.trim()) {
         const tr = saved.edited ? saved.tr : dropGist(saved.tr);
-        return Object.assign(item, { state: 'done', text: saved.text, tr, edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved), warn: restoredWarn(saved.text, tr, saved.edited) });
+        return Object.assign(item, { state: 'done', text: saved.text, tr, edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved), warn: [] });
       }
       const heard = store && store.getHeard ? store.getHeard(accId, item.ck, item.k) : null;
       if (heard !== null && !heard.trim()) return Object.assign(item, { state: 'error', err: '没听出说的话', errKind: 'empty' });
@@ -1276,7 +1267,7 @@ class FloatCore {
     const saved = store ? store.get(accId, item.ck, item.text) || this.sameMessage(accId, item, views) : null;
     if (saved) {
       const tr = saved.edited || this.keepGist(item.text) ? saved.tr : dropGist(saved.tr);
-      Object.assign(item, { state: 'done', tr, edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved), warn: restoredWarn(item.text, tr, saved.edited) });
+      Object.assign(item, { state: 'done', tr, edited: !!saved.edited, fixed: !!saved.fixed, via: viaOf(saved), warn: [] });
     }
     return item;
   }

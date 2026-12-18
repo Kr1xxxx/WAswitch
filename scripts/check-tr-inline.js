@@ -87,7 +87,7 @@ ${realText('R1', '10:07', 'Und Nummer 1 in Rot?', true)}
 window.addEventListener('copy', (e) => { if (!window.__earlyCopy) return; e.clipboardData.setData('text/plain', 'WA'); e.clipboardData.setData('text/html', '<b></b>'); e.preventDefault(); }, true);</script>
 </body></html>`;
 
-const ANSWER = { 1: '你好，1 号还有货吗？', 2: '太好了，2 号有自然黑吗？', 3: '3 号可以用 PayPal 付款吗？' };
+const ANSWER = { 1: '你好，1 号还有货吗？', 2: '太好了，2 号有自然黑吗？', 3: '3 号可以用 PayPal 付款吗？', 4: '4 号的价目表在 https://x.example/a' }; // 4：译文多了原文没有的链接
 
 (async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'waswitch-trinline-'));
@@ -547,8 +547,19 @@ const ANSWER = { 1: '你好，1 号还有货吗？', 2: '太好了，2 号有自
     const t4 = await waitFor(async () => (await trOf('IN4')) === ANSWER[1], 10000);
     check(t4 >= 0, `工作台关着，新来的消息下面也放了译文（${t4} 毫秒）`);
     const w4 = await warnOf('IN4');
-    check(typeof w4 === 'string' && w4.includes('数字和原文不一样：') && w4.includes('24 Zoll'), `译文漏掉 24 Zoll 时气泡内显示数字提醒（${w4}）`);
+    check(w4 === null, `译文漏掉 24 Zoll 也不再提醒数字（${w4}）`);
     check((await warnOf('IN1')) === null && (await warnOf('IN2')) === null, '序号 1 号 / 2 号零误报');
+    // 译文里多了原文没有的链接：气泡里照样提醒
+    await pageC.evaluate(`(() => {
+      const app = document.querySelector('[role="application"]');
+      app.insertAdjacentHTML('beforeend', ${JSON.stringify(msgIn('IN8', '10:12', 'Haben Sie Nummer 4 auch in Blond?'))});
+      const s = document.querySelector('.scroll'); s.scrollTop = s.scrollHeight;
+      return 1;
+    })()`);
+    const t8 = await waitFor(async () => (await trOf('IN8')) === ANSWER[4], 10000);
+    check(t8 >= 0, `带链接的译文放好了（${t8} 毫秒）`);
+    const w8 = await warnOf('IN8');
+    check(w8 === '译文里有原文没有的内容：https://x.example/a', `译文多了原文没有的链接时气泡内提醒（${w8}）`);
     const read = await shellC.evaluate("window.wa.panelToggle(true)");
     void read;
 

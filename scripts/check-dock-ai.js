@@ -8,7 +8,7 @@
 // 6) 客户新消息感知：已有对话时左侧新消息到达，底部单行纯轻提示条（无重复按钮），点底部「帮我回」起草后清掉绿条并读取最新聊天记录；
 // 7) 复制粘贴友好：活跃选区重绘保护（选区期间 2 秒轮询不冲掉选区，选区清除后自动补画）与 user-select 纪律；
 // 8) 900x600 最小窗口 + 350px 右侧工作台排版不折成一字一行、不裁切；新对话可撤销；额度用完/报错/切对话恢复正常；
-// 9) 建议回复卡：顶上「回复 + 对话名 + 复制」，「放进输入框」在最右；改过的稿子带 aiText（AI 原文）发给 AI，AI 写出新稿后去掉。
+// 9) 建议回复卡：按钮行放进输入框、换一版、简洁点、复制，350 宽一行放得下；改过的稿子带 aiText（AI 原文）发给 AI，AI 写出新稿后去掉。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-dock-ai.js
 const path = require('path');
 const assert = require('assert');
@@ -1062,7 +1062,7 @@ const run = async () => {
     noCrossLeak: !!document.querySelector('.ar-empty') && !document.body.textContent.includes('STALE_REGEN_SHOULD_DROP'),
   };
 
-  // 24) 建议回复卡：顶上「回复 + 对话名 + 复制」，放进输入框在最右；改过的稿子把 AI 原文放进 aiText 发给 AI
+  // 24) 建议回复卡：按钮行顺序和 350 宽排版；改过的稿子把 AI 原文放进 aiText 发给 AI
   const A0 = 'Hallo Frau Schmidt, eine Box kostet 4 USD, der Versand 40 USD.';
   const A1 = 'Hallo Frau Schmidt, eine Box kostet 5 USD, der Versand 50 USD.';
   window.__push({
@@ -1072,49 +1072,21 @@ const run = async () => {
     aiCtx: { last: ['Was kostet eine Box?'], incomingSig: 'sig-card-1' },
   });
   await window.__wait(150);
-  const cardBox = () => document.querySelector('.ar-latest .ar-card');
-  const rightOf = (el) => el.getBoundingClientRect().right;
-  const cardLay = () => {
-    const c = cardBox();
-    const head = c.querySelector('.ar-card-head');
-    const acts = c.querySelector('.ar-acts');
-    const vis = (el) => el && el.offsetParent;
-    const cr = c.getBoundingClientRect();
-    const inside = [...c.querySelectorAll('.ar-card-head > *, .ar-acts > *')].filter(vis).every((el) => { const r = el.getBoundingClientRect(); return r.left >= cr.left - 0.5 && r.right <= cr.right + 0.5; });
-    const headClipped = [...head.querySelectorAll('.ar-card-title, .ar-copy')].filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className);
-    const headH = Math.round(head.getBoundingClientRect().height);
-    const put = acts.querySelector('.ar-put');
-    const others = [...acts.children].filter((el) => vis(el) && el !== put);
-    const copy = head.querySelector('.ar-copy');
+  // 按钮行：放进输入框、换一版、简洁点、复制（含待填项在最后），350 宽里一行放得下
+  const actsRow = () => {
+    const acts = document.querySelector('.ar-latest .ar-acts');
+    const kids = [...acts.children].filter((el) => el.offsetParent);
+    const cr = acts.closest('.ar-card').getBoundingClientRect();
     return {
-      title: head.querySelector('.ar-card-title').textContent,
-      to: head.querySelector('.ar-card-to') ? head.querySelector('.ar-card-to').textContent : null,
-      order: [...head.children].map((el) => el.className),
-      copyLabel: copy.getAttribute('aria-label'),
-      copyRight: Math.abs(rightOf(copy) - rightOf(head)) <= 0.5,
-      putRight: Math.abs(rightOf(put) - rightOf(acts)) <= 0.5 && others.every((el) => rightOf(el) <= put.getBoundingClientRect().left + 0.5),
-      regenFirst: acts.firstElementChild.classList.contains('ar-regen'),
-      headH, inside, headClipped,
+      order: kids.map((el) => el.textContent.trim()),
+      oneRow: new Set(kids.map((el) => { const r = el.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2); })).size === 1,
+      inside: kids.every((el) => { const r = el.getBoundingClientRect(); return r.left >= cr.left - 0.5 && r.right <= cr.right + 0.5; }),
+      noOverlap: kids.every((el, i) => i === 0 || kids[i - 1].getBoundingClientRect().right <= el.getBoundingClientRect().left + 0.5),
+      clipped: kids.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className),
       lay: window.__layout(),
-      cardW: Math.round(cr.width),
     };
   };
-  const cardLay1 = cardLay();
-  // 很长的对话名：省略号收住，「回复」和复制按钮照样完整
-  window.__push({ title: 'Emma Schmidt-Hohenberger (Wimpernstudio Berlin Mitte, Bestellung Dezember)' });
-  await window.__wait(150);
-  const longTo = document.querySelector('.ar-latest .ar-card-to');
-  const cardLayLong = { ...cardLay(), toCut: longTo.scrollWidth > longTo.clientWidth, toEllipsis: getComputedStyle(longTo).textOverflow };
-  window.__push({ title: 'Emma Schmidt' });
-  await window.__wait(150);
-  // 复制：图标按钮，点了 1.2 秒里显示「已复制」，然后回到「复制」
-  window.__copies = [];
-  window.__copyOk = true;
-  document.querySelector('.ar-latest .ar-copy').click();
-  await window.__wait(80);
-  const copyDone = { label: document.querySelector('.ar-latest .ar-copy').getAttribute('aria-label'), text: document.querySelector('.ar-latest .ar-copy').textContent.trim(), copied: window.__copies.slice() };
-  await window.__wait(1300);
-  const copyBack = { label: document.querySelector('.ar-latest .ar-copy').getAttribute('aria-label'), text: document.querySelector('.ar-latest .ar-copy').textContent.trim() };
+  const cardRow1 = actsRow();
 
   // 改稿：4 改 5、40 改 50（一个个字打进去）
   const rb = document.querySelector('.ar-latest .ar-reply');
@@ -1137,7 +1109,6 @@ const run = async () => {
   editTo(rb, A1);
   const zhHiddenLive = zhEl().hidden && !zhEl().offsetParent;
   const editedVal = rb.value;
-  const focusRing = (() => { const cs = getComputedStyle(document.querySelector('.ar-latest .ar-edit')); return `${cs.outlineStyle} ${cs.outlineWidth}`; })();
   rb.blur();
   const saved = async () => { await window.__wait(400); const l = window.__last(); return l && l.d ? l.d.turns.filter((t) => t.kind === 'draft') : null; };
   const savedAfterEdit = (await saved())[0];
@@ -1178,6 +1149,27 @@ const run = async () => {
   await window.__wait(150);
   window.__trReply = null;
   const cancelCall = draftOf(window.__replyCalls[n0]);
+  window.__clear('.ar-ask');
+
+  // 简洁点：改过的卡点了也带当前稿子和 aiText；生成中禁用；用户气泡显示「简洁点」
+  n0 = callsAt();
+  let resolveShorter;
+  window.__trReply = () => new Promise((res) => { resolveShorter = res; });
+  const shorterBtn = document.querySelector('.ar-card[data-turn-idx="1"] .ar-shorter');
+  const shorterEnabledBefore = !shorterBtn.disabled;
+  shorterBtn.click();
+  await window.__wait(80);
+  const shorterBusyDisabled = [...document.querySelectorAll('.ar-shorter')].every((b) => b.disabled);
+  document.querySelectorAll('.ar-shorter').forEach((b) => b.click());
+  await window.__wait(50);
+  const shorterCallCount = callsAt() - n0;
+  resolveShorter({ say: '已经压短了，你看看。' });
+  await window.__wait(150);
+  window.__trReply = null;
+  const shorterCall = window.__replyCalls[n0];
+  const shorterMe = [...document.querySelectorAll('.ar-me')].map((el) => el.textContent.trim()).pop();
+  const shorterCalls = { ask: shorterCall.ask, drafts: draftOf(shorterCall).map((t) => [t.reply, t.aiText]), count: shorterCallCount };
+  const shorterEnabledAfter = !document.querySelector('.ar-card[data-turn-idx="1"] .ar-shorter').disabled;
   window.__clear('.ar-ask');
 
   // 改过的卡点「换一版」：也带 aiText；AI 写出新稿后，旧稿的 aiText 去掉
@@ -1264,11 +1256,21 @@ const run = async () => {
   const slowMs2 = performance.now() - t0;
   const perfZhHidden = !document.querySelector('.ar-latest .ar-zh').offsetParent;
   pb.blur();
+  // 有待填项时一行放得下：放进输入框、换一版、简洁点、复制、含待填项
+  window.__push({
+    title: 'Emma Schmidt',
+    chatKey: '7777777777777777',
+    aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: 'Hallo Frau Schmidt, eine Box kostet 【价格】, der Versand 【运费】.', zh: '每盒【价格】，运费【运费】。', edited: false }], ask: '', seenIncoming: 'sig-card-3' },
+    aiCtx: { last: ['Was kostet eine Box?'], incomingSig: 'sig-card-3' },
+  });
+  await window.__wait(150);
+  const gapRow = actsRow();
 
   out.card = {
     zhAfterNew, zhShownSpace, spaceHasAiText: 'aiText' in spaceSaved, gapShort, gapNewline, gapLong, slowMs, slowMs2, perfZhHidden,
     zhShownBefore, zhHiddenLive, zhHiddenRerender, zhHiddenEdit2, zhShownRevert,
-    cardLay1, cardLayLong, copyDone, copyBack, editedVal, focusRing, savedAfterEdit,
+    cardRow1, editedVal, savedAfterEdit,
+    shorterEnabledBefore, shorterBusyDisabled, shorterCalls, shorterMe, shorterEnabledAfter, gapRow,
     sayCall, savedAfterSay, failCall, cancelCall, regenCall, savedAfterNew, afterNewCall, revertSaved, revertCall,
   };
 
@@ -1576,17 +1578,9 @@ app.whenReady().then(async () => {
   const C = r.card;
   const A0 = 'Hallo Frau Schmidt, eine Box kostet 4 USD, der Versand 40 USD.';
   const A1 = 'Hallo Frau Schmidt, eine Box kostet 5 USD, der Versand 50 USD.';
-  assert.deepStrictEqual([C.cardLay1.title, C.cardLay1.to], ['回复', 'Emma Schmidt'], `卡片顶上是「回复」加对话名：${JSON.stringify(C.cardLay1)}`);
-  assert.deepStrictEqual(C.cardLay1.order, ['ar-card-title', 'ar-card-to', 'ar-copy'], '顶上依次是「回复」、对话名、复制');
-  assert.strictEqual(C.cardLay1.copyLabel, '复制');
-  assert.strictEqual(C.cardLay1.copyRight, true, '复制在顶上最右');
-  assert.strictEqual(C.cardLay1.putRight, true, '「放进输入框」在最右');
-  assert.strictEqual(C.cardLay1.regenFirst, true, '「换一版」在最左');
-  assert.strictEqual(C.cardLay1.headH, 26, '顶上一行 26 高');
-  assert.deepStrictEqual([C.cardLay1.lay.pw, C.cardLay1.inside, C.cardLay1.headClipped, C.cardLay1.lay.wrapped, C.cardLay1.lay.clipped, C.cardLay1.lay.noXScroll], [350, true, [], [], [], true], `350 宽工作台里卡片不裁切：${JSON.stringify(C.cardLay1)}`);
-  assert.deepStrictEqual([C.cardLayLong.title, C.cardLayLong.inside, C.cardLayLong.headClipped, C.cardLayLong.toCut, C.cardLayLong.toEllipsis, C.cardLayLong.copyRight, C.cardLayLong.lay.noXScroll], ['回复', true, [], true, 'ellipsis', true, true], `长对话名用省略号收住：${JSON.stringify(C.cardLayLong)}`);
-  assert.deepStrictEqual(C.copyDone, { label: '已复制', text: '已复制', copied: [A0] }, '点复制后显示「已复制」');
-  assert.deepStrictEqual(C.copyBack, { label: '复制', text: '' }, '1.2 秒后回到复制图标');
+  const ROW = ['放进输入框', '换一版', '简洁点', '复制'];
+  assert.deepStrictEqual(C.cardRow1.order, ROW, `按钮行顺序：${JSON.stringify(C.cardRow1)}`);
+  assert.deepStrictEqual([C.cardRow1.oneRow, C.cardRow1.inside, C.cardRow1.noOverlap, C.cardRow1.clipped, C.cardRow1.lay.pw, C.cardRow1.lay.wrapped, C.cardRow1.lay.clipped, C.cardRow1.lay.noXScroll], [true, true, true, [], 350, [], [], true], `350 宽里按钮行不换行不裁切：${JSON.stringify(C.cardRow1)}`);
   assert.strictEqual(C.editedVal, A1);
   assert.deepStrictEqual([C.zhShownBefore, C.zhHiddenLive, C.zhHiddenRerender], [true, true, true], '改了稿子，中文意思边打边藏起来，重画后也不出来');
   assert.deepStrictEqual([C.zhHiddenEdit2, C.zhShownRevert], [true, true], '改回原样，中文意思又出来');
@@ -1596,12 +1590,18 @@ app.whenReady().then(async () => {
   assert(C.slowMs < 50 && C.slowMs2 < 50, `六个空、1600 字的稿子每次按键要快：${C.slowMs.toFixed(1)} / ${C.slowMs2.toFixed(1)} ms`);
   assert.strictEqual(C.perfZhHidden, true);
   assert.strictEqual(r.emptyAndGapSync.zhShownAfterGap, true, '只填了待填项，中文意思照样显示');
-  assert.strictEqual(C.focusRing, 'solid 2px', '焦点环在暖纸框上');
   assert.deepStrictEqual([C.savedAfterEdit.reply, C.savedAfterEdit.aiText, C.savedAfterEdit.edited], [A1, A0, true], '改稿后存下 AI 原文');
   assert.deepStrictEqual(C.sayCall.map((t) => [t.reply, t.aiText]), [[A1, A0]], `改稿后发给 AI 带原文：${JSON.stringify(C.sayCall)}`);
   assert.deepStrictEqual(C.savedAfterSay.map((t) => t.aiText), [A0], '只回话时 aiText 留着');
   assert.deepStrictEqual(C.failCall.map((t) => t.aiText), [A0], '只回话后下一次照样带 aiText');
   assert.deepStrictEqual(C.cancelCall.map((t) => t.aiText), [A0], '失败后下一次照样带 aiText');
+  assert.deepStrictEqual([C.shorterEnabledBefore, C.shorterBusyDisabled, C.shorterEnabledAfter], [true, true, true], '「简洁点」生成中禁用，完成后恢复');
+  assert.strictEqual(C.shorterCalls.count, 1, '生成中连点「简洁点」不并发重入');
+  assert(C.shorterCalls.ask.startsWith('请把这版回复改得更简短') && C.shorterCalls.ask.includes(A1) && !C.shorterCalls.ask.includes('4 USD'), `「简洁点」带当前改过的稿子：${C.shorterCalls.ask}`);
+  assert.deepStrictEqual(C.shorterCalls.drafts, [[A1, A0]], '改过的卡点简洁点，aiText 照样发');
+  assert.strictEqual(C.shorterMe, '简洁点', '用户气泡显示「简洁点」');
+  assert.deepStrictEqual(C.gapRow.order, [...ROW, '含待填项'], `有待填项时按钮行顺序：${JSON.stringify(C.gapRow)}`);
+  assert.deepStrictEqual([C.gapRow.oneRow, C.gapRow.inside, C.gapRow.noOverlap, C.gapRow.clipped, C.gapRow.lay.pw, C.gapRow.lay.wrapped, C.gapRow.lay.clipped, C.gapRow.lay.noXScroll], [true, true, true, [], 350, [], [], true], `350 宽里带待填项也不换行不裁切：${JSON.stringify(C.gapRow)}`);
   assert.deepStrictEqual(C.regenCall.map((t) => [t.reply, t.aiText]), [[A1, A0]], '取消后、改过的卡点换一版都带 aiText');
   assert.deepStrictEqual(C.savedAfterNew, [false, false], 'AI 写出新稿后旧稿不再有 aiText');
   assert.deepStrictEqual(C.afterNewCall.map((t) => 'aiText' in t), [false, false], '新稿之后的请求不带 aiText');
