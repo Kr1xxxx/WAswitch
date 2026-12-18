@@ -15,6 +15,7 @@ const AR_MODEL_RE = /^(?:auto|[a-z0-9_-]{1,32}:[a-zA-Z0-9._:/-]{1,96})$/;
 const AR_QUICK_DRAFT_ASK = '结合最近聊天，帮我直接起草一条自然得体的回复';
 const AR_QUICK_DRAFT_LABEL = '帮我回';
 const AR_REGEN_LABEL = '换一版';
+const AR_SHORTER_LABEL = '简洁点';
 const AR_MSGS = [10, 20, 40]; // AI 读最近几条消息（ai-replies.js 的 MSGS_CHOICES）
 
 const ar = {
@@ -22,7 +23,7 @@ const ar = {
   acc: null,
   key: '', // `${号}|${chatKey}`，chatKey 为空表示尚未识别出的新对话
   emptyTitle: '', // 未识别出 chatKey 时记住当前对话标题，识别出来同人才归属
-  turns: [], // 从旧到新：{ who:'me', kind:'ask', text, label? } / { who:'ai', kind:'draft', reply, zh, say?, edited } / { who:'ai', kind:'answer', text }
+  turns: [], // 从旧到新：{ who:'me', kind:'ask', text, label? } / { who:'ai', kind:'draft', reply, zh, say?, edited, aiText? } / { who:'ai', kind:'answer', text }
   ask: '', // 底部框里未发出的草稿
   prefs: { msgs: 20, model: 'auto' }, // 读最近几条聊天 + 选用的模型（主进程持久化，所有对话共用）
   models: [], // 服务器下发的可选模型白名单 [{ id, label, hint }]
@@ -82,6 +83,19 @@ function arRegen(turnIdx) {
   if (!v || v.kind !== 'draft' || !arCanQuickDraft()) return;
   arGapEnd();
   arSend(arRegenAsk(v.reply), AR_REGEN_LABEL);
+}
+
+function arShorterAsk(replyText) {
+  const prev = String(replyText || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+  if (!prev) return '请把上一版回复改得更简短，只留要紧的话。';
+  return `请把这版回复改得更简短，只留要紧的话，意思和里面的金额、数量、日期不变：「${prev}」`;
+}
+
+function arShorter(turnIdx) {
+  const v = ar.turns[turnIdx];
+  if (!v || v.kind !== 'draft' || !arCanQuickDraft()) return;
+  arGapEnd();
+  arSend(arShorterAsk(v.reply), AR_SHORTER_LABEL);
 }
 
 function arCleanModels(raw) {
@@ -356,6 +370,13 @@ async function arSend(text, label = '') {
   if (label) mine.label = label;
   ar.turns.push(mine);
   if (replyText) {
+    // AI 已经看过改后的稿子并写了新的一版：旧稿不再带 aiText（只回话、失败、取消时留着，下次再告诉它）
+    // 中文意思已经和改过的稿子对不上：一并清掉，不再显示
+    for (const t of ar.turns) {
+      if (t.kind !== 'draft') continue;
+      if (arZhStale(t)) t.zh = '';
+      delete t.aiText;
+    }
     const draft = { who: 'ai', kind: 'draft', reply: replyText, zh: (r.zh || '').trim(), edited: false };
     if (sayText) draft.say = sayText;
     ar.turns.push(draft);
@@ -585,9 +606,38 @@ function arMostlyZh(text) {
 }
 
 const arZhText = (zh) => String(zh || '').split(/(【[^】\n]{1,20}】)/).map((x, i) => (i % 2 ? h('span', { class: 'ar-tok' }, x) : x)).filter(Boolean);
+// 比较时不管空白：首尾空白去掉，连着的空白算一个空格（AI 那边也不管空白）
+const arFlat = (t) => String(t || '').trim().replace(/\s+/g, ' ');
+// 只填了待填项：AI 原文里【】以外的字都在、顺序不变，每个空填的不超过 40 字、不换行。逐段 indexOf，线性时间（每次按键都跑）
+function arGapOnly(aiText, reply) {
+  const tidy = (t) => String(t || '').trim().replace(/[^\S\n]+/g, ' ').replace(/ ?\n[\s]*/g, '\n');
+  const a = tidy(aiText);
+  const r = tidy(reply);
+  const parts = a.split(/【[^】\n]{1,20}】/);
+  if (parts.length < 2) return false;
+  const first = parts[0];
+  const last = parts[parts.length - 1];
+  if (r.length < first.length + last.length || !r.startsWith(first) || !r.endsWith(last)) return false;
+  const end = r.length - last.length;
+  const fills = [];
+  let pos = first.length;
+  for (let i = 1; i < parts.length - 1; i++) {
+    const at = r.indexOf(parts[i], pos);
+    if (at < 0 || at + parts[i].length > end) return false;
+    fills.push(r.slice(pos, at));
+    pos = at + parts[i].length;
+  }
+  fills.push(r.slice(pos, end));
+  return fills.every((f) => f.length <= 40 && !f.includes('\n'));
+}
+// 改过的稿子和中文意思对不上了：藏起中文意思。只填了待填项的不算（中文意思跟着填，见 arGapEnd）
+function arZhStale(v) {
+  if (typeof v.aiText !== 'string' || arFlat(v.reply) === arFlat(v.aiText)) return false;
+  return !arGapOnly(v.aiText, v.reply);
+}
 const arShowZh = (v) => { const zh = String(v.zh || '').trim(); return !!zh && zh !== String(v.reply || '').trim() && !arMostlyZh(v.reply); };
 
-// 建议回复白卡：外文回复（支持微调与复制，待填项标黄）+ 中文意思 + 独立「放进输入框」与「复制」
+// 建议回复白卡：外文回复（支持微调与复制，待填项标黄）+ 中文意思 + 独立「放进输入框」「换一版」「简洁点」与「复制」
 function arDraftCard(v, idx) {
   const box = h('textarea', { class: 'ar-reply', 'data-k': `reply-${idx}`, maxlength: '4000', readonly: ar.busy, 'aria-label': '回复' }, v.reply);
   const edit = h('div', { class: 'ar-edit' }, h('div', { class: 'ar-mirror', 'aria-hidden': 'true' }), h('div', { class: 'ar-marks', 'aria-hidden': 'true' }), box);
@@ -613,6 +663,13 @@ function arDraftCard(v, idx) {
     onclick: () => arRegen(idx),
   }, AR_REGEN_LABEL);
 
+  const shorter = h('button', {
+    class: 'ar-regen ar-shorter',
+    type: 'button',
+    disabled: !arCanQuickDraft(),
+    onclick: () => arShorter(idx),
+  }, AR_SHORTER_LABEL);
+
   const copy = h('button', {
     class: 'ar-copy',
     type: 'button',
@@ -626,14 +683,19 @@ function arDraftCard(v, idx) {
     },
   }, '复制');
 
-  const acts = h('div', { class: 'ar-acts' }, put, regen, copy, gapNote);
+  const acts = h('div', { class: 'ar-acts' }, put, regen, shorter, copy, gapNote);
+  const zhEl = arShowZh(v) ? h('div', { class: 'ar-zh', hidden: arZhStale(v) }, arZhText(v.zh)) : null;
   const card = h('div', { class: 'ar-card', 'data-turn-idx': String(idx) },
     edit,
-    arShowZh(v) ? h('div', { class: 'ar-zh' }, arZhText(v.zh)) : null,
+    zhEl,
     acts);
 
   box.addEventListener('input', () => {
+    // aiText：AI 上次看到的这版原文，只在改过、和原文不一样时留着（发给 AI 时告诉它改了什么）
+    if (typeof v.aiText !== 'string') v.aiText = v.reply;
     v.reply = box.value;
+    if (arFlat(v.reply) === arFlat(v.aiText)) delete v.aiText;
+    if (zhEl) zhEl.hidden = arZhStale(v);
     arMirror(edit, v.reply);
     const g = ar.gap;
     const inGap = g && g.i === idx && v.reply.startsWith(g.before) && v.reply.endsWith(g.after) && v.reply.length >= g.before.length + g.after.length;

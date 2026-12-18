@@ -7,7 +7,8 @@
 // 5) 含【交期】等待填项仅柔和标黄，绝不锁死或改写「放进输入框」按钮；填入后温和黄字提醒，且绝不清空右侧持久对话；
 // 6) 客户新消息感知：已有对话时左侧新消息到达，底部单行纯轻提示条（无重复按钮），点底部「帮我回」起草后清掉绿条并读取最新聊天记录；
 // 7) 复制粘贴友好：活跃选区重绘保护（选区期间 2 秒轮询不冲掉选区，选区清除后自动补画）与 user-select 纪律；
-// 8) 900x600 最小窗口 + 350px 右侧工作台排版不折成一字一行、不裁切；新对话可撤销；额度用完/报错/切对话恢复正常。
+// 8) 900x600 最小窗口 + 350px 右侧工作台排版不折成一字一行、不裁切；新对话可撤销；额度用完/报错/切对话恢复正常；
+// 9) 建议回复卡：按钮行放进输入框、换一版、简洁点、复制，350 宽一行放得下；改过的稿子带 aiText（AI 原文）发给 AI，AI 写出新稿后去掉。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-dock-ai.js
 const path = require('path');
 const assert = require('assert');
@@ -770,12 +771,14 @@ const run = async () => {
   replyBox.value = replyBox.value.slice(0, gapPos) + '5 days' + replyBox.value.slice(gapPos + '【交期】'.length);
   replyBox.dispatchEvent(new Event('input', { bubbles: true }));
   replyBox.dispatchEvent(new Event('blur', { bubbles: true }));
-  await window.__wait(100);
+  await window.__wait(400);
   out.emptyAndGapSync = {
     samePersonKept,
     diffPersonAsk,
     gapSelected,
     zhSynced: document.querySelector('.ar-latest .ar-zh').textContent,
+    zhShownAfterGap: !!document.querySelector('.ar-latest .ar-zh').offsetParent,
+    savedDraft: (() => { const t = window.__last() && window.__last().d.turns.find((x) => x.kind === 'draft'); return t ? { aiText: t.aiText, edited: t.edited } : null; })(),
   };
 
   // 18) R1 回归 I-1 + N-2：AI 生成期间客户发来新消息不吞提示条；点新消息条起草失败后提示条自动恢复
@@ -1057,6 +1060,234 @@ const run = async () => {
     regen1HasActs,
     regen2Call,
     noCrossLeak: !!document.querySelector('.ar-empty') && !document.body.textContent.includes('STALE_REGEN_SHOULD_DROP'),
+  };
+
+  // 24) 建议回复卡：按钮行顺序和 350 宽排版；改过的稿子把 AI 原文放进 aiText 发给 AI
+  const A0 = 'Hallo Frau Schmidt, eine Box kostet 4 USD, der Versand 40 USD.';
+  const A1 = 'Hallo Frau Schmidt, eine Box kostet 5 USD, der Versand 50 USD.';
+  window.__push({
+    title: 'Emma Schmidt',
+    chatKey: '8888888888888888',
+    aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: A0, zh: '施密特女士你好，每盒 4 美金，运费 40 美金。', edited: false }], ask: '', seenIncoming: 'sig-card-1' },
+    aiCtx: { last: ['Was kostet eine Box?'], incomingSig: 'sig-card-1' },
+  });
+  await window.__wait(150);
+  // 按钮行：放进输入框、换一版、简洁点、复制（含待填项在最后），350 宽里一行放得下
+  const actsMeasure = () => {
+    const acts = document.querySelector('.ar-latest .ar-acts');
+    const kids = [...acts.children].filter((el) => el.offsetParent);
+    const btns = kids.filter((el) => el.tagName === 'BUTTON');
+    const cs = getComputedStyle(acts);
+    const ar0 = acts.getBoundingClientRect();
+    const right = ar0.right - parseFloat(cs.borderRightWidth) - parseFloat(cs.paddingRight);
+    const left = ar0.left + parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft);
+    const note = acts.querySelector('.ar-gap-note');
+    return {
+      order: kids.map((el) => el.textContent.trim()),
+      buttonsOneRow: new Set(btns.map((el) => { const r = el.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2); })).size === 1,
+      noScroll: acts.scrollWidth <= acts.clientWidth,
+      inRow: kids.every((el) => { const r = el.getBoundingClientRect(); return r.left >= left - 0.5 && r.right <= right + 0.5; }),
+      noteRight: note && note.offsetParent ? Math.abs(note.getBoundingClientRect().right - right) <= 0.5 : null,
+      clipped: kids.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className),
+      lay: window.__layout(),
+    };
+  };
+  // 平时和点了复制（「已复制」更宽）两种样子都量
+  const actsRow = async () => {
+    const rest = actsMeasure();
+    window.__copyOk = true;
+    document.querySelector('.ar-latest .ar-copy').click();
+    await window.__wait(60);
+    const copied = { ...actsMeasure(), copyText: document.querySelector('.ar-latest .ar-copy').textContent.trim() };
+    await window.__wait(1300);
+    return { rest, copied };
+  };
+  const cardRow1 = await actsRow();
+
+  // 改稿：4 改 5、40 改 50（一个个字打进去）
+  const rb = document.querySelector('.ar-latest .ar-reply');
+  rb.focus();
+  // 只改中间不同的那段：先一个个删，再一个个打
+  const editTo = (box, val) => {
+    const cur = box.value;
+    let i = 0;
+    while (i < cur.length && i < val.length && cur[i] === val[i]) i += 1;
+    let j = 0;
+    while (j < cur.length - i && j < val.length - i && cur[cur.length - 1 - j] === val[val.length - 1 - j]) j += 1;
+    const tail = cur.slice(cur.length - j);
+    let mid = cur.slice(i, cur.length - j);
+    const put = () => { box.value = cur.slice(0, i) + mid + tail; box.dispatchEvent(new Event('input', { bubbles: true })); };
+    while (mid) { mid = mid.slice(0, -1); put(); }
+    for (const ch of val.slice(i, val.length - j)) { mid += ch; put(); }
+  };
+  const zhEl = () => document.querySelector('.ar-card[data-turn-idx="1"] .ar-zh');
+  const zhShownBefore = !!zhEl().offsetParent;
+  editTo(rb, A1);
+  const zhHiddenLive = zhEl().hidden && !zhEl().offsetParent;
+  const editedVal = rb.value;
+  rb.blur();
+  const saved = async () => { await window.__wait(400); const l = window.__last(); return l && l.d ? l.d.turns.filter((t) => t.kind === 'draft') : null; };
+  const savedAfterEdit = (await saved())[0];
+  const draftOf = (call) => call && call.turns.filter((t) => t.kind === 'draft');
+  const callsAt = () => window.__replyCalls.length;
+
+  // 只回话：aiText 留着
+  let n0 = callsAt();
+  window.__type('.ar-ask', '运费能不能再少点');
+  window.__trReply = async () => ({ say: '可以，先问问她要多少盒。' });
+  window.__btn('发给 AI').click();
+  await window.__wait(150);
+  window.__trReply = null;
+  const sayCall = draftOf(window.__replyCalls[n0]);
+  const zhHiddenRerender = zhEl().hidden;
+  const savedAfterSay = await saved();
+
+  // 失败：aiText 留着，下次照样发
+  n0 = callsAt();
+  window.__clear('.ar-ask');
+  window.__type('.ar-ask', '再试一次');
+  window.__trReply = async () => ({ error: '连不上来财', kind: 'network' });
+  window.__btn('发给 AI').click();
+  await window.__wait(150);
+  window.__trReply = null;
+  const failCall = draftOf(window.__replyCalls[n0]);
+
+  // 取消：aiText 留着
+  n0 = callsAt();
+  window.__clear('.ar-ask');
+  window.__type('.ar-ask', '再试一次');
+  let resolveCardStop;
+  window.__trReply = () => new Promise((res) => { resolveCardStop = res; });
+  window.__btn('发给 AI').click();
+  await window.__wait(80);
+  document.querySelector('.ar-send.stop').click();
+  resolveCardStop({ error: '已取消', kind: 'cancel' });
+  await window.__wait(150);
+  window.__trReply = null;
+  const cancelCall = draftOf(window.__replyCalls[n0]);
+  window.__clear('.ar-ask');
+
+  // 简洁点：改过的卡点了也带当前稿子和 aiText；生成中禁用；用户气泡显示「简洁点」
+  n0 = callsAt();
+  let resolveShorter;
+  window.__trReply = () => new Promise((res) => { resolveShorter = res; });
+  const shorterBtn = document.querySelector('.ar-card[data-turn-idx="1"] .ar-shorter');
+  const shorterEnabledBefore = !shorterBtn.disabled;
+  shorterBtn.click();
+  await window.__wait(80);
+  const shorterBusyDisabled = [...document.querySelectorAll('.ar-shorter')].every((b) => b.disabled);
+  document.querySelectorAll('.ar-shorter').forEach((b) => b.click());
+  await window.__wait(50);
+  const shorterCallCount = callsAt() - n0;
+  resolveShorter({ say: '已经压短了，你看看。' });
+  await window.__wait(150);
+  window.__trReply = null;
+  const shorterCall = window.__replyCalls[n0];
+  const shorterMe = [...document.querySelectorAll('.ar-me')].map((el) => el.textContent.trim()).pop();
+  const shorterCalls = { ask: shorterCall.ask, drafts: draftOf(shorterCall).map((t) => [t.reply, t.aiText]), count: shorterCallCount };
+  const shorterEnabledAfter = !document.querySelector('.ar-card[data-turn-idx="1"] .ar-shorter').disabled;
+  window.__clear('.ar-ask');
+
+  // 改过的卡点「换一版」：也带 aiText；AI 写出新稿后，旧稿的 aiText 去掉
+  n0 = callsAt();
+  window.__trReply = async () => ({ reply: 'Hallo Frau Schmidt, 5 USD pro Box, Versand 50 USD.', zh: '施密特女士你好，每盒 5 美金，运费 50 美金。', say: '加好了，用的是你改过的 5 美金和 50 美金。' });
+  document.querySelector('.ar-card[data-turn-idx="1"] .ar-regen').click();
+  await window.__wait(150);
+  window.__trReply = null;
+  const regenCall = draftOf(window.__replyCalls[n0]);
+  const savedNew = await saved();
+  const savedAfterNew = savedNew.map((t) => 'aiText' in t);
+  const zhAfterNew = { shown: !!(zhEl() && zhEl().offsetParent), saved: savedNew[0].zh };
+  n0 = callsAt();
+  window.__type('.ar-ask', '好');
+  window.__trReply = async () => ({ say: '好的。' });
+  window.__btn('发给 AI').click();
+  await window.__wait(150);
+  window.__trReply = null;
+  const afterNewCall = draftOf(window.__replyCalls[n0]);
+
+  // 改了又改回原样：没有 aiText
+  window.__push({
+    chatKey: '9999999999999999',
+    aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: A0, zh: '施密特女士你好，每盒 4 美金，运费 40 美金。', edited: false }], ask: '', seenIncoming: 'sig-card-2' },
+    aiCtx: { last: ['Was kostet eine Box?'], incomingSig: 'sig-card-2' },
+  });
+  await window.__wait(150);
+  const rb2 = document.querySelector('.ar-latest .ar-reply');
+  rb2.focus();
+  editTo(rb2, A1);
+  const zhHiddenEdit2 = document.querySelector('.ar-latest .ar-zh').hidden;
+  editTo(rb2, A0);
+  const zhShownRevert = !document.querySelector('.ar-latest .ar-zh').hidden && !!document.querySelector('.ar-latest .ar-zh').offsetParent;
+  // 只多了空白（末尾换行、两个空格）：不算改过
+  editTo(rb2, `${A0.replace('Box', 'Box ')}\n`);
+  const zhShownSpace = !!document.querySelector('.ar-latest .ar-zh').offsetParent;
+  const spaceSaved = (await saved())[0];
+  editTo(rb2, A0);
+  rb2.blur();
+  const revertSaved = (await saved())[0];
+  n0 = callsAt();
+  window.__type('.ar-ask', '好');
+  window.__trReply = async () => ({ say: '好的。' });
+  window.__btn('发给 AI').click();
+  await window.__wait(150);
+  window.__trReply = null;
+  const revertCall = draftOf(window.__replyCalls[n0]);
+
+  // 待填项：填一小段照样显示中文意思；填进换行或很长的一段算改稿
+  const G0 = 'Hi Emma, it is 【单价】 per box and 【运费】 for shipping.';
+  window.__push({
+    chatKey: 'abababababababab',
+    aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: G0, zh: 'Emma 你好，每盒【单价】，运费【运费】。', edited: false }], ask: '', seenIncoming: 'sig-card-3' },
+    aiCtx: { last: ['Price?'], incomingSig: 'sig-card-3' },
+  });
+  await window.__wait(150);
+  const gb = document.querySelector('.ar-latest .ar-reply');
+  const gzh = () => !!document.querySelector('.ar-latest .ar-zh').offsetParent;
+  gb.focus();
+  editTo(gb, G0.replace('【单价】', '5 USD').replace('【运费】', '50 USD'));
+  const gapShort = gzh();
+  editTo(gb, G0.replace('【单价】', '5 USD').replace('【运费】', '50 USD.\nWe can ship tomorrow'));
+  const gapNewline = gzh();
+  editTo(gb, G0.replace('【单价】', '5 USD, and if you order more than 500 boxes we give 10% off,'));
+  const gapLong = gzh();
+  gb.blur();
+  // 六个空、1600 字对不上的稿子：每次按键都要很快
+  const P0 = '【a】 【b】 【c】 【d】 【e】 【f】.';
+  window.__push({
+    chatKey: 'cdcdcdcdcdcdcdcd',
+    aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: P0, zh: '价格', edited: false }], ask: '', seenIncoming: 'sig-card-4' },
+    aiCtx: { last: ['Price?'], incomingSig: 'sig-card-4' },
+  });
+  await window.__wait(150);
+  const pb = document.querySelector('.ar-latest .ar-reply');
+  pb.focus();
+  pb.value = 'x '.repeat(800);
+  let t0 = performance.now();
+  pb.dispatchEvent(new Event('input', { bubbles: true }));
+  const slowMs = performance.now() - t0;
+  pb.value += 'y';
+  t0 = performance.now();
+  pb.dispatchEvent(new Event('input', { bubbles: true }));
+  const slowMs2 = performance.now() - t0;
+  const perfZhHidden = !document.querySelector('.ar-latest .ar-zh').offsetParent;
+  pb.blur();
+  // 有待填项时一行放得下：放进输入框、换一版、简洁点、复制、含待填项
+  window.__push({
+    title: 'Emma Schmidt',
+    chatKey: '7777777777777777',
+    aiDraft: { turns: [{ who: 'me', kind: 'ask', text: '报价' }, { who: 'ai', kind: 'draft', reply: 'Hallo Frau Schmidt, eine Box kostet 【价格】, der Versand 【运费】.', zh: '每盒【价格】，运费【运费】。', edited: false }], ask: '', seenIncoming: 'sig-card-3' },
+    aiCtx: { last: ['Was kostet eine Box?'], incomingSig: 'sig-card-3' },
+  });
+  await window.__wait(150);
+  const gapRow = await actsRow();
+
+  out.card = {
+    zhAfterNew, zhShownSpace, spaceHasAiText: 'aiText' in spaceSaved, gapShort, gapNewline, gapLong, slowMs, slowMs2, perfZhHidden,
+    zhShownBefore, zhHiddenLive, zhHiddenRerender, zhHiddenEdit2, zhShownRevert,
+    cardRow1, editedVal, savedAfterEdit,
+    shorterEnabledBefore, shorterBusyDisabled, shorterCalls, shorterMe, shorterEnabledAfter, gapRow,
+    sayCall, savedAfterSay, failCall, cancelCall, regenCall, savedAfterNew, afterNewCall, revertSaved, revertCall,
   };
 
   return out;
@@ -1358,6 +1589,48 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.regen.regen1HasActs, true, '新生成卡片同样带放进输入框与换一版');
   assert(r.regen.regen2Call && r.regen.regen2Call.ask.includes('happy to help'), `连续换一版应针对最新草稿重生成：${JSON.stringify(r.regen.regen2Call)}`);
   assert.strictEqual(r.regen.noCrossLeak, true, '换一版进行中切联系人，迟到结果必须丢弃不串聊');
+
+  // 24) 建议回复卡 + aiText
+  const C = r.card;
+  const A0 = 'Hallo Frau Schmidt, eine Box kostet 4 USD, der Versand 40 USD.';
+  const A1 = 'Hallo Frau Schmidt, eine Box kostet 5 USD, der Versand 50 USD.';
+  const ROW = ['放进输入框', '换一版', '简洁点', '复制'];
+  const rowOk = (m, what) => {
+    assert.deepStrictEqual([m.buttonsOneRow, m.noScroll, m.inRow, m.clipped, m.lay.pw, m.lay.wrapped, m.lay.clipped, m.lay.noXScroll], [true, true, true, [], 350, [], [], true], `350 宽里${what}：按钮同一行，不出按钮行、不裁切：${JSON.stringify(m)}`);
+  };
+  assert.deepStrictEqual(C.cardRow1.rest.order, ROW, `按钮行顺序：${JSON.stringify(C.cardRow1)}`);
+  assert.strictEqual(C.cardRow1.copied.copyText, '已复制');
+  rowOk(C.cardRow1.rest, '平时');
+  rowOk(C.cardRow1.copied, '点了复制');
+  assert.strictEqual(C.editedVal, A1);
+  assert.deepStrictEqual([C.zhShownBefore, C.zhHiddenLive, C.zhHiddenRerender], [true, true, true], '改了稿子，中文意思边打边藏起来，重画后也不出来');
+  assert.deepStrictEqual([C.zhHiddenEdit2, C.zhShownRevert], [true, true], '改回原样，中文意思又出来');
+  assert.deepStrictEqual(C.zhAfterNew, { shown: false, saved: '' }, 'AI 写出新稿后，改过的旧稿不再显示过时的中文意思，存下的也清掉');
+  assert.deepStrictEqual([C.zhShownSpace, C.spaceHasAiText], [true, false], '只多了空白不算改过');
+  assert.deepStrictEqual([C.gapShort, C.gapNewline, C.gapLong], [true, false, false], '填一小段算填空，带换行或超过 40 字算改稿');
+  assert(C.slowMs < 50 && C.slowMs2 < 50, `六个空、1600 字的稿子每次按键要快：${C.slowMs.toFixed(1)} / ${C.slowMs2.toFixed(1)} ms`);
+  assert.strictEqual(C.perfZhHidden, true);
+  assert.strictEqual(r.emptyAndGapSync.zhShownAfterGap, true, '只填了待填项，中文意思照样显示');
+  assert.deepStrictEqual([C.savedAfterEdit.reply, C.savedAfterEdit.aiText, C.savedAfterEdit.edited], [A1, A0, true], '改稿后存下 AI 原文');
+  assert.deepStrictEqual(C.sayCall.map((t) => [t.reply, t.aiText]), [[A1, A0]], `改稿后发给 AI 带原文：${JSON.stringify(C.sayCall)}`);
+  assert.deepStrictEqual(C.savedAfterSay.map((t) => t.aiText), [A0], '只回话时 aiText 留着');
+  assert.deepStrictEqual(C.failCall.map((t) => t.aiText), [A0], '只回话后下一次照样带 aiText');
+  assert.deepStrictEqual(C.cancelCall.map((t) => t.aiText), [A0], '失败后下一次照样带 aiText');
+  assert.deepStrictEqual([C.shorterEnabledBefore, C.shorterBusyDisabled, C.shorterEnabledAfter], [true, true, true], '「简洁点」生成中禁用，完成后恢复');
+  assert.strictEqual(C.shorterCalls.count, 1, '生成中连点「简洁点」不并发重入');
+  assert(C.shorterCalls.ask.startsWith('请把这版回复改得更简短') && C.shorterCalls.ask.includes(A1) && !C.shorterCalls.ask.includes('4 USD'), `「简洁点」带当前改过的稿子：${C.shorterCalls.ask}`);
+  assert.deepStrictEqual(C.shorterCalls.drafts, [[A1, A0]], '改过的卡点简洁点，aiText 照样发');
+  assert.strictEqual(C.shorterMe, '简洁点', '用户气泡显示「简洁点」');
+  assert.deepStrictEqual(C.gapRow.rest.order, [...ROW, '含待填项'], `有待填项时按钮行顺序：${JSON.stringify(C.gapRow)}`);
+  rowOk(C.gapRow.rest, '带待填项');
+  rowOk(C.gapRow.copied, '带待填项点了复制');
+  assert.deepStrictEqual([C.gapRow.rest.noteRight, C.gapRow.copied.noteRight], [true, true], '含待填项靠右');
+  assert.deepStrictEqual(C.regenCall.map((t) => [t.reply, t.aiText]), [[A1, A0]], '取消后、改过的卡点换一版都带 aiText');
+  assert.deepStrictEqual(C.savedAfterNew, [false, false], 'AI 写出新稿后旧稿不再有 aiText');
+  assert.deepStrictEqual(C.afterNewCall.map((t) => 'aiText' in t), [false, false], '新稿之后的请求不带 aiText');
+  assert.deepStrictEqual(['aiText' in C.revertSaved, C.revertSaved.reply], [false, A0], '改回原样就没有 aiText');
+  assert.deepStrictEqual(C.revertCall.map((t) => 'aiText' in t), [false], '改回原样的请求不带 aiText');
+  assert.deepStrictEqual(r.emptyAndGapSync.savedDraft, { aiText: R1, edited: false }, `填待填项：有 aiText，不算改过：${JSON.stringify(r.emptyAndGapSync.savedDraft)}`);
 
   console.log('AI 回复自然滚动对话流版 Electron 自检：全部通过');
   app.exit(0);
