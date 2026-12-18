@@ -158,6 +158,23 @@ const chatMsgLines = () => sent.chat.filter((l) => /^(我|客户)：/.test(l));
   ]);
   assert(!JSON.stringify(sent).includes('bogus'));
 
+  // 业务员改过的草稿：turns 带 aiText，发出去的 talk 标出改了哪里；没改的草稿行不变
+  r = await reply({
+    turns: [
+      { who: 'me', text: 'Preis 5 USD' },
+      { who: 'ai', kind: 'draft', reply: 'Hi Lukas, the price is $5/box.', aiText: 'Hi Lukas, the price is $3.2/box.', zh: '', edited: true },
+      { who: 'me', text: 'kürzer' },
+      { who: 'ai', kind: 'draft', reply: 'Hi Lukas, $5/box.', aiText: 'Hi Lukas, $5/box.', zh: '' },
+    ],
+    ask: 'MOQ dazu',
+  });
+  assert.deepStrictEqual(sent.talk, [
+    '业务员：Preis 5 USD',
+    'AI 回复草稿（业务员已改：「$3.2/box」改成「$5/box」）：Hi Lukas, the price is $5/box.',
+    '业务员：kürzer',
+    'AI 回复草稿：Hi Lukas, $5/box.',
+  ]);
+
   // 纯 say（先问后答 / 拒答）与旧 answer 兼容映射为 say
   const replyFn = ctx.translator.reply;
   ctx.translator.reply = async (replyCtx) => { sent = replyCtx; return '{"say":"请先告诉我交期和起订量？"}'; };

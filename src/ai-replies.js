@@ -2,7 +2,8 @@
 // 只有一个文件：userData/ai-replies.json，键是 `${号}:${chatKey}`（chatKey 是对话的 hash，不含号码，见 floatcore.js）。
 // 每个对话：{ turns, ask, seenIncoming?, at }。turns 从旧到新：
 // - { who: 'me', kind: 'ask', text, label? }（业务员说的话）
-// - { who: 'ai', kind: 'draft', reply, zh, say?, edited }（一版建议回复，可附带中文说明 say）
+// - { who: 'ai', kind: 'draft', reply, zh, say?, edited, aiText? }（一版建议回复，可附带中文说明 say；
+//   aiText = AI 上次看到的这版原文，只在业务员改过、和 reply 不一样时才有，下一轮告诉 AI 改了哪里）
 // - { who: 'ai', kind: 'answer', text }（纯中文说明 / 先问后答 / 拒答）
 // 内部按安全上限（ROUNDS_MAX = 20 轮）裁剪防膨胀；7 天没动丢掉；最多 200 个对话，最久没动的先丢。
 // 放进输入框不再删除对话；只有点「新对话 / 清空」、7 天过期或删号时清除。
@@ -50,6 +51,10 @@ function cleanTurn(t) {
   if ((t.kind === 'draft' || !t.kind) && has(t.reply)) {
     const draft = { who: 'ai', kind: 'draft', reply: str(t.reply, TEXT_CHARS), zh: str(t.zh, TEXT_CHARS), edited: t.edited === true };
     if (has(t.say)) draft.say = str(t.say, TEXT_CHARS);
+    if (has(t.aiText)) {
+      const aiText = str(t.aiText, TEXT_CHARS);
+      if (aiText !== draft.reply) draft.aiText = aiText;
+    }
     return draft;
   }
   const sayText = has(t.text) ? t.text : (has(t.say) ? t.say : '');
