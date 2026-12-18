@@ -5,7 +5,7 @@
     for (const edit of document.querySelectorAll('.ar-edit')) {
       const node = edit.querySelector('.ar-mirror').firstChild;
       const layer = edit.querySelector('.ar-marks');
-      const at = edit.getBoundingClientRect();
+      const at = layer.getBoundingClientRect();
       for (const m of node.data.matchAll(/【[^】\n]{1,20}】/g)) {
         const r = document.createRange();
         r.setStart(node, m.index);
