@@ -5,7 +5,7 @@
 // 4) IME 组合态（isComposing / keyCode === 229）忽略；
 // 5) ArrowDown 逐步退回并退出浏览态恢复空框；
 // 6) 输入/粘贴/剪切/换号/换对话/无 chatKey 切聊与 nochat/qr/真实 renderPanel 切页签与藏面板退出浏览态；
-// 7) 翻历史时不残留旧译文与旧数字黄条，按钮态同步复位；
+// 7) 翻历史时不残留旧译文与旧的黄条，按钮态同步复位；
 // 8) 真实 DraftStore 落盘隔离（纯浏览态等待 >300ms、切对话、beforeunload 均零落盘）；
 // 9) 在途 trRun 代数与取消竞态（翻历史/换人退登/锁屏后慢回包绝不自动放进输入框或写盘）；
 // 10) personChanged 与 onTokenGone 彻底清空历史/dk.st/隐藏面板 DOM，锁屏态不响应快捷键，纯内存重启清空。
@@ -306,7 +306,6 @@ function createDockEnv(draftFile) {
 
   const pn = { msg: '', bad: false, sig: '', tab: 'translate', accountId: 'a1' };
   const ReplyLang = require(path.join(ROOT, 'src/shell/reply-lang.js'));
-  const NumberCheck = require(path.join(ROOT, 'src/number-check.js'));
 
   const ctx = {
     console,
@@ -380,7 +379,6 @@ function createDockEnv(draftFile) {
     },
     TrInfo: { openable: () => false, rows: () => [] },
     ReplyLang,
-    NumberCheck,
   };
   ctx.globalThis = ctx;
 
@@ -767,20 +765,20 @@ async function main() {
       env.pushDock({ accountId: 'a1', title: 'Emma Wilson', chatKey: CHAT_A, draft: null });
     }
 
-    // 7) 翻历史时不残留上一条译文与旧数字黄条，按钮态同步复位
+    // 7) 翻历史时不残留上一条译文与旧的黄条（原文没有的链接），按钮态同步复位
     {
       env.setTrImpl(async () => ({
-        text: 'Price is 400 USD',
-        warn: ['数字和原文不一样：原文 500，译文 400'],
+        text: 'Price list: https://x.example/a',
+        warn: ['https://x.example/a'],
       }));
       const input = env.getInput();
       input.focus();
-      input.value = '价格是 500 美元';
+      input.value = '价目表发您了';
       input.dispatchEvent({ type: 'input' });
       await env.dockTranslate(false, false);
 
-      assert.strictEqual(env.getOut().value, 'Price is 400 USD');
-      assert(env.panel.querySelector('.tr-warn'), 'old number warning bar should exist before browsing history');
+      assert.strictEqual(env.getOut().value, 'Price list: https://x.example/a');
+      assert.strictEqual(env.panel.querySelector('.tr-warn').textContent, '原文没有：https://x.example/a', 'old warning bar should exist before browsing history');
       assert.strictEqual(env.panel.querySelector('.dk-insert').disabled, false);
 
       const curIn = env.getInput();
@@ -790,10 +788,10 @@ async function main() {
       curIn.setSelectionRange(0, 0);
 
       assert.strictEqual(env.pressKey('ArrowUp'), true);
-      assert.strictEqual(env.getInput().value, '价格是 500 美元');
+      assert.strictEqual(env.getInput().value, '价目表发您了');
       assert.strictEqual(env.dk.out, '', 'stale translation must be cleared when browsing history');
       assert.strictEqual(env.getOut().value, '', 'DOM .dk-out must be cleared');
-      assert.strictEqual(env.dk.warn.length, 0, 'stale number warning must be cleared');
+      assert.strictEqual(env.dk.warn.length, 0, 'stale warning must be cleared');
       assert.strictEqual(env.panel.querySelector('.tr-warn'), null, 'DOM .tr-warn yellow bar must be removed');
       assert.strictEqual(env.panel.querySelector('.dk-insert').disabled, true, 'insert button must be disabled without translation');
       assert.strictEqual(env.panel.querySelector('.dk-go').classList.contains('primary'), true, 'translate button must become primary');

@@ -91,5 +91,15 @@ st = new DraftStore(path.join(dir, 'mixed.json'));
 assert.strictEqual(st.get('1', A).text, 'keep');
 assert.strictEqual(st.get('1', B), null);
 
+// 以前版本存的数字提醒（「数字和原文不一样：」开头，已去掉这项核对）：读出来、存进去都扔掉，原文没有的链接、电话、邮箱照留
+const legacyWarn = ['数字和原文不一样：2.35，2.53', 'https://x.example/a', '数字和原文不一样：12mm', 'sales@shop.example'];
+fs.writeFileSync(path.join(dir, 'legacy.json'), JSON.stringify({ [`1:${A}`]: { text: '每盒 2.35 美金', out: 'Price is $2.53, see https://x.example/a', src: '每盒 2.35 美金', warn: legacyWarn, at: 1 } }));
+st = new DraftStore(path.join(dir, 'legacy.json'));
+assert.deepStrictEqual(st.get('1', A).warn, ['https://x.example/a', 'sales@shop.example'], '读旧文件时扔掉数字提醒');
+st.set('1', B, { text: '每盒 2.35 美金', out: 'Price is $2.53', warn: legacyWarn });
+assert.deepStrictEqual(st.get('1', B).warn, ['https://x.example/a', 'sales@shop.example'], '存进去时也扔掉数字提醒');
+assert(st.flush());
+assert(!/数字和原文不一样/.test(fs.readFileSync(path.join(dir, 'legacy.json'), 'utf8')), '写回去的文件里没有数字提醒');
+
 fs.rmSync(dir, { recursive: true, force: true });
-console.log('回复草稿存取自检通过（按对话存、清空删、重启还在、上限、删号、坏文件）');
+console.log('回复草稿存取自检通过（按对话存、清空删、重启还在、上限、删号、坏文件、旧的数字提醒扔掉）');
