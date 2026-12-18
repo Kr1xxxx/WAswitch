@@ -22,7 +22,7 @@ const ar = {
   acc: null,
   key: '', // `${号}|${chatKey}`，chatKey 为空表示尚未识别出的新对话
   emptyTitle: '', // 未识别出 chatKey 时记住当前对话标题，识别出来同人才归属
-  turns: [], // 从旧到新：{ who:'me', kind:'ask', text, label? } / { who:'ai', kind:'draft', reply, zh, say?, edited } / { who:'ai', kind:'answer', text }
+  turns: [], // 从旧到新：{ who:'me', kind:'ask', text, label? } / { who:'ai', kind:'draft', reply, zh, say?, edited, aiText? } / { who:'ai', kind:'answer', text }
   ask: '', // 底部框里未发出的草稿
   prefs: { msgs: 20, model: 'auto' }, // 读最近几条聊天 + 选用的模型（主进程持久化，所有对话共用）
   models: [], // 服务器下发的可选模型白名单 [{ id, label, hint }]
@@ -356,6 +356,8 @@ async function arSend(text, label = '') {
   if (label) mine.label = label;
   ar.turns.push(mine);
   if (replyText) {
+    // AI 已经看过改后的稿子并写了新的一版：旧稿不再带 aiText（只回话、失败、取消时留着，下次再告诉它）
+    for (const t of ar.turns) if (t.kind === 'draft') delete t.aiText;
     const draft = { who: 'ai', kind: 'draft', reply: replyText, zh: (r.zh || '').trim(), edited: false };
     if (sayText) draft.say = sayText;
     ar.turns.push(draft);
@@ -419,7 +421,7 @@ function arMirror(edit, text) {
   const node = mirror.firstChild;
   const marks = [];
   if (node && edit.isConnected) {
-    const at = edit.getBoundingClientRect();
+    const at = layer.getBoundingClientRect(); // 标黄层贴着框的内边距盒，按它算位置
     arGaps(text).forEach((g, i) => {
       const r = document.createRange();
       r.setStart(node, g.start);
@@ -587,7 +589,7 @@ function arMostlyZh(text) {
 const arZhText = (zh) => String(zh || '').split(/(【[^】\n]{1,20}】)/).map((x, i) => (i % 2 ? h('span', { class: 'ar-tok' }, x) : x)).filter(Boolean);
 const arShowZh = (v) => { const zh = String(v.zh || '').trim(); return !!zh && zh !== String(v.reply || '').trim() && !arMostlyZh(v.reply); };
 
-// 建议回复白卡：外文回复（支持微调与复制，待填项标黄）+ 中文意思 + 独立「放进输入框」与「复制」
+// 建议回复卡：顶上「回复 + 对话名 + 复制」，中间暖纸框里是外文回复（直接改，待填项标黄），下面中文意思，最下面「换一版」和「放进输入框」
 function arDraftCard(v, idx) {
   const box = h('textarea', { class: 'ar-reply', 'data-k': `reply-${idx}`, maxlength: '4000', readonly: ar.busy, 'aria-label': '回复' }, v.reply);
   const edit = h('div', { class: 'ar-edit' }, h('div', { class: 'ar-mirror', 'aria-hidden': 'true' }), h('div', { class: 'ar-marks', 'aria-hidden': 'true' }), box);
@@ -613,27 +615,42 @@ function arDraftCard(v, idx) {
     onclick: () => arRegen(idx),
   }, AR_REGEN_LABEL);
 
+  const copyIdle = () => { copy.classList.remove('ok'); copy.replaceChildren(icon('copy', 14)); copy.setAttribute('aria-label', '复制'); copy.title = '复制'; };
   const copy = h('button', {
     class: 'ar-copy',
     type: 'button',
+    'aria-label': '复制',
+    title: '复制',
     onclick: async () => {
       if (box.value && await window.wa.panelCopy(box.value)) {
         copy.classList.add('ok');
-        copy.textContent = '已复制';
+        copy.replaceChildren(icon('check', 14), h('span', null, '已复制'));
+        copy.setAttribute('aria-label', '已复制');
+        copy.title = '已复制';
         clearTimeout(copy._t);
-        copy._t = setTimeout(() => { copy.classList.remove('ok'); copy.textContent = '复制'; }, 1200);
+        copy._t = setTimeout(copyIdle, 1200);
       }
     },
-  }, '复制');
+  }, icon('copy', 14));
 
-  const acts = h('div', { class: 'ar-acts' }, put, regen, copy, gapNote);
+  const to = dk.st && typeof dk.st.title === 'string' ? dk.st.title.trim() : '';
+  const head = h('div', { class: 'ar-card-head' },
+    h('span', { class: 'ar-card-title' }, '回复'),
+    to ? h('span', { class: 'ar-card-to', title: to }, to) : null,
+    copy);
+
+  const acts = h('div', { class: 'ar-acts' }, regen, gapNote, put);
   const card = h('div', { class: 'ar-card', 'data-turn-idx': String(idx) },
+    head,
     edit,
     arShowZh(v) ? h('div', { class: 'ar-zh' }, arZhText(v.zh)) : null,
     acts);
 
   box.addEventListener('input', () => {
+    // aiText：AI 上次看到的这版原文，只在改过、和原文不一样时留着（发给 AI 时告诉它改了什么）
+    if (typeof v.aiText !== 'string') v.aiText = v.reply;
     v.reply = box.value;
+    if (v.reply === v.aiText) delete v.aiText;
     arMirror(edit, v.reply);
     const g = ar.gap;
     const inGap = g && g.i === idx && v.reply.startsWith(g.before) && v.reply.endsWith(g.after) && v.reply.length >= g.before.length + g.after.length;
@@ -1032,7 +1049,7 @@ function arRender(force = false) {
   const base = JSON.stringify([st.accountId, st.chatKey, hint]);
   const overFlag = st.aiOver ? '1' : '0';
   const overChanged = host.dataset.over !== undefined && overFlag !== host.dataset.over;
-  const sig = JSON.stringify([base, !!st.aiOver, st.aiCtx ? st.aiCtx.last : null, arIncomingSig(st), ar.hasNewIncoming, ar.prefs, ar.models, arTarget(st)]);
+  const sig = JSON.stringify([base, st.title || '', !!st.aiOver, st.aiCtx ? st.aiCtx.last : null, arIncomingSig(st), ar.hasNewIncoming, ar.prefs, ar.models, arTarget(st)]);
   const modelsSig = JSON.stringify(ar.models);
   const modelsChanged = host.dataset.models !== undefined && modelsSig !== host.dataset.models;
   arSyncBoxTools();
