@@ -10,7 +10,6 @@ const { writeJsonAtomic, readJsonRetry } = require('./atomic');
 const asr = require('./asr');
 const { cleanReplyModels, cleanReplyModelId } = require('./cloud-caps');
 const { replyBody } = require('./reply-ai');
-const { numberWarn } = require('./number-check');
 
 const PROTOCOL = 1;
 const MAX_INPUT = 4000;
@@ -303,13 +302,6 @@ function extraContacts(source, output) {
   };
   const src = pick(source);
   return [...pick(output)].filter((x) => !src.has(x));
-}
-
-// 译文综合核对：原文没有的联系方式 + 数字/规格差异（零 AI 费用）
-function translationWarns(source, output, langs = {}) {
-  const contacts = extraContacts(source, output);
-  const nums = numberWarn(source, output, { sourceLang: langs && langs.source, targetLang: langs && langs.target });
-  return nums.length ? contacts.concat(nums) : contacts;
 }
 
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -911,7 +903,7 @@ class Translator {
         }
       }
       this.stats.ok += 1;
-      return { text: out.text, provider: out.provider, model: out.model, fallback: out.fallback, ms: Date.now() - started, warn: translationWarns(text, out.text, langs) };
+      return { text: out.text, provider: out.provider, model: out.model, fallback: out.fallback, ms: Date.now() - started, warn: extraContacts(text, out.text) };
     } catch (e) {
       const err = e && e.kind ? e : { kind: 'other', text: '翻译失败' };
       this.stats.fail += 1;
@@ -965,4 +957,4 @@ class Translator {
   }
 }
 
-module.exports = { CLOUD_BODY_MAX, queuedWait, QUEUED_MAX, retryAfterMs, backoffMs, RETRY_MAX, RETRY_WAIT_MAX, WIG_TERMS, LASH_TERMS, roleWithTerms, roleWithWig, DAILY_CAPS, Translator, CLOUD, LANGS, DEFAULT_MODES, RETIRED_MODES, retireModes, UPDATED_MODES, updateModes, fillPrompt, buildMessages, buildMtMessages, glossaryPairs, DEEPL_LANGS, deeplBody, chatBody, contextBlock, cleanOutput, extraContacts, translationWarns, cloudError, replyCloudError, asrError, serviceRows, serviceText, SERVICE_MAX };
+module.exports = { CLOUD_BODY_MAX, queuedWait, QUEUED_MAX, retryAfterMs, backoffMs, RETRY_MAX, RETRY_WAIT_MAX, WIG_TERMS, LASH_TERMS, roleWithTerms, roleWithWig, DAILY_CAPS, Translator, CLOUD, LANGS, DEFAULT_MODES, RETIRED_MODES, retireModes, UPDATED_MODES, updateModes, fillPrompt, buildMessages, buildMtMessages, glossaryPairs, DEEPL_LANGS, deeplBody, chatBody, contextBlock, cleanOutput, extraContacts, cloudError, replyCloudError, asrError, serviceRows, serviceText, SERVICE_MAX };

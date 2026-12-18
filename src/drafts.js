@@ -8,6 +8,8 @@ const DRAFT_MAX = 500;
 const TEXT_MAX = 4000; // 和回复框的 maxlength 一样
 const OUT_MAX = 8000; // 译文可能比原文长
 const WARN_MAX = 10;
+// 以前的数字核对写下的提醒（1.0.45 起，后来去掉了）：旧的 reply-drafts.json 里还有，读出来、存进去时都扔掉
+const LEGACY_NUM_WARN_PREFIX = '数字和原文不一样：';
 const ACC_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const CHAT_RE = /^[0-9a-f]{16}$/; // floatcore.js hashOf 的长度
 
@@ -25,7 +27,7 @@ function clean(d) {
     src: str(d.src, TEXT_MAX),
     edited: !!d.edited && !!out,
     fixed: !!d.fixed && !!out,
-    warn: out && Array.isArray(d.warn) ? d.warn.filter((w) => typeof w === 'string').slice(0, WARN_MAX).map((w) => w.slice(0, 200)) : [],
+    warn: out && Array.isArray(d.warn) ? d.warn.filter((w) => typeof w === 'string' && !w.startsWith(LEGACY_NUM_WARN_PREFIX)).slice(0, WARN_MAX).map((w) => w.slice(0, 200)) : [],
     ...(d.ai === true && out ? { ai: true } : {}), // 译文是「AI 回复」写的（放进输入框前查有没有没填的【】）
   };
 }
