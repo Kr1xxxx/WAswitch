@@ -1,5 +1,7 @@
 // 右侧工作台的「AI 回复」页（自然滚动对话流 + 暖纸一体化多模型底盒）：
 // 1) 没有单独的子顶栏：「读最近消息 10/20/40 条」在模型菜单最下面一行（没有模型菜单时是输入框左下的下拉框），「新对话」放在底部输入框左下（.ar-box-left），没有对话时不显示「新对话」（2026-12-13）。
+//    「思考 关/低/中/高」在「读最近消息」下面一行，只列这个模型能用的档，来财没给公司等级就不显示；只有一个模型时左下的按钮写「20 条 思考：中」，
+//    点开的菜单里只有这两行（350 宽放不下两个下拉框加「新对话」，2026-12-19）。
 // 2) 未开聊（0 轮）：展示客户刚发来最近 3 句，底部输入盒支持直接打字回车、空框按 Tab 或点击「帮我回」开聊。
 // 3) 开聊后（>= 1 轮）：隐藏顶部客户原话区，所有轮次按从旧到新顺序全部自然展开滚动（最多保留 20 轮，顶部「新对话」可清空），发新轮自动滚到底部。
 // 4) 取消「选中那一版」与待填项锁死：每张建议回复白卡均完整渲染外文回复（可直接微调）、中文意思、独立「放进输入框」「换一版」与「复制」按钮；
@@ -17,6 +19,8 @@ const AR_QUICK_DRAFT_LABEL = '帮我回';
 const AR_REGEN_LABEL = '换一版';
 const AR_SHORTER_LABEL = '简洁点';
 const AR_MSGS = [10, 20, 40]; // AI 读最近几条消息（ai-replies.js 的 MSGS_CHOICES）
+const AR_THINK = ['off', 'low', 'medium', 'high']; // 思考等级（cloud-caps.js 的 THINK_LEVELS）
+const AR_THINK_LABEL = { off: '关', low: '低', medium: '中', high: '高' };
 
 const ar = {
   cap: false, // 服务器开通了 AI 回复：显示这一页
@@ -25,7 +29,8 @@ const ar = {
   emptyTitle: '', // 未识别出 chatKey 时记住当前对话标题，识别出来同人才归属
   turns: [], // 从旧到新：{ who:'me', kind:'ask', text, label? } / { who:'ai', kind:'draft', reply, zh, say?, edited, aiText? } / { who:'ai', kind:'answer', text }
   ask: '', // 底部框里未发出的草稿
-  prefs: { msgs: 20, model: 'auto' }, // 读最近几条聊天 + 选用的模型（主进程持久化，所有对话共用）
+  prefs: { msgs: 20, model: 'auto', thinking: '' }, // 读最近几条聊天 + 选用的模型 + 自己选的思考等级（'' = 没选过，用公司的；主进程持久化，所有对话共用）
+  think: null, // 来财给的思考等级 { level（公司的）, levels（当前模型能用的）, byModel（菜单里每个模型能用的） }，null = 不显示「思考」
   models: [], // 服务器下发的可选模型白名单 [{ id, label, hint }]
   defaultModel: '', // 服务器默认模型 id
   menuOpen: false, // 底部模型单选菜单是否展开
@@ -62,7 +67,13 @@ const arData = () => {
   return out;
 };
 const arHas = () => ar.turns.length > 0 || !!ar.ask.trim();
-const arOver = () => !!(dk.st && dk.st.aiOver);
+// 页里不能再写的原因：这个月额度用完了，或来财说 AI 回复开着但用不了（aiNote，来财的原话，只当文字放）
+const arStopText = (st) => {
+  if (!st) return '';
+  if (st.aiOver) return '本月 AI 回复额度已用完，请找管理员';
+  return typeof st.aiNote === 'string' ? st.aiNote : '';
+};
+const arOver = () => !!arStopText(dk.st);
 const arTarget = (st) => (dockManual(st) && st.target !== '中文' ? st.target : st.autoTarget || '英语');
 const arChatReady = (st = dk.st) => !!(st && st.accountId && !arHint(st));
 const arCanQuickDraft = (st = dk.st) => !!(ar.cap && !ar.busy && !arOver() && arChatReady(st));
@@ -114,6 +125,44 @@ function arCleanModels(raw) {
   }
   return out;
 }
+function arCleanThink(raw) {
+  if (!raw || typeof raw !== 'object' || !AR_THINK.includes(raw.level)) return null;
+  const lv = (v) => (Array.isArray(v) ? AR_THINK.filter((x) => v.includes(x)) : []);
+  const byModel = {};
+  if (raw.byModel && typeof raw.byModel === 'object') {
+    for (const [k, v] of Object.entries(raw.byModel)) if (AR_MODEL_RE.test(k) && Array.isArray(v)) byModel[k] = lv(v);
+  }
+  return { level: raw.level, levels: lv(raw.levels), byModel };
+}
+// 想要的那档这个模型用不了：往上找最近的（关 → 低），上面没有再往下（cloud-caps.js 的 fitThinking）
+function arFitThink(want, levels) {
+  if (!levels.length) return null;
+  if (levels.includes(want)) return want;
+  const at = AR_THINK.indexOf(want);
+  if (at < 0) return null;
+  for (let i = at + 1; i < AR_THINK.length; i += 1) if (levels.includes(AR_THINK[i])) return AR_THINK[i];
+  for (let i = at - 1; i >= 0; i -= 1) if (levels.includes(AR_THINK[i])) return AR_THINK[i];
+  return null;
+}
+// 选着的模型能用哪几档：菜单里的模型有自己的就用它的，不然用来财说的当前模型的；空就不显示「思考」
+function arThinkLevels() {
+  const t = ar.think;
+  if (!t) return [];
+  const active = arActiveModel();
+  const id = active ? active.id : 'auto';
+  return Object.prototype.hasOwnProperty.call(t.byModel, id) ? t.byModel[id] : t.levels;
+}
+// 现在选着的那档：自己选过的，没选过就是公司的；这个模型用不了就往上挪
+function arThinkCur(levels = arThinkLevels()) {
+  if (!ar.think) return null;
+  return arFitThink(ar.prefs.thinking || ar.think.level, levels);
+}
+
+// 输入框左下有没有向上的菜单：能选模型，或者有「思考」可选（只有一个模型时菜单里只放「读最近消息」和「思考」两行）
+function arHasMenu() {
+  return arHasModelPicker(ar.models) || arThinkLevels().length > 0;
+}
+
 function arHasModelPicker(models = ar.models) {
   if (!Array.isArray(models) || models.length <= 1) return false;
   let concrete = 0;
@@ -226,26 +275,28 @@ function arAdopt(st) {
   const models = st && Array.isArray(st.aiModels) ? arCleanModels(st.aiModels) : [];
   ar.models = models;
   ar.defaultModel = st && typeof st.aiDefaultModel === 'string' ? st.aiDefaultModel.trim() : '';
-  if (!arHasModelPicker(models)) ar.menuOpen = false;
+  ar.think = st ? arCleanThink(st.aiThinking) : null;
   if (st && st.aiPrefs) {
     const msgs = AR_MSGS.includes(st.aiPrefs.msgs) ? st.aiPrefs.msgs : 20;
+    const thinking = AR_THINK.includes(st.aiPrefs.thinking) ? st.aiPrefs.thinking : '';
     const rawModel = typeof st.aiPrefs.model === 'string' && AR_MODEL_RE.test(st.aiPrefs.model.trim()) ? st.aiPrefs.model.trim() : 'auto';
     const model = arHasModelPicker(models)
       ? (models.some((m) => m.id === rawModel) ? rawModel : (models.some((m) => m.id === 'auto') ? 'auto' : models[0].id))
       : 'auto';
-    ar.prefs = { msgs, model };
+    ar.prefs = { msgs, model, thinking };
   } else if (arHasModelPicker(models) && !models.some((m) => m.id === ar.prefs.model)) {
-    ar.prefs = { msgs: ar.prefs.msgs, model: models.some((m) => m.id === 'auto') ? 'auto' : models[0].id };
+    ar.prefs = { ...ar.prefs, model: models.some((m) => m.id === 'auto') ? 'auto' : models[0].id };
   } else if (!arHasModelPicker(models) && ar.prefs.model !== 'auto') {
-    ar.prefs = { msgs: ar.prefs.msgs, model: 'auto' };
+    ar.prefs = { ...ar.prefs, model: 'auto' };
   }
+  if (!arHasMenu()) ar.menuOpen = false;
   if (cap !== ar.cap) {
     ar.cap = cap;
     if (s && !cap && s.panelTab === 'ai') window.wa.panelTab('translate', { passive: true });
     if (s && typeof refreshPanelHead === 'function') refreshPanelHead();
   }
   if (!st) return;
-  if (st.aiOver) {
+  if (arStopText(st)) {
     ar.menuOpen = false;
     if (ar.warn) { ar.msg = ''; ar.warn = false; }
   }
@@ -531,19 +582,21 @@ function arSetPrefs(p) {
   const patch = {};
   let msgs = ar.prefs.msgs;
   let model = ar.prefs.model || 'auto';
+  let thinking = ar.prefs.thinking || '';
   if ('msgs' in p && AR_MSGS.includes(p.msgs)) { msgs = p.msgs; patch.msgs = msgs; }
+  if ('thinking' in p && AR_THINK.includes(p.thinking)) { thinking = p.thinking; patch.thinking = thinking; }
   if ('model' in p && typeof p.model === 'string' && AR_MODEL_RE.test(p.model.trim())) {
     model = p.model.trim();
     patch.model = model;
   }
-  ar.prefs = { msgs, model };
+  ar.prefs = { msgs, model, thinking };
   if (window.wa.aiPrefs && Object.keys(patch).length) window.wa.aiPrefs(patch);
   arSyncBoxTools();
   arRender(true);
 }
 
-// 输入框左下的「新对话」按钮（没有对话时不显示，起草中不能点）；读最近几条消息：有模型菜单时放在菜单里，
-// 没有模型菜单（只有一个模型、老服务端）才在这里放下拉框
+// 输入框左下的「新对话」按钮（没有对话时不显示，起草中不能点）；读最近几条消息：有菜单（模型菜单，或只有思考没有模型时的设置菜单）时放在菜单里，
+// 没有菜单（只有一个模型又没有思考等级、老服务端）才在这里放下拉框
 function arBoxTools(picker) {
   const sel = picker ? null : h('select', {
     class: 'ar-msgs-sel',
@@ -575,6 +628,12 @@ function arSyncBoxTools() {
   }
   const want = String(ar.prefs.msgs || 20);
   for (const b of $panel.querySelectorAll('.ar-host .ar-msgs-opt')) b.setAttribute('aria-checked', b.dataset.msgs === want ? 'true' : 'false');
+  const think = arThinkCur();
+  const setMsgs = box.querySelector('.ar-set-msgs');
+  if (setMsgs) setMsgs.textContent = `${want} 条`;
+  const setThink = box.querySelector('.ar-set-think');
+  if (setThink && think) setThink.textContent = `思考：${AR_THINK_LABEL[think]}`;
+  for (const b of $panel.querySelectorAll('.ar-host .ar-think-opt')) b.setAttribute('aria-checked', b.dataset.think === think ? 'true' : 'false');
   const clearBtn = box.querySelector('.ar-new-chat');
   if (clearBtn) {
     clearBtn.disabled = ar.busy;
@@ -833,7 +892,7 @@ function arSyncModelMenu() {
   if (!composer) return;
   const trig = composer.querySelector('.ar-model-trig');
   const menu = composer.querySelector('.ar-model-menu');
-  const open = !!(ar.menuOpen && arHasModelPicker(ar.models) && !ar.busy && !arOver());
+  const open = !!(ar.menuOpen && arHasMenu() && !ar.busy && !arOver());
   if (!open) ar.menuOpen = false;
   if (trig) trig.setAttribute('aria-expanded', open ? 'true' : 'false');
   if (menu) menu.hidden = !open;
@@ -862,11 +921,12 @@ document.addEventListener('keydown', (e) => {
 });
 
 function arModelMenu(active) {
-  if (!arHasModelPicker(ar.models)) return null;
+  if (!arHasMenu()) return null;
   const open = !!(ar.menuOpen && !ar.busy && !arOver());
-  return h('div', { class: 'ar-model-menu', role: 'menu', 'aria-label': '选择 AI 模型', hidden: !open, onkeydown: arMenuKeys },
-    // 模型多了只滚这一段，最下面「读最近消息」一直看得到
-    h('div', { class: 'ar-model-list', role: 'group', 'aria-label': '模型' }, ...ar.models.map((item) => {
+  const picker = arHasModelPicker(ar.models);
+  return h('div', { class: 'ar-model-menu', role: 'menu', 'aria-label': picker ? '选择 AI 模型' : '读最近消息和思考', hidden: !open, onkeydown: arMenuKeys },
+    // 模型多了只滚这一段，最下面「读最近消息」「思考」一直看得到
+    picker ? h('div', { class: 'ar-model-list', role: 'group', 'aria-label': '模型' }, ...ar.models.map((item) => {
       const checked = !!active && item.id === active.id;
       return h('button', {
         class: 'ar-model-item',
@@ -885,14 +945,15 @@ function arModelMenu(active) {
       h('span', { class: 'ar-mi-right' },
         item.hint ? h('span', { class: 'ar-mi-hint' }, item.hint) : null,
         h('span', { class: 'ar-mi-chk', 'aria-hidden': 'true' }, icon('check', 14))));
-    })),
-    arMsgsRow());
+    })) : null,
+    arMsgsRow(),
+    arThinkRow());
 }
 
-// 菜单里上下键、Home、End 在模型和「10 / 20 / 40 条」之间按顺序走（Esc 见上面的 keydown）
+// 菜单里上下键、Home、End 在模型、「10 / 20 / 40 条」和「关 / 低 / 中 / 高」之间按顺序走（Esc 见上面的 keydown）
 function arMenuKeys(e) {
   if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
-  const items = [...e.currentTarget.querySelectorAll('.ar-model-item, .ar-msgs-opt')].filter((b) => !b.disabled);
+  const items = [...e.currentTarget.querySelectorAll('.ar-model-item, .ar-msgs-opt, .ar-think-opt')].filter((b) => !b.disabled);
   if (!items.length) return;
   e.preventDefault();
   const at = items.indexOf(document.activeElement);
@@ -905,11 +966,12 @@ function arMenuKeys(e) {
   items[i].scrollIntoView({ block: 'nearest' });
 }
 
-// 用键盘打开菜单：焦点放到选中的模型上
+// 用键盘打开菜单：焦点放到选中的模型上（没有模型一段时放到选中的条数上）
 function arFocusCheckedModel() {
   const menu = $panel && $panel.querySelector('.ar-model-menu');
   if (!menu || menu.hidden) return;
-  const it = menu.querySelector('.ar-model-item[aria-checked="true"]') || menu.querySelector('.ar-model-item');
+  const it = menu.querySelector('.ar-model-item[aria-checked="true"]') || menu.querySelector('.ar-model-item')
+    || menu.querySelector('.ar-msgs-opt[aria-checked="true"]');
   if (!it) return;
   it.focus({ preventScroll: true });
   it.scrollIntoView({ block: 'nearest' });
@@ -933,6 +995,29 @@ function arMsgsRow() {
         if (trig && !trig.disabled) trig.focus({ preventScroll: true });
       },
     }, `${n} 条`))));
+}
+
+// 模型菜单最下面一行：思考 关 / 低 / 中 / 高（只列选着的模型能用的档；来财没给公司等级、模型不能思考就没有这一行）
+function arThinkRow() {
+  const levels = arThinkLevels();
+  if (!levels.length) return null;
+  const cur = arThinkCur(levels);
+  return h('div', { class: 'ar-think-row', role: 'group', 'aria-label': '思考' },
+    h('span', { class: 'ar-think-label', 'aria-hidden': 'true' }, '思考'),
+    h('span', { class: 'ar-think-opts' }, ...levels.map((x) => h('button', {
+      class: 'ar-think-opt',
+      type: 'button',
+      role: 'menuitemradio',
+      'aria-checked': x === cur ? 'true' : 'false',
+      'aria-label': `思考：${AR_THINK_LABEL[x]}`,
+      'data-think': x,
+      onclick: () => {
+        ar.menuOpen = false;
+        arSetPrefs({ thinking: x });
+        const trig = $panel && $panel.querySelector('.ar-model-trig');
+        if (trig && !trig.disabled) trig.focus({ preventScroll: true });
+      },
+    }, AR_THINK_LABEL[x]))));
 }
 
 // 底部一层白输入框：上多行输入 + 内嵌底栏（左下多模型触发器（菜单里选读几条）或条数下拉、新对话 / 右下「帮我回」和圆形发送或停止按钮）
@@ -975,7 +1060,8 @@ function arBox() {
     ask.addEventListener('keyup', sync);
   }
   const active = arActiveModel();
-  const trig = active ? h('button', {
+  const think = active ? null : arThinkCur();
+  const trig = active || think ? h('button', {
     class: 'ar-model-trig',
     type: 'button',
     'data-k': 'model-trig',
@@ -1003,8 +1089,14 @@ function arBox() {
       if (byKey && ar.menuOpen) arFocusCheckedModel();
     },
   },
-  h('span', { class: 'ar-model-name' }, active.label),
-  active.hint ? h('span', { class: 'ar-model-hint' }, active.hint) : null,
+  // 只有一个模型时按钮上写现在的条数和思考等级（「思考：中」带冒号，不写成像「正在思考」的「思考中」；菜单里只有这两行）
+  ...(active ? [
+    h('span', { class: 'ar-model-name' }, active.label),
+    active.hint ? h('span', { class: 'ar-model-hint' }, active.hint) : null,
+  ] : [
+    h('span', { class: 'ar-set-val ar-set-msgs' }, `${ar.prefs.msgs || 20} 条`),
+    h('span', { class: 'ar-set-val ar-set-think' }, `思考：${AR_THINK_LABEL[think]}`),
+  ]),
   h('span', { class: 'ar-model-chev', 'aria-hidden': 'true' }, icon('chevron-down', 12))) : null;
 
   const canDraft = arCanQuickDraft();
@@ -1019,7 +1111,7 @@ function arBox() {
   return h('div', { class: 'ar-composer' },
     arModelMenu(active),
     h('div', { class: 'ar-box' },
-      over ? h('div', { class: 'ar-over' }, '本月 AI 回复额度已用完，请找管理员') : ask,
+      over ? h('div', { class: 'ar-over' }, arStopText(dk.st)) : ask,
       h('div', { class: 'ar-box-bar' },
         h('div', { class: 'ar-box-left' }, ...kids(trig, arBoxTools(!!trig))),
         h('div', { class: 'ar-box-right' }, quick, send))));
@@ -1092,9 +1184,9 @@ function arRender(force = false) {
   arSyncIncoming(st);
   const hint = arHint(st);
   const base = JSON.stringify([st.accountId, st.chatKey, hint]);
-  const overFlag = st.aiOver ? '1' : '0';
+  const overFlag = arStopText(st) || '0';
   const overChanged = host.dataset.over !== undefined && overFlag !== host.dataset.over;
-  const sig = JSON.stringify([base, !!st.aiOver, st.aiCtx ? st.aiCtx.last : null, arIncomingSig(st), ar.hasNewIncoming, ar.prefs, ar.models, arTarget(st)]);
+  const sig = JSON.stringify([base, arStopText(st), st.aiCtx ? st.aiCtx.last : null, arIncomingSig(st), ar.hasNewIncoming, ar.prefs, ar.models, ar.think, arTarget(st)]);
   const modelsSig = JSON.stringify(ar.models);
   const modelsChanged = host.dataset.models !== undefined && modelsSig !== host.dataset.models;
   arSyncBoxTools();

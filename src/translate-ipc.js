@@ -19,7 +19,7 @@ const { shortName } = require('./undo');
 const ReplyLang = require('./shell/reply-lang');
 const { friendly } = require('./errtext');
 const { buildReplyContext, parseReply, replyChat, lastTexts } = require('./reply-ai');
-const { hasReplyModelPicker, resolveReplyModel } = require('./cloud-caps');
+const { hasReplyModelPicker, resolveReplyModel, thinkingLevelsFor, fitThinking } = require('./cloud-caps');
 
 function setupTranslateIpc(ctx) {
   const {
@@ -109,6 +109,8 @@ function setupTranslateIpc(ctx) {
     if (typeof target !== 'string' || target.length > 20) target = '';
     if (!ctx.aiReplyReady()) return { error: '来财还没开通 AI 回复', kind: 'config' };
     if (ctx.aiReplyOver()) return { error: '本月 AI 回复额度已用完，请找管理员', kind: 'quota' };
+    const note = typeof ctx.aiReplyNote === 'function' ? ctx.aiReplyNote() : '';
+    if (note) return { error: note, kind: 'config' };
     const acc = findAcc(accountId);
     if (!acc || accountId !== ctx.activeId || !floatCore) return { error: '当前账号变了，请重新点', kind: 'input' };
     const v = floatCore.viewOf(acc.id);
@@ -158,8 +160,14 @@ function setupTranslateIpc(ctx) {
         ? ctx.crmMatched(acc.id, meta ? { jid: meta.jid, title: meta.title || v.title, group: meta.group, msgIds: meta.msgIds } : { title: v.title })
         : null;
       const replyCtx = buildReplyContext({ msgs: chatMsgs, note: c ? c.note : '', crmCustomer, turns: talk, ask: a, target, limit });
-      const raw = effectiveModel !== 'auto'
-        ? await ctx.translator.reply(replyCtx, run.ac.signal, { model: effectiveModel })
+      // 思考等级：业务员自己选过才带；这个模型用不了选的那档就带往上最近的一档（关 → 低）；来财没给等级就不带
+      const opts = {};
+      if (effectiveModel !== 'auto') opts.model = effectiveModel;
+      const th = prefs.thinking && typeof ctx.aiReplyThinking === 'function' ? ctx.aiReplyThinking() : null;
+      const thinking = th ? fitThinking(prefs.thinking, thinkingLevelsFor(th, effectiveModel)) : null;
+      if (thinking) opts.thinking = thinking;
+      const raw = Object.keys(opts).length
+        ? await ctx.translator.reply(replyCtx, run.ac.signal, opts)
         : await ctx.translator.reply(replyCtx, run.ac.signal);
       if (run.ac.signal.aborted) return { error: '已取消', kind: 'cancel' };
       const finalView = floatCore.viewOf(acc.id);
@@ -797,11 +805,13 @@ function setupTranslateIpc(ctx) {
       draft: acc && v.chatKey ? draftStore().get(acc.id, v.chatKey) : null, // 这个对话上次没发的草稿
       aiReply: aiReady, // 服务器能写「AI 回复」：工作台显示「AI 回复」页
       aiOver: !!acc && ctx.aiReplyOver(), // 这个月额度用完了：AI 回复页不能再写，已有的照样能放
+      aiNote: acc && typeof ctx.aiReplyNote === 'function' ? ctx.aiReplyNote() : '', // AI 回复开着但用不了：来财说的原因，页里照它写，也不能再写
       aiDraft: acc && v.chatKey ? aiStore().get(acc.id, v.chatKey) : null, // 这个对话和 AI 的几轮对话（见 ai-replies.js）
       aiCtx: aiReady ? aiCtxOf(acc) : null, // AI 回复页空着时列出客户刚说的几句
       aiModels, // 可选模型白名单（老服务端或单模型时为空或仅 1 项，前端自动隐藏选择器）
       aiDefaultModel,
-      aiPrefs, // AI 回复页偏好：{ msgs, model }
+      aiPrefs, // AI 回复页偏好：{ msgs, model, thinking }（thinking '' = 没选过，用公司的）
+      aiThinking: aiReady && typeof ctx.aiReplyThinking === 'function' ? ctx.aiReplyThinking() : null, // { level, levels, byModel } 或 null（不显示「思考」）
     };
   }
   function pushFloat() {
