@@ -82,7 +82,8 @@ function capsAfterPoll(prev, key, r, now = Date.now()) {
     const note = cleanServerNote(r.replyNote);
     const reply = replyOver || !!note || (r.reply === true && r.ready === true);
     return {
-      at: now,
+      // 有原因（AI 回复用不了）时 5 分钟后就再问：管理员改好了，业务员不用等 30 分钟
+      at: note ? now - CAPS_MS + CAPS_RETRY_MS : now,
       key,
       todo: r.todo === true,
       reply,

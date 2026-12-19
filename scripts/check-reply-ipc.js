@@ -64,6 +64,8 @@ assert(C.capsSig(q, key).startsWith('true|true|'));
 const NOTE = 'AI 回复的型号已下线，请管理员到 设置 › AI 服务 重新选';
 const nb = C.capsAfterPoll(C.NO_CAPS, key, { ready: true, reply: false, replyNote: NOTE }, now);
 assert.deepStrictEqual([nb.reply, nb.over, nb.note], [true, false, NOTE], 'reply_note 有字时保留 AI 回复页签，写上原因');
+assert.strictEqual(nb.at, now - C.CAPS_MS + C.CAPS_RETRY_MS, '有原因时 5 分钟后再问（管理员改好了很快恢复）');
+assert.strictEqual(C.capsAfterPoll(C.NO_CAPS, key, ok, now).at, now, '没有原因照旧 30 分钟后再问');
 assert.strictEqual(C.capsAfterPoll(C.NO_CAPS, key, { ready: true, reply: false }, now).reply, false, '老服务端没有 reply_note：照旧藏起页签');
 for (const blank of ['', '   ', '\u0000\n\t', null, 42, { a: 1 }]) {
   const b = C.capsAfterPoll(C.NO_CAPS, key, { ready: true, reply: false, replyNote: blank }, now);
