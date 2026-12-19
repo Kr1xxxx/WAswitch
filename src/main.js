@@ -1822,6 +1822,10 @@ function crmReady() {
 function aiReplyOver() {
   return !!(aiReplyReady() && cloudCaps.over);
 }
+// 「AI 回复」开着但用不了：来财说的原因（ai/status 的 reply_note），空字符串就是没事
+function aiReplyNote() {
+  return aiReplyReady() && typeof cloudCaps.note === 'string' ? cloudCaps.note : '';
+}
 function aiReplyModels() {
   return aiReplyReady() && Array.isArray(cloudCaps.replyModels) ? cloudCaps.replyModels.map((m) => ({ ...m })) : [];
 }
@@ -5328,6 +5332,7 @@ const ctx = {
   get customerStore() { return customerStore; },
   aiReplyReady,
   aiReplyOver,
+  aiReplyNote,
   aiReplyModels,
   aiReplyDefaultModel,
   aiReplyQuota,

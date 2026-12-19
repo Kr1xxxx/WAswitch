@@ -21,7 +21,7 @@ const MODELS = [
 const ok = { todo: true, reply: true, ready: true, overBudget: false, replyModels: MODELS, replyDefaultModel: 'gemini:gemini-3.8-flash' };
 let caps = C.capsAfterPoll(C.NO_CAPS, key, ok, now);
 assert.deepStrictEqual(caps, {
-  at: now, key, todo: true, reply: true, over: false, customers: false,
+  at: now, key, todo: true, reply: true, over: false, note: '', customers: false,
   replyModels: MODELS, replyDefaultModel: 'gemini:gemini-3.8-flash',
 });
 const q = C.capsOnQuota(caps, key);
@@ -32,12 +32,12 @@ assert.strictEqual(C.capsOnQuota(caps, ''), caps);
 for (const r of [null, { error: 'network' }]) {
   const f = C.capsAfterPoll(q, key, r, now + 1000);
   assert.deepStrictEqual(f, {
-    at: now + 1000 - C.CAPS_MS + C.CAPS_RETRY_MS, key, todo: false, reply: true, over: true, customers: false,
+    at: now + 1000 - C.CAPS_MS + C.CAPS_RETRY_MS, key, todo: false, reply: true, over: true, note: '', customers: false,
     replyModels: MODELS, replyDefaultModel: 'gemini:gemini-3.8-flash',
   });
 }
 assert.deepStrictEqual(C.capsAfterPoll(q, 'other|tok', null, now), {
-  at: now - C.CAPS_MS + C.CAPS_RETRY_MS, key: 'other|tok', todo: false, reply: false, over: false, customers: false,
+  at: now - C.CAPS_MS + C.CAPS_RETRY_MS, key: 'other|tok', todo: false, reply: false, over: false, note: '', customers: false,
   replyModels: [], replyDefaultModel: '',
 });
 const cu = C.capsAfterPoll(C.NO_CAPS, key, { ...ok, customers: true }, now);
@@ -59,6 +59,27 @@ assert.strictEqual(C.capsAfterPoll(C.NO_CAPS, key, { ready: true, reply: false, 
 assert.strictEqual(C.capsAfterPoll(q, key, { ...ok, ready: false }, now).reply, false);
 assert.deepStrictEqual(C.capsAfterPoll(q, key, { ...ok, ready: false }, now).replyModels, []);
 assert(C.capsSig(q, key).startsWith('true|true|'));
+
+// reply_note：AI 回复开着但用不了（来财那边 reply: false）时，页签照样留着，页里写来财说的原因
+const NOTE = 'AI 回复的型号已下线，请管理员到 设置 › AI 服务 重新选';
+const nb = C.capsAfterPoll(C.NO_CAPS, key, { ready: true, reply: false, replyNote: NOTE }, now);
+assert.deepStrictEqual([nb.reply, nb.over, nb.note], [true, false, NOTE], 'reply_note 有字时保留 AI 回复页签，写上原因');
+assert.strictEqual(C.capsAfterPoll(C.NO_CAPS, key, { ready: true, reply: false }, now).reply, false, '老服务端没有 reply_note：照旧藏起页签');
+for (const blank of ['', '   ', '\u0000\n\t', null, 42, { a: 1 }]) {
+  const b = C.capsAfterPoll(C.NO_CAPS, key, { ready: true, reply: false, replyNote: blank }, now);
+  assert.deepStrictEqual([b.reply, b.note], [false, ''], `空的或不是字符串的 reply_note 不算：${JSON.stringify(blank)}`);
+}
+assert.strictEqual(C.capsAfterPoll(nb, key, ok, now).note, '', '问到没有 reply_note 的回答就清掉原因');
+assert.strictEqual(C.capsAfterPoll(nb, key, null, now + 1000).note, NOTE, '断网时同一个团队登录留着上次的原因');
+assert.strictEqual(C.capsAfterPoll(nb, 'other|tok', null, now).note, '', '换了团队登录不留');
+assert.notStrictEqual(C.capsSig(nb, key), C.capsSig(C.capsAfterPoll(C.NO_CAPS, key, { ready: true, reply: false, replyNote: '另一句' }, now), key), '原因变了 capsSig 跟着变（推送重画）');
+assert.strictEqual(C.capsSig(cu, key).includes('"'), false, '没有原因时 capsSig 和以前一样');
+// 来财原话的清理：去首尾空白、控制字符和方向控制符，空白并成一个，最多 80 个字（按字算，不切坏 emoji），HTML 原样当字
+assert.strictEqual(C.cleanServerNote('  a\u0000b\n\tc\u202ed\u200b '), 'a b c d');
+assert.strictEqual(C.cleanServerNote('<b>x</b>'), '<b>x</b>');
+assert.strictEqual(C.cleanServerNote('字'.repeat(200)), '字'.repeat(C.NOTE_MAX));
+assert.strictEqual(Array.from(C.cleanServerNote('😀'.repeat(100))).length, C.NOTE_MAX);
+assert.strictEqual(C.cleanServerNote('😀'.repeat(100)), '😀'.repeat(C.NOTE_MAX));
 
 // 多模型选择器显隐与回落、默认页签竞态状态机
 assert.strictEqual(C.hasReplyModelPicker([]), false, '老服务端无列表：隐藏');
@@ -99,6 +120,7 @@ const ons = {};
 let sent = null;
 let sentOpts = null;
 let over = false;
+let note = '';
 let quota = 0;
 let reads = [];
 let availModels = MODELS.slice();
@@ -109,7 +131,7 @@ const ctx = {
   handleShell: (n, f) => { handlers[n] = f; }, onShell: (n, f) => { ons[n] = f; },
   findAcc: (id) => (id === 'a1' ? { id: 'a1' } : null), isLite: () => false, views: new Map([['a1', view]]), problems: new Set(),
   parkedCustomer: () => false, panelShown: () => false, liteChat: () => ({}),
-  activeId: 'a1', aiReplyReady: () => true, aiReplyOver: () => over, aiReplyQuota: () => { quota += 1; },
+  activeId: 'a1', aiReplyReady: () => true, aiReplyOver: () => over, aiReplyNote: () => note, aiReplyQuota: () => { quota += 1; },
   aiReplyModels: () => availModels.map((x) => ({ ...x })),
   aiReplyDefaultModel: () => (availModels.length ? 'gemini:gemini-3.8-flash' : ''),
   customerStore: { list: () => [{ name: 'Lukas Becker', phone: '+49 151 12345678', note: 'Berlin salon VIP', lang: '德语', accountId: 'a1' }] },
@@ -220,6 +242,40 @@ const chatMsgLines = () => sent.chat.filter((l) => /^(我|客户)：/.test(l));
   r = await reply({ ask: 'x' });
   assert.deepStrictEqual([r.kind, r.error], ['server', '云端服务正在更新，请稍后再试']);
 
+  // 新服务端拒绝时带 message：显示它（清理过、最多 80 字、当文字），kind 照旧按状态码；401/403/426 用自己的字
+  const MSG = 'AI 回复的型号已下线，请管理员到 设置 › AI 服务 重新选';
+  const cases = [
+    [409, { error: 'model_offline', message: MSG }, 'config', MSG],
+    [409, { error: 'disabled', message: ` ${MSG}\n` }, 'config', MSG],
+    [402, { error: 'no_balance', provider: 'DeepSeek', message: MSG }, 'quota', MSG],
+    [402, { error: 'over_budget', message: MSG }, 'quota', MSG],
+    [422, { error: 'bad_key', message: MSG }, 'config', MSG],
+    [502, { error: 'upstream', message: MSG }, 'server', MSG],
+    [429, { error: 'rate_limited', message: MSG }, 'overload', MSG],
+    [400, { error: 'bad_input', message: MSG }, 'server', MSG],
+    [409, { error: 'model_offline', message: '<img src=x onerror=1>' }, 'config', '<img src=x onerror=1>'],
+    [409, { error: 'model_offline', message: '长'.repeat(300) }, 'config', '长'.repeat(80)],
+    // 没有 message、空的、不是字符串：照旧
+    [409, { error: 'model_offline' }, 'config', '当前模型暂不可用，请切换其他模型或稍后再试'],
+    [409, { error: 'model_offline', message: '  \n ' }, 'config', '当前模型暂不可用，请切换其他模型或稍后再试'],
+    [409, { error: 'model_offline', message: 7 }, 'config', '当前模型暂不可用，请切换其他模型或稍后再试'],
+    [402, { error: 'no_balance', provider: 'DeepSeek' }, 'quota', 'DeepSeek余额不足，请找管理员'],
+    // 401 / 403 / 426 不用 message
+    [401, { error: 'auth', message: MSG }, 'auth', '团队登录失效，请重新登录'],
+    [403, { error: 'revoked', revoked: true, message: MSG }, 'auth', '这台电脑已被管理员停用'],
+    [426, { error: 'old_version', min_version: '2.1.0', message: MSG }, 'config', '这个版本太旧，请更新 WAswitch 到 v2.1.0 或更高版本'],
+    [426, { error: 'old_version', message: MSG }, 'server', '云端服务正在更新，请稍后再试'],
+  ];
+  for (const [st, body, kind, text] of cases) {
+    const e = replyCloudError(st, body);
+    assert.deepStrictEqual([e.kind, e.text], [kind, text], `replyCloudError(${st}, ${JSON.stringify(body).slice(0, 60)})`);
+  }
+  assert.strictEqual(replyCloudError(402, { error: 'over_budget', message: MSG }).code, 'budget', 'message 不改 code');
+  assert.strictEqual(replyCloudError(429, { error: 'rate_limited', message: MSG }, 3000).retryAfter, 3000, 'message 不改 retryAfter');
+  ctx.translator.reply = async () => { throw replyCloudError(409, { error: 'model_offline', message: MSG }); };
+  r = await reply({ ask: 'x' });
+  assert.deepStrictEqual([r.kind, r.error], ['config', MSG], 'tr:reply 把 message 交给工作台');
+
   // 额度用完与余额不足
   ctx.translator.reply = async () => { throw cloudError(402, { error: 'over_budget' }); };
   r = await reply({ ask: 'x' });
@@ -236,6 +292,13 @@ const chatMsgLines = () => sent.chat.filter((l) => /^(我|客户)：/.test(l));
   assert.deepStrictEqual(await reply({ ask: 'x' }), { error: '本月 AI 回复额度已用完，请找管理员', kind: 'quota' });
   assert.deepStrictEqual([reads.length, sent], [0, null]);
   over = false;
+  // 来财说 AI 回复用不了（reply_note）：不读页面、不发请求，直接回那句话
+  note = MSG;
+  reads = [];
+  sent = null;
+  assert.deepStrictEqual(await reply({ ask: 'x' }), { error: MSG, kind: 'config' });
+  assert.deepStrictEqual([reads.length, sent], [0, null]);
+  note = '';
   assert.strictEqual((await reply({ ask: 'x', chatKey: 'ffffffffffffffff' })).kind, 'input');
 
   // aiCtx：包含 last（最多 3 句）以及 incomingSig（随客户新消息变化）

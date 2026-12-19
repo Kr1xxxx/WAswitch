@@ -657,6 +657,28 @@ const run = async () => {
   window.__push({ aiModels: prevModels });
   await window.__wait(100);
 
+  // 11b) 来财说 AI 回复用不了（aiNote）：页里写来财的原话（只当文字，不当 HTML），和额度用完一样不能再写；没了就恢复
+  window.__push({ aiNote: 'AI 回复的型号已下线，请管理员到 设置 › AI 服务 重新选' });
+  await window.__wait(100);
+  const noteEl = document.querySelector('.ar-over');
+  out.note = {
+    text: noteEl ? noteEl.textContent : '',
+    hasAsk: !!document.querySelector('.ar-ask'),
+    quickDisabled: document.querySelector('.ar-quick').disabled,
+    trigDisabled: document.querySelector('.ar-model-trig').disabled,
+    putStillEnabled: !document.querySelector('.ar-latest .ar-put').disabled,
+  };
+  window.__push({ aiNote: '<img src=x onerror="window.__noteXss=1">请找管理员' });
+  await window.__wait(100);
+  out.note.htmlText = document.querySelector('.ar-over') ? document.querySelector('.ar-over').textContent : '';
+  out.note.noImg = !document.querySelector('.ar-over img') && !window.__noteXss;
+  window.__push({ aiOver: true });
+  await window.__wait(100);
+  out.note.overWins = document.querySelector('.ar-over') ? document.querySelector('.ar-over').textContent : '';
+  window.__push({ aiOver: false, aiNote: '' });
+  await window.__wait(100);
+  out.note.recover = { hasAsk: !!document.querySelector('.ar-ask'), hasOver: !!document.querySelector('.ar-over') };
+
   // 12) 客户写中文时不重复渲染中文意思
   window.__push({
     title: 'Lukas Becker',
@@ -1522,6 +1544,17 @@ app.whenReady().then(async () => {
 
   // 额度用完与恢复
   assert.strictEqual(r.over.overText, '本月 AI 回复额度已用完，请找管理员');
+  assert.deepStrictEqual(r.note, {
+    text: 'AI 回复的型号已下线，请管理员到 设置 › AI 服务 重新选',
+    hasAsk: false,
+    quickDisabled: true,
+    trigDisabled: true,
+    putStillEnabled: true,
+    htmlText: '<img src=x onerror="window.__noteXss=1">请找管理员',
+    noImg: true,
+    overWins: '本月 AI 回复额度已用完，请找管理员',
+    recover: { hasAsk: true, hasOver: false },
+  }, '来财说 AI 回复用不了：页里写原话（当文字），不能再写，已有的照样能放；没了就恢复');
   assert.strictEqual(r.over.selDisabled, true);
   assert.strictEqual(r.over.putStillEnabled, true);
   assert.strictEqual(r.over.regenDisabled, true, '额度用完时换一版禁用');

@@ -62,7 +62,13 @@ const arData = () => {
   return out;
 };
 const arHas = () => ar.turns.length > 0 || !!ar.ask.trim();
-const arOver = () => !!(dk.st && dk.st.aiOver);
+// 页里不能再写的原因：这个月额度用完了，或来财说 AI 回复开着但用不了（aiNote，来财的原话，只当文字放）
+const arStopText = (st) => {
+  if (!st) return '';
+  if (st.aiOver) return '本月 AI 回复额度已用完，请找管理员';
+  return typeof st.aiNote === 'string' ? st.aiNote : '';
+};
+const arOver = () => !!arStopText(dk.st);
 const arTarget = (st) => (dockManual(st) && st.target !== '中文' ? st.target : st.autoTarget || '英语');
 const arChatReady = (st = dk.st) => !!(st && st.accountId && !arHint(st));
 const arCanQuickDraft = (st = dk.st) => !!(ar.cap && !ar.busy && !arOver() && arChatReady(st));
@@ -245,7 +251,7 @@ function arAdopt(st) {
     if (s && typeof refreshPanelHead === 'function') refreshPanelHead();
   }
   if (!st) return;
-  if (st.aiOver) {
+  if (arStopText(st)) {
     ar.menuOpen = false;
     if (ar.warn) { ar.msg = ''; ar.warn = false; }
   }
@@ -1019,7 +1025,7 @@ function arBox() {
   return h('div', { class: 'ar-composer' },
     arModelMenu(active),
     h('div', { class: 'ar-box' },
-      over ? h('div', { class: 'ar-over' }, '本月 AI 回复额度已用完，请找管理员') : ask,
+      over ? h('div', { class: 'ar-over' }, arStopText(dk.st)) : ask,
       h('div', { class: 'ar-box-bar' },
         h('div', { class: 'ar-box-left' }, ...kids(trig, arBoxTools(!!trig))),
         h('div', { class: 'ar-box-right' }, quick, send))));
@@ -1092,9 +1098,9 @@ function arRender(force = false) {
   arSyncIncoming(st);
   const hint = arHint(st);
   const base = JSON.stringify([st.accountId, st.chatKey, hint]);
-  const overFlag = st.aiOver ? '1' : '0';
+  const overFlag = arStopText(st) || '0';
   const overChanged = host.dataset.over !== undefined && overFlag !== host.dataset.over;
-  const sig = JSON.stringify([base, !!st.aiOver, st.aiCtx ? st.aiCtx.last : null, arIncomingSig(st), ar.hasNewIncoming, ar.prefs, ar.models, arTarget(st)]);
+  const sig = JSON.stringify([base, arStopText(st), st.aiCtx ? st.aiCtx.last : null, arIncomingSig(st), ar.hasNewIncoming, ar.prefs, ar.models, arTarget(st)]);
   const modelsSig = JSON.stringify(ar.models);
   const modelsChanged = host.dataset.models !== undefined && modelsSig !== host.dataset.models;
   arSyncBoxTools();

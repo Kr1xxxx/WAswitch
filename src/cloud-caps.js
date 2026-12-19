@@ -7,9 +7,19 @@ const REPLY_MODEL_MAX = 20;
 const MODEL_ID_RE = /^(?:auto|[a-z0-9_-]{1,32}:[a-zA-Z0-9._:/-]{1,96})$/;
 const EMPTY_MODELS = Object.freeze([]);
 const NO_CAPS = Object.freeze({
-  at: 0, key: '', todo: false, reply: false, over: false, customers: false,
+  at: 0, key: '', todo: false, reply: false, over: false, note: '', customers: false,
   replyModels: EMPTY_MODELS, replyDefaultModel: '',
 });
+const NOTE_MAX = 80;
+
+// 来财发来的一句话（AI 回复为什么用不了、该找谁）：只认字符串，控制字符和方向控制符去掉，空白并成一个，最多 80 个字。
+// 界面上只当文字放（textContent），不当 HTML
+function cleanServerNote(v) {
+  if (typeof v !== 'string') return '';
+  const s = v.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, ' ').replace(/\s+/g, ' ').trim();
+  const chars = Array.from(s);
+  return chars.length > NOTE_MAX ? chars.slice(0, NOTE_MAX).join('').trimEnd() : s;
+}
 
 function cleanReplyModelId(v) {
   if (typeof v !== 'string') return '';
@@ -62,19 +72,22 @@ function nextPanelTabOnCaps({ panelTab, userPickedTab, replyReady }) {
 }
 
 // prev：记着的；key：现在的团队登录；r：ai/status 的回答（问不到是 null 或 { error }）
-// 问到了：照回答记。问不到：同一个团队登录就留着上次知道的 reply / over / customers / replyModels（不然断一下网「AI 回复」页、客户卡、模型列表就不见了），
+// 问到了：照回答记。reply_note（AI 回复开着但用不了的原因）和 reply_over 一样留着「AI 回复」页，页里写这句话。
+// 问不到：同一个团队登录就留着上次知道的 reply / over / note / customers / replyModels（不然断一下网「AI 回复」页、客户卡、模型列表就不见了），
 // todo 照旧当 false（待回复分析这次不做、排着的清掉）；换了团队登录全当 false
 function capsAfterPoll(prev, key, r, now = Date.now()) {
   if (r && !r.error) {
     const replyOver = r.replyOver === true || r.reply_over === true;
     // reply_over 为 true 时保留「AI 回复」页签可见，由页签内展示超额提示；翻译 over_budget 不再误锁 AI 回复
-    const reply = replyOver || (r.reply === true && r.ready === true);
+    const note = cleanServerNote(r.replyNote);
+    const reply = replyOver || !!note || (r.reply === true && r.ready === true);
     return {
       at: now,
       key,
       todo: r.todo === true,
       reply,
       over: replyOver,
+      note,
       customers: r.customers === true,
       replyModels: reply ? cleanReplyModels(r.replyModels) : [],
       replyDefaultModel: reply ? cleanReplyModelId(r.replyDefaultModel) : '',
@@ -87,6 +100,7 @@ function capsAfterPoll(prev, key, r, now = Date.now()) {
     todo: false,
     reply: !!last.reply,
     over: !!last.over,
+    note: typeof last.note === 'string' ? last.note : '',
     customers: !!last.customers,
     replyModels: Array.isArray(last.replyModels) ? last.replyModels.map((m) => ({ ...m })) : [],
     replyDefaultModel: typeof last.replyDefaultModel === 'string' ? last.replyDefaultModel : '',
@@ -99,18 +113,19 @@ function capsOnQuota(prev, key) {
   return { ...prev, over: true };
 }
 
-// AI 回复页要不要重画：reply、over、模型列表有没有变（换了团队登录时上次的当 false）
+// AI 回复页要不要重画：reply、over、note、模型列表有没有变（换了团队登录时上次的当 false）
 const capsSig = (caps, key) => {
   if (!caps || caps.key !== key) return 'false|false||';
   const list = Array.isArray(caps.replyModels) ? caps.replyModels.map((m) => `${m.id}:${m.label}:${m.hint}`).join(',') : '';
-  return `${!!caps.reply}|${!!caps.over}|${caps.replyDefaultModel || ''}|${list}`;
+  const note = caps.note ? `|${JSON.stringify(caps.note)}` : '';
+  return `${!!caps.reply}|${!!caps.over}|${caps.replyDefaultModel || ''}|${list}${note}`;
 };
 
 // 客户卡能不能用（main.js 的 crmReady 再加上登录了团队）：记着的是这个团队登录的，而且来财说 customers: true
 const capsCustomers = (caps, key) => !!(caps && key && caps.key === key && caps.customers === true);
 
 module.exports = {
-  CAPS_MS, CAPS_RETRY_MS, NO_CAPS, MODEL_ID_RE, REPLY_MODEL_MAX,
-  cleanReplyModelId, cleanReplyModels, hasReplyModelPicker, resolveReplyModel, nextPanelTabOnCaps,
+  CAPS_MS, CAPS_RETRY_MS, NO_CAPS, MODEL_ID_RE, REPLY_MODEL_MAX, NOTE_MAX,
+  cleanServerNote, cleanReplyModelId, cleanReplyModels, hasReplyModelPicker, resolveReplyModel, nextPanelTabOnCaps,
   capsAfterPoll, capsOnQuota, capsSig, capsCustomers,
 };
