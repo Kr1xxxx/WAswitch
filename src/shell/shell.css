@@ -989,7 +989,7 @@ body.wa-view #panel { border-left-color: transparent; }
    「新对话」出来时左下放不下，先不显示「推荐」这类小字（工作台固定 350 宽） */
 .ar-model-name { font-weight: var(--fw-regular); color: var(--sand-12); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ar-model-hint { font-weight: var(--fw-regular); color: var(--sand-10); flex: none; }
-/* 只有一个模型时按钮上写「最近 20 条」「思考中」 */
+/* 只有一个模型时按钮上写「20 条」「思考：中」 */
 .ar-set-val + .ar-set-val { margin-left: 3px; }
 .ar-set-val { flex: none; font-weight: var(--fw-regular); color: var(--sand-12); font-variant-numeric: tabular-nums; }
 .ar-box-left:has(.ar-new-chat:not([hidden])) .ar-model-hint { display: none; }

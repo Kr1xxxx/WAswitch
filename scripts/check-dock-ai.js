@@ -1,7 +1,7 @@
 // 工作台「AI 回复」自然滚动对话流版 Electron 自检（src/shell/ai-reply.js）：
 // 覆盖：
 // 1) 页签那一行只放页签；读最近 10/20/40 条在模型菜单最下面一行（没有模型菜单时是输入框左下的下拉框），新对话在输入框左下（没有对话时不显示），彻底无「留 N 轮」下拉框；
-//    「思考」关/低/中/高在「读最近消息」下面一行，只列当前模型能用的档；只有一个模型时左下是「最近 N 条 思考X」按钮和两行菜单；来财没给等级就没有；
+//    「思考」关/低/中/高在「读最近消息」下面一行，只列当前模型能用的档；只有一个模型时左下是「N 条 思考：X」按钮和两行菜单；来财没给等级就没有；
 // 2) 未开聊（0 轮）：客户刚发来最近 3 句（无重复起草大按钮），支持有原话/无原话两种空态，底部输入框支持直接打字回车、空框 Tab 或点「帮我回」开聊；
 // 3) 纯 say（先问后答/拒答）无白卡无按钮；say + reply + zh 混合同轮合一；
 // 4) 开聊后（>= 1 轮）：隐藏顶部客户原话区，所有轮次从旧到新全部自然展开滚动，彻底无折叠条；历史建议卡可直接点「放进输入框 / 换一版 / 复制」；
@@ -766,7 +766,7 @@ const run = async () => {
     await openMenu();
     th.emptyLevels = !document.querySelector('.ar-think-row');
     await closeMenu();
-    // 只有一个模型：左下没有条数下拉框，换成「最近 20 条 思考中」按钮，点开的菜单里只有「读最近消息」「思考」两行；有「新对话」时 350 宽也放得下
+    // 只有一个模型：左下没有条数下拉框，换成「20 条 思考：中」按钮，点开的菜单里只有「读最近消息」「思考」两行；有「新对话」时 350 宽也放得下
     window.__push({ aiModels: [], aiThinking: TH, aiPrefs: { msgs: 20, model: 'auto', thinking: '' } });
     await window.__wait(100);
     window.__aiPrefs = [];
@@ -1694,7 +1694,7 @@ app.whenReady().then(async () => {
     const T = r.think;
     const J = JSON.stringify(T);
     assert.strictEqual(T.legacy, true, `来财没给等级（老服务端）：菜单里没有「思考」：${J}`);
-    assert.deepStrictEqual([T.row.role, T.row.label, T.row.text, T.row.roles, T.row.names], ['group', '思考', '思考', ['menuitemradio', 'menuitemradio', 'menuitemradio'], ['思考低', '思考中', '思考高']], `「思考」一行：${J}`);
+    assert.deepStrictEqual([T.row.role, T.row.label, T.row.text, T.row.roles, T.row.names], ['group', '思考', '思考', ['menuitemradio', 'menuitemradio', 'menuitemradio'], ['思考：低', '思考：中', '思考：高']], `「思考」一行：${J}`);
     assert.deepStrictEqual(T.row.opts, ['低:false', '中:true', '高:false'], '没选过：显示公司的等级（中），当前模型关不了就没有「关」');
     assert.deepStrictEqual(T.row.msgsOpts, ['false', 'true', 'false'], '「读最近消息」那一行不受影响');
     assert.deepStrictEqual([T.row.below, T.row.inside, T.row.fits, T.row.menuNoScroll], [true, true, true, true], `「思考」在「读最近消息」下面，菜单里放得下：${J}`);
@@ -1707,15 +1707,15 @@ app.whenReady().then(async () => {
     assert.strictEqual(T.noThinkModel, true, '不能思考的模型：没有「思考」一行');
     assert.strictEqual(T.emptyLevels, true, '能用的等级是空：没有「思考」一行');
     const S = T.single;
-    assert(S, `只有一个模型：左下有「最近 N 条 思考」按钮：${J}`);
-    assert.deepStrictEqual([S.text, S.msgsSel, S.font, S.h], [['最近 20 条', '思考中'], false, '12px/400', 26], `只有一个模型时的按钮：${J}`);
+    assert(S, `只有一个模型：左下有「N 条 思考：X」按钮：${J}`);
+    assert.deepStrictEqual([S.text, S.msgsSel, S.font, S.h], [['20 条', '思考：中'], false, '12px/400', 26], `只有一个模型时的按钮：${J}`);
     assert.strictEqual(S.newChatShown, true, '有对话时「新对话」也在');
     const L = S.lay;
     assert.deepStrictEqual([L.pw, L.wrapped, L.clipped, L.barOverlap, L.leftCollide, L.leftOverflow, L.noXScroll], [350, [], [], false, false, false, true], `350 宽左下放得下按钮和新对话：${JSON.stringify(L)}`);
     assert.deepStrictEqual(S.menu, { open: true, label: '读最近消息和思考', list: false, rows: ['ar-msgs-row', 'ar-think-row'], focus: '20', think: ['低:false', '中:true', '高:false'], inside: true }, `菜单里只有两行，回车打开焦点到选中的条数：${J}`);
     assert.deepStrictEqual(S.prefs, [{ thinking: 'low' }], '下键走到「思考低」回车选中');
-    assert.deepStrictEqual(S.after, { closed: true, focus: true, text: ['最近 20 条', '思考低'] }, `选完菜单收起、焦点回按钮、按钮上的字跟着变：${J}`);
-    assert.deepStrictEqual(S.pushed, ['最近 40 条', '思考低'], '推来 40 条和记住的「关」：当前模型关不了，按钮写「思考低」');
+    assert.deepStrictEqual(S.after, { closed: true, focus: true, text: ['20 条', '思考：低'] }, `选完菜单收起、焦点回按钮、按钮上的字跟着变：${J}`);
+    assert.deepStrictEqual(S.pushed, ['40 条', '思考：低'], '推来 40 条和记住的「关」：当前模型关不了，按钮写「思考：低」');
     assert.strictEqual(S.overDisabled, true, '额度用完时按钮不能点');
     assert.strictEqual(T.singleLegacy, true, '只有一个模型又没有思考等级：照旧是条数下拉框');
   }

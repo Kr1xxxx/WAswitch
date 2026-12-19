@@ -1,6 +1,6 @@
 // 右侧工作台的「AI 回复」页（自然滚动对话流 + 暖纸一体化多模型底盒）：
 // 1) 没有单独的子顶栏：「读最近消息 10/20/40 条」在模型菜单最下面一行（没有模型菜单时是输入框左下的下拉框），「新对话」放在底部输入框左下（.ar-box-left），没有对话时不显示「新对话」（2026-12-13）。
-//    「思考 关/低/中/高」在「读最近消息」下面一行，只列这个模型能用的档，来财没给公司等级就不显示；只有一个模型时左下的按钮写「最近 20 条 思考中」，
+//    「思考 关/低/中/高」在「读最近消息」下面一行，只列这个模型能用的档，来财没给公司等级就不显示；只有一个模型时左下的按钮写「20 条 思考：中」，
 //    点开的菜单里只有这两行（350 宽放不下两个下拉框加「新对话」，2026-12-19）。
 // 2) 未开聊（0 轮）：展示客户刚发来最近 3 句，底部输入盒支持直接打字回车、空框按 Tab 或点击「帮我回」开聊。
 // 3) 开聊后（>= 1 轮）：隐藏顶部客户原话区，所有轮次按从旧到新顺序全部自然展开滚动（最多保留 20 轮，顶部「新对话」可清空），发新轮自动滚到底部。
@@ -630,9 +630,9 @@ function arSyncBoxTools() {
   for (const b of $panel.querySelectorAll('.ar-host .ar-msgs-opt')) b.setAttribute('aria-checked', b.dataset.msgs === want ? 'true' : 'false');
   const think = arThinkCur();
   const setMsgs = box.querySelector('.ar-set-msgs');
-  if (setMsgs) setMsgs.textContent = `最近 ${want} 条`;
+  if (setMsgs) setMsgs.textContent = `${want} 条`;
   const setThink = box.querySelector('.ar-set-think');
-  if (setThink && think) setThink.textContent = `思考${AR_THINK_LABEL[think]}`;
+  if (setThink && think) setThink.textContent = `思考：${AR_THINK_LABEL[think]}`;
   for (const b of $panel.querySelectorAll('.ar-host .ar-think-opt')) b.setAttribute('aria-checked', b.dataset.think === think ? 'true' : 'false');
   const clearBtn = box.querySelector('.ar-new-chat');
   if (clearBtn) {
@@ -1009,7 +1009,7 @@ function arThinkRow() {
       type: 'button',
       role: 'menuitemradio',
       'aria-checked': x === cur ? 'true' : 'false',
-      'aria-label': `思考${AR_THINK_LABEL[x]}`,
+      'aria-label': `思考：${AR_THINK_LABEL[x]}`,
       'data-think': x,
       onclick: () => {
         ar.menuOpen = false;
@@ -1089,13 +1089,13 @@ function arBox() {
       if (byKey && ar.menuOpen) arFocusCheckedModel();
     },
   },
-  // 只有一个模型时按钮上写现在的条数和思考等级（菜单里只有这两行）
+  // 只有一个模型时按钮上写现在的条数和思考等级（「思考：中」带冒号，不写成像「正在思考」的「思考中」；菜单里只有这两行）
   ...(active ? [
     h('span', { class: 'ar-model-name' }, active.label),
     active.hint ? h('span', { class: 'ar-model-hint' }, active.hint) : null,
   ] : [
-    h('span', { class: 'ar-set-val ar-set-msgs' }, `最近 ${ar.prefs.msgs || 20} 条`),
-    h('span', { class: 'ar-set-val ar-set-think' }, `思考${AR_THINK_LABEL[think]}`),
+    h('span', { class: 'ar-set-val ar-set-msgs' }, `${ar.prefs.msgs || 20} 条`),
+    h('span', { class: 'ar-set-val ar-set-think' }, `思考：${AR_THINK_LABEL[think]}`),
   ]),
   h('span', { class: 'ar-model-chev', 'aria-hidden': 'true' }, icon('chevron-down', 12))) : null;
 
