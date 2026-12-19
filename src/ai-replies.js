@@ -7,15 +7,15 @@
 // - { who: 'ai', kind: 'answer', text }（纯中文说明 / 先问后答 / 拒答）
 // 内部按安全上限（ROUNDS_MAX = 20 轮）裁剪防膨胀；7 天没动丢掉；最多 200 个对话，最久没动的先丢。
 // 放进输入框不再删除对话；只有点「新对话 / 清空」、7 天过期或删号时清除。
-// 顶栏设置「读最近几条聊天」（10 / 20 / 40）存在 _prefs.msgs 里；兼容旧盘里的 keep 和 sel/versions 字段不崩溃。
+// 模型菜单里的「读最近几条聊天」（10 / 20 / 40）存在 _prefs.msgs 里，「思考」（关 低 中 高）存在 _prefs.thinking 里；兼容旧盘里的 keep 和 sel/versions 字段不崩溃。
 const fs = require('fs');
 const { writeJsonAtomic } = require('./atomic');
-const { cleanReplyModelId } = require('./cloud-caps');
+const { cleanReplyModelId, cleanThinking } = require('./cloud-caps');
 
 const CHATS_MAX = 200;
 const ROUNDS_MAX = 20; // 内部安全保留上限（不再向用户暴露「留几轮」下拉框）
 const MSGS_CHOICES = [10, 20, 40]; // 读最近几条聊天
-const PREFS_DEFAULT = { msgs: 20, model: 'auto' };
+const PREFS_DEFAULT = { msgs: 20, model: 'auto', thinking: '' }; // thinking：'' = 业务员没选过，用公司的等级
 const PREFS_KEY = '_prefs';
 const LABEL_CHARS = 20;
 const UNSENT_CHARS = 1000;
@@ -29,13 +29,14 @@ const KEY_RE = /^[A-Za-z0-9_-]{1,80}:[0-9a-f]{16}$/;
 const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 const has = (v) => typeof v === 'string' && !!v.trim();
 
-// 偏好：读最近几条聊天（msgs）+ 选用的 AI 模型（model）；忽略旧磁盘残留的 keep 等多余字段
+// 偏好：读最近几条聊天（msgs）+ 选用的 AI 模型（model）+ 业务员自己选的思考等级（thinking）；忽略旧磁盘残留的 keep 等多余字段
 function cleanPrefs(p) {
   const o = p && typeof p === 'object' ? p : {};
   const model = cleanReplyModelId(o.model) || PREFS_DEFAULT.model;
   return {
     msgs: MSGS_CHOICES.includes(o.msgs) ? o.msgs : PREFS_DEFAULT.msgs,
     model,
+    thinking: cleanThinking(o.thinking) || '',
   };
 }
 
@@ -112,7 +113,10 @@ class AiReplyStore {
   prefs() { this.load(); return { ...this.opts }; }
   setPrefs(p) {
     this.load();
-    this.opts = cleanPrefs({ ...this.opts, ...(p && typeof p === 'object' ? p : {}) });
+    const patch = p && typeof p === 'object' ? { ...p } : {};
+    // 认不得的思考等级不改原来的（'' 是回到没选过）
+    if ('thinking' in patch && patch.thinking !== '' && !cleanThinking(patch.thinking)) delete patch.thinking;
+    this.opts = cleanPrefs({ ...this.opts, ...patch });
     this.touch();
     return this.prefs();
   }

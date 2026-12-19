@@ -1832,6 +1832,16 @@ function aiReplyModels() {
 function aiReplyDefaultModel() {
   return aiReplyReady() && typeof cloudCaps.replyDefaultModel === 'string' ? cloudCaps.replyDefaultModel : '';
 }
+// AI 回复的思考等级：{ level（公司的）, levels（当前模型能用的）, byModel（菜单里每个模型能用的） }；来财没给（老服务端）是 null
+function aiReplyThinking() {
+  if (!aiReplyReady() || !cloudCaps.thinking) return null;
+  return {
+    level: cloudCaps.thinking,
+    levels: Array.isArray(cloudCaps.thinkingLevels) ? cloudCaps.thinkingLevels.slice() : [],
+    byModel: cloudCaps.thinkingByModel && typeof cloudCaps.thinkingByModel === 'object'
+      ? Object.fromEntries(Object.entries(cloudCaps.thinkingByModel).map(([k, v]) => [k, v.slice()])) : {},
+  };
+}
 // 写回复时服务器说额度用完了：先记下（AI 回复页马上变黄），再问一次服务器；管理员补了额度，问到的 over 是 false 就恢复
 function aiReplyQuota() {
   const key = capsKey();
@@ -5335,6 +5345,7 @@ const ctx = {
   aiReplyNote,
   aiReplyModels,
   aiReplyDefaultModel,
+  aiReplyThinking,
   aiReplyQuota,
   crmReady,
   crmKey: () => capsKey(),

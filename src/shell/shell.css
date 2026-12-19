@@ -989,6 +989,9 @@ body.wa-view #panel { border-left-color: transparent; }
    「新对话」出来时左下放不下，先不显示「推荐」这类小字（工作台固定 350 宽） */
 .ar-model-name { font-weight: var(--fw-regular); color: var(--sand-12); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ar-model-hint { font-weight: var(--fw-regular); color: var(--sand-10); flex: none; }
+/* 只有一个模型时按钮上写「最近 20 条」「思考中」 */
+.ar-set-val + .ar-set-val { margin-left: 3px; }
+.ar-set-val { flex: none; font-weight: var(--fw-regular); color: var(--sand-12); font-variant-numeric: tabular-nums; }
 .ar-box-left:has(.ar-new-chat:not([hidden])) .ar-model-hint { display: none; }
 .ar-model-chev { flex: none; color: var(--sand-10); display: inline-flex; transition: transform var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
 .ar-model-trig[aria-expanded="true"] .ar-model-chev { transform: rotate(180deg); color: var(--sand-12); }
@@ -1017,13 +1020,16 @@ body.wa-view #panel { border-left-color: transparent; }
 .ar-mi-hint { font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-10); white-space: nowrap; }
 .ar-mi-chk { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; color: var(--sand-12); opacity: 0; }
 .ar-model-item[aria-checked="true"] .ar-mi-chk { opacity: 1; }
-/* 菜单最下面一行：读最近 10 / 20 / 40 条消息（有模型菜单时条数放这里，底栏左下只放模型和新对话） */
-.ar-msgs-row { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; padding: 6px 0 0 8px; border-top: var(--hair) solid var(--gold-4); }
-.ar-msgs-label { font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-11); white-space: nowrap; }
-.ar-msgs-opts { display: inline-flex; align-items: center; gap: 2px; flex: none; }
-.ar-msgs-opt { flex: none; height: var(--h-s); padding: 0 8px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-12); white-space: nowrap; cursor: pointer; font-variant-numeric: tabular-nums; transition: background-color var(--fx) var(--fx-ease); }
-.ar-msgs-opt:hover { background: var(--sand-a3); }
-.ar-msgs-opt[aria-checked="true"] { background: var(--gold-3); font-weight: var(--fw-strong); }
+/* 菜单最下面：读最近 10 / 20 / 40 条消息，再下面一行思考 关 / 低 / 中 / 高（有模型菜单时放这里，底栏左下只放模型和新对话） */
+.ar-msgs-row, .ar-think-row { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; padding: 6px 0 0 8px; border-top: var(--hair) solid var(--gold-4); }
+.ar-msgs-label, .ar-think-label { font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-11); white-space: nowrap; }
+.ar-msgs-opts, .ar-think-opts { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.ar-msgs-opt, .ar-think-opt { flex: none; height: var(--h-s); padding: 0 8px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-12); white-space: nowrap; cursor: pointer; font-variant-numeric: tabular-nums; transition: background-color var(--fx) var(--fx-ease); }
+.ar-msgs-opt:hover, .ar-think-opt:hover { background: var(--sand-a3); }
+.ar-msgs-opt[aria-checked="true"], .ar-think-opt[aria-checked="true"] { background: var(--gold-3); font-weight: var(--fw-strong); }
+.ar-msgs-row + .ar-think-row { margin-top: 0; padding-top: 2px; border-top: 0; }
+/* 只有一个模型时菜单里没有模型那一段：最上面不要线 */
+.ar-model-menu > .ar-msgs-row:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 
 /* ---------- 撤销提示：删除、清空、解散分组以后出现几秒 ---------- */
 .undo { position: fixed; z-index: 60; display: flex; align-items: center; gap: 12px; height: 36px; padding: 4px 4px 4px 14px; border-radius: var(--r-m); border: var(--hair) solid var(--field); background: var(--white); color: var(--text); font-size: var(--fs-m); box-shadow: 0 4px 12px var(--sand-a4); white-space: nowrap; -webkit-app-region: no-drag; animation: fx-fade var(--fx) var(--fx-ease) backwards; }

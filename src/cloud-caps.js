@@ -9,7 +9,11 @@ const EMPTY_MODELS = Object.freeze([]);
 const NO_CAPS = Object.freeze({
   at: 0, key: '', todo: false, reply: false, over: false, note: '', customers: false,
   replyModels: EMPTY_MODELS, replyDefaultModel: '',
+  thinking: null, thinkingLevels: EMPTY_MODELS, thinkingByModel: Object.freeze({}),
 });
+// AI 回复的思考等级（来财 ai/status 的 reply_thinking 是公司统一的等级；reply_thinking_levels 是当前模型能用的等级，
+// reply_thinking_levels_by_model 是菜单里每个模型能用的等级）。界面写 关 / 低 / 中 / 高
+const THINK_LEVELS = Object.freeze(['off', 'low', 'medium', 'high']);
 const NOTE_MAX = 80;
 
 // 来财发来的一句话（AI 回复为什么用不了、该找谁）：只认字符串，控制字符和方向控制符去掉，空白并成一个，最多 80 个字。
@@ -25,6 +29,52 @@ function cleanReplyModelId(v) {
   if (typeof v !== 'string') return '';
   const s = v.trim();
   return MODEL_ID_RE.test(s) ? s : '';
+}
+
+// 公司的思考等级：只认这四个，别的（老服务端没有）是 null，界面上就不显示「思考」
+function cleanThinking(v) {
+  return typeof v === 'string' && THINK_LEVELS.includes(v) ? v : null;
+}
+
+// 模型能用的思考等级：只留认得的，去重，按 关 低 中 高 排。不是数组当空（不显示「思考」）
+function cleanThinkingLevels(raw) {
+  if (!Array.isArray(raw)) return [];
+  return THINK_LEVELS.filter((x) => raw.includes(x));
+}
+
+// { 'provider:model': [等级] }：键要是认得的模型 id，最多 REPLY_MODEL_MAX 个
+function cleanThinkingByModel(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  let n = 0;
+  for (const k of Object.keys(raw)) {
+    if (n >= REPLY_MODEL_MAX) break;
+    const id = cleanReplyModelId(k);
+    if (!id || id !== k || !Array.isArray(raw[k])) continue;
+    out[id] = cleanThinkingLevels(raw[k]);
+    n += 1;
+  }
+  return out;
+}
+
+// 这个模型能用哪些等级：th = { level, levels, byModel }（main.js 的 aiReplyThinking）。
+// 菜单里每个模型有自己的就用它的，没有就用当前模型的（reply_thinking_levels）。来财没给公司等级是 []
+function thinkingLevelsFor(th, modelId) {
+  if (!th || cleanThinking(th.level) === null) return [];
+  const by = th.byModel && typeof th.byModel === 'object' ? th.byModel : {};
+  if (modelId && Object.prototype.hasOwnProperty.call(by, modelId) && Array.isArray(by[modelId])) return cleanThinkingLevels(by[modelId]);
+  return cleanThinkingLevels(th.levels);
+}
+
+// 想要的等级这个模型用不了：往上找最近的（关 → 低），上面没有再往下找。levels 空就是 null
+function fitThinking(want, levels) {
+  if (!Array.isArray(levels) || !levels.length) return null;
+  if (levels.includes(want)) return want;
+  const at = THINK_LEVELS.indexOf(want);
+  if (at < 0) return null;
+  for (let i = at + 1; i < THINK_LEVELS.length; i += 1) if (levels.includes(THINK_LEVELS[i])) return THINK_LEVELS[i];
+  for (let i = at - 1; i >= 0; i -= 1) if (levels.includes(THINK_LEVELS[i])) return THINK_LEVELS[i];
+  return null;
 }
 
 function cleanReplyModels(raw) {
@@ -92,6 +142,9 @@ function capsAfterPoll(prev, key, r, now = Date.now()) {
       customers: r.customers === true,
       replyModels: reply ? cleanReplyModels(r.replyModels) : [],
       replyDefaultModel: reply ? cleanReplyModelId(r.replyDefaultModel) : '',
+      thinking: reply ? cleanThinking(r.replyThinking) : null,
+      thinkingLevels: reply ? cleanThinkingLevels(r.replyThinkingLevels) : [],
+      thinkingByModel: reply ? cleanThinkingByModel(r.replyThinkingLevelsByModel) : {},
     };
   }
   const last = prev && prev.key === key ? prev : NO_CAPS;
@@ -105,6 +158,9 @@ function capsAfterPoll(prev, key, r, now = Date.now()) {
     customers: !!last.customers,
     replyModels: Array.isArray(last.replyModels) ? last.replyModels.map((m) => ({ ...m })) : [],
     replyDefaultModel: typeof last.replyDefaultModel === 'string' ? last.replyDefaultModel : '',
+    thinking: cleanThinking(last.thinking),
+    thinkingLevels: cleanThinkingLevels(last.thinkingLevels),
+    thinkingByModel: cleanThinkingByModel(last.thinkingByModel),
   };
 }
 
@@ -119,14 +175,16 @@ const capsSig = (caps, key) => {
   if (!caps || caps.key !== key) return 'false|false||';
   const list = Array.isArray(caps.replyModels) ? caps.replyModels.map((m) => `${m.id}:${m.label}:${m.hint}`).join(',') : '';
   const note = caps.note ? `|${JSON.stringify(caps.note)}` : '';
-  return `${!!caps.reply}|${!!caps.over}|${caps.replyDefaultModel || ''}|${list}${note}`;
+  const think = caps.thinking ? `|think:${caps.thinking}:${(caps.thinkingLevels || []).join(',')}:${JSON.stringify(caps.thinkingByModel || {})}` : '';
+  return `${!!caps.reply}|${!!caps.over}|${caps.replyDefaultModel || ''}|${list}${note}${think}`;
 };
 
 // 客户卡能不能用（main.js 的 crmReady 再加上登录了团队）：记着的是这个团队登录的，而且来财说 customers: true
 const capsCustomers = (caps, key) => !!(caps && key && caps.key === key && caps.customers === true);
 
 module.exports = {
-  CAPS_MS, CAPS_RETRY_MS, NO_CAPS, MODEL_ID_RE, REPLY_MODEL_MAX, NOTE_MAX,
+  CAPS_MS, CAPS_RETRY_MS, NO_CAPS, MODEL_ID_RE, REPLY_MODEL_MAX, NOTE_MAX, THINK_LEVELS,
+  cleanThinking, cleanThinkingLevels, cleanThinkingByModel, thinkingLevelsFor, fitThinking,
   cleanServerNote, cleanReplyModelId, cleanReplyModels, hasReplyModelPicker, resolveReplyModel, nextPanelTabOnCaps,
   capsAfterPoll, capsOnQuota, capsSig, capsCustomers,
 };

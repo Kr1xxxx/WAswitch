@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const { writeJsonAtomic, readJsonRetry } = require('./atomic');
 const asr = require('./asr');
-const { cleanReplyModels, cleanReplyModelId, cleanServerNote } = require('./cloud-caps');
+const { cleanReplyModels, cleanReplyModelId, cleanServerNote, cleanThinking, cleanThinkingLevels, cleanThinkingByModel } = require('./cloud-caps');
 const { replyBody } = require('./reply-ai');
 
 const PROTOCOL = 1;
@@ -784,6 +784,10 @@ class Translator {
         customers: j.customers === true,
         replyModels: cleanReplyModels(j.reply_models),
         replyDefaultModel: cleanReplyModelId(j.reply_default_model),
+        // reply_thinking：公司的思考等级（没有是 null）；reply_thinking_levels(_by_model)：模型能用的等级（老服务端没有时为空）
+        replyThinking: cleanThinking(j.reply_thinking),
+        replyThinkingLevels: cleanThinkingLevels(j.reply_thinking_levels),
+        replyThinkingLevelsByModel: cleanThinkingByModel(j.reply_thinking_levels_by_model),
       };
     } catch (e) {
       return { error: (e && e.text) || '连不上来财', kind: (e && e.kind) || 'network' };
@@ -819,7 +823,7 @@ class Translator {
     try {
       let res;
       try {
-        res = await this.callCloud('ai/chat', replyBody(replyCtx, opts && opts.model), ac.signal);
+        res = await this.callCloud('ai/chat', replyBody(replyCtx, opts && opts.model, opts && opts.thinking), ac.signal);
       } catch (e) {
         if (e && e.kind === 'timeout') throw { kind: 'timeout', text: '超过 45 秒没有回应' };
         throw e;

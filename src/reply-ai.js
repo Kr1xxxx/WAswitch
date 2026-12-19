@@ -347,7 +347,8 @@ function talkRounds(turns) {
   return rounds;
 }
 
-const replyBody = (replyCtx, model) => {
+// thinking：业务员自己选了思考等级才带（off / low / medium / high），没选就不带，来财用公司的等级
+const replyBody = (replyCtx, model, thinking) => {
   const body = {
     v: REPLY_PROTOCOL,
     purpose: 'reply',
@@ -357,6 +358,7 @@ const replyBody = (replyCtx, model) => {
   };
   const m = typeof model === 'string' ? model.trim() : '';
   if (m && m !== 'auto') body.model = m;
+  if (['off', 'low', 'medium', 'high'].includes(thinking)) body.thinking = thinking;
   return body;
 };
 

@@ -23,6 +23,7 @@ let caps = C.capsAfterPoll(C.NO_CAPS, key, ok, now);
 assert.deepStrictEqual(caps, {
   at: now, key, todo: true, reply: true, over: false, note: '', customers: false,
   replyModels: MODELS, replyDefaultModel: 'gemini:gemini-3.8-flash',
+  thinking: null, thinkingLevels: [], thinkingByModel: {},
 });
 const q = C.capsOnQuota(caps, key);
 assert.deepStrictEqual(q, { ...caps, over: true });
@@ -34,11 +35,13 @@ for (const r of [null, { error: 'network' }]) {
   assert.deepStrictEqual(f, {
     at: now + 1000 - C.CAPS_MS + C.CAPS_RETRY_MS, key, todo: false, reply: true, over: true, note: '', customers: false,
     replyModels: MODELS, replyDefaultModel: 'gemini:gemini-3.8-flash',
+    thinking: null, thinkingLevels: [], thinkingByModel: {},
   });
 }
 assert.deepStrictEqual(C.capsAfterPoll(q, 'other|tok', null, now), {
   at: now - C.CAPS_MS + C.CAPS_RETRY_MS, key: 'other|tok', todo: false, reply: false, over: false, note: '', customers: false,
   replyModels: [], replyDefaultModel: '',
+  thinking: null, thinkingLevels: [], thinkingByModel: {},
 });
 const cu = C.capsAfterPoll(C.NO_CAPS, key, { ...ok, customers: true }, now);
 assert.strictEqual(C.capsCustomers(cu, key), true);
@@ -96,6 +99,37 @@ assert.strictEqual(C.nextPanelTabOnCaps({ panelTab: 'customers', userPickedTab: 
 assert.strictEqual(C.nextPanelTabOnCaps({ panelTab: 'translate', userPickedTab: true, replyReady: true }), 'translate', '用户手动选了翻译不被切走');
 assert.strictEqual(C.nextPanelTabOnCaps({ panelTab: 'ai', userPickedTab: false, replyReady: false }), 'translate', '失去 reply 权限平稳退回 translate');
 assert.strictEqual(C.nextPanelTabOnCaps({ panelTab: 'translate', userPickedTab: false, replyReady: false }), 'translate', '无 AI 权限保持 translate');
+
+// 思考等级（reply_thinking / reply_thinking_levels / reply_thinking_levels_by_model，translate.js 的 cloudStatus 改成 replyThinking 等）
+const TH = { ...ok, replyThinking: 'medium', replyThinkingLevels: ['high', 'low', 'medium', 'x', 'low'],
+  replyThinkingLevelsByModel: { 'deepseek:deepseek-chat': [], 'gemini:gemini-3.8-flash': ['low', 'medium', 'high'], 'bad id!': ['low'], 'claude:x': 'low' } };
+const th = C.capsAfterPoll(C.NO_CAPS, key, TH, now);
+assert.deepStrictEqual([th.thinking, th.thinkingLevels, th.thinkingByModel],
+  ['medium', ['low', 'medium', 'high'], { 'deepseek:deepseek-chat': [], 'gemini:gemini-3.8-flash': ['low', 'medium', 'high'] }], '等级清理：只认四档、去重、按关低中高排；认不得的模型 id 和不是数组的去掉');
+for (const bad of [undefined, null, '', 'max', 'Medium', 2, ['medium']]) {
+  assert.strictEqual(C.capsAfterPoll(C.NO_CAPS, key, { ...TH, replyThinking: bad }, now).thinking, null, `认不得的 reply_thinking 当没有：${JSON.stringify(bad)}`);
+}
+assert.deepStrictEqual(C.capsAfterPoll(C.NO_CAPS, key, { ...TH, replyThinkingLevels: 'low' }, now).thinkingLevels, [], 'reply_thinking_levels 不是数组当空');
+assert.strictEqual(C.capsAfterPoll(C.NO_CAPS, key, { ...TH, ready: false }, now).thinking, null, '没开 AI 回复不记等级');
+assert.deepStrictEqual(C.capsAfterPoll(th, key, null, now + 1000).thinkingLevels, ['low', 'medium', 'high'], '断网留着上次的等级');
+assert.strictEqual(C.capsAfterPoll(th, key, null, now + 1000).thinking, 'medium');
+assert.strictEqual(C.capsAfterPoll(th, 'other|tok', null, now).thinking, null, '换了团队登录不留');
+assert.notStrictEqual(C.capsSig(th, key), C.capsSig(C.capsAfterPoll(C.NO_CAPS, key, { ...TH, replyThinking: 'high' }, now), key), '公司等级变了要推送');
+assert.notStrictEqual(C.capsSig(th, key), C.capsSig(C.capsAfterPoll(C.NO_CAPS, key, { ...TH, replyThinkingLevels: ['low'] }, now), key), '能用的等级变了要推送');
+assert.strictEqual(C.capsSig(cu, key).includes('think'), false, '没有等级时 capsSig 和以前一样');
+const thv = { level: 'medium', levels: ['low', 'medium', 'high'], byModel: { 'deepseek:deepseek-chat': [], 'gemini:gemini-3.8-flash': ['off', 'low'] } };
+assert.deepStrictEqual(C.thinkingLevelsFor(thv, 'gemini:gemini-3.8-flash'), ['off', 'low'], '菜单里的模型用自己的等级');
+assert.deepStrictEqual(C.thinkingLevelsFor(thv, 'deepseek:deepseek-chat'), [], '不能思考的模型是空');
+assert.deepStrictEqual(C.thinkingLevelsFor(thv, 'claude:claude-sonnet-5-5'), ['low', 'medium', 'high'], '没有单独列的模型用 reply_thinking_levels');
+assert.deepStrictEqual(C.thinkingLevelsFor(thv, 'auto'), ['low', 'medium', 'high']);
+assert.deepStrictEqual(C.thinkingLevelsFor({ ...thv, level: null }, 'auto'), [], '没有公司等级就不显示');
+assert.deepStrictEqual(C.thinkingLevelsFor(null, 'auto'), []);
+assert.strictEqual(C.fitThinking('off', ['low', 'medium', 'high']), 'low', '关用不了：往上到低');
+assert.strictEqual(C.fitThinking('medium', ['low', 'high']), 'high');
+assert.strictEqual(C.fitThinking('high', ['off', 'low']), 'low', '上面没有再往下');
+assert.strictEqual(C.fitThinking('medium', ['low', 'medium', 'high']), 'medium');
+assert.strictEqual(C.fitThinking('medium', []), null);
+assert.strictEqual(C.fitThinking('max', ['low']), null);
 
 // ---- 2) tr:reply ----
 const ud = fs.mkdtempSync(path.join(os.tmpdir(), 'reply-ipc-'));
@@ -332,6 +366,53 @@ const chatMsgLines = () => sent.chat.filter((l) => /^(我|客户)：/.test(l));
   await reply({ ask: '报价', model: 'gemini:gemini-3.8-flash' });
   assert.strictEqual(sentOpts, null, '老服务端未下发模型白名单时省略 model');
   availModels = MODELS.slice();
+
+  // 思考等级：业务员选过才带 thinking；用不了的那档往上带；来财没给等级（老服务端）、模型不能思考就不带
+  ons['ai:prefs']({ model: 'auto' });
+  let thinkCaps = { level: 'medium', levels: ['low', 'medium', 'high'], byModel: { 'deepseek:deepseek-chat': [], 'gemini:gemini-3.8-flash': ['off', 'low', 'medium', 'high'] } };
+  ctx.aiReplyThinking = () => thinkCaps;
+  await reply({ ask: '报价' });
+  assert.strictEqual(sentOpts, null, '业务员没选过：不带 thinking，来财用公司的等级');
+  assert.strictEqual(handlers['dock:get']().aiPrefs.thinking, '', '没选过是空');
+  assert.deepStrictEqual(handlers['dock:get']().aiThinking, thinkCaps, '工作台拿到公司等级和每个模型能用的等级');
+  ons['ai:prefs']({ thinking: 'high' });
+  assert.strictEqual(handlers['dock:get']().aiPrefs.thinking, 'high', '选的等级记在本机');
+  await reply({ ask: '报价' });
+  assert.deepStrictEqual(sentOpts, { thinking: 'high' }, '选了高：带 thinking: high');
+  ons['ai:prefs']({ thinking: 'off' });
+  await reply({ ask: '报价' });
+  assert.deepStrictEqual(sentOpts, { thinking: 'low' }, '当前模型关不了思考：带往上最近的低');
+  ons['ai:prefs']({ model: 'gemini:gemini-3.8-flash' });
+  await reply({ ask: '报价' });
+  assert.deepStrictEqual(sentOpts, { model: 'gemini:gemini-3.8-flash', thinking: 'off' }, '菜单里选的模型能关：按它自己的等级带 off');
+  await reply({ ask: '报价', model: 'deepseek:deepseek-chat' });
+  assert.deepStrictEqual(sentOpts, { model: 'deepseek:deepseek-chat' }, '不能思考的模型不带 thinking');
+  ctx.aiReplyThinking = () => null;
+  await reply({ ask: '报价', model: 'gemini:gemini-3.8-flash' });
+  assert.deepStrictEqual(sentOpts, { model: 'gemini:gemini-3.8-flash' }, '来财没给等级（老服务端）：不带 thinking');
+  assert.strictEqual(handlers['dock:get']().aiThinking, null);
+  delete ctx.aiReplyThinking;
+  await reply({ ask: '报价', model: 'gemini:gemini-3.8-flash' });
+  assert.deepStrictEqual(sentOpts, { model: 'gemini:gemini-3.8-flash' }, '主进程没有 aiReplyThinking 也不出错');
+  ons['ai:prefs']({ thinking: '', model: 'auto' });
+  // 发给来财的 JSON：thinking 在最外层，和 model 并排；没选不带
+  const { replyBody } = require('../src/reply-ai');
+  assert.deepStrictEqual(Object.keys(replyBody({ ask: 'x' }, 'gemini:gemini-3.8-flash', 'low')), ['v', 'purpose', 'temperature', 'max_tokens', 'replyCtx', 'model', 'thinking']);
+  assert.strictEqual(replyBody({ ask: 'x' }, 'auto', 'off').thinking, 'off');
+  assert.strictEqual('thinking' in replyBody({ ask: 'x' }, 'auto'), false);
+  assert.strictEqual('thinking' in replyBody({ ask: 'x' }, 'auto', 'max'), false);
+  // translate.js：reply 把 opts.thinking 放进请求，cloudStatus 把 reply_thinking 等交给 cloud-caps 清理
+  const { Translator } = require('../src/translate');
+  let cloudBody = null;
+  const fakeTr = { cloud: () => ({ server: 'https://team.example', token: 't' }), callCloud: async (_route, body) => { cloudBody = body; return { ok: true, json: { ok: true, text: '{}' } }; } };
+  await Translator.prototype.reply.call(fakeTr, { ask: 'x' }, null, { model: 'gemini:gemini-3.8-flash', thinking: 'high' });
+  assert.deepStrictEqual([cloudBody.model, cloudBody.thinking], ['gemini:gemini-3.8-flash', 'high']);
+  await Translator.prototype.reply.call(fakeTr, { ask: 'x' }, null);
+  assert.strictEqual('thinking' in cloudBody, false);
+  const stTr = { callCloud: async () => ({ ok: true, json: { ok: true, ready: true, reply: true, reply_thinking: 'medium', reply_thinking_levels: ['low', 'medium', 'high'], reply_thinking_levels_by_model: { 'deepseek:deepseek-chat': [] } } }) };
+  const stR = await Translator.prototype.cloudStatus.call(stTr);
+  const stCaps = C.capsAfterPoll(C.NO_CAPS, key, stR, now);
+  assert.deepStrictEqual([stCaps.thinking, stCaps.thinkingLevels, stCaps.thinkingByModel], ['medium', ['low', 'medium', 'high'], { 'deepseek:deepseek-chat': [] }], 'ai/status 的 reply_thinking 字段一路进到 caps');
 
   const aiCtx = () => handlers['dock:get']().aiCtx;
   const sig0 = aiCtx().incomingSig;

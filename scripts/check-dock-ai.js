@@ -1,6 +1,7 @@
 // 工作台「AI 回复」自然滚动对话流版 Electron 自检（src/shell/ai-reply.js）：
 // 覆盖：
 // 1) 页签那一行只放页签；读最近 10/20/40 条在模型菜单最下面一行（没有模型菜单时是输入框左下的下拉框），新对话在输入框左下（没有对话时不显示），彻底无「留 N 轮」下拉框；
+//    「思考」关/低/中/高在「读最近消息」下面一行，只列当前模型能用的档；只有一个模型时左下是「最近 N 条 思考X」按钮和两行菜单；来财没给等级就没有；
 // 2) 未开聊（0 轮）：客户刚发来最近 3 句（无重复起草大按钮），支持有原话/无原话两种空态，底部输入框支持直接打字回车、空框 Tab 或点「帮我回」开聊；
 // 3) 纯 say（先问后答/拒答）无白卡无按钮；say + reply + zh 混合同轮合一；
 // 4) 开聊后（>= 1 轮）：隐藏顶部客户原话区，所有轮次从旧到新全部自然展开滚动，彻底无折叠条；历史建议卡可直接点「放进输入框 / 换一版 / 复制」；
@@ -298,7 +299,7 @@ const run = async () => {
     { id: 'qwen:qwen-max', label: 'Qwen Max', hint: '均衡' },
     { id: 'kimi:kimi-k2', label: 'Kimi K2', hint: '快速' },
     { id: 'glm:glm-5', label: 'GLM 5', hint: '快速' },
-  ] });
+  ], aiThinking: { level: 'medium', levels: ['off', 'low', 'medium', 'high'], byModel: {} } });
   await window.__wait(80);
   document.querySelector('.ar-model-trig').click();
   await window.__wait(60);
@@ -310,6 +311,7 @@ const run = async () => {
     msgsRow.seven = {
       items: l.querySelectorAll('.ar-model-item').length,
       rowInside: rr.top >= mr.top - 0.5 && rr.bottom <= mr.bottom + 0.5 && rr.height > 20,
+      thinkInside: (() => { const t = m.querySelector('.ar-think-row').getBoundingClientRect(); return t.top >= rr.bottom - 0.5 && t.bottom <= mr.bottom + 0.5 && t.height > 20; })(),
       listScrolls: l.scrollHeight > l.clientHeight + 1 && getComputedStyle(l).overflowY === 'auto',
       menuNoScroll: m.scrollHeight <= m.clientHeight + 1,
       menuH: Math.round(mr.height),
@@ -318,7 +320,7 @@ const run = async () => {
   await window.__snap7();
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await window.__wait(40);
-  window.__push({ aiModels: prevModels7 });
+  window.__push({ aiModels: prevModels7, aiThinking: null });
   await window.__wait(80);
   // I-2 回归：展开模型菜单后不经过 pointerdown 直接收起工作台或切走页签，Escape 不被误吞，再回到 AI 页菜单保持收起
   document.querySelector('.ar-model-trig').click();
@@ -678,6 +680,137 @@ const run = async () => {
   window.__push({ aiOver: false, aiNote: '' });
   await window.__wait(100);
   out.note.recover = { hasAsk: !!document.querySelector('.ar-ask'), hasOver: !!document.querySelector('.ar-over') };
+
+  // 11c) 思考等级：模型菜单里「读最近消息」下面一行「思考」，只列选着的模型能用的档；没选过显示公司的等级；
+  //      记住的那档这个模型用不了就显示往上最近的；来财没给等级、模型不能思考就没有这一行；没有模型菜单时是左下的下拉框
+  {
+    const TH = { level: 'medium', levels: ['low', 'medium', 'high'], byModel: { 'gemini:gemini-3.8-flash': ['off', 'low', 'medium', 'high'], 'deepseek:deepseek-chat': [] } };
+    const prevPrefsT = window.__over.aiPrefs;
+    const prevModelsT = window.__over.aiModels;
+    const th = {};
+    const tOpts = () => [...document.querySelectorAll('.ar-model-menu .ar-think-opt')].map((x) => `${x.textContent}:${x.getAttribute('aria-checked')}`);
+    const openMenu = async () => { if (document.querySelector('.ar-model-menu').hidden) { document.querySelector('.ar-model-trig').click(); await window.__wait(60); } };
+    const closeMenu = async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); await window.__wait(40); };
+    // 来财没给等级（老服务端）：菜单里没有「思考」
+    window.__push({ aiThinking: null, aiPrefs: { msgs: 20, model: 'auto', thinking: '' } });
+    await window.__wait(80);
+    await openMenu();
+    th.legacy = !document.querySelector('.ar-think-row');
+    await closeMenu();
+    window.__aiPrefs = [];
+    window.__push({ aiThinking: TH });
+    await window.__wait(80);
+    await openMenu();
+    const tRow = document.querySelector('.ar-model-menu .ar-think-row');
+    const menu = document.querySelector('.ar-model-menu');
+    const mRow = menu.querySelector('.ar-msgs-row');
+    const cs = (el) => { const c = getComputedStyle(el); return `${c.fontSize}/${c.fontWeight}`; };
+    th.row = {
+      role: tRow && tRow.getAttribute('role'),
+      label: tRow && tRow.getAttribute('aria-label'),
+      text: tRow && tRow.querySelector('.ar-think-label').textContent,
+      roles: tRow ? [...tRow.querySelectorAll('.ar-think-opt')].map((x) => x.getAttribute('role')) : [],
+      names: tRow ? [...tRow.querySelectorAll('.ar-think-opt')].map((x) => x.getAttribute('aria-label')) : [],
+      below: tRow.getBoundingClientRect().top >= mRow.getBoundingClientRect().bottom - 0.5,
+      inside: (() => { const a = tRow.getBoundingClientRect(); const b = menu.getBoundingClientRect(); return a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5 && a.right <= b.right + 0.5; })(),
+      fits: tRow.scrollWidth <= tRow.clientWidth + 1 && tRow.querySelector('.ar-think-opts').getBoundingClientRect().right <= menu.getBoundingClientRect().right - 1,
+      menuNoScroll: menu.scrollHeight <= menu.clientHeight + 1,
+      optH: Math.round(tRow.querySelector('.ar-think-opt').getBoundingClientRect().height),
+      fonts: [cs(tRow.querySelector('.ar-think-label')), cs(tRow.querySelector('.ar-think-opt[aria-checked="false"]')), cs(tRow.querySelector('.ar-think-opt[aria-checked="true"]'))],
+      opts: tOpts(),
+      msgsOpts: [...menu.querySelectorAll('.ar-msgs-opt')].map((x) => x.getAttribute('aria-checked')),
+    };
+    tRow.querySelector('.ar-think-opt[data-think="high"]').click();
+    await window.__wait(80);
+    th.pick = { prefs: window.__aiPrefs.slice(), closed: document.querySelector('.ar-model-menu').hidden, refocused: document.activeElement === document.querySelector('.ar-model-trig') };
+    await openMenu();
+    th.pick.after = tOpts();
+    await closeMenu();
+    // 主进程推来记住的「关」：当前模型关不了，显示往上最近的「低」，没有「关」这一档
+    window.__push({ aiPrefs: { msgs: 20, model: 'auto', thinking: 'off' } });
+    await window.__wait(80);
+    await openMenu();
+    th.offFit = tOpts();
+    await closeMenu();
+    // 换成能关思考的模型：四档都有，选中「关」
+    window.__push({ aiPrefs: { msgs: 20, model: 'gemini:gemini-3.8-flash', thinking: 'off' } });
+    await window.__wait(80);
+    await openMenu();
+    th.gemini = tOpts();
+    // 键盘：End 到「高」，上键从「关」回到「40 条」
+    await closeMenu();
+    window.__aiPrefs = [];
+    document.querySelector('.ar-model-trig').focus();
+    await window.__keys(['Enter']);
+    await window.__keys(['End']);
+    const actT = () => { const a = document.activeElement; return a && a.dataset && a.dataset.think ? `think:${a.dataset.think}` : (a && a.dataset && a.dataset.msgs ? `msgs:${a.dataset.msgs}` : (a && a.className) || ''); };
+    th.kb = { end: actT() };
+    await window.__keys(['Up', 'Up', 'Up']);
+    th.kb.up3 = actT();
+    await window.__keys(['Up']);
+    th.kb.up4 = actT();
+    await window.__keys(['Down', 'Down']);
+    th.kb.down2 = actT();
+    await window.__keys(['Enter']);
+    th.kb.prefs = window.__aiPrefs.slice();
+    th.kb.closed = document.querySelector('.ar-model-menu').hidden;
+    // 不能思考的模型：没有这一行
+    window.__push({ aiPrefs: { msgs: 20, model: 'deepseek:deepseek-chat', thinking: 'low' } });
+    await window.__wait(80);
+    await openMenu();
+    th.noThinkModel = !document.querySelector('.ar-think-row') && !!document.querySelector('.ar-msgs-row');
+    await closeMenu();
+    // 来财给了等级但当前模型能用的是空：没有这一行
+    window.__push({ aiThinking: { level: 'medium', levels: [], byModel: {} }, aiPrefs: { msgs: 20, model: 'auto', thinking: '' } });
+    await window.__wait(80);
+    await openMenu();
+    th.emptyLevels = !document.querySelector('.ar-think-row');
+    await closeMenu();
+    // 只有一个模型：左下没有条数下拉框，换成「最近 20 条 思考中」按钮，点开的菜单里只有「读最近消息」「思考」两行；有「新对话」时 350 宽也放得下
+    window.__push({ aiModels: [], aiThinking: TH, aiPrefs: { msgs: 20, model: 'auto', thinking: '' } });
+    await window.__wait(100);
+    window.__aiPrefs = [];
+    const sTrig = document.querySelector('.ar-box-left .ar-model-trig');
+    th.single = sTrig ? {
+      text: [...sTrig.querySelectorAll('.ar-set-val')].map((x) => x.textContent),
+      msgsSel: !!document.querySelector('.ar-msgs-sel'),
+      font: cs(sTrig.querySelector('.ar-set-val')),
+      h: Math.round(sTrig.getBoundingClientRect().height),
+      newChatShown: !!document.querySelector('.ar-new-chat') && !document.querySelector('.ar-new-chat').hidden,
+      lay: { ...window.__layout(), leftOverflow: (() => { const l = document.querySelector('.ar-box-left'); return l.scrollWidth > l.clientWidth + 1; })() },
+    } : null;
+    if (sTrig) {
+      sTrig.focus();
+      await window.__keys(['Enter']);
+      const m = document.querySelector('.ar-model-menu');
+      th.single.menu = {
+        open: !m.hidden,
+        label: m.getAttribute('aria-label'),
+        list: !!m.querySelector('.ar-model-list'),
+        rows: [...m.children].map((x) => x.className),
+        focus: document.activeElement && document.activeElement.dataset.msgs,
+        think: tOpts(),
+        inside: (() => { const a = m.getBoundingClientRect(); const c = document.querySelector('.ar-composer').getBoundingClientRect(); return a.left >= c.left - 0.5 && a.right <= c.right + 0.5 && a.bottom <= c.top + 0.5; })(),
+      };
+      await window.__keys(['Down', 'Down', 'Enter']);
+      th.single.prefs = window.__aiPrefs.slice();
+      th.single.after = { closed: document.querySelector('.ar-model-menu').hidden, focus: document.activeElement === document.querySelector('.ar-model-trig'), text: [...document.querySelectorAll('.ar-set-val')].map((x) => x.textContent) };
+      window.__push({ aiPrefs: { msgs: 40, model: 'auto', thinking: 'off' } });
+      await window.__wait(100);
+      th.single.pushed = [...document.querySelectorAll('.ar-set-val')].map((x) => x.textContent);
+      window.__push({ aiOver: true });
+      await window.__wait(100);
+      th.single.overDisabled = document.querySelector('.ar-model-trig').disabled;
+      window.__push({ aiOver: false });
+      await window.__wait(100);
+    }
+    window.__push({ aiThinking: null });
+    await window.__wait(100);
+    th.singleLegacy = !document.querySelector('.ar-model-trig') && !!document.querySelector('.ar-box-left .ar-msgs-sel');
+    window.__push({ aiThinking: null, aiPrefs: prevPrefsT, aiModels: prevModelsT });
+    await window.__wait(100);
+    out.think = th;
+  }
 
   // 12) 客户写中文时不重复渲染中文意思
   window.__push({
@@ -1411,7 +1544,7 @@ app.whenReady().then(async () => {
     assert.deepStrictEqual(K.esc, { closed: true, focus: 'trig' }, 'Esc 收起菜单，焦点回模型按钮');
     assert.deepStrictEqual(K.mouseOpen, { open: true, focus: 'trig' }, '鼠标点开菜单时焦点不挪');
     assert.deepStrictEqual(K.staleSpace, { open: true, focus: 'trig' }, '空格按下后焦点走了，再用鼠标点开：焦点不挪进菜单');
-    assert.deepStrictEqual(M.seven, { items: 7, rowInside: true, listScrolls: true, menuNoScroll: true, menuH: M.seven.menuH }, `7 个模型：模型那一段自己滚，「读最近消息」一直看得到：${JSON.stringify(M.seven)}`);
+    assert.deepStrictEqual(M.seven, { items: 7, rowInside: true, thinkInside: true, listScrolls: true, menuNoScroll: true, menuH: M.seven.menuH }, `7 个模型：模型那一段自己滚，「读最近消息」「思考」一直看得到：${JSON.stringify(M.seven)}`);
   }
   assert.strictEqual(r.modelPicker.menuOpenItems[0].checked, 'true');
   assert.strictEqual(r.modelPicker.closedByOutside, true, '点击外部关闭模型菜单');
@@ -1555,6 +1688,37 @@ app.whenReady().then(async () => {
     overWins: '本月 AI 回复额度已用完，请找管理员',
     recover: { hasAsk: true, hasOver: false },
   }, '来财说 AI 回复用不了：页里写原话（当文字），不能再写，已有的照样能放；没了就恢复');
+
+  // 思考等级
+  {
+    const T = r.think;
+    const J = JSON.stringify(T);
+    assert.strictEqual(T.legacy, true, `来财没给等级（老服务端）：菜单里没有「思考」：${J}`);
+    assert.deepStrictEqual([T.row.role, T.row.label, T.row.text, T.row.roles, T.row.names], ['group', '思考', '思考', ['menuitemradio', 'menuitemradio', 'menuitemradio'], ['思考低', '思考中', '思考高']], `「思考」一行：${J}`);
+    assert.deepStrictEqual(T.row.opts, ['低:false', '中:true', '高:false'], '没选过：显示公司的等级（中），当前模型关不了就没有「关」');
+    assert.deepStrictEqual(T.row.msgsOpts, ['false', 'true', 'false'], '「读最近消息」那一行不受影响');
+    assert.deepStrictEqual([T.row.below, T.row.inside, T.row.fits, T.row.menuNoScroll], [true, true, true, true], `「思考」在「读最近消息」下面，菜单里放得下：${J}`);
+    assert.strictEqual(T.row.optH, 26, '关 / 低 / 中 / 高按钮高 26');
+    assert.deepStrictEqual(T.row.fonts, ['12px/400', '12px/400', '12px/600'], '小字 12px，选中的加粗');
+    assert.deepStrictEqual(T.pick, { prefs: [{ thinking: 'high' }], closed: true, refocused: true, after: ['低:false', '中:false', '高:true'] }, `点「高」：发 aiPrefs、菜单收起、焦点回模型按钮、选中挪过去：${J}`);
+    assert.deepStrictEqual(T.offFit, ['低:true', '中:false', '高:false'], '记住的「关」当前模型用不了：显示往上最近的「低」');
+    assert.deepStrictEqual(T.gemini, ['关:true', '低:false', '中:false', '高:false'], '换成能关思考的模型：按它自己的档，选中「关」');
+    assert.deepStrictEqual(T.kb, { end: 'think:high', up3: 'think:off', up4: 'msgs:40', down2: 'think:low', prefs: [{ thinking: 'low' }], closed: true }, `键盘在「思考」一行上下走、回车选中：${J}`);
+    assert.strictEqual(T.noThinkModel, true, '不能思考的模型：没有「思考」一行');
+    assert.strictEqual(T.emptyLevels, true, '能用的等级是空：没有「思考」一行');
+    const S = T.single;
+    assert(S, `只有一个模型：左下有「最近 N 条 思考」按钮：${J}`);
+    assert.deepStrictEqual([S.text, S.msgsSel, S.font, S.h], [['最近 20 条', '思考中'], false, '12px/400', 26], `只有一个模型时的按钮：${J}`);
+    assert.strictEqual(S.newChatShown, true, '有对话时「新对话」也在');
+    const L = S.lay;
+    assert.deepStrictEqual([L.pw, L.wrapped, L.clipped, L.barOverlap, L.leftCollide, L.leftOverflow, L.noXScroll], [350, [], [], false, false, false, true], `350 宽左下放得下按钮和新对话：${JSON.stringify(L)}`);
+    assert.deepStrictEqual(S.menu, { open: true, label: '读最近消息和思考', list: false, rows: ['ar-msgs-row', 'ar-think-row'], focus: '20', think: ['低:false', '中:true', '高:false'], inside: true }, `菜单里只有两行，回车打开焦点到选中的条数：${J}`);
+    assert.deepStrictEqual(S.prefs, [{ thinking: 'low' }], '下键走到「思考低」回车选中');
+    assert.deepStrictEqual(S.after, { closed: true, focus: true, text: ['最近 20 条', '思考低'] }, `选完菜单收起、焦点回按钮、按钮上的字跟着变：${J}`);
+    assert.deepStrictEqual(S.pushed, ['最近 40 条', '思考低'], '推来 40 条和记住的「关」：当前模型关不了，按钮写「思考低」');
+    assert.strictEqual(S.overDisabled, true, '额度用完时按钮不能点');
+    assert.strictEqual(T.singleLegacy, true, '只有一个模型又没有思考等级：照旧是条数下拉框');
+  }
   assert.strictEqual(r.over.selDisabled, true);
   assert.strictEqual(r.over.putStillEnabled, true);
   assert.strictEqual(r.over.regenDisabled, true, '额度用完时换一版禁用');

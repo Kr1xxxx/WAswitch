@@ -222,11 +222,11 @@ const chats=()=>cloud.calls.filter((c)=>c.route==='ai/chat');
   const pr=tr.raceFree({text:'a',mode},{signal:ac.signal}); setTimeout(()=>ac.abort(),20);
   assert.equal((await pr).kind,'cancel');
   // 设置页：来财开通了没有
-  cloud.reset(); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:false,replyOver:false,replyNote:'',todo:false,reply:false,customers:false,replyModels:[],replyDefaultModel:''});
+  cloud.reset(); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:false,replyOver:false,replyNote:'',todo:false,reply:false,customers:false,replyModels:[],replyDefaultModel:'',replyThinking:null,replyThinkingLevels:[],replyThinkingLevelsByModel:{}});
   assert.equal(cloud.calls[0].route,'ai/status'); assert.deepEqual(cloud.calls[0].body,{v:1});
-  cloud.next({status:200,body:{ok:true,ready:false,over_budget:false}}); assert.deepEqual(await tr.cloudStatus(),{ready:false,overBudget:false,replyOver:false,replyNote:'',todo:false,reply:false,customers:false,replyModels:[],replyDefaultModel:''});
-  cloud.next({status:200,body:{ok:true,ready:true,over_budget:true}}); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:true,replyOver:false,replyNote:'',todo:false,reply:false,customers:false,replyModels:[],replyDefaultModel:''});
-  cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,reply:true,reply_over:true}}); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:false,replyOver:true,replyNote:'',todo:false,reply:true,customers:false,replyModels:[],replyDefaultModel:''});
+  cloud.next({status:200,body:{ok:true,ready:false,over_budget:false}}); assert.deepEqual(await tr.cloudStatus(),{ready:false,overBudget:false,replyOver:false,replyNote:'',todo:false,reply:false,customers:false,replyModels:[],replyDefaultModel:'',replyThinking:null,replyThinkingLevels:[],replyThinkingLevelsByModel:{}});
+  cloud.next({status:200,body:{ok:true,ready:true,over_budget:true}}); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:true,replyOver:false,replyNote:'',todo:false,reply:false,customers:false,replyModels:[],replyDefaultModel:'',replyThinking:null,replyThinkingLevels:[],replyThinkingLevelsByModel:{}});
+  cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,reply:true,reply_over:true}}); assert.deepEqual(await tr.cloudStatus(),{ready:true,overBudget:false,replyOver:true,replyNote:'',todo:false,reply:true,customers:false,replyModels:[],replyDefaultModel:'',replyThinking:null,replyThinkingLevels:[],replyThinkingLevelsByModel:{}});
   // AI 回复开着但用不了：ai/status 带 reply_note（清理后交给 cloud-caps），老服务端没有就是空
   cloud.next({status:200,body:{ok:true,ready:true,reply:false,reply_note:' 型号已下线，\n请管理员重新选 '}}); assert.equal((await tr.cloudStatus()).replyNote,'型号已下线， 请管理员重新选');
   cloud.next({status:200,body:{ok:true,ready:true,reply:false,reply_note:5}}); assert.equal((await tr.cloudStatus()).replyNote,'');
@@ -242,6 +242,13 @@ const chats=()=>cloud.calls.filter((c)=>c.route==='ai/chat');
     assert.equal(st.replyDefaultModel,'gemini:gemini-3.8-flash');
   }
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,reply:1}}); assert.equal((await tr.cloudStatus()).reply,false);
+  // AI 回复的思考等级：reply_thinking（公司的）、reply_thinking_levels（当前模型能用的）、reply_thinking_levels_by_model（菜单里每个模型的）
+  cloud.next({status:200,body:{ok:true,ready:true,reply:true,reply_thinking:'medium',reply_thinking_levels:['high','low','medium','max'],reply_thinking_levels_by_model:{'deepseek:deepseek-chat':[],'bad id':['low']}}});
+  {
+    const st = await tr.cloudStatus();
+    assert.deepEqual([st.replyThinking,st.replyThinkingLevels,st.replyThinkingLevelsByModel],['medium',['low','medium','high'],{'deepseek:deepseek-chat':[]}]);
+  }
+  cloud.next({status:200,body:{ok:true,ready:true,reply:true,reply_thinking:'Max'}}); assert.equal((await tr.cloudStatus()).replyThinking,null);
   // 来财有客户资料卡的接口：ai/status 带 customers: true（只认 true）
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,customers:true}}); assert.equal((await tr.cloudStatus()).customers,true);
   cloud.next({status:200,body:{ok:true,ready:true,over_budget:false,customers:'true'}}); assert.equal((await tr.cloudStatus()).customers,false);
