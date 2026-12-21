@@ -910,7 +910,7 @@ function arModelMenu(active) {
     arLenRow());
 }
 
-// 菜单里上下键、Home、End 在模型和「10 / 20 / 40 条」之间按顺序走（Esc 见上面的 keydown）
+// 菜单里上下键、Home、End 在模型、「10 / 20 / 40 条」和「简洁 / 标准」之间按顺序走（Esc 见上面的 keydown）
 function arMenuKeys(e) {
   if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
   const items = [...e.currentTarget.querySelectorAll('.ar-model-item, .ar-msgs-opt')].filter((b) => !b.disabled);

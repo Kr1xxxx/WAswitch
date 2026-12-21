@@ -274,6 +274,12 @@ const run = async () => {
     window.__push({ aiPrefs: { msgs: 20, model: 'gemini:gemini-3.8-flash' } });
     await window.__wait(80);
     msgsRow.len.missing = lenState();
+    // 重启后主进程推来保存的「简洁」，菜单要跟上
+    window.__push({ aiPrefs: { msgs: 20, model: 'gemini:gemini-3.8-flash', len: 'short' } });
+    await window.__wait(80);
+    msgsRow.len.pushedShort = lenState();
+    window.__push({ aiPrefs: { msgs: 20, model: 'gemini:gemini-3.8-flash', len: 'normal' } });
+    await window.__wait(80);
   }
 
   // 两组单选分开读：模型一组、读最近消息一组
@@ -692,6 +698,9 @@ const run = async () => {
   window.__push({ aiPrefs: { msgs: 10, model: 'auto', len: 'normal' } });
   await window.__wait(100);
   out.lenSyncNoFocus = document.querySelector('.ar-box-left .ar-len-sel').value;
+  window.__push({ aiPrefs: { msgs: 10, model: 'auto', len: 'short' } });
+  await window.__wait(100);
+  out.lenSyncShort = document.querySelector('.ar-box-left .ar-len-sel').value;
   window.__push({ aiPrefs: prevPrefs });
   await window.__wait(100);
 
@@ -1452,6 +1461,7 @@ app.whenReady().then(async () => {
       assert.deepStrictEqual(L.after, ['简洁:true', '标准:false']);
       assert.deepStrictEqual(L.pushed, ['简洁:false', '标准:true'], '主进程推来的回复长度跟到菜单里');
       assert.deepStrictEqual(L.missing, ['简洁:false', '标准:true'], '老设置里没有回复长度时当标准');
+      assert.deepStrictEqual(L.pushedShort, ['简洁:true', '标准:false'], '主进程推来保存的「简洁」，菜单跟上');
     }
     assert.deepStrictEqual(M.modelGroup, { role: 'group', label: '模型', items: 4, menuLabel: '选择 AI 模型' }, '模型一组、读最近消息一组分开');
     const K = M.kb;
@@ -1595,6 +1605,7 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r.prefsChange, [{ msgs: 40 }]);
   assert.deepStrictEqual(r.lenChange, { prefs: [{ len: 'short' }], value: 'short', focused: true }, '换成简洁：发 aiPrefs，重画后还是简洁、焦点还在');
   assert.strictEqual(r.lenSyncNoFocus, 'normal', '主进程推来的回复长度跟到下拉框');
+  assert.strictEqual(r.lenSyncShort, 'short', '主进程推来保存的「简洁」，下拉框跟上');
   assert.deepStrictEqual(r.prefsSelAfter, { value: '40', focused: true }, '换了条数重画后，新的下拉框是 40 条、焦点还在它上面');
   assert.strictEqual(r.prefsSyncNoFocus, '10', '主进程推来的条数跟到输入框左下的下拉框');
 
