@@ -126,17 +126,25 @@ async function collectRead({ accId, r, reader, queue, now = Date.now, peerNumber
   return { n, got, images: imageItems(r, peer, now()) };
 }
 
-// 这次读到的客户图片（识图用，见 image-read.js）：最近 31 天、认得出号码的，{ mid, peer, at, caption, dataId }。
-// mid、peer 和进上传队列的一样算（webItem），来财按它们对上同一条消息；dataId 是页面上的编号，下载时在 WhatsApp 存储里找
+// 这次读到的客户图片（识图用，见 image-read.js）：认得出号码的，{ mid, peer, at, caption, dataId, timeKnown }。
+// mid、peer 和进上传队列的一样算（webItem 的 partsOf、peerOf），来财按它们对上同一条消息；dataId 是页面上的编号，下载时在 WhatsApp 存储里找。
+// 没有说明文字的图片页面上常常读不出时间：先按读到的顺序给一个接近现在的时间（越靠下越新），下载前再按 WhatsApp 存储里的时间查是不是最近 31 天的
 const IMAGE_DAYS_MS = 31 * 24 * 3600 * 1000;
 function imageItems(r, peer, now) {
   const out = [];
-  for (const m of Array.isArray(r.msgs) ? r.msgs : []) {
-    if (!m || m.img !== 1 || m.out) continue;
-    const x = webItem(m, now - IMAGE_DAYS_MS, now, r.title, peer);
-    if (!x || !x.item || x.item.out) continue;
-    out.push({ mid: x.item.mid, peer: x.item.peer, at: x.item.at, caption: typeof m.text === 'string' ? m.text : '', dataId: typeof m.raw === 'string' && m.raw ? m.raw : m.id });
-  }
+  const list = Array.isArray(r.msgs) ? r.msgs : [];
+  list.forEach((m, i) => {
+    if (!m || m.img !== 1 || m.out) return;
+    const p = partsOf(m);
+    if (!p || p.out) return;
+    const pn = PHONE_JID.exec(p.jid);
+    const digits = pn ? pn[1] : peerOf(p.jid, r.title, peer);
+    if (!digits) return;
+    const time = timeOf(m.t, now);
+    if (time && time.at < now - IMAGE_DAYS_MS) return;
+    out.push({ mid: m.id.slice(0, 300), peer: digits, at: time ? time.at : now - (list.length - i), timeKnown: !!time,
+      caption: typeof m.text === 'string' ? m.text : '', dataId: typeof m.raw === 'string' && m.raw ? m.raw : m.id });
+  });
   return out;
 }
 

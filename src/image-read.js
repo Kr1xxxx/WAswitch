@@ -199,7 +199,8 @@ function makeShrink(nativeImage) {
 
 // 一张张去问来财。deps: { store: ImageStore, call(body) → { ok, status, json }（失败抛 { kind }）, shrink(bytes) → JPEG Buffer | null,
 //   now?, onResult?(accId, k), log? }
-// job: { accId, k: 消息编号, teamId, peer, at: 收到的时间（毫秒）, caption?, get() → { ok, data } | { kind } }
+// job: { accId, k: 消息编号, teamId, peer, at: 收到的时间（毫秒；页面上读不出时间的网页号图片是读到的时间，get() 再按存储里的时间查是不是太早）,
+//   caption?, get() → { ok, data } | { kind } }
 class ImageReader {
   constructor(deps) {
     this.deps = deps;
@@ -311,6 +312,7 @@ class ImageReader {
     if (!got || !got.ok) {
       const kind = (got && got.kind) || 'network';
       if (kind === 'notimage') this.skip.set(key, 'notimage');
+      else if (kind === 'old') this.skip.set(key, 'old');
       else if (kind === 'loading') { /* 页面在加载：下次读到再排 */ } else if (kind === 'nomedia' || kind === 'badfile') this.skip.set(key, 'bad');
       else this.fail(job, kind);
       return;

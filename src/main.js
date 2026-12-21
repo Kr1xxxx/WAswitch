@@ -4386,7 +4386,7 @@ function webImagesWant(acc, wc, items) {
   const ses = session.fromPartition(`persist:wa-${acc.id}`);
   imageReader.want(items.map((it) => ({
     accId: acc.id, k: imgKeyOf(it.mid), teamId: acc.teamId, peer: it.peer, at: it.at, caption: it.caption,
-    get: () => (wc.isDestroyed() ? Promise.resolve({ kind: 'loading' }) : webImage.fetchImage(wc, (url, o) => ses.fetch(url, o), it.dataId, { accId: acc.id })),
+    get: () => (wc.isDestroyed() ? Promise.resolve({ kind: 'loading' }) : webImage.fetchImage(wc, (url, o) => ses.fetch(url, o), it.dataId, { accId: acc.id, since: Date.now() - 31 * 24 * 3600 * 1000 })),
   })));
 }
 // 轻量号：后台进程下载（只在内存里）。没有下载信息（这个版本以前收到的）算读不到，不再试

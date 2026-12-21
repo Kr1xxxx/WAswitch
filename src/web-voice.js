@@ -76,6 +76,8 @@ const READ_CODE = (dataId) => `(async (ID, DB, PAGE, MAX) => {
       if (!rec || typeof rec !== 'object') { out.why = 'not_found'; return out; }
       out.info.fields = Object.keys(rec).slice(0, 80);
       out.info.type = typeof rec.type === 'string' ? rec.type.slice(0, 20) : '';
+      const ts = Number(rec.t); // 消息的时间（秒），识图看是不是最近 31 天的
+      if (Number.isFinite(ts) && ts > 0) out.at = Math.round(ts * 1000);
       const sec = Number(rec.duration);
       out.seconds = Number.isFinite(sec) && sec > 0 ? Math.min(36000, Math.round(sec)) : 0;
       const mk = b64(rec.mediaKey);
@@ -204,7 +206,7 @@ async function readMedia(wc, dataId) {
   const res = await runIsolated(wc, READ_CODE(dataId), { timeout: TIMEOUTS.media, caller: 'readMedia' });
   if (!res.ok) return { why: res.timeout ? 'timeout' : 'script_error', seconds: 0, info: {} };
   const r = res.value;
-  return r && typeof r === 'object' ? { why: String(r.why || ''), seconds: Number(r.seconds) || 0, key: r.key || null, info: r.info || {} } : { why: 'bad', seconds: 0, info: {} };
+  return r && typeof r === 'object' ? { why: String(r.why || ''), seconds: Number(r.seconds) || 0, key: r.key || null, info: r.info || {}, ...(Number.isSafeInteger(r.at) ? { at: r.at } : {}) } : { why: 'bad', seconds: 0, info: {} };
 }
 
 // 拿一条语音的音频。opts: { wait?: [ms…], sleep?, maxSeconds?: 超过就不下载（自动转时用）, accId }
