@@ -141,6 +141,11 @@ const chatMsgLines = () => sent.chat.filter((l) => /^(我|客户)：/.test(l));
   assert(!/phrases|话术|100 trays/.test(rawSent));
   assert.strictEqual(chatMsgLines().length, 20);
   assert.strictEqual(reads.length, 0);
+  assert(!('topic' in sent), '没点快捷起草按钮时不带话题');
+
+  // 快捷起草按钮的话题透传到 replyCtx.topic
+  await reply({ ask: '起草跟进', topic: 'follow' });
+  assert.strictEqual(sent.topic, 'follow');
 
   // 多轮对话：以前几轮（含 say 与 draft）完整进入 replyCtx.talk
   r = await reply({
