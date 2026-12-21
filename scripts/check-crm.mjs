@@ -527,7 +527,7 @@ await test('网页版后台号也读打开着的对话：正在看的 15 秒，�
   const ctx = {
     findAcc: (id) => accs.find((a) => a.id === id), crmOn: (a) => !!a, isLite: () => false, problems: new Map(), views, pendingLoad: new Set(),
     isWhatsAppUrl: (u) => u.startsWith('https://web.whatsapp.com'), withTimeout, crmWeb: crmWebMod, crmQueue: q, crmWebReader: new WebReader(),
-    webPeerNumber: async () => '', CRM_READ_STEP_MS: 50, Date, Set, Map, console: { log: (l) => logs.push(l) },
+    webPeerNumber: async () => '', webImagesWant: () => {}, CRM_READ_STEP_MS: 50, Date, Set, Map, console: { log: (l) => logs.push(l) },
     waPage: { MAX_MSGS_LIMIT: waPage.MAX_MSGS_LIMIT, readOpenChat: (wc) => { reads.push(wc.id); return hang && hang.id === wc.id ? hang.p : Promise.resolve(chats[wc.id]); },
       takeChatSnaps: (wc) => (snapHang && snapHang.id === wc.id ? snapHang.p : Promise.resolve({ reads: (snaps[wc.id] || []).slice(), done: () => { dones.push(wc.id); snaps[wc.id] = []; } })) },
     page: 'account', locked: false, activeId: 'w1', win: { isVisible: () => true, isMinimized: () => true },
