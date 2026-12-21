@@ -106,7 +106,7 @@ function setupTranslateIpc(ctx) {
   let replyRun = null; // { ac }
   // 「AI 回复」一轮（v2 折叠真对话版）：turns 是此前对话轮次，ask 是本轮业务员输入（第一轮可空）。
   // 回 { say } | { reply, zh } | { say, reply, zh }，出错回 { error, kind }
-  handleShell('tr:reply', async ({ accountId, chatKey, target, turns, ask, model } = {}) => {
+  handleShell('tr:reply', async ({ accountId, chatKey, target, turns, ask, model, topic } = {}) => {
     if (typeof target !== 'string' || target.length > 20) target = '';
     if (!ctx.aiReplyReady()) return { error: '来财还没开通 AI 回复', kind: 'config' };
     if (ctx.aiReplyOver()) return { error: '本月 AI 回复额度已用完，请找管理员', kind: 'quota' };
@@ -164,7 +164,7 @@ function setupTranslateIpc(ctx) {
         if (keys.length) { try { await ctx.imageKick(acc.id, keys, IMG_WAIT_MS); } catch {} }
         if (run.ac.signal.aborted) return { error: '已取消', kind: 'cancel' };
       }
-      const replyCtx = buildReplyContext({ msgs: imgLines(acc.id, chatMsgs), note: c ? c.note : '', crmCustomer, turns: talk, ask: a, target, limit, len: prefs.len });
+      const replyCtx = buildReplyContext({ msgs: imgLines(acc.id, chatMsgs), note: c ? c.note : '', crmCustomer, turns: talk, ask: a, target, limit, len: prefs.len, topic });
       const raw = effectiveModel !== 'auto'
         ? await ctx.translator.reply(replyCtx, run.ac.signal, { model: effectiveModel })
         : await ctx.translator.reply(replyCtx, run.ac.signal);

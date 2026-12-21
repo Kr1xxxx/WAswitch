@@ -212,6 +212,11 @@ assert.deepStrictEqual(R.replyBody(ctx, 'gemini:gemini-3.8-flash'), {
   model: 'gemini:gemini-3.8-flash',
 }, '指定具体模型时透传 model 字段');
 assert(R.bodyBytes(ctx, 'gemini:gemini-3.8-flash') > R.bodyBytes(ctx), 'bodyBytes 计入可选 model 字段');
+// 快捷起草按钮的话题：认识的才带，放在 today 后面；不认识或没给就不带这个字段
+assert.strictEqual(R.buildReplyContext({ ...turn1, topic: 'quote' }).topic, 'quote', '认识的话题原样带上');
+assert.deepStrictEqual(R.REPLY_TOPICS, ['follow', 'pay', 'quote', 'confirm', 'after']);
+assert(!('topic' in R.buildReplyContext({ ...turn1, topic: 'hello' })), '不认识的话题不带');
+assert(!('topic' in R.buildReplyContext(turn1)), '没给话题不带');
 const noNote = R.buildReplyContext({ msgs: [msg(false, 'Price?'), msg(true, 'Let me check')], target: '德语', now });
 assert.deepStrictEqual(noNote, {
   chat: ['客户：Price?', '我：Let me check'],

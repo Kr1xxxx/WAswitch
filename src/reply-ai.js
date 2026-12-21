@@ -383,9 +383,12 @@ function askWithLen(ask, len) {
   return a ? `${a.slice(0, room)}\n${SHORT_ASK}` : SHORT_ASK;
 }
 
-// { msgs, note, crmCustomer, turns, ask, target, limit, len, now } -> 发给云端的 v: 2 结构化 replyCtx
+// 快捷起草按钮的话题：云端按它只带话术库里对应的段落（没有或不认识就不带这个字段，云端按聊天内容挑）
+const REPLY_TOPICS = ['follow', 'pay', 'quote', 'confirm', 'after'];
+
+// { msgs, note, crmCustomer, turns, ask, target, limit, len, topic, now } -> 发给云端的 v: 2 结构化 replyCtx
 // 太长：先从最旧的一轮去掉 talk，再去掉最旧的 chat，直到合计不超过 CONTENT_MAX 且总 JSON 不超过 BODY_MAX（63 KB）
-function buildReplyContext({ msgs, note, crmCustomer, turns, ask, target, limit = MSGS, len = 'normal', now = Date.now() } = {}) {
+function buildReplyContext({ msgs, note, crmCustomer, turns, ask, target, limit = MSGS, len = 'normal', topic = '', now = Date.now() } = {}) {
   const lang = typeof target === 'string' && target.trim() ? esc(oneLine(target).slice(0, TARGET_CHARS)) : '英语';
   const today = ymd(new Date(now));
   const a = esc(askWithLen(ask, len));
@@ -400,6 +403,7 @@ function buildReplyContext({ msgs, note, crmCustomer, turns, ask, target, limit 
     ctx.ask = a;
     ctx.target = lang;
     ctx.today = today;
+    if (REPLY_TOPICS.includes(topic)) ctx.topic = topic;
     return ctx;
   };
   let ctx = make();
@@ -453,6 +457,6 @@ function parseReply(text) {
 }
 
 module.exports = {
-  buildReplyContext, askWithLen, SHORT_ASK, formatCustomerSummary, replyBody, parseReply, replyChat, chatLines, lastLines, lastTexts, talkRounds, draftEdits, bodyBytes, chars,
+  buildReplyContext, REPLY_TOPICS, askWithLen, SHORT_ASK, formatCustomerSummary, replyBody, parseReply, replyChat, chatLines, lastLines, lastTexts, talkRounds, draftEdits, bodyBytes, chars,
   REPLY_PROTOCOL, REPLY_TEMP, REPLY_MAX_TOKENS, BODY_MAX, CONTENT_MAX, CUSTOMER_MAX_CHARS, NOTE_CHARS, MSGS, MSGS_MAX, CHAT_CHARS, DRAFT_CHARS, ASK_CHARS, LAST_MAX, TALK_TURNS,
 };

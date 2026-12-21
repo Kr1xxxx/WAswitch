@@ -86,7 +86,7 @@ function arQuickDraft() {
 function arChip(key) {
   const c = AR_CHIPS.find((x) => x[0] === key);
   if (!c || !arCanQuickDraft()) return;
-  arSend(c[2], c[1]);
+  arSend(c[2], c[1], c[0]);
 }
 
 function arChips() {
@@ -353,7 +353,7 @@ function arFail(r, back) {
   arRender(true);
 }
 
-async function arSend(text, label = '') {
+async function arSend(text, label = '', topic = '') {
   const st = dk.st;
   text = String(text || '').trim();
   if (ar.busy || !st) return;
@@ -388,6 +388,7 @@ async function arSend(text, label = '') {
   try {
     const active = arActiveModel();
     const req = { accountId: st.accountId, chatKey: st.chatKey || '', target, turns, ask: text };
+    if (topic) req.topic = topic;
     if (active && active.id && active.id !== 'auto') req.model = active.id;
     r = await window.wa.trReply(req);
   } catch { r = null; }
