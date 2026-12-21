@@ -23,6 +23,8 @@ const http = require('http');
 const wv = require('../src/web-voice');
 const { fetchImage } = require('../src/web-image');
 const waPage = require('../src/wa-page');
+// 每次用一个新的数据目录：上次跑剩下的 model-storage（版本更高）会让下面 open(…, 1) 一直等不到结果
+app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'wa-image-read-')));
 const crmWeb = require('../src/crm/web');
 const RADIX = require('../src/colors/radix');
 const { ImageStore, ImageReader, makeShrink, imgKeyOf, imageBlock, imageLine, withImageLines, cleanResult, imageSize, sizeOk, MAX_AGE_MS, JPEG_MAX, DESC_MAX, DIM_MAX, PIXELS_MAX } = require('../src/image-read');
@@ -184,6 +186,8 @@ app.whenReady().then(async () => {
   const rec = (k, x) => `s.put(Object.assign({ id: 'false_${LID}_${k}', type: 'image', mimetype: 'image/jpeg', mediaKey: new Uint8Array(${mk}), directPath: '/v/t62.7118-24/${k}.enc', t: ${Math.round(now / 1000) - 3600}, caption: 'SECRETCAPTION' }, ${JSON.stringify(x || {})}));`;
   await run(`new Promise((ok, bad) => {
     const r = indexedDB.open('model-storage', 1);
+    r.onerror = () => bad(r.error);
+    r.onblocked = () => bad(new Error('blocked'));
     r.onupgradeneeded = () => { r.result.createObjectStore('message', { keyPath: 'id' }); };
     r.onsuccess = () => {
       const tx = r.result.transaction('message', 'readwrite');
