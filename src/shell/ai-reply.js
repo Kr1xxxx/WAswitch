@@ -945,7 +945,7 @@ function arBox() {
     rows: '1',
     maxlength: '1000',
     readonly: ar.busy,
-    placeholder: '直接问我怎么回，或写要点按回车发送',
+    placeholder: '写要点或直接问，回车发送',
     'aria-label': '发给 AI 的话',
   }, ar.ask);
   arAskKeys(ask);

@@ -895,7 +895,7 @@ body.wa-view #panel { border-left-color: transparent; }
 /* 输入框左下：读最近几条消息（只在没有模型菜单时）与新对话 */
 .ar-msgs-sel {
   -webkit-appearance: none; appearance: none; flex: none;
-  height: var(--h-s); padding: 0 18px 0 6px; border: 0; border-radius: var(--r-s);
+  height: var(--h-s); padding: 0 18px 0 4px; border: 0; border-radius: var(--r-s);
   background: transparent var(--icon-chevron) no-repeat right 4px center / 10px 10px;
   box-shadow: none;
   font: inherit; font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-11);
@@ -904,7 +904,7 @@ body.wa-view #panel { border-left-color: transparent; }
 }
 .ar-msgs-sel:hover:not(:disabled) { background-color: var(--sand-a3); color: var(--sand-12); }
 .ar-msgs-sel:disabled { opacity: .5; cursor: default; }
-.ar-link { flex: none; height: var(--h-s); padding: 0 7px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-11); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
+.ar-link { flex: none; height: var(--h-s); padding: 0 6px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-11); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
 .ar-link:hover:not(:disabled) { background: var(--sand-a3); color: var(--sand-12); }
 .ar-link:disabled { color: var(--sand-8); cursor: default; }
 .ar-link[hidden] { display: none; }
@@ -977,14 +977,15 @@ body.wa-view #panel { border-left-color: transparent; }
 .ar-box { display: flex; flex-direction: column; border: var(--hair) solid var(--sand-6); border-radius: var(--r-l); background: var(--white); transition: border-color var(--fx) var(--fx-ease); }
 .ar-box:hover { border-color: var(--sand-7); }
 .ar-box:has(.ar-ask:focus-visible) { outline: 2px solid var(--focus); outline-offset: -1px; }
-.ar-ask { display: block; width: 100%; box-sizing: border-box; min-height: 46px; max-height: 112px; padding: 11px 12px 6px; border: 0; background: transparent; font: inherit; font-size: var(--fs-m); font-weight: var(--fw-regular); line-height: 1.55; color: var(--sand-12); resize: none; user-select: text; field-sizing: content; overflow-y: auto; }
+.ar-ask { display: block; width: 100%; box-sizing: border-box; min-height: 38px; max-height: 112px; padding: 10px 12px 6px; border: 0; background: transparent; font: inherit; font-size: var(--fs-m); font-weight: var(--fw-regular); line-height: 1.55; color: var(--sand-12); resize: none; user-select: text; field-sizing: content; overflow-y: auto; }
 .ar-ask::placeholder { color: var(--sand-10); }
 .ar-ask:focus, .ar-ask:focus-visible { outline: none; }
-.ar-over { min-height: 46px; padding: 11px 12px 6px; font-size: var(--fs-m); font-weight: var(--fw-regular); line-height: 1.55; color: var(--amber-11); user-select: text; }
-.ar-box-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 38px; padding: 0 7px 6px 6px; }
+.ar-over { min-height: 38px; padding: 10px 12px 6px; font-size: var(--fs-m); font-weight: var(--fw-regular); line-height: 1.55; color: var(--amber-11); user-select: text; }
+/* 下面一排：离框左、右、下都是 8px（14 − 8 = 6，和悬停底色 --r-s 同心）；左边的文字按钮自带 4px，字和上面输入框的字一样从 12px 起 */
+.ar-box-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px 8px; }
 .ar-box-left { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 1; }
 .ar-box-right { display: inline-flex; align-items: center; gap: 6px; flex: none; white-space: nowrap; }
-.ar-model-trig { display: inline-flex; align-items: center; gap: 5px; height: var(--h-s); max-width: 100%; min-width: 0; flex: 0 1 auto; padding: 0 8px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
+.ar-model-trig { display: inline-flex; align-items: center; gap: 5px; height: var(--h-s); max-width: 100%; min-width: 0; flex: 0 1 auto; padding: 0 6px 0 4px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
 .ar-model-trig:hover:not(:disabled), .ar-model-trig[aria-expanded="true"] { background: var(--sand-a3); }
 .ar-model-trig:disabled { opacity: .5; cursor: default; }
 /* 模型名至少留 6 个字宽（名字本来就短的不撑宽，见 ai-reply.js 的 arFitModelName），再长才省略；
@@ -994,10 +995,11 @@ body.wa-view #panel { border-left-color: transparent; }
 .ar-box-left:has(.ar-new-chat:not([hidden])) .ar-model-hint { display: none; }
 .ar-model-chev { flex: none; color: var(--sand-10); display: inline-flex; transition: transform var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
 .ar-model-trig[aria-expanded="true"] .ar-model-chev { transform: rotate(180deg); color: var(--sand-12); }
-.ar-quick { flex: none; display: inline-flex; align-items: center; justify-content: center; height: var(--h-s); padding: 0 10px; border: var(--hair) solid var(--sand-7); border-radius: var(--r-s); background: var(--gold-2); color: var(--sand-12); font: inherit; font-size: var(--fs-s); font-weight: var(--fw-regular); white-space: nowrap; cursor: pointer; box-shadow: 0 1px 0 var(--sand-a3); transition: background-color var(--fx) var(--fx-ease), border-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
+/* 「帮我回」和右边的发送圆钮一样高 32，样子同卡片里的「换一版」：白底细边、不加阴影 */
+.ar-quick { flex: none; display: inline-flex; align-items: center; justify-content: center; height: var(--h-m); padding: 0 10px; border: var(--hair) solid var(--sand-7); border-radius: var(--r-m); background: var(--white); color: var(--sand-12); font: inherit; font-size: var(--fs-s); font-weight: var(--fw-regular); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease), border-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
 .ar-quick:hover:not(:disabled) { background: var(--gold-3); border-color: var(--sand-8); }
 .ar-quick:active:not(:disabled) { background: var(--gold-4); }
-.ar-quick:disabled { opacity: .45; cursor: default; box-shadow: none; }
+.ar-quick:disabled { opacity: .45; cursor: default; }
 .ar-send { flex: none; width: var(--h-m); height: var(--h-m); padding: 0; border: 0; border-radius: var(--r-full); background: var(--sand-12); color: var(--white); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: background-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
 .ar-send:hover:not(:disabled) { background: var(--sand-11); }
 .ar-send:disabled { background: var(--gold-4); color: var(--sand-9); cursor: default; }

@@ -152,6 +152,13 @@ const run = async () => {
     barTopBorder: barCs.borderTopWidth,
     modelTrigText: document.querySelector('.ar-model-trig') ? document.querySelector('.ar-model-trig').textContent.trim() : '',
     lay: window.__layout(),
+    // 下面一排：「帮我回」和发送钮一样高；左下第一个控件里的字和输入框里的字左边对齐
+    barH: [document.querySelector('.ar-quick'), document.querySelector('.ar-send')].map((el) => el.getBoundingClientRect().height),
+    textX: (() => {
+      const lx = (el) => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft);
+      const first = [...document.querySelector('.ar-box-left').children].find((el) => el.offsetParent);
+      return { ask: lx(document.querySelector('.ar-ask')), ctl: first ? lx(first) : -1 };
+    })(),
   };
 
   // 2a) 0 轮无原话空态：无 .ar-draft-cta、无原话卡片，底部「帮我回」与输入盒自然贴底
@@ -1356,6 +1363,8 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.idle.sendDisabled, true);
   assert.strictEqual(r.idle.hasShell, false, '输入框只有一层，没有外面的暖纸壳');
   assert.strictEqual(r.idle.boxRadius, '14px', '输入框圆角 14px');
+  assert.deepStrictEqual(r.idle.barH, [32, 32], '「帮我回」和发送钮都是 32px 高');
+  assert(Math.abs(r.idle.textX.ask - r.idle.textX.ctl) <= 1, `左下控件的字和输入框的字左边对齐：${JSON.stringify(r.idle.textX)}`);
   assert.strictEqual(r.idle.barTopBorder, '0px', '底栏无内部水平分割线');
   assert(r.idle.modelTrigText.includes('自动') && r.idle.modelTrigText.includes('推荐'), `左下角显示模型触发器：${r.idle.modelTrigText}`);
   assert.deepStrictEqual([r.idle.lay.pw, r.idle.lay.fits, r.idle.lay.wrapped, r.idle.lay.clipped, r.idle.lay.barOverlap, r.idle.lay.leftCollide, r.idle.lay.nameShort, r.idle.lay.pinned, r.idle.lay.noXScroll], [350, true, [], [], false, false, false, true, true], JSON.stringify(r.idle.lay));
