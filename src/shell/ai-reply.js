@@ -17,6 +17,9 @@ const AR_QUICK_DRAFT_LABEL = '帮我回';
 const AR_REGEN_LABEL = '换一版';
 const AR_SHORTER_LABEL = '简洁点';
 const AR_MSGS = [10, 20, 40]; // AI 读最近几条消息（ai-replies.js 的 MSGS_CHOICES）
+// 回复长度（ai-replies.js 的 LEN_CHOICES）：选了简洁，每一版都让 AI 写短（translate-ipc.js 在本轮要求后补一句）
+const AR_LENS = [['short', '简洁'], ['normal', '标准']];
+const arLen = (v) => (AR_LENS.some(([k]) => k === v) ? v : 'normal');
 
 const ar = {
   cap: false, // 服务器开通了 AI 回复：显示这一页
@@ -25,7 +28,7 @@ const ar = {
   emptyTitle: '', // 未识别出 chatKey 时记住当前对话标题，识别出来同人才归属
   turns: [], // 从旧到新：{ who:'me', kind:'ask', text, label? } / { who:'ai', kind:'draft', reply, zh, say?, edited, aiText? } / { who:'ai', kind:'answer', text }
   ask: '', // 底部框里未发出的草稿
-  prefs: { msgs: 20, model: 'auto' }, // 读最近几条聊天 + 选用的模型（主进程持久化，所有对话共用）
+  prefs: { msgs: 20, model: 'auto', len: 'normal' }, // 读最近几条聊天 + 选用的模型 + 回复长度（主进程持久化，所有对话共用）
   models: [], // 服务器下发的可选模型白名单 [{ id, label, hint }]
   defaultModel: '', // 服务器默认模型 id
   menuOpen: false, // 底部模型单选菜单是否展开
@@ -233,11 +236,11 @@ function arAdopt(st) {
     const model = arHasModelPicker(models)
       ? (models.some((m) => m.id === rawModel) ? rawModel : (models.some((m) => m.id === 'auto') ? 'auto' : models[0].id))
       : 'auto';
-    ar.prefs = { msgs, model };
+    ar.prefs = { msgs, model, len: arLen(st.aiPrefs.len) };
   } else if (arHasModelPicker(models) && !models.some((m) => m.id === ar.prefs.model)) {
-    ar.prefs = { msgs: ar.prefs.msgs, model: models.some((m) => m.id === 'auto') ? 'auto' : models[0].id };
+    ar.prefs = { ...ar.prefs, model: models.some((m) => m.id === 'auto') ? 'auto' : models[0].id };
   } else if (!arHasModelPicker(models) && ar.prefs.model !== 'auto') {
-    ar.prefs = { msgs: ar.prefs.msgs, model: 'auto' };
+    ar.prefs = { ...ar.prefs, model: 'auto' };
   }
   if (cap !== ar.cap) {
     ar.cap = cap;
@@ -531,19 +534,21 @@ function arSetPrefs(p) {
   const patch = {};
   let msgs = ar.prefs.msgs;
   let model = ar.prefs.model || 'auto';
+  let len = arLen(ar.prefs.len);
   if ('msgs' in p && AR_MSGS.includes(p.msgs)) { msgs = p.msgs; patch.msgs = msgs; }
+  if ('len' in p && AR_LENS.some(([k]) => k === p.len)) { len = p.len; patch.len = len; }
   if ('model' in p && typeof p.model === 'string' && AR_MODEL_RE.test(p.model.trim())) {
     model = p.model.trim();
     patch.model = model;
   }
-  ar.prefs = { msgs, model };
+  ar.prefs = { msgs, model, len };
   if (window.wa.aiPrefs && Object.keys(patch).length) window.wa.aiPrefs(patch);
   arSyncBoxTools();
   arRender(true);
 }
 
-// 输入框左下的「新对话」按钮（没有对话时不显示，起草中不能点）；读最近几条消息：有模型菜单时放在菜单里，
-// 没有模型菜单（只有一个模型、老服务端）才在这里放下拉框
+// 输入框左下的「新对话」按钮（没有对话时不显示，起草中不能点）；读最近几条消息和回复长度：有模型菜单时放在菜单里，
+// 没有模型菜单（只有一个模型、老服务端）才在这里放两个下拉框
 function arBoxTools(picker) {
   const sel = picker ? null : h('select', {
     class: 'ar-msgs-sel',
@@ -551,8 +556,16 @@ function arBoxTools(picker) {
     'aria-label': '读最近几条消息',
     disabled: arOver(),
     onchange: (e) => arSetPrefs({ msgs: Number(e.target.value) }),
-  }, AR_MSGS.map((n) => h('option', { value: String(n) }, `读最近 ${n} 条消息`)));
+  }, AR_MSGS.map((n) => h('option', { value: String(n) }, `读最近 ${n} 条`)));
   if (sel) sel.value = String(ar.prefs.msgs || 20);
+  const lenSel = picker ? null : h('select', {
+    class: 'ar-msgs-sel ar-len-sel',
+    'data-k': 'len-sel',
+    'aria-label': '回复长度',
+    disabled: arOver(),
+    onchange: (e) => arSetPrefs({ len: e.target.value }),
+  }, AR_LENS.map(([k, t]) => h('option', { value: k }, t)));
+  if (lenSel) lenSel.value = arLen(ar.prefs.len);
   const clearBtn = h('button', {
     class: 'ar-link ar-new-chat',
     type: 'button',
@@ -561,20 +574,27 @@ function arBoxTools(picker) {
     disabled: ar.busy,
     onclick: arClear,
   }, '新对话');
-  return [sel, clearBtn];
+  return [sel, lenSel, clearBtn];
 }
 
 // 输入框不重画时（正在打字、选着字）也要跟上额度、条数、有没有对话、在不在起草
 function arSyncBoxTools() {
   const box = $panel && $panel.querySelector('.ar-host .ar-box-left');
   if (!box) return;
-  const sel = box.querySelector('.ar-msgs-sel');
+  const sel = box.querySelector('.ar-msgs-sel:not(.ar-len-sel)');
+  const lenSel = box.querySelector('.ar-len-sel');
+  if (lenSel) {
+    lenSel.disabled = arOver();
+    if (document.activeElement !== lenSel) lenSel.value = arLen(ar.prefs.len);
+  }
   if (sel) {
     sel.disabled = arOver();
     if (document.activeElement !== sel) sel.value = String(ar.prefs.msgs || 20);
   }
   const want = String(ar.prefs.msgs || 20);
-  for (const b of $panel.querySelectorAll('.ar-host .ar-msgs-opt')) b.setAttribute('aria-checked', b.dataset.msgs === want ? 'true' : 'false');
+  for (const b of $panel.querySelectorAll('.ar-host .ar-msgs-opt[data-msgs]')) b.setAttribute('aria-checked', b.dataset.msgs === want ? 'true' : 'false');
+  const wantLen = arLen(ar.prefs.len);
+  for (const b of $panel.querySelectorAll('.ar-host .ar-msgs-opt[data-len]')) b.setAttribute('aria-checked', b.dataset.len === wantLen ? 'true' : 'false');
   const clearBtn = box.querySelector('.ar-new-chat');
   if (clearBtn) {
     clearBtn.disabled = ar.busy;
@@ -886,10 +906,11 @@ function arModelMenu(active) {
         item.hint ? h('span', { class: 'ar-mi-hint' }, item.hint) : null,
         h('span', { class: 'ar-mi-chk', 'aria-hidden': 'true' }, icon('check', 14))));
     })),
-    arMsgsRow());
+    arMsgsRow(),
+    arLenRow());
 }
 
-// 菜单里上下键、Home、End 在模型和「10 / 20 / 40 条」之间按顺序走（Esc 见上面的 keydown）
+// 菜单里上下键、Home、End 在模型、「10 / 20 / 40 条」和「简洁 / 标准」之间按顺序走（Esc 见上面的 keydown）
 function arMenuKeys(e) {
   if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
   const items = [...e.currentTarget.querySelectorAll('.ar-model-item, .ar-msgs-opt')].filter((b) => !b.disabled);
@@ -933,6 +954,26 @@ function arMsgsRow() {
         if (trig && !trig.disabled) trig.focus({ preventScroll: true });
       },
     }, `${n} 条`))));
+}
+
+// 模型菜单最下面一行：回复长度 简洁 / 标准
+function arLenRow() {
+  const cur = arLen(ar.prefs.len);
+  return h('div', { class: 'ar-msgs-row ar-len-row', role: 'group', 'aria-label': '回复长度' },
+    h('span', { class: 'ar-msgs-label', 'aria-hidden': 'true' }, '回复长度'),
+    h('span', { class: 'ar-msgs-opts' }, ...AR_LENS.map(([k, t]) => h('button', {
+      class: 'ar-msgs-opt',
+      type: 'button',
+      role: 'menuitemradio',
+      'aria-checked': k === cur ? 'true' : 'false',
+      'data-len': k,
+      onclick: () => {
+        ar.menuOpen = false;
+        arSetPrefs({ len: k });
+        const trig = $panel && $panel.querySelector('.ar-model-trig');
+        if (trig && !trig.disabled) trig.focus({ preventScroll: true });
+      },
+    }, t))));
 }
 
 // 底部一层白输入框：上多行输入 + 内嵌底栏（左下多模型触发器（菜单里选读几条）或条数下拉、新对话 / 右下「帮我回」和圆形发送或停止按钮）

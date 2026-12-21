@@ -374,12 +374,21 @@ const chars = (ctx) => {
 
 const bodyBytes = (ctx, model) => Buffer.byteLength(JSON.stringify(replyBody(ctx, model)), 'utf8');
 
-// { msgs, note, crmCustomer, turns, ask, target, limit, now } -> 发给云端的 v: 2 结构化 replyCtx
+// 回复长度选了「简洁」（len === 'short'）：在本轮 <ask> 后面补一句，让每一版都写短（云端提示词不用改）
+const SHORT_ASK = '（回复写简短：一两句话，只回要紧的。）';
+function askWithLen(ask, len) {
+  const a = String(ask || '').trim();
+  if (len !== 'short') return a.slice(0, ASK_CHARS);
+  const room = ASK_CHARS - SHORT_ASK.length - 1;
+  return a ? `${a.slice(0, room)}\n${SHORT_ASK}` : SHORT_ASK;
+}
+
+// { msgs, note, crmCustomer, turns, ask, target, limit, len, now } -> 发给云端的 v: 2 结构化 replyCtx
 // 太长：先从最旧的一轮去掉 talk，再去掉最旧的 chat，直到合计不超过 CONTENT_MAX 且总 JSON 不超过 BODY_MAX（63 KB）
-function buildReplyContext({ msgs, note, crmCustomer, turns, ask, target, limit = MSGS, now = Date.now() } = {}) {
+function buildReplyContext({ msgs, note, crmCustomer, turns, ask, target, limit = MSGS, len = 'normal', now = Date.now() } = {}) {
   const lang = typeof target === 'string' && target.trim() ? esc(oneLine(target).slice(0, TARGET_CHARS)) : '英语';
   const today = ymd(new Date(now));
-  const a = esc(String(ask || '').trim().slice(0, ASK_CHARS));
+  const a = esc(askWithLen(ask, len));
   const lines = chatLines(msgs, limit);
   const last = lastLines(msgs);
   const rounds = talkRounds(turns);
@@ -444,6 +453,6 @@ function parseReply(text) {
 }
 
 module.exports = {
-  buildReplyContext, formatCustomerSummary, replyBody, parseReply, replyChat, chatLines, lastLines, lastTexts, talkRounds, draftEdits, bodyBytes, chars,
+  buildReplyContext, askWithLen, SHORT_ASK, formatCustomerSummary, replyBody, parseReply, replyChat, chatLines, lastLines, lastTexts, talkRounds, draftEdits, bodyBytes, chars,
   REPLY_PROTOCOL, REPLY_TEMP, REPLY_MAX_TOKENS, BODY_MAX, CONTENT_MAX, CUSTOMER_MAX_CHARS, NOTE_CHARS, MSGS, MSGS_MAX, CHAT_CHARS, DRAFT_CHARS, ASK_CHARS, LAST_MAX, TALK_TURNS,
 };

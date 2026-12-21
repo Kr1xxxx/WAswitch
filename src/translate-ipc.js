@@ -157,7 +157,7 @@ function setupTranslateIpc(ctx) {
       const crmCustomer = stillSameChat && typeof ctx.crmMatched === 'function'
         ? ctx.crmMatched(acc.id, meta ? { jid: meta.jid, title: meta.title || v.title, group: meta.group, msgIds: meta.msgIds } : { title: v.title })
         : null;
-      const replyCtx = buildReplyContext({ msgs: chatMsgs, note: c ? c.note : '', crmCustomer, turns: talk, ask: a, target, limit });
+      const replyCtx = buildReplyContext({ msgs: chatMsgs, note: c ? c.note : '', crmCustomer, turns: talk, ask: a, target, limit, len: prefs.len });
       const raw = effectiveModel !== 'auto'
         ? await ctx.translator.reply(replyCtx, run.ac.signal, { model: effectiveModel })
         : await ctx.translator.reply(replyCtx, run.ac.signal);
@@ -801,7 +801,7 @@ function setupTranslateIpc(ctx) {
       aiCtx: aiReady ? aiCtxOf(acc) : null, // AI 回复页空着时列出客户刚说的几句
       aiModels, // 可选模型白名单（老服务端或单模型时为空或仅 1 项，前端自动隐藏选择器）
       aiDefaultModel,
-      aiPrefs, // AI 回复页偏好：{ msgs, model }
+      aiPrefs, // AI 回复页偏好：{ msgs, model, len }
     };
   }
   function pushFloat() {

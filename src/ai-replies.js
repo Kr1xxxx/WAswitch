@@ -7,7 +7,7 @@
 // - { who: 'ai', kind: 'answer', text }（纯中文说明 / 先问后答 / 拒答）
 // 内部按安全上限（ROUNDS_MAX = 20 轮）裁剪防膨胀；7 天没动丢掉；最多 200 个对话，最久没动的先丢。
 // 放进输入框不再删除对话；只有点「新对话 / 清空」、7 天过期或删号时清除。
-// 顶栏设置「读最近几条聊天」（10 / 20 / 40）存在 _prefs.msgs 里；兼容旧盘里的 keep 和 sel/versions 字段不崩溃。
+// 顶栏设置「读最近几条聊天」（10 / 20 / 40）存在 _prefs.msgs 里，回复长度（简洁 short / 标准 normal）存在 _prefs.len；兼容旧盘里的 keep 和 sel/versions 字段不崩溃。
 const fs = require('fs');
 const { writeJsonAtomic } = require('./atomic');
 const { cleanReplyModelId } = require('./cloud-caps');
@@ -15,7 +15,8 @@ const { cleanReplyModelId } = require('./cloud-caps');
 const CHATS_MAX = 200;
 const ROUNDS_MAX = 20; // 内部安全保留上限（不再向用户暴露「留几轮」下拉框）
 const MSGS_CHOICES = [10, 20, 40]; // 读最近几条聊天
-const PREFS_DEFAULT = { msgs: 20, model: 'auto' };
+const LEN_CHOICES = ['short', 'normal']; // 回复长度：简洁 / 标准
+const PREFS_DEFAULT = { msgs: 20, model: 'auto', len: 'normal' };
 const PREFS_KEY = '_prefs';
 const LABEL_CHARS = 20;
 const UNSENT_CHARS = 1000;
@@ -29,13 +30,14 @@ const KEY_RE = /^[A-Za-z0-9_-]{1,80}:[0-9a-f]{16}$/;
 const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 const has = (v) => typeof v === 'string' && !!v.trim();
 
-// 偏好：读最近几条聊天（msgs）+ 选用的 AI 模型（model）；忽略旧磁盘残留的 keep 等多余字段
+// 偏好：读最近几条聊天（msgs）+ 选用的 AI 模型（model）+ 回复长度（len）；忽略旧磁盘残留的 keep 等多余字段
 function cleanPrefs(p) {
   const o = p && typeof p === 'object' ? p : {};
   const model = cleanReplyModelId(o.model) || PREFS_DEFAULT.model;
   return {
     msgs: MSGS_CHOICES.includes(o.msgs) ? o.msgs : PREFS_DEFAULT.msgs,
     model,
+    len: LEN_CHOICES.includes(o.len) ? o.len : PREFS_DEFAULT.len,
   };
 }
 
@@ -207,4 +209,4 @@ class AiReplyStore {
   }
 }
 
-module.exports = { AiReplyStore, clean, cleanTurn, cleanPrefs, MSGS_CHOICES, PREFS_DEFAULT, CHATS_MAX, ROUNDS_MAX, LABEL_CHARS, UNSENT_CHARS, TEXT_CHARS, SIG_CHARS, IDLE_MS };
+module.exports = { AiReplyStore, clean, cleanTurn, cleanPrefs, MSGS_CHOICES, LEN_CHOICES, PREFS_DEFAULT, CHATS_MAX, ROUNDS_MAX, LABEL_CHARS, UNSENT_CHARS, TEXT_CHARS, SIG_CHARS, IDLE_MS };

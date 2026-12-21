@@ -3,6 +3,7 @@
 // 响应解析（纯 say / reply+zh / say+reply+zh / 旧 answer 兼容）、talk 带入 say 与 draft、
 // 时间戳进入 chat、aiCtx.incomingSig 客户新消息指纹、选 40 条另读页面、取消与额度用完。
 // 用法：node scripts/check-reply-ipc.js
+const { SHORT_ASK } = require('../src/reply-ai');
 const assert = require('assert');
 const Module = require('module');
 const path = require('path');
@@ -182,6 +183,16 @@ const chatMsgLines = () => sent.chat.filter((l) => /^(我|客户)：/.test(l));
   ctx.translator.reply = async (replyCtx) => { sent = replyCtx; return '{"answer":"聊天里没提到起订量。"}'; };
   assert.deepStrictEqual(await reply({ ask: '客户问的起订量是多少？' }), { say: '聊天里没提到起订量。' });
   ctx.translator.reply = replyFn;
+
+  // 回复长度选简洁：本轮要求后面补一句写短；没写要求时只发这一句；改回标准就不补
+  ons['ai:prefs']({ len: 'short' });
+  await reply({ ask: 'Preis 5 USD' });
+  assert.strictEqual(sent.ask, `Preis 5 USD\n${SHORT_ASK}`);
+  await reply({ ask: '' });
+  assert.strictEqual(sent.ask, SHORT_ASK);
+  ons['ai:prefs']({ len: 'normal' });
+  await reply({ ask: 'Preis 5 USD' });
+  assert.strictEqual(sent.ask, 'Preis 5 USD');
 
   // 选 40 条：另读一次页面
   ons['ai:prefs']({ msgs: 40 });
