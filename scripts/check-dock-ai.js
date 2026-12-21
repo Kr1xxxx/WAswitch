@@ -1048,6 +1048,7 @@ const run = async () => {
       busy,
       ask: call ? call.ask : '',
       model: call ? call.model : '',
+      topic: call ? call.topic : '',
       afterEnabled: [...document.querySelectorAll('.ar-chip')].every((c) => !c.disabled),
     };
   }
@@ -1687,6 +1688,7 @@ app.whenReady().then(async () => {
     assert(r.quickDraft.layLongModel.nameW >= L.nameFontPx * 6 - 1 && r.quickDraft.layLongModel.hintShown, `长模型名、还没对话：模型名至少 6 个字宽，小字照常显示：${JSON.stringify(r.quickDraft.layLongModel)}`);
   }
   assert.deepStrictEqual(r.quickDraft.quickBusyState, { quickDisabled: true, stopEnabled: true, meLabel: '帮我回' });
+  assert(!('topic' in (r.quickDraft.quickCall || {})), '「帮我回」不带话题');
   assert(r.quickDraft.quickCall && r.quickDraft.quickCall.ask.includes('起草') && r.quickDraft.quickCall.model === 'gemini:gemini-3-flash', `点击「帮我回」应带起草意图与当前模型：${JSON.stringify(r.quickDraft.quickCall)}`);
   assert.deepStrictEqual([r.quickDraft.layNoModel.wrapped, r.quickDraft.layNoModel.clipped, r.quickDraft.layNoModel.barOverlap, r.quickDraft.layNoModel.leftCollide], [[], [], false, false], `单模型/老服务端隐藏选择器时「帮我回」排版正常：${JSON.stringify(r.quickDraft.layNoModel)}`);
   assert.strictEqual(r.quickDraft.hasCardPutAndRegen, true);
@@ -1696,6 +1698,7 @@ app.whenReady().then(async () => {
     assert.deepStrictEqual([C.oneRow, C.aboveBox, C.insideBox, C.enabledBefore], [true, true, true, true], `350 宽一排放下、在输入框上面、不超出：${JSON.stringify(C)}`);
     assert.deepStrictEqual(C.busy, { allDisabled: true, meLabel: '跟进' }, '点「跟进」：气泡写「跟进」，生成中整排变灰');
     assert(C.ask.includes('没回') && C.ask.includes('跟进') && C.model === 'gemini:gemini-3-flash', `「跟进」发跟进的话和当前模型：${JSON.stringify(C)}`);
+    assert.strictEqual(C.topic, 'follow', '「跟进」带上话题 follow，云端只带跟进那几段话术');
     assert.strictEqual(C.afterEnabled, true, '生成完整排恢复');
   }
 
