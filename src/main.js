@@ -4408,7 +4408,7 @@ async function liteChatImages(id, jid, msgs) {
   if (!isLite(acc) || !imageOn(acc) || !/@(?:s\.whatsapp\.net|lid)$/.test(String(jid || ''))) return;
   const since = Date.now() - 31 * 24 * 3600 * 1000;
   const fresh = (Array.isArray(msgs) ? msgs : []).filter((m) => m && m.img === 1 && !m.out && m.raw && m.t && m.t.at > since
-    && !imageReader.result(id, String(m.raw)) && !imageReader.notImage(id, String(m.raw)));
+    && imageReader.open(id, imgKeyOf(m.id)));
   if (!fresh.length) return;
   const peer = await withTimeout(liteHost.peerNumber(id, jid), 5000, '');
   if (!/^\d{6,20}$/.test(String(peer || ''))) return;

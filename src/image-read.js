@@ -227,6 +227,14 @@ class ImageReader {
   result(accId, k) { return this.deps.store.get(accId, k); }
   // 这张是不是确认不是图片（贴纸、链接预览等）
   notImage(accId, k) { return this.skip.get(`${accId}|${k}`) === 'notimage'; }
+  // 这张现在还该不该排：没有结果、没在排、没放弃、没在等着隔一会再试，而且识图没停
+  open(accId, k) {
+    const key = `${accId}|${k}`;
+    if (this.stopped() || this.pending.has(key) || this.skip.has(key)) return false;
+    const f = this.fails.get(key);
+    if (f && (f.n > RETRY_MS.length || f.until > this.now())) return false;
+    return !this.result(accId, k);
+  }
 
   // 读到一个对话里的图片：没看过的排进去（从新到旧最多 10 张）。返回排进去几张
   want(jobs) {

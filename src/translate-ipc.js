@@ -160,7 +160,7 @@ function setupTranslateIpc(ctx) {
         : null;
       // 客户发来的图片：还没识图的先排进去、最多等 8 秒，再把图片换成识图的说明（「[图片：…]」「[付款截图：…]」）
       if (typeof ctx.imageKick === 'function') {
-        const keys = chatMsgs.filter((m) => m && m.img && !imgResult(acc.id, m.img)).map((m) => m.img).slice(-10);
+        const keys = chatMsgs.filter((m) => m && m.img && ctx.imageReader && ctx.imageReader.open(acc.id, m.img)).map((m) => m.img).slice(-10);
         if (keys.length) { try { await ctx.imageKick(acc.id, keys, IMG_WAIT_MS); } catch {} }
         if (run.ac.signal.aborted) return { error: '已取消', kind: 'cancel' };
       }
