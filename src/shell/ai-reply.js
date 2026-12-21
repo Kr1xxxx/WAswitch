@@ -14,6 +14,14 @@ const AR_SEL_STALE_MS = 15000; // 活跃选区重绘保护超时兜底，避免�
 const AR_MODEL_RE = /^(?:auto|[a-z0-9_-]{1,32}:[a-zA-Z0-9._:/-]{1,96})$/;
 const AR_QUICK_DRAFT_ASK = '结合最近聊天，帮我直接起草一条自然得体的回复';
 const AR_QUICK_DRAFT_LABEL = '帮我回';
+// 输入框上面一排快捷起草：按业务员最近两周最常手打的几类话挑的（2026-12-21），点一下等于把这段话发给 AI
+const AR_CHIPS = [
+  ['follow', '跟进', '客户这段时间没回。结合最近聊天起草一条简短的跟进：一两句话，接着上次谈到的事问一个好回答的小问题，不客套、不催。直接起草，不用先问我。'],
+  ['pay', '催付款', '账单或付款链接已经发给客户，客户还没付。起草一条简短的付款提醒：一两句话，不列订单明细，问付款是否顺利，付了马上安排。直接起草，不用先问我。'],
+  ['quote', '报价', '按客户问到的款式和数量起草报价：不写开场白，每项一行「单价 x 数量 = 小计」，再一行运费、一行手续费、一行总价，最后最多一句问话。手续费按货款加运费算：PayPal 付 5%，阿里巴巴付 3%；聊天里看不出客户用哪种付款就用【】留空。资料里没有的价格不要编，用【】留空让我填。直接起草，不用先问我。'],
+  ['confirm', '核对订单', '把聊天里已经定下来的订单内容列成清单请客户确认：不写开场白，一项一行（款式、卷度、粗细、长度、数量、包装），最后一句请客户确认。还没定的用【】标出来。直接起草，不用先问我。'],
+  ['after', '售后', '客户反映了问题（质量、少发错发、丢件或延误）。起草一条简短的售后回复：两三句话，先道歉，再说怎么处理（重做、补发或优惠，具体用【】留空让我定），不解释原因、不推卸、不乱承诺。直接起草，不用先问我。'],
+];
 const AR_REGEN_LABEL = '换一版';
 const AR_SHORTER_LABEL = '简洁点';
 const AR_MSGS = [10, 20, 40]; // AI 读最近几条消息（ai-replies.js 的 MSGS_CHOICES）
@@ -73,6 +81,24 @@ const arCanQuickDraft = (st = dk.st) => !!(ar.cap && !ar.busy && !arOver() && ar
 function arQuickDraft() {
   if (!arCanQuickDraft()) return;
   arSend(AR_QUICK_DRAFT_ASK, AR_QUICK_DRAFT_LABEL);
+}
+
+function arChip(key) {
+  const c = AR_CHIPS.find((x) => x[0] === key);
+  if (!c || !arCanQuickDraft()) return;
+  arSend(c[2], c[1]);
+}
+
+function arChips() {
+  const can = arCanQuickDraft();
+  return h('div', { class: 'ar-chips', role: 'group', 'aria-label': '快捷起草' },
+    ...AR_CHIPS.map(([k, label]) => h('button', {
+      class: 'ar-chip',
+      type: 'button',
+      'data-k': `chip-${k}`,
+      disabled: !can,
+      onclick: () => arChip(k),
+    }, label)));
 }
 
 function arRegenAsk(replyText) {
@@ -1059,6 +1085,7 @@ function arBox() {
 
   return h('div', { class: 'ar-composer' },
     arModelMenu(active),
+    arChips(),
     h('div', { class: 'ar-box' },
       over ? h('div', { class: 'ar-over' }, '本月 AI 回复额度已用完，请找管理员') : ask,
       h('div', { class: 'ar-box-bar' },

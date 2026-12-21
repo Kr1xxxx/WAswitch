@@ -72,8 +72,8 @@ const helpers = () => {
     const tabs = document.querySelector('.wb-tabs');
     const panel = document.querySelector('#panel').getBoundingClientRect();
     const one = (el) => { const r = el.getBoundingClientRect(); const lh = parseFloat(getComputedStyle(el).lineHeight) || 21; return r.height < lh * 1.9 || el.classList.contains('tb-tab'); };
-    const labels = [...document.querySelectorAll('#panel .tb-tab, #panel .wb-tabs button, #panel .ar-box-left button, #panel .ar-box-left select, #panel .ar-acts button, #panel .ar-gap-note, #panel .ar-new-text, #panel .ar-model-trig, #panel .ar-quick')].filter((el) => el.offsetParent);
-    const clipped = [...document.querySelectorAll('#panel .wb-tabs button, #panel .ar-box-left .ar-new-chat, #panel .ar-box-left select, #panel .ar-acts button, #panel .ar-new-text, #panel .ar-quick')].filter((el) => el.offsetParent && el.scrollWidth > el.clientWidth + 1);
+    const labels = [...document.querySelectorAll('#panel .tb-tab, #panel .wb-tabs button, #panel .ar-box-left button, #panel .ar-box-left select, #panel .ar-acts button, #panel .ar-gap-note, #panel .ar-new-text, #panel .ar-model-trig, #panel .ar-quick, #panel .ar-chip')].filter((el) => el.offsetParent);
+    const clipped = [...document.querySelectorAll('#panel .wb-tabs button, #panel .ar-box-left .ar-new-chat, #panel .ar-box-left select, #panel .ar-acts button, #panel .ar-new-text, #panel .ar-quick, #panel .ar-chip')].filter((el) => el.offsetParent && el.scrollWidth > el.clientWidth + 1);
     // 输入框底栏左右两块不能叠在一起（左边条数、新对话、模型，右边帮我回和发送）
     const left = document.querySelector('.ar-box-left');
     const leftLast = left ? [...left.children].filter((el) => el.offsetParent).pop() : null;
@@ -714,6 +714,7 @@ const run = async () => {
     putStillEnabled: !document.querySelector('.ar-latest .ar-put').disabled,
     regenDisabled: document.querySelector('.ar-latest .ar-regen').disabled,
     quickDisabled: document.querySelector('.ar-quick').disabled,
+    chipsDisabled: [...document.querySelectorAll('.ar-chip')].every((c) => c.disabled),
   };
   window.__push({ aiModels: prevModels });
   await window.__wait(100);
@@ -1015,6 +1016,41 @@ const run = async () => {
     layLongModelTurn,
     hasCardPutAndRegen: !!document.querySelector('.ar-latest .ar-put') && !!document.querySelector('.ar-latest .ar-regen'),
   };
+
+  // 21b) 输入框上面一排快捷起草：350 宽一排放下，点「跟进」发对应的话、气泡写「跟进」，生成中整排变灰
+  {
+    const chips = [...document.querySelectorAll('.ar-composer .ar-chip')];
+    const box = document.querySelector('.ar-composer .ar-box').getBoundingClientRect();
+    const group = document.querySelector('.ar-chips');
+    const tops = new Set(chips.map((c) => Math.round(c.getBoundingClientRect().top)));
+    const lastRight = chips.length ? chips[chips.length - 1].getBoundingClientRect().right : 0;
+    const before = window.__replyCalls.length;
+    let resolveChip;
+    window.__trReply = () => new Promise((res) => { resolveChip = res; });
+    chips[0].click();
+    await window.__wait(80);
+    const busy = {
+      allDisabled: [...document.querySelectorAll('.ar-chip')].every((c) => c.disabled),
+      meLabel: document.querySelector('.ar-latest .ar-me').textContent.trim(),
+    };
+    resolveChip({ reply: 'Hi Claire, just checking in on the catalog. Which curls would you like to try first?', zh: '你好 Claire，想问下目录看了吗？想先试哪种翘度？' });
+    await window.__wait(150);
+    window.__trReply = null;
+    const call = window.__replyCalls[before];
+    out.chips = {
+      labels: chips.map((c) => c.textContent),
+      role: group && group.getAttribute('role'),
+      label: group && group.getAttribute('aria-label'),
+      oneRow: tops.size === 1,
+      aboveBox: chips.every((c) => c.getBoundingClientRect().bottom <= box.top),
+      insideBox: lastRight <= box.right + 0.5,
+      enabledBefore: chips.every((c) => !c.disabled),
+      busy,
+      ask: call ? call.ask : '',
+      model: call ? call.model : '',
+      afterEnabled: [...document.querySelectorAll('.ar-chip')].every((c) => !c.disabled),
+    };
+  }
 
   // 22) AI 回复空框按 Tab 触发「帮我回」；非空 / Shift+Tab / 修饰键 / IME 组合态 / 模型菜单展开态 / 生成中均不劫持
   const fireTab = (opts = {}) => {
@@ -1616,6 +1652,7 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.over.putStillEnabled, true);
   assert.strictEqual(r.over.regenDisabled, true, '额度用完时换一版禁用');
   assert.strictEqual(r.over.quickDisabled, true, '额度用完时帮我回禁用');
+  assert.strictEqual(r.over.chipsDisabled, true, '额度用完时快捷起草整排禁用');
   assert.deepStrictEqual([r.over.trigDisabled, r.over.menuHidden], [true, true], '额度用完时模型按钮变灰，条数菜单打不开');
   assert.deepStrictEqual(r.overRecover, { hasAsk: true, selDisabled: false });
 
@@ -1653,6 +1690,14 @@ app.whenReady().then(async () => {
   assert(r.quickDraft.quickCall && r.quickDraft.quickCall.ask.includes('起草') && r.quickDraft.quickCall.model === 'gemini:gemini-3-flash', `点击「帮我回」应带起草意图与当前模型：${JSON.stringify(r.quickDraft.quickCall)}`);
   assert.deepStrictEqual([r.quickDraft.layNoModel.wrapped, r.quickDraft.layNoModel.clipped, r.quickDraft.layNoModel.barOverlap, r.quickDraft.layNoModel.leftCollide], [[], [], false, false], `单模型/老服务端隐藏选择器时「帮我回」排版正常：${JSON.stringify(r.quickDraft.layNoModel)}`);
   assert.strictEqual(r.quickDraft.hasCardPutAndRegen, true);
+  {
+    const C = r.chips;
+    assert.deepStrictEqual([C.labels, C.role, C.label], [['跟进', '催付款', '报价', '核对订单', '售后'], 'group', '快捷起草'], `输入框上面一排快捷起草：${JSON.stringify(C)}`);
+    assert.deepStrictEqual([C.oneRow, C.aboveBox, C.insideBox, C.enabledBefore], [true, true, true, true], `350 宽一排放下、在输入框上面、不超出：${JSON.stringify(C)}`);
+    assert.deepStrictEqual(C.busy, { allDisabled: true, meLabel: '跟进' }, '点「跟进」：气泡写「跟进」，生成中整排变灰');
+    assert(C.ask.includes('没回') && C.ask.includes('跟进') && C.model === 'gemini:gemini-3-flash', `「跟进」发跟进的话和当前模型：${JSON.stringify(C)}`);
+    assert.strictEqual(C.afterEnabled, true, '生成完整排恢复');
+  }
 
   // 22) 空框 Tab 触发与全边界不劫持校验
   assert.strictEqual(r.tabShortcut.emptyTabPrevented, true, '空 .ar-ask 按 Tab 应阻止焦点跳走并触发起草');
