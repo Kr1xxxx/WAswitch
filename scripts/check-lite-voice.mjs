@@ -1,6 +1,7 @@
 // 轻量号语音自检（不联网）：
 // 1) 聊天缓存：客户发来的语音记下载信息（加密写盘、重启还在、按对话删），消息上只有时长；自己发的语音不记
 // 2) Session.voice：用这个号自己的代理下载（dispatcher），链接过期（410）先请手机重新上传再下，超大的不要
+// 3) 识图用的图片也一样：只记客户发来的图片的下载信息，消息上只标 img；Session.image 下载；采集到 CRM 的客户图片带上对话编号
 // 用法：node scripts/check-lite-voice.mjs
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,8 +10,8 @@ import crypto from 'node:crypto';
 import assert from 'node:assert';
 import { Readable } from 'node:stream';
 
-const { ChatStore, voiceOf, MAX_VOICES } = await import('../src/lite/store.mjs');
-const { Session, VOICE_MAX_BYTES } = await import('../src/lite/session.mjs');
+const { ChatStore, voiceOf, imageOf, MAX_VOICES, MAX_IMAGES } = await import('../src/lite/store.mjs');
+const { Session, VOICE_MAX_BYTES, IMAGE_MAX_BYTES } = await import('../src/lite/session.mjs');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lite-voice-'));
 const key = crypto.randomBytes(32);
@@ -88,6 +89,54 @@ await assert.rejects(() => s.voice(jid, 'IN1', { download }));
 await assert.rejects(() => s.voice(jid, 'NOPE', { download }), /找不到这条语音/);
 const huge = async () => Readable.from([Buffer.alloc(VOICE_MAX_BYTES), Buffer.alloc(10)]);
 await assert.rejects(() => s.voice(jid, 'IN1', { download: huge }), /语音太大/);
+
+// 3) 图片（识图用）：客户发来的图片记下载信息，消息上只标 img；自己发的不记；下载用 'image'、走账号代理；过期按 imageMessage 请手机重传
+const image = (extra = {}) => ({ imageMessage: { mediaKey, directPath: '/v/t62.7118-24/img.enc', url: 'https://mmg.whatsapp.net/v/t62.7118-24/img.enc', mimetype: 'image/jpeg', caption: 'Wie dieses hier', ...extra } });
+s.store.addMessage({ key: { remoteJid: jid, id: 'IMG1', fromMe: false }, messageTimestamp: 1730002000, message: image() }, { countUnread: false });
+s.store.addMessage({ key: { remoteJid: jid, id: 'IMG2', fromMe: true }, messageTimestamp: 1730002001, message: image() }, { countUnread: false });
+s.store.addMessage({ key: { remoteJid: jid, id: 'IMG3', fromMe: false }, messageTimestamp: 1730002002, message: { imageMessage: { caption: 'x' } } }, { countUnread: false });
+const im = s.store.messages(jid).filter((m) => m.id.startsWith('IMG'));
+assert.deepStrictEqual(im.map((m) => [m.id, m.text, m.img]), [['IMG1', '[图片] Wie dieses hier', 1], ['IMG2', '[图片] Wie dieses hier', undefined], ['IMG3', '[图片] x', undefined]]);
+assert(!JSON.stringify(im).includes(mediaKey.toString('base64')), '推给界面的消息里没有 mediaKey');
+assert.strictEqual(s.store.image(jid, 'IMG2'), null, '自己发的图片不记');
+assert.strictEqual(s.store.image(jid, 'IMG3'), null, '没有下载信息的不记');
+assert.strictEqual(imageOf({ conversation: 'hi' }), null);
+assert.strictEqual(imageOf({ stickerMessage: { mediaKey, directPath: '/x' } }), null, '贴纸不算');
+assert(Buffer.from(imageOf(image()).mk, 'base64').equals(mediaKey));
+s.store.save.flush();
+const back = new ChatStore(tmp, key, (e) => { throw e; });
+assert.strictEqual(back.image(jid, 'IMG1').dp, '/v/t62.7118-24/img.enc', '重启还在');
+assert.strictEqual(back.messages(jid).find((m) => m.id === 'IMG1').img, 1);
+back.save.cancel();
+calls.length = 0;
+fail = 0;
+const jpeg = async (media, type, opts) => { calls.push({ media, type, opts }); if (fail > 0) { fail -= 1; throw Object.assign(new Error('gone'), { output: { statusCode: 404 } }); } return Readable.from([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from('jpeg')]); };
+bytes = await s.image(jid, 'IMG1', { download: jpeg });
+assert.deepStrictEqual([...bytes.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+assert.strictEqual(calls[0].type, 'image');
+assert.strictEqual(calls[0].opts.options.dispatcher.name, 'proxy-dispatcher', '只走这个号自己的代理');
+fail = 1;
+s.status = 'open';
+asked.length = 0;
+s.sock = { updateMediaMessage: async (m) => { asked.push(m); return { ...m, message: { imageMessage: { ...m.message.imageMessage, directPath: '/v/img-new.enc' } } }; } };
+await s.image(jid, 'IMG1', { download: jpeg });
+assert(asked[0].message.imageMessage && !asked[0].message.audioMessage, '过期：按图片请手机重传');
+assert.strictEqual(s.store.image(jid, 'IMG1').dp, '/v/img-new.enc', '新地址记下来');
+await assert.rejects(() => s.image(jid, 'NOPE', { download: jpeg }), /找不到这张图片/);
+await assert.rejects(() => s.image(jid, 'IMG1', { download: async () => Readable.from([Buffer.alloc(IMAGE_MAX_BYTES), Buffer.alloc(10)]) }), /图片太大/);
+// 采集到 CRM 的客户图片带上对话编号（主进程拿去识图），自己发的不带
+s.crmSince = 1;
+const sock = {};
+s.sock = sock;
+posts.length = 0;
+await s.captureCrm(sock, [
+  { key: { remoteJid: jid, id: 'IMG1', fromMe: false }, messageTimestamp: 1730002000, message: image() },
+  { key: { remoteJid: jid, id: 'IMG2', fromMe: true }, messageTimestamp: 1730002001, message: image() },
+]);
+const crm = posts.find((p) => p.type === 'crm');
+assert.deepStrictEqual(crm.items.map((x) => [x.mid, x.imgJid || '']), [['IMG1', jid], ['IMG2', '']]);
+assert(MAX_IMAGES > 0);
+
 s.store.save.cancel();
 fs.rmSync(tmp, { recursive: true, force: true });
-console.log('轻量号语音自检通过（只记客户语音的下载信息、加密写盘、走账号代理下载、过期重传、大小上限）');
+console.log('轻量号语音、图片自检通过（只记客户语音、图片的下载信息、加密写盘、走账号代理下载、过期重传、大小上限、识图要的对话编号）');
