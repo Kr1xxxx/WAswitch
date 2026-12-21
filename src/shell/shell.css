@@ -918,7 +918,9 @@ body.wa-view #panel { border-left-color: transparent; }
 .ar-empty { margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
 .ar-ctx-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px; font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-11); }
 .ar-quotes { display: flex; flex-direction: column; gap: 6px; }
-.ar-q { padding: 8px 10px; border: var(--hair) solid var(--gold-4); border-radius: var(--r-m); background: var(--white); font-size: var(--fs-m); font-weight: var(--fw-regular); line-height: 1.55; color: var(--sand-12); overflow-wrap: anywhere; text-wrap: pretty; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; user-select: text; }
+/* 客户原话：外层只管框和内边距，里面一层才截 3 行。行数截断和内边距放在同一个元素上，第 4 行的上半截会从下内边距里露出来。 */
+.ar-q { padding: 8px 10px; border: var(--hair) solid var(--gold-4); border-radius: var(--r-m); background: var(--white); font-size: var(--fs-m); font-weight: var(--fw-regular); line-height: 1.55; color: var(--sand-12); user-select: text; }
+.ar-q-t { overflow-wrap: anywhere; text-wrap: pretty; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 
 /* 统一对话流字号：全部对话正文 14px (--fs-m) / 400 / 1.55；按钮与元信息 12px (--fs-s) */
 .ar-round-block { display: flex; flex-direction: column; gap: 8px; }

@@ -774,7 +774,7 @@ function arTalk(st) {
     const emptyKids = [];
     if (last.length) {
       emptyKids.push(h('div', { class: 'ar-ctx-head' }, h('span', null, `客户刚发来（最近 ${last.length} 句）`)));
-      emptyKids.push(h('div', { class: 'ar-quotes' }, ...last.map((t) => h('div', { class: 'ar-q' }, t))));
+      emptyKids.push(h('div', { class: 'ar-quotes' }, ...last.map((t) => h('div', { class: 'ar-q' }, h('div', { class: 'ar-q-t' }, t)))));
     }
     const note = arNote();
     if (note) emptyKids.push(note);
