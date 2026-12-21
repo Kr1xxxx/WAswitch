@@ -140,6 +140,8 @@ const run = async () => {
     hasKeep: document.body.textContent.includes('留 5 轮') || document.querySelectorAll('.ar-foot select').length > 0,
     newBtnHidden: window.__btn('新对话').hidden && !window.__btn('新对话').offsetParent,
     quotes: [...document.querySelectorAll('.ar-empty .ar-q')].map((x) => x.textContent),
+    // 截行数的那一层不能有上下内边距，否则被截掉的第 4 行会从内边距里露出来半截
+    quoteClipPad: [...document.querySelectorAll('.ar-empty .ar-q')].map((q) => { const el = [q, ...q.querySelectorAll('*')].find((x) => getComputedStyle(x).overflow === 'hidden'); if (!el) return -1; const c = getComputedStyle(el); return parseFloat(c.paddingTop) + parseFloat(c.paddingBottom); }),
     hasDraftCta: !!document.querySelector('.ar-draft-cta') || !!window.__btn('帮我起草一条回复'),
     hasNewBtn: !!document.querySelector('.ar-new-btn'),
     hasQuickBtn: !!document.querySelector('.ar-quick') && !document.querySelector('.ar-quick').disabled,
@@ -150,6 +152,13 @@ const run = async () => {
     barTopBorder: barCs.borderTopWidth,
     modelTrigText: document.querySelector('.ar-model-trig') ? document.querySelector('.ar-model-trig').textContent.trim() : '',
     lay: window.__layout(),
+    // 下面一排：「帮我回」和发送钮一样高；左下第一个控件里的字和输入框里的字左边对齐
+    barH: [document.querySelector('.ar-quick'), document.querySelector('.ar-send')].map((el) => el.getBoundingClientRect().height),
+    textX: (() => {
+      const lx = (el) => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft);
+      const first = [...document.querySelector('.ar-box-left').children].find((el) => el.offsetParent);
+      return { ask: lx(document.querySelector('.ar-ask')), ctl: first ? lx(first) : -1 };
+    })(),
   };
 
   // 2a) 0 轮无原话空态：无 .ar-draft-cta、无原话卡片，底部「帮我回」与输入盒自然贴底
@@ -1346,6 +1355,7 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.idle.hasKeep, false, '彻底移除留 N 轮下拉框');
   assert.strictEqual(r.idle.newBtnHidden, true, '没有对话时不显示「新对话」（不是置灰）');
   assert.strictEqual(r.idle.quotes.length, 3, '最多展示客户刚发来最近 3 句');
+  assert.deepStrictEqual(r.idle.quoteClipPad, [0, 0, 0], '客户原话截 3 行的那一层不带上下内边距（否则第 4 行露半截）');
   assert.strictEqual(r.idle.hasDraftCta, false, '0 轮空态彻底移除重复大按钮 .ar-draft-cta');
   assert.strictEqual(r.idle.hasNewBtn, false, 'DOM 中不得存在 .ar-new-btn');
   assert.strictEqual(r.idle.hasQuickBtn, true, '底部唯一常驻「帮我回」按钮可用');
@@ -1353,6 +1363,8 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.idle.sendDisabled, true);
   assert.strictEqual(r.idle.hasShell, false, '输入框只有一层，没有外面的暖纸壳');
   assert.strictEqual(r.idle.boxRadius, '14px', '输入框圆角 14px');
+  assert.deepStrictEqual(r.idle.barH, [32, 32], '「帮我回」和发送钮都是 32px 高');
+  assert(Math.abs(r.idle.textX.ask - r.idle.textX.ctl) <= 1, `左下控件的字和输入框的字左边对齐：${JSON.stringify(r.idle.textX)}`);
   assert.strictEqual(r.idle.barTopBorder, '0px', '底栏无内部水平分割线');
   assert(r.idle.modelTrigText.includes('自动') && r.idle.modelTrigText.includes('推荐'), `左下角显示模型触发器：${r.idle.modelTrigText}`);
   assert.deepStrictEqual([r.idle.lay.pw, r.idle.lay.fits, r.idle.lay.wrapped, r.idle.lay.clipped, r.idle.lay.barOverlap, r.idle.lay.leftCollide, r.idle.lay.nameShort, r.idle.lay.pinned, r.idle.lay.noXScroll], [350, true, [], [], false, false, false, true, true], JSON.stringify(r.idle.lay));

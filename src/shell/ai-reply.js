@@ -774,7 +774,7 @@ function arTalk(st) {
     const emptyKids = [];
     if (last.length) {
       emptyKids.push(h('div', { class: 'ar-ctx-head' }, h('span', null, `客户刚发来（最近 ${last.length} 句）`)));
-      emptyKids.push(h('div', { class: 'ar-quotes' }, ...last.map((t) => h('div', { class: 'ar-q' }, t))));
+      emptyKids.push(h('div', { class: 'ar-quotes' }, ...last.map((t) => h('div', { class: 'ar-q' }, h('div', { class: 'ar-q-t' }, t)))));
     }
     const note = arNote();
     if (note) emptyKids.push(note);
@@ -945,7 +945,7 @@ function arBox() {
     rows: '1',
     maxlength: '1000',
     readonly: ar.busy,
-    placeholder: '直接问我怎么回，或写要点按回车发送',
+    placeholder: '写要点或直接问，回车发送',
     'aria-label': '发给 AI 的话',
   }, ar.ask);
   arAskKeys(ask);
