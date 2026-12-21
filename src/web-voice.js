@@ -11,6 +11,7 @@ const ISOLATED_WORLD = 1001;
 const DB = 'model-storage';
 const TIMEOUT = 20000;
 const MAX_BYTES = 16 * 1024 * 1024;
+const IMAGE_MAX_BYTES = 12 * 1024 * 1024; // 客户发来的图片最多下载这么多（WhatsApp 发图一般不到 1 MB）
 const NOT_YET_WAIT = [3000, 10000]; // 消息刚到时可能还没写进存储：3 秒、10 秒后各再查一次
 
 // 页面上的编号：旧版是整条（true_/false_ + 对话 + 消息编号），新版（2026-10 起）只有消息自己的编号，一串十六进制
@@ -82,7 +83,7 @@ const READ_CODE = (dataId) => `(async (ID, DB, PAGE, MAX) => {
       const url = typeof rec.deprecatedMms3Url === 'string' ? rec.deprecatedMms3Url : '';
       out.info.mediaKey = rec.mediaKey == null ? 'none' : typeof rec.mediaKey === 'string' ? 'string' : mk ? 'bytes' : typeof rec.mediaKey;
       if (!mk || (!dp && !url)) { out.why = 'no_media_fields'; return out; }
-      out.key = { mediaKey: mk, directPath: dp, url, audio: out.info.type === 'audio' };
+      out.key = { mediaKey: mk, directPath: dp, url, audio: out.info.type === 'audio', image: out.info.type === 'image' };
       return out;
     } finally { db.close(); }
   } catch (e) {
@@ -98,8 +99,9 @@ function mediaKeys(mediaKey, info = 'WhatsApp Audio Keys') {
   const k = Buffer.from(crypto.hkdfSync('sha256', mediaKey, Buffer.alloc(32), Buffer.from(info), 112));
   return { iv: k.subarray(0, 16), cipherKey: k.subarray(16, 48), macKey: k.subarray(48, 80), all: k };
 }
-function decryptMedia(file, mediaKey) {
-  const keys = mediaKeys(mediaKey);
+// info：语音、音频是 'WhatsApp Audio Keys'，图片是 'WhatsApp Image Keys'
+function decryptMedia(file, mediaKey, info) {
+  const keys = mediaKeys(mediaKey, info);
   try {
     if (file.length < 26) return { ok: false, why: 'too_short' };
     const enc = file.subarray(0, -10);
@@ -122,9 +124,9 @@ function mediaUrl(key) {
 }
 
 // 读回应，超过上限就停
-async function readCapped(res) {
+async function readCapped(res, max = MAX_BYTES) {
   const len = Number(res.headers && res.headers.get ? res.headers.get('content-length') : 0);
-  if (len > MAX_BYTES) return null;
+  if (len > max) return null;
   if (res.body && res.body.getReader) {
     const reader = res.body.getReader();
     const parts = [];
@@ -133,7 +135,7 @@ async function readCapped(res) {
       const { done, value } = await reader.read();
       if (done) break;
       n += value.length;
-      if (n > MAX_BYTES) { try { await reader.cancel(); } catch {} parts.forEach((p) => p.fill(0)); return null; }
+      if (n > max) { try { await reader.cancel(); } catch {} parts.forEach((p) => p.fill(0)); return null; }
       parts.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
     }
     const all = Buffer.concat(parts, n);
@@ -141,12 +143,23 @@ async function readCapped(res) {
     return all;
   }
   const b = Buffer.from(await res.arrayBuffer());
-  return b.length > MAX_BYTES ? null : b;
+  return b.length > max ? null : b;
+}
+
+// 图片文件开头几个字节：JPEG、PNG、WEBP，别的返回 ''
+function imageType(b) {
+  if (!b || b.length < 12) return '';
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpeg';
+  if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png';
+  if (b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP') return 'webp';
+  return '';
 }
 
 // 下载、解密。fetch：这个号会话的 fetch（走它自己的代理）。返回 { ok, data } 或 { kind, why }。
-// kind：expired 链接过期；network 网络；badfile 这一条的文件不对（钥匙、格式、太大）；nomedia 下载信息本身不对
-async function download(fetch, key) {
+// kind：expired 链接过期；network 网络；badfile 这一条的文件不对（钥匙、格式、太大）；nomedia 下载信息本身不对。
+// opts.image：图片（识图用，见 web-image.js）：换图片的钥匙，解出来要是 JPEG、PNG 或 WEBP
+async function download(fetch, key, opts = {}) {
+  const image = opts.image === true;
   const url = mediaUrl(key);
   if (!url) return { kind: 'badfile', why: 'bad_host' };
   const mediaKey = Buffer.from(String(key.mediaKey || ''), 'base64');
@@ -159,11 +172,15 @@ async function download(fetch, key) {
     if ([403, 404, 410].includes(res.status)) return { kind: 'expired', why: `http_${res.status}` };
     if (!res.ok) return { kind: 'network', why: `http_${res.status}`, error: new Error(`HTTP ${res.status}`) };
     let file;
-    try { file = await readCapped(res); } catch (e) { return { kind: 'network', why: 'network', error: e }; }
+    try { file = await readCapped(res, image ? IMAGE_MAX_BYTES : MAX_BYTES); } catch (e) { return { kind: 'network', why: 'network', error: e }; }
     if (!file) return { kind: 'badfile', why: 'too_big' };
-    const d = decryptMedia(file, mediaKey);
+    const d = decryptMedia(file, mediaKey, image ? 'WhatsApp Image Keys' : undefined);
     file.fill(0);
     if (!d.ok) return { kind: 'badfile', why: d.why };
+    if (image) {
+      if (!imageType(d.data)) { d.data.fill(0); return { kind: 'badfile', why: 'not_image' }; }
+      return { ok: true, data: d.data };
+    }
     // 语音是 OGG；客户发的音频文件（mp3、m4a）不查，交给解码
     if (!key.audio && d.data.subarray(0, 4).toString('latin1') !== 'OggS') { d.data.fill(0); return { kind: 'badfile', why: 'not_ogg' }; }
     return { ok: true, data: d.data };
@@ -216,4 +233,4 @@ async function fetchVoice(wc, fetch, dataId, opts = {}) {
   return { kind: d.kind, code: `W2 ${d.why}`, seconds: r.seconds, error: d.error };
 }
 
-module.exports = { fetchVoice, readMedia, download, decryptMedia, mediaKeys, mediaUrl, READ_CODE, NOT_YET_WAIT, MAX_BYTES };
+module.exports = { fetchVoice, readMedia, download, decryptMedia, mediaKeys, mediaUrl, imageType, PAGE_ID, READ_CODE, NOT_YET_WAIT, MAX_BYTES, IMAGE_MAX_BYTES };
