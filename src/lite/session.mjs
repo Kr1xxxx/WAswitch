@@ -8,7 +8,9 @@
 //   - 被退出登录（401）或拒绝连接（403）后不再重连，交给用户处理
 import fs from 'node:fs';
 import net from 'node:net';
-import makeWASocket, { Browsers, DisconnectReason, downloadContentFromMessage } from 'baileys';
+import { Readable } from 'node:stream';
+import makeWASocket, { Browsers, DisconnectReason } from 'baileys';
+import waMedia from '../wa-media.js';
 import QRCode from 'qrcode';
 import { makeTransport, makeDirectTransport } from './transport.mjs';
 import { makeAuthState } from './vault.mjs';
@@ -62,6 +64,33 @@ export function browserFor(os) {
   if (os === 'darwin') return Browsers.macOS('Desktop');
   if (os === 'win32') return Browsers.windows('Desktop');
   return Browsers.ubuntu('Desktop');
+}
+
+// 下载并解密一个媒体文件（语音、图片），代替 Baileys 的 downloadContentFromMessage：
+// 地址只拼成 https://mmg.whatsapp.net + directPath，不跟随跳转（Baileys 用消息里 url 的主机、会跟随跳转，也不验校验码）；
+// 密文最多读 max 加一点（补齐和校验码），先验校验码再解密。走这个号自己的代理（dispatcher）。
+// 返回一个只有解密后内容的流；HTTP 出错时抛带 output.statusCode 的错（404、410 要请手机重新上传）
+export async function downloadMedia({ mediaKey, directPath }, type, opts = {}) {
+  const url = waMedia.mediaUrl({ directPath });
+  if (!url) throw new Error('bad_host');
+  const res = await fetch(url, {
+    dispatcher: opts.options?.dispatcher,
+    method: 'GET',
+    redirect: 'error',
+    headers: { Origin: 'https://web.whatsapp.com' },
+    ...(opts.signal ? { signal: opts.signal } : {}),
+  });
+  if (!res.ok) {
+    try { await res.body?.cancel(); } catch { /* 不要了 */ }
+    throw Object.assign(new Error(`HTTP ${res.status}`), { output: { statusCode: res.status } });
+  }
+  const max = opts.max || VOICE_MAX_BYTES;
+  const file = await waMedia.readCapped(res, max + 32);
+  if (!file) throw new Error(opts.tooBig || 'too_big');
+  const d = waMedia.decryptMedia(file, mediaKey, type === 'image' ? 'WhatsApp Image Keys' : 'WhatsApp Audio Keys');
+  file.fill(0);
+  if (!d.ok) throw new Error(type === 'image' ? '图片文件不对' : '语音文件不对，请在手机上听');
+  return Readable.from([d.data]);
 }
 
 export class Session {
@@ -432,18 +461,23 @@ export class Session {
   async media(jid, id, v, type, opts = {}) {
     const image = type === 'image';
     const max = image ? IMAGE_MAX_BYTES : VOICE_MAX_BYTES;
+    const tooBig = image ? '图片太大' : '语音太大，请在手机上听';
     if (!this.transport) throw new Error(image ? '还没连上' : '还没连上，暂时不能转文字');
-    const download = opts.download || downloadContentFromMessage;
+    const download = opts.download || downloadMedia;
     const get = async () => {
+      // 地址自己拼：只用 directPath（或正好是 mmg.whatsapp.net 的 url 的路径），消息里带的主机不用
+      const dp = waMedia.mediaPath(v.dp, v.url);
+      if (!dp) throw new Error(image ? '图片地址不对' : '语音地址不对，请在手机上听');
       let stream = null;
       let timer;
+      const stop = new AbortController();
       const read = (async () => {
-        stream = await download({ mediaKey: Buffer.from(v.mk, 'base64'), directPath: v.dp || undefined, url: v.url || undefined }, type, { options: { dispatcher: this.transport.dispatcher } });
+        stream = await download({ mediaKey: Buffer.from(v.mk, 'base64'), directPath: dp }, type, { host: waMedia.MEDIA_HOST, max, tooBig, signal: stop.signal, options: { dispatcher: this.transport.dispatcher } });
         const parts = [];
         let size = 0;
         for await (const chunk of stream) {
           size += chunk.length;
-          if (size > max) throw new Error(image ? '图片太大' : '语音太大，请在手机上听');
+          if (size > max) throw new Error(tooBig);
           parts.push(chunk);
         }
         return Buffer.concat(parts);
@@ -453,6 +487,7 @@ export class Session {
         return await Promise.race([read, late]);
       } finally {
         clearTimeout(timer);
+        stop.abort();
         read.catch(() => {});
         try { stream?.destroy?.(); } catch { /* 已经结束 */ }
       }

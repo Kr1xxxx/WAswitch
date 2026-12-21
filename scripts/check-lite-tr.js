@@ -91,6 +91,12 @@ app.whenReady().then(async () => {
     await page("window.__liteImg({ accountId: 'l1', list: [] })");
     gotImg = await imgOf();
     check(gotImg.every((x) => x === null), '空列表：说明全部拿掉');
+    // 说明、付款各项是来财给的文字（模型写的）：按文字显示，不当成 HTML
+    const EVIL = '<img src=x onerror="window.__xss=1"><b>bold</b>';
+    await page(`window.__liteImg({ accountId: 'l1', list: ${JSON.stringify([{ id: 'M1', kind: 'photo', tag: '图', desc: EVIL, rows: [] }, { id: 'M4', kind: 'payment', tag: '付款截图', desc: EVIL, rows: [[EVIL, EVIL]] }])} })`);
+    const evil = await page("(() => { const n = [...document.querySelectorAll('.lite-img')]; return { n: n.length, els: n.reduce((s, x) => s + x.querySelectorAll('img, b, [onerror]').length, 0), text: n.map((x) => x.textContent), xss: window.__xss === 1 }; })()");
+    check(evil.n === 2 && evil.els === 0 && !evil.xss && evil.text[0] === `图${EVIL}` && evil.text[1].split(EVIL).length === 4, `说明按文字显示，不生成元素（${JSON.stringify(evil)}）`);
+    await page("window.__liteImg({ accountId: 'l1', list: [] })");
     // 用户选着第 1 条的原文（要复制）时来了新译文：选区还在，译文先不换，选区没了再补上
     const sel = "(() => { const t = document.querySelectorAll('.lite-msg .text')[0]; const r = document.createRange(); r.selectNodeContents(t); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return s.toString(); })()";
     await page("document.getElementById('host').style.userSelect = 'text'"); // 真界面里 #content 是 user-select: text

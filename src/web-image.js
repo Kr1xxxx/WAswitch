@@ -1,6 +1,6 @@
 // 网页号客户发来的图片：在后台拿到图片，给识图用（见 image-read.js）。
 // 和语音一样（web-voice.js）：隔离环境里只读 WhatsApp 本机存储里这一条的下载信息，主进程用这个号自己的会话从
-// *.whatsapp.net 下载、在内存里解密（图片的钥匙），解出来要是 JPEG、PNG 或 WEBP。
+// mmg.whatsapp.net 下载、在内存里解密（图片的钥匙），解出来要是 JPEG、PNG 或 WEBP。
 // 存储里这一条要是图片（type 为 image）：贴纸、视频、文件、链接预览一律不下载。
 // 图片、钥匙、密文只在内存里，用完清零；不写盘、不进日志。号码、编号、钥匙不进日志。
 const { readMedia, download, PAGE_ID } = require('./web-voice');

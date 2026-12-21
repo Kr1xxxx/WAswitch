@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { writeJsonAtomic } = require('./atomic');
+const { keyIdOf } = require('./crm/queue');
 
 const MAX_AGE_MS = 31 * 24 * 3600 * 1000; // 只看最近 31 天的图片
 const PER_READ = 10; // 一次读对话最多排几张
@@ -22,6 +23,11 @@ const QUALITY = 80;
 const SMALL_SIDE = 768; // 缩完还太大：再缩一次
 const SMALL_QUALITY = 60;
 const JPEG_MAX = 500 * 1024; // 发给来财的 JPEG 最多这么大（base64 后约 667 KB，来财这个接口收约 700 KB）
+// 解码前先看图片头里的宽高（imageSize）：解码要宽×高×4 字节内存，主进程里同步解，太大的图会卡住、撑爆内存。
+// WhatsApp 发图最大约 4096 像素长边（高清图），一般 1600 左右；单边 8192、总共 2400 万像素足够（解出来最多约 96 MB），
+// 再大的（一兆的 PNG 能写成 16000×16000、解出来 1 GB）不解
+const DIM_MAX = 8192;
+const PIXELS_MAX = 24 * 1000 * 1000;
 const DESC_MAX = 80;
 const FIELD_MAX = 60;
 const CAPTION_MAX = 500;
@@ -29,16 +35,8 @@ const STORE_MAX = 3000; // 每个号最多记这么多张图的结果（最早�
 const KINDS = new Set(['payment', 'photo', 'unreadable']);
 const PAY_FIELDS = ['amount', 'currency', 'method', 'time', 'txn'];
 
-// 页面或轻量号上的消息编号 -> WhatsApp 自己的消息编号（和 crm/queue.js 的 keyIdOf 一样，来财靠它对上同一条消息）
-function imgKeyOf(mid) {
-  if (typeof mid !== 'string') return '';
-  let s = mid.trim();
-  const comp = /^(?:true|false)_[^_]+_(.+)$/.exec(s);
-  if (comp) s = comp[1];
-  const four = /^([A-Za-z0-9_.:-]{6,128})_\d+(?::\d+)?@(?:c\.us|s\.whatsapp\.net|lid)$/.exec(s);
-  if (four) s = four[1];
-  return /^[A-Za-z0-9_.:-]{6,128}$/.test(s) ? s : '';
-}
+// 页面或轻量号上的消息编号 -> WhatsApp 自己的消息编号：直接用 crm/queue.js 的 keyIdOf（来财靠它对上同一条消息，两边不能不一样）
+const imgKeyOf = keyIdOf;
 
 const oneLine = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
 const monthOf = (t) => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth() + 1}`; };
@@ -99,6 +97,15 @@ function imageBlock(res) {
   return { kind: 'photo', tag: '图', desc: res.desc || '', rows: [] };
 }
 
+// 号、消息编号当键的表都不带原型：消息编号是别人能定的（「__proto__」也是合法编号），普通对象写这个键会改原型、存不下
+const bare = (o) => Object.assign(Object.create(null), o && typeof o === 'object' ? o : {});
+const emptyData = () => ({ v: 1, accs: Object.create(null) });
+function bareData(v) {
+  const accs = Object.create(null);
+  for (const [a, m] of Object.entries(v.accs)) if (m && typeof m === 'object') accs[a] = bare(m);
+  return { ...v, accs };
+}
+
 // 识图结果存在本机：一个文件，{ v: 1, accs: { 号: { 消息编号: { kind, desc, pay?, at } } } }。不存图片。
 // 读不了（不是「没有文件」）：先不写，免得盖掉；内容坏了先留一份 .broken-时间 的备份再从空的开始
 class ImageStore {
@@ -114,25 +121,26 @@ class ImageStore {
     if (this.data && !this.unreadable) return this.data;
     let raw = null;
     try { raw = fs.readFileSync(this.file, 'utf8'); } catch (e) {
-      if (e && e.code === 'ENOENT') { this.data = { v: 1, accs: {} }; this.unreadable = false; return this.data; }
+      if (e && e.code === 'ENOENT') { this.data = emptyData(); this.unreadable = false; return this.data; }
       if (!this.data) console.warn(`识图记录读不了（${(e && e.code) || 'error'}），先不覆盖`);
-      this.data = this.data || { v: 1, accs: {} };
+      this.data = this.data || emptyData();
       this.unreadable = true;
       return this.data;
     }
     let v = null;
-    try { v = raw.trim() ? JSON.parse(raw) : { v: 1, accs: {} }; } catch { v = null; }
+    try { v = raw.trim() ? JSON.parse(raw) : emptyData(); } catch { v = null; }
     if (!v || typeof v !== 'object' || !v.accs || typeof v.accs !== 'object') {
       try { fs.copyFileSync(this.file, `${this.file}.broken-${this.now()}`); } catch {
-        this.data = this.data || { v: 1, accs: {} };
+        this.data = this.data || emptyData();
         this.unreadable = true;
         return this.data;
       }
       console.warn('识图记录坏了，已留备份，从空的开始');
-      v = { v: 1, accs: {} };
+      v = emptyData();
     }
+    v = bareData(v);
     // 读不了期间新记的并进来
-    if (this.data && this.unreadable) for (const [a, m] of Object.entries(this.data.accs)) v.accs[a] = { ...(v.accs[a] || {}), ...m };
+    if (this.data && this.unreadable) for (const [a, m] of Object.entries(this.data.accs)) v.accs[a] = Object.assign(v.accs[a] || Object.create(null), m);
     this.data = v;
     this.unreadable = false;
     return v;
@@ -149,7 +157,7 @@ class ImageStore {
     const r = cleanResult(res);
     if (!r || typeof k !== 'string' || !k) return;
     const accs = this.load().accs;
-    const m = accs[String(accId)] || (accs[String(accId)] = {});
+    const m = accs[String(accId)] || (accs[String(accId)] = Object.create(null));
     delete m[k];
     m[k] = { kind: r.kind, desc: r.desc, ...(r.payment ? { pay: r.payment } : {}), at: this.now() };
     const keys = Object.keys(m);
@@ -178,8 +186,65 @@ class ImageStore {
   }
 }
 
+// 从文件头读宽高（不解码）：JPEG 的 SOFn、PNG 的 IHDR、WEBP 的 VP8 / VP8L / VP8X。认不出、读不全返回 null
+function imageSize(b) {
+  if (!Buffer.isBuffer(b) || b.length < 16) return null;
+  const ok = (type, width, height) => (width > 0 && height > 0 ? { type, width, height } : null);
+  // PNG：签名 8 字节，紧跟 IHDR（长度 13），宽、高各 4 字节大端
+  if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    if (b.length < 24 || b.readUInt32BE(8) !== 13 || b.toString('latin1', 12, 16) !== 'IHDR') return null;
+    return ok('png', b.readUInt32BE(16), b.readUInt32BE(20));
+  }
+  // JPEG：一段段往后跳，找到第一个 SOFn（C0–CF，除了 C4 DHT、C8、CC DAC）；先碰到 SOS（DA）或文件尾就不认
+  if (b[0] === 0xff && b[1] === 0xd8) {
+    let i = 2;
+    while (i + 4 <= b.length) {
+      if (b[i] !== 0xff) return null;
+      const m = b[i + 1];
+      if (m === 0xff) { i += 1; continue; } // 填充
+      if (m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; } // 没有长度的标记
+      if (m === 0xd9 || m === 0xda) return null;
+      const len = b.readUInt16BE(i + 2);
+      if (len < 2) return null;
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+        if (len < 7 || i + 9 > b.length) return null;
+        return ok('jpeg', b.readUInt16BE(i + 7), b.readUInt16BE(i + 5));
+      }
+      i += 2 + len;
+    }
+    return null;
+  }
+  // WEBP：RIFF….WEBP，后面第一块
+  if (b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP' && b.length >= 30) {
+    const chunk = b.toString('latin1', 12, 16);
+    if (chunk === 'VP8 ') {
+      // 有损：3 字节帧头，起始码 9D 01 2A，宽、高各 14 位
+      if (b[23] !== 0x9d || b[24] !== 0x01 || b[25] !== 0x2a) return null;
+      return ok('webp', b.readUInt16LE(26) & 0x3fff, b.readUInt16LE(28) & 0x3fff);
+    }
+    if (chunk === 'VP8L') {
+      // 无损：签名 2F，宽减 1、高减 1 各 14 位
+      if (b[20] !== 0x2f) return null;
+      const bits = b.readUInt32LE(21);
+      return ok('webp', (bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1);
+    }
+    if (chunk === 'VP8X') {
+      // 扩展（动图、透明）：画布宽减 1、高减 1 各 24 位
+      return ok('webp', b.readUIntLE(24, 3) + 1, b.readUIntLE(27, 3) + 1);
+    }
+    return null;
+  }
+  return null;
+}
+
+// 能不能解：认得出格式，单边不超过 8192，总像素不超过 2400 万
+function sizeOk(b) {
+  const d = imageSize(b);
+  return !!d && d.width <= DIM_MAX && d.height <= DIM_MAX && d.width * d.height <= PIXELS_MAX;
+}
+
 // 缩图（主进程用 Electron 的 nativeImage）：长边不超过 1024、JPEG 质量 80；还超过 500 KB 就缩到 768、质量 60；
-// 还大或者解不开返回 null。传进来的图片由调用的人清零
+// 还大、解不开、文件头里的宽高太大（不解码，见 sizeOk）返回 null。传进来的图片由调用的人清零
 function makeShrink(nativeImage) {
   const fit = (img, side) => {
     const { width, height } = img.getSize();
@@ -187,8 +252,10 @@ function makeShrink(nativeImage) {
     return img.resize(width >= height ? { width: side, quality: 'good' } : { height: side, quality: 'good' });
   };
   return (bytes) => {
+    const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
+    if (!sizeOk(buf)) return null; // 认不出、太大的不解
     let img;
-    try { img = nativeImage.createFromBuffer(Buffer.from(bytes)); } catch { return null; }
+    try { img = nativeImage.createFromBuffer(buf); } catch { return null; }
     if (!img || img.isEmpty()) return null;
     let jpg = fit(img, SIDE).toJPEG(QUALITY);
     if (jpg.length > JPEG_MAX) jpg = fit(img, SMALL_SIDE).toJPEG(SMALL_QUALITY);
@@ -404,5 +471,5 @@ function withImageLines(msgs, lookup, notImage = () => false) {
 
 module.exports = {
   ImageStore, ImageReader, makeShrink, imgKeyOf, cleanResult, imageLine, imageBlock, paymentText, amountText, withImageLines,
-  MAX_AGE_MS, PER_READ, RETRY_MS, SIDE, QUALITY, JPEG_MAX,
+  imageSize, sizeOk, MAX_AGE_MS, PER_READ, RETRY_MS, SIDE, QUALITY, JPEG_MAX, DESC_MAX, DIM_MAX, PIXELS_MAX,
 };

@@ -14,7 +14,7 @@
 //   7. 日志里没有说明文字、号码、编号；记录文件里没有图片
 // 运行：xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-image-read.js
 // 截图（可选）：WASWITCH_SHOT_DIR=<目录> 时把说明块（浅色、深色）的截图存进去
-const { app, BrowserWindow, nativeImage } = require('electron');
+const { app, BrowserWindow, nativeImage, session } = require('electron');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -25,7 +25,8 @@ const { fetchImage } = require('../src/web-image');
 const waPage = require('../src/wa-page');
 const crmWeb = require('../src/crm/web');
 const RADIX = require('../src/colors/radix');
-const { ImageStore, ImageReader, makeShrink, imgKeyOf, imageBlock, imageLine, withImageLines, MAX_AGE_MS } = require('../src/image-read');
+const { ImageStore, ImageReader, makeShrink, imgKeyOf, imageBlock, imageLine, withImageLines, cleanResult, imageSize, sizeOk, MAX_AGE_MS, JPEG_MAX, DESC_MAX, DIM_MAX, PIXELS_MAX } = require('../src/image-read');
+const { keyIdOf } = require('../src/crm/queue');
 const { Translator } = require('../src/translate');
 const { aiMsgs } = require('../src/floatcore');
 const { buildReplyContext } = require('../src/reply-ai');
@@ -216,6 +217,41 @@ app.whenReady().then(async () => {
   check(await run('document.documentElement.outerHTML') === before, '下载前后页面 HTML 完全相同');
   check(wv.imageType(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])) === 'png' && wv.imageType(Buffer.from('RIFF0000WEBPVP8 ')) === 'webp' && wv.imageType(Buffer.from('GIF89a000000')) === '', '认得出 JPEG、PNG、WEBP，别的不认');
 
+  // 只连 mmg.whatsapp.net：地址自己拼；别的主机、端口、http、怪路径都不下
+  n0 = fetched.length;
+  const evilKeys = [{ url: 'https://evil.example/v/x.enc' }, { url: 'https://media-fra3-1.cdn.whatsapp.net/v/x.enc' }, { url: 'https://mmg.whatsapp.net:8443/v/x.enc' },
+    { url: 'http://mmg.whatsapp.net/v/x.enc' }, { url: 'https://u@mmg.whatsapp.net/v/x.enc' }, { directPath: '//evil.example/x' }, { directPath: '/v//evil.example/x' }, { directPath: '/v/x@evil.example' },
+    { directPath: 'https://evil.example/x' }, { directPath: '/v/x\\evil' }, { directPath: `/${'a'.repeat(600)}` }];
+  const evilRes = [];
+  for (const k of evilKeys) evilRes.push((await wv.download(okFetch, { ...k, mediaKey: mediaKey.toString('base64') }, { image: true })).why);
+  check(evilRes.every((w) => w === 'bad_host') && fetched.length === n0, `别的主机、端口、http、带用户名、怪路径：不下（${evilRes.join(',')}）`);
+  check(wv.mediaUrl({ directPath: '/v/x.enc?ccb=11-4&oh=01_Q5&oe=67&_nc_sid=5e03e0&mms3=true', url: 'https://evil.example/' }) === 'https://mmg.whatsapp.net/v/x.enc?ccb=11-4&oh=01_Q5&oe=67&_nc_sid=5e03e0&mms3=true'
+    && wv.mediaUrl({ url: 'https://mmg.whatsapp.net/v/x.enc?ccb=1' }) === 'https://mmg.whatsapp.net/v/x.enc?ccb=1', '有 directPath 用它（主机永远是 mmg.whatsapp.net）；只有 url 时要正好是 mmg.whatsapp.net');
+  // 不跟随跳转：真的会话 fetch，本机服务器回 302 跳到别处，跳转的目标收不到请求
+  const hits = [];
+  const jump = http.createServer((req, res) => { hits.push(req.url); if (req.url.startsWith('/v/')) { res.writeHead(302, { Location: '/elsewhere' }); res.end(); } else res.end('x'); });
+  await new Promise((ok) => jump.listen(0, '127.0.0.1', ok));
+  const jumpFetch = (url, o) => session.defaultSession.fetch(url.replace('https://mmg.whatsapp.net', `http://127.0.0.1:${jump.address().port}`), o);
+  r = await fetchImage(wc, jumpFetch, K_IMG, { accId: 'a1', since });
+  jump.close();
+  check(r.kind === 'network' && hits.length === 1 && !hits.includes('/elsewhere'), `服务器要跳转：不跟（${r.code}，${hits.join(' ')}）`);
+  // 下载上限 12 MB（语音是 16 MB）：Content-Length 说超过就不读；没写长度的边读边数
+  const tiny = encrypt(photo(64, 48, 2), mediaKey);
+  let bodyRead = 0;
+  const lenFetch = async () => ({ ok: true, status: 200, headers: new Headers({ 'content-length': String(wv.IMAGE_MAX_BYTES + 1) }),
+    body: { getReader: () => { bodyRead += 1; return new Response(new Uint8Array(tiny)).body.getReader(); }, cancel: async () => {} } });
+  r = await fetchImage(wc, lenFetch, K_IMG, { accId: 'a1', since });
+  check(r.kind === 'badfile' && r.code === 'W3 too_big', `Content-Length 超过 12 MB：不下（${r.code}）`);
+  const chunk = 1024 * 1024;
+  const streamFetch = async () => {
+    let sentBytes = 0;
+    return new Response(new ReadableStream({ pull(c) { if (sentBytes > wv.IMAGE_MAX_BYTES) { c.close(); return; } const n = Math.min(chunk, wv.IMAGE_MAX_BYTES + 1 - sentBytes) || 1; sentBytes += n; c.enqueue(new Uint8Array(n)); } }));
+  };
+  r = await fetchImage(wc, streamFetch, K_IMG, { accId: 'a1', since });
+  check(wv.IMAGE_MAX_BYTES === 12 * 1024 * 1024 && wv.IMAGE_MAX_BYTES < wv.MAX_BYTES && r.kind === 'badfile' && r.code === 'W3 too_big', `没写长度、读到超过 12 MB：停（${r.code}）`);
+  r = await fetchImage(wc, async () => new Response(new Uint8Array(tiny)), K_IMG, { accId: 'a1', since });
+  check(r.ok && bodyRead === 0, '上限以内照常下；Content-Length 超过的那次没读内容');
+
   // ---- 3. 识图 ----
   const cloud = await fakeCloud();
   const translator = new Translator({ dir: tmp, fetch: (u, o) => fetch(u, o), cloud: () => ({ server: cloud.url, token: 'device-token-1' }) });
@@ -224,6 +260,38 @@ app.whenReady().then(async () => {
   const sz = nativeImage.createFromBuffer(small).getSize();
   check(small && wv.imageType(small) === 'jpeg' && Math.max(sz.width, sz.height) === 1024 && small.length < 500 * 1024, `缩图：长边 1024 的 JPEG（${sz.width}×${sz.height}，${Math.round(small.length / 1024)} KB）`);
   check(shrink(Buffer.from('nope')) === null, '解不开的图片：不发');
+  // 解码前先看文件头里的宽高：太大的（解压炸弹）、认不出的不解
+  const png = (w, h) => { const b = Buffer.alloc(64); Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b); b.writeUInt32BE(13, 8); b.write('IHDR', 12, 'latin1'); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b; };
+  const jpgHead = (w, h, sof = 0xc0) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]), Buffer.alloc(14), Buffer.from([0xff, 0xff, sof, 0x00, 0x11, 0x08, h >> 8, h & 255, w >> 8, w & 255, 0x03]), Buffer.alloc(16)]);
+  const webpX = (w, h) => { const b = Buffer.alloc(40); b.write('RIFF', 0, 'latin1'); b.write('WEBP', 8, 'latin1'); b.write('VP8X', 12, 'latin1'); b.writeUIntLE(w - 1, 24, 3); b.writeUIntLE(h - 1, 27, 3); return b; };
+  const webpL = (w, h) => { const b = Buffer.alloc(40); b.write('RIFF', 0, 'latin1'); b.write('WEBP', 8, 'latin1'); b.write('VP8L', 12, 'latin1'); b[20] = 0x2f; b.writeUInt32LE(((w - 1) & 0x3fff) | (((h - 1) & 0x3fff) << 14), 21); return b; };
+  const webpLossy = (w, h) => { const b = Buffer.alloc(40); b.write('RIFF', 0, 'latin1'); b.write('WEBP', 8, 'latin1'); b.write('VP8 ', 12, 'latin1'); b[23] = 0x9d; b[24] = 0x01; b[25] = 0x2a; b.writeUInt16LE(w, 26); b.writeUInt16LE(h, 28); return b; };
+  const realPng = nativeImage.createFromBuffer(photo(321, 123, 4)).toPNG();
+  // 两张真的 1×1 WEBP（无损 VP8L、有损 VP8；nativeImage 不解 WEBP，宽高按格式说明核对）
+  const realWebp = Buffer.from('UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==', 'base64');
+  const realWebpLossy = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
+  const sizes = [imageSize(big), imageSize(realPng), imageSize(realWebp), imageSize(realWebpLossy), imageSize(png(16000, 16000)), imageSize(jpgHead(20000, 300)), imageSize(jpgHead(640, 480, 0xc2)),
+    imageSize(webpX(16000, 9000)), imageSize(webpL(16384, 2)), imageSize(webpLossy(800, 600))].map((d) => (d ? `${d.type} ${d.width}x${d.height}` : 'null'));
+  check(JSON.stringify(sizes) === JSON.stringify(['jpeg 2400x1600', 'png 321x123', 'webp 1x1', 'webp 1x1', 'png 16000x16000', 'jpeg 20000x300', 'jpeg 640x480', 'webp 16000x9000', 'webp 16384x2', 'webp 800x600']),
+    `从文件头读出宽高，不解码（${sizes.join(' / ')}）`);
+  const sosFirst = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xda, 0x00, 0x08]), Buffer.alloc(30)]);
+  check(imageSize(sosFirst) === null && imageSize(Buffer.from('GIF89a' + '0'.repeat(30))) === null && imageSize(Buffer.alloc(40)) === null && imageSize(png(0, 10)) === null, '读不出宽高的（GIF、乱的、宽是 0、先碰到图像数据的 JPEG）：不认');
+  const decoded = [];
+  const spy = { createFromBuffer: (b) => { decoded.push(b.length); return nativeImage.createFromBuffer(b); } };
+  const spyShrink = makeShrink(spy);
+  const bombs = [png(16000, 16000), png(DIM_MAX + 1, 10), png(6000, 5000), jpgHead(20000, 20000), jpgHead(300, DIM_MAX + 1, 0xc2), webpX(16000, 16000), webpL(16384, 16384), sosFirst, Buffer.from('GIF89a' + '0'.repeat(30))];
+  check(bombs.every((b) => spyShrink(b) === null) && decoded.length === 0, `宽或高超过 ${DIM_MAX}、超过 ${PIXELS_MAX / 1e6} MP、认不出格式的：不解码（解了 ${decoded.length} 张）`);
+  check(sizeOk(png(4096, 4096)) && sizeOk(png(DIM_MAX, 2000)) && !sizeOk(png(5000, 5000)) && spyShrink(realPng) && decoded.length === 1, 'WhatsApp 高清图（长边 4096）照常解');
+  // 发给来财的 JPEG 最多 500 KB：缩一次还大就缩到 768、质量 60；还大就不发
+  const fakeImg = (sizes1) => { const calls = []; return { calls, ni: { createFromBuffer: () => ({ isEmpty: () => false, getSize: () => ({ width: 2000, height: 1000 }), resize: (o) => { calls.push(`resize ${o.width || o.height}`); return { toJPEG: (q) => { calls.push(`jpeg ${q}`); return Buffer.alloc(sizes1[q]); } }; } }) } }; };
+  let fi = fakeImg({ 80: JPEG_MAX + 1, 60: JPEG_MAX });
+  let out = makeShrink(fi.ni)(big);
+  check(out && out.length === JPEG_MAX && fi.calls.join(',') === 'resize 1024,jpeg 80,resize 768,jpeg 60', `缩完超过 500 KB：再缩到 768、质量 60（${fi.calls.join(',')}）`);
+  fi = fakeImg({ 80: JPEG_MAX + 1, 60: JPEG_MAX + 1 });
+  out = makeShrink(fi.ni)(big);
+  check(out === null, '再缩还超过 500 KB：不发');
+  fi = fakeImg({ 80: 1000, 60: 1000 });
+  check(makeShrink(fi.ni)(big).length === 1000 && fi.calls.join(',') === 'resize 1024,jpeg 80', '不超过：缩一次就发');
   let clock = now;
   const results = [];
   const makeReader = (storeFile, extra = {}) => new ImageReader({
@@ -281,6 +349,30 @@ app.whenReady().then(async () => {
   check(many.want(manyJobs) === 10, '一次读对话最多排 10 张');
   await many.idle('a3', manyJobs.map((j) => j.k), 20000);
   check(JSON.stringify(order) === JSON.stringify([11, 10, 9, 8, 7, 6, 5, 4, 3, 2]), `从新到旧一张张看（${order.join(',')}）`);
+
+  // 说明最多 80 字、付款每项最多 60 字（来财给多了也截掉），存进本机、再读出来也一样
+  const longRes = cleanResult({ kind: 'payment', desc: '长'.repeat(200), payment: { amount: '9'.repeat(100), currency: 'USD', method: 'x'.repeat(100), time: null, txn: null } });
+  check(DESC_MAX === 80 && longRes.desc.length === 80 && longRes.payment.amount.length === 60 && longRes.payment.method.length === 60, `说明截到 ${longRes.desc.length} 字，付款每项截到 ${longRes.payment.amount.length} 字`);
+  const capStore = new ImageStore(path.join(tmp, 'cap.json'));
+  capStore.put('a1', 'LONGDESC01', { kind: 'photo', desc: `${'图'.repeat(150)}`, payment: null });
+  capStore.flush();
+  check(new ImageStore(path.join(tmp, 'cap.json')).get('a1', 'LONGDESC01').desc.length === 80, '存下来的说明也只有 80 字');
+  // 消息编号是「__proto__」（imgKeyOf 认它是合法编号）：照样存得下、读得出，不改到原型上
+  check(imgKeyOf === keyIdOf && imgKeyOf('__proto__') === '__proto__', '消息编号直接用上传队列的 keyIdOf');
+  const protoFile = path.join(tmp, 'proto.json');
+  const ps = new ImageStore(protoFile);
+  ps.put('a1', '__proto__', { kind: 'photo', desc: '睫毛盒子', payment: null });
+  ps.put('__proto__', 'NORMAL0001', { kind: 'photo', desc: '睫毛盒子', payment: null });
+  ps.flush();
+  const ps2 = new ImageStore(protoFile);
+  check(ps.get('a1', '__proto__') && ps.get('a1', '__proto__').desc === '睫毛盒子' && ps2.get('a1', '__proto__') && ps2.get('__proto__', 'NORMAL0001') && ps2.get('a1', 'constructor') === null && ({}).desc === undefined,
+    '编号是 __proto__：存得下，重开还在，不污染原型');
+  calls0 = cloud.st.calls.length;
+  const protoReader = makeReader(path.join(tmp, 'proto-reader.json'));
+  const protoJob = { accId: 'a5', k: '__proto__', teamId: 7, peer: PEER, at: now - 1000, get: async () => ({ ok: true, data: photo(64, 64, 77) }) };
+  protoReader.want([protoJob]);
+  await protoReader.idle('a5', ['__proto__'], 10000);
+  check(protoReader.result('a5', '__proto__') && protoReader.want([protoJob]) === 0, `编号是 __proto__ 的图：看完记下，不再问（问了 ${cloud.st.calls.length - calls0} 次）`);
 
   // ---- 4. 关了、额度、出错、太大、没登录 ----
   const fresh = (name, i, acc = 'b1') => ({ accId: acc, k: `${name}${String(i).padStart(4, '0')}`, teamId: 7, peer: PEER, at: clock - 1000 - i, get: async () => ({ ok: true, data: photo(80, 60, i + 20) }) });
@@ -396,6 +488,12 @@ app.whenReady().then(async () => {
     const box = await shotBox();
     fs.writeFileSync(path.join(process.env.WASWITCH_SHOT_DIR, 'inline-dark.png'), (await wc.capturePage(box)).toPNG());
   }
+  // 说明、付款各项是来财给的文字（模型写的）：按文字放进页面，不当成 HTML
+  const EVIL = '<img src=x onerror="window.__xss=1"><b>bold</b>';
+  await waPage.paintImages(wc, [{ id: K_IMG, kind: 'photo', tag: '图', desc: EVIL, rows: [] }, { id: K_PAY, kind: 'payment', tag: '付款截图', desc: EVIL, rows: [[EVIL, EVIL]] }], look);
+  await sleep(100);
+  const ev = await run(`(() => { const n = [...document.querySelectorAll('[data-wasw-img]')]; return { n: n.length, els: n.reduce((s, x) => s + x.querySelectorAll('img, b, [onerror]').length, 0), text: n.map((x) => x.textContent), xss: window.__xss === 1 }; })()`);
+  check(ev.n === 2 && ev.els === 0 && !ev.xss && ev.text.every((t) => t.includes(EVIL)) && ev.text[1].split(EVIL).length === 4, `说明按文字显示，不生成元素（${JSON.stringify(ev)}）`);
   await waPage.paintImages(wc, [], look);
   check(await run('document.querySelectorAll("[data-wasw-img], style[data-wasw-img-style]").length') === 0, '拿掉时说明块和样式一起拿掉');
 

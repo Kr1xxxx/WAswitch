@@ -4389,11 +4389,11 @@ function webImagesWant(acc, wc, items) {
     get: () => (wc.isDestroyed() ? Promise.resolve({ kind: 'loading' }) : webImage.fetchImage(wc, (url, o) => ses.fetch(url, o), it.dataId, { accId: acc.id, since: Date.now() - 31 * 24 * 3600 * 1000 })),
   })));
 }
-// 轻量号：后台进程下载（只在内存里）。没有下载信息（这个版本以前收到的）算读不到，不再试
+// 轻量号：后台进程下载（只在内存里）。没有下载信息（这个版本以前收到的）、地址不是 WhatsApp 的、文件不对、太大：算读不到，不再试
 const LITE_LABEL_IMG = /^\[图片\]\s*/;
 const liteImageGet = (id, jid, mid) => () => liteHost.image(id, jid, mid).then(
   (u8) => { const data = Buffer.from(u8); if (u8 && u8.fill) u8.fill(0); return { ok: true, data }; },
-  (e) => ({ kind: /找不到/.test(String(e && e.message)) ? 'nomedia' : 'network' }),
+  (e) => ({ kind: /找不到/.test(String(e && e.message)) ? 'nomedia' : /地址不对|文件不对|太大/.test(String(e && e.message)) ? 'badfile' : 'network' }),
 );
 function liteImagesWant(acc, list) {
   if (!liteHost || !imageOn(acc) || !Array.isArray(list) || !list.length) return;

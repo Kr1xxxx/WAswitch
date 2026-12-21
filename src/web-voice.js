@@ -1,11 +1,11 @@
 // 网页号客户发来的语音：在后台拿到音频，给语音转文字用（见 translate-ipc.js 的 transcribeVoice）。
 // W2：在隔离环境里只读 WhatsApp 本机存储（IndexedDB model-storage 的 message 表）里这一条语音的下载信息，
-// 主进程用这个号自己的会话（它的代理、它的 UA）从 *.whatsapp.net 下载加密文件，在内存里校验、解密成 OGG。
+// 主进程用这个号自己的会话（它的代理、它的 UA）从 mmg.whatsapp.net 下载加密文件（不跟随跳转），在内存里校验、解密成 OGG。
 // 不打扰用户：不点击、不滚动、不聚焦、不改页面；数据库不存在就不打开（不会新建），只读事务，只取这一条
 // （新版页面只给消息自己的编号时，先在客户发来的消息编号里找出整条编号，只比编号），读完马上关，
 // WhatsApp 要升级数据库时马上让开。音频、钥匙、密文只在内存里，用完清零。号码、编号、钥匙不进日志。
-const crypto = require('crypto');
 const { runIsolated, TIMEOUTS } = require('./wa-page');
+const { mediaKeys, decryptMedia, mediaUrl, readCapped } = require('./wa-media');
 
 const ISOLATED_WORLD = 1001;
 const DB = 'model-storage';
@@ -95,59 +95,7 @@ const READ_CODE = (dataId) => `(async (ID, DB, PAGE, MAX) => {
   }
 })(${JSON.stringify(String(dataId))}, ${JSON.stringify(DB)}, ${SCAN_PAGE}, ${SCAN_MAX})`;
 
-// WhatsApp 媒体解密（和 Baileys 同一套）：HKDF-SHA256 → iv(16) + 加密钥匙(32) + 校验钥匙(32)，
-// 文件 = AES-256-CBC 密文 + HMAC-SHA256(iv + 密文) 的前 10 字节
-function mediaKeys(mediaKey, info = 'WhatsApp Audio Keys') {
-  const k = Buffer.from(crypto.hkdfSync('sha256', mediaKey, Buffer.alloc(32), Buffer.from(info), 112));
-  return { iv: k.subarray(0, 16), cipherKey: k.subarray(16, 48), macKey: k.subarray(48, 80), all: k };
-}
-// info：语音、音频是 'WhatsApp Audio Keys'，图片是 'WhatsApp Image Keys'
-function decryptMedia(file, mediaKey, info) {
-  const keys = mediaKeys(mediaKey, info);
-  try {
-    if (file.length < 26) return { ok: false, why: 'too_short' };
-    const enc = file.subarray(0, -10);
-    const mac = crypto.createHmac('sha256', keys.macKey).update(keys.iv).update(enc).digest().subarray(0, 10);
-    if (!crypto.timingSafeEqual(mac, file.subarray(-10))) return { ok: false, why: 'bad_mac' };
-    try {
-      const d = crypto.createDecipheriv('aes-256-cbc', keys.cipherKey, keys.iv);
-      return { ok: true, data: Buffer.concat([d.update(enc), d.final()]) };
-    } catch { return { ok: false, why: 'bad_cipher' }; }
-  } finally { keys.all.fill(0); }
-}
-
-// 只放行 WhatsApp 自己的媒体服务器
-function mediaUrl(key) {
-  const raw = key.directPath ? `https://mmg.whatsapp.net${key.directPath}` : key.url;
-  try {
-    const u = new URL(raw);
-    return u.protocol === 'https:' && /(^|\.)whatsapp\.net$/.test(u.hostname) ? u.href : '';
-  } catch { return ''; }
-}
-
-// 读回应，超过上限就停
-async function readCapped(res, max = MAX_BYTES) {
-  const len = Number(res.headers && res.headers.get ? res.headers.get('content-length') : 0);
-  if (len > max) return null;
-  if (res.body && res.body.getReader) {
-    const reader = res.body.getReader();
-    const parts = [];
-    let n = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      n += value.length;
-      if (n > max) { try { await reader.cancel(); } catch {} parts.forEach((p) => p.fill(0)); return null; }
-      parts.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
-    }
-    const all = Buffer.concat(parts, n);
-    for (const p of parts) p.fill(0);
-    return all;
-  }
-  const b = Buffer.from(await res.arrayBuffer());
-  return b.length > max ? null : b;
-}
-
+// 解密、下载地址、读回应：和轻量号共用（wa-media.js）。只连 mmg.whatsapp.net，不跟随跳转
 // 图片文件开头几个字节：JPEG、PNG、WEBP，别的返回 ''
 function imageType(b) {
   if (!b || b.length < 12) return '';
@@ -169,7 +117,8 @@ async function download(fetch, key, opts = {}) {
     if (mediaKey.length !== 32) return { kind: 'badfile', why: 'bad_key' };
     let res;
     // 不带 Origin：Electron 的 ses.fetch 带了 Origin 就按跨域规则检查回应，服务器不回允许头时整个请求失败
-    try { res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT) }); } catch (e) { return { kind: 'network', why: 'network', error: e }; }
+    // redirect: 'error'：服务器要跳到别处就不下（跳转的目标不一定是 WhatsApp 的服务器）
+    try { res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT), redirect: 'error' }); } catch (e) { return { kind: 'network', why: 'network', error: e }; }
     // 链接过期：用户在 WhatsApp 里播放一次，WhatsApp 会重新要文件，再重试就能下
     if ([403, 404, 410].includes(res.status)) return { kind: 'expired', why: `http_${res.status}` };
     if (!res.ok) return { kind: 'network', why: `http_${res.status}`, error: new Error(`HTTP ${res.status}`) };
@@ -235,4 +184,4 @@ async function fetchVoice(wc, fetch, dataId, opts = {}) {
   return { kind: d.kind, code: `W2 ${d.why}`, seconds: r.seconds, error: d.error };
 }
 
-module.exports = { fetchVoice, readMedia, download, decryptMedia, mediaKeys, mediaUrl, imageType, PAGE_ID, READ_CODE, NOT_YET_WAIT, MAX_BYTES, IMAGE_MAX_BYTES };
+module.exports = { fetchVoice, readMedia, download, decryptMedia, mediaKeys, mediaUrl, readCapped, imageType, PAGE_ID, READ_CODE, NOT_YET_WAIT, MAX_BYTES, IMAGE_MAX_BYTES };
