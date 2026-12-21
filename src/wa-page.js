@@ -1514,16 +1514,25 @@ const IMG_PAINT_CODE = (list, look) => `(() => {
     if (!style.parentElement) (document.head || document.documentElement).appendChild(style);
   }
   if (!main) return { n: 0 };
-  // 放在气泡里：说明文字（正文块）那一层的后面；没有说明文字就放在图片那一层的后面。气泡尾巴、隐藏标签这类先跳过
+  // 放在气泡里：说明文字（正文块）那一层的后面；没有说明文字就放在图片那一层的后面。
+  // 气泡尾巴、隐藏的发件人标签这类不算内容；气泡里只包着一层（旧版 .message-in 里的气泡）就往里走一层，不放在气泡外面
+  const decor = (c) => c.hasAttribute('data-icon') || c.getAttribute('aria-hidden') === 'true' || c.hasAttribute('data-wasw-img') || c.hasAttribute('data-wasw-tr')
+    || getComputedStyle(c).position === 'absolute' || (!c.textContent.trim() && !c.querySelector('img, canvas, svg, video, [role]'));
   const anchorOf = (msg) => {
     const bub = bubOf(msg);
     let mark = null;
     for (const sel of S.body) { for (const b of bub.querySelectorAll(sel)) if (!b.closest(S.skip)) { mark = b; break; } if (mark) break; }
     if (!mark) mark = [...bub.querySelectorAll(S.img)].find((x) => !x.closest(S.imgSkip)) || null;
     if (!mark || mark === bub) return { parent: bub, after: null };
+    let box = bub;
+    for (let i = 0; i < 3; i += 1) {
+      const kids = [...box.children].filter((c) => !decor(c));
+      if (kids.length !== 1 || !kids[0].contains(mark) || kids[0] === mark || kids[0].matches('[role="button"], ' + S.body.join(', '))) break;
+      box = kids[0];
+    }
     let row = mark;
-    while (row.parentElement && row.parentElement !== bub) row = row.parentElement;
-    return row.parentElement === bub ? { parent: bub, after: row } : { parent: bub, after: null };
+    while (row.parentElement && row.parentElement !== box) row = row.parentElement;
+    return row.parentElement === box ? { parent: box, after: row } : { parent: box, after: null };
   };
   const el = (tag, attr, ...kids) => { const x = document.createElement(tag); if (attr) x.setAttribute(attr, ''); x.append(...kids); return x; };
   // 往上翻着看：放完后把屏幕上第一条消息挪回原处
