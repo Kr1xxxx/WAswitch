@@ -117,13 +117,27 @@ async function collectRead({ accId, r, reader, queue, now = Date.now, peerNumber
     const tailIds = msgIds.slice(-8);
     peer.digits = await peerNumber({ ...peer, oneToOne: r.oneToOne, ...(tailIds.length ? { msgIds: tailIds } : {}) });
   }
-  if (!still()) return { n: 0, got: null };
+  if (!still()) return { n: 0, got: null, images: [] };
   const got = reader.collect(accId, r.msgs, queue.since(accId), now(), r.title, peer); // 对话标题 = 对方的 WhatsApp 名字
   let n = 0;
   for (const item of got.items) if (queue.add(accId, item)) n += 1;
   if (got.nonumber) queue.skip(accId, got.nonumber);
   if (got.notime) queue.skipNoTime(accId, got.notime);
-  return { n, got };
+  return { n, got, images: imageItems(r, peer, now()) };
+}
+
+// 这次读到的客户图片（识图用，见 image-read.js）：最近 31 天、认得出号码的，{ mid, peer, at, caption, dataId }。
+// mid、peer 和进上传队列的一样算（webItem），来财按它们对上同一条消息；dataId 是页面上的编号，下载时在 WhatsApp 存储里找
+const IMAGE_DAYS_MS = 31 * 24 * 3600 * 1000;
+function imageItems(r, peer, now) {
+  const out = [];
+  for (const m of Array.isArray(r.msgs) ? r.msgs : []) {
+    if (!m || m.img !== 1 || m.out) continue;
+    const x = webItem(m, now - IMAGE_DAYS_MS, now, r.title, peer);
+    if (!x || !x.item || x.item.out) continue;
+    out.push({ mid: x.item.mid, peer: x.item.peer, at: x.item.at, caption: typeof m.text === 'string' ? m.text : '', dataId: typeof m.raw === 'string' && m.raw ? m.raw : m.id });
+  }
+  return out;
 }
 
 // 网页号多久读一次打开着的对话：员工正在看的号（looking）15 秒，别的号 60 秒。
@@ -134,5 +148,5 @@ function dueReads(ids, looking, lastAt, now) {
   return ids.filter((id) => now - (lastAt.get(id) || 0) >= (id === looking ? READ_LOOKING_MS : READ_BG_MS) - 1000);
 }
 
-module.exports = { webItem, timeOf, phoneOfChat, WebReader, collectRead, dueReads, READ_LOOKING_MS, READ_BG_MS };
+module.exports = { imageItems, webItem, timeOf, phoneOfChat, WebReader, collectRead, dueReads, READ_LOOKING_MS, READ_BG_MS };
 

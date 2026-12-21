@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld('wa', {
   onDockClear: (cb) => ipcRenderer.on('dock:clear-session', () => cb()),
   // 轻量号：每条收到的消息下面显示的译文（设置里选了「消息下面」时）
   onLiteTr: (cb) => ipcRenderer.on('lite:tr', (_e, d) => cb(d)),
+  onLiteImg: (cb) => ipcRenderer.on('lite:img', (_e, d) => cb(d)),
   // 语音转文字：主进程把下载好的语音给界面解码（见 shell/voice.js）
   onVoiceDecode: (cb) => ipcRenderer.on('voice:decode', (_e, req) => cb(req)),
   voiceDecoded: (n, r) => ipcRenderer.send('voice:decoded', n, r),
