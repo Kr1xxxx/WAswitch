@@ -18,6 +18,7 @@ import { crmItem, backfillItems } from './crm.mjs';
 
 export const SEND_LIMIT = 10;
 export const VOICE_MAX_BYTES = 16 * 1024 * 1024; // 一条语音最多下载这么多（5 分钟的语音一般不到 1 MB）
+export const IMAGE_MAX_BYTES = 12 * 1024 * 1024; // 一张图片最多下载这么多（WhatsApp 发图一般不到 1 MB）
 const VOICE_TIMEOUT_MS = 45 * 1000;
 const SEND_WINDOW_MS = 60 * 1000;
 const MAX_TEXT = 4000;
@@ -118,7 +119,9 @@ export class Session {
         // 对方的 WhatsApp 名字：通讯录名字、对方自己设的名字（store 在 addMessage 时已经记下 pushName）
         const jid = String(m.key.remoteJid || '');
         const name = this.store ? this.store.nameOf(jid) || this.store.nameOf(`${r.item.peer}@s.whatsapp.net`) : '';
-        items.push(name ? { ...r.item, name } : r.item);
+        // 客户发来的图片（下载信息在本机缓存里）：带上对话编号，主进程拿去识图（见 src/image-read.js）；队列不存它
+        const img = !r.item.out && this.store?.image?.(jid, String(m.key.id)) ? { imgJid: jid } : {};
+        items.push(name ? { ...r.item, name, ...img } : { ...r.item, ...img });
       } catch { /* 这一条取不出来就跳过 */ }
     }
     if (sock !== this.sock || this.crmSince !== since || (!items.length && !skipped)) return;
@@ -416,23 +419,36 @@ export class Session {
   async voice(jid, id, opts = {}) {
     const v = this.store?.voice(jid, id);
     if (!v) throw new Error('找不到这条语音，请在手机上听');
-    if (!this.transport) throw new Error('还没连上，暂时不能转文字');
+    return this.media(jid, id, v, 'audio', opts);
+  }
+
+  // 识图用：下载并解密客户发来的一张图片，只放内存，不写盘（和语音一样走这个号自己的代理，过期先请手机重新上传）
+  async image(jid, id, opts = {}) {
+    const v = this.store?.image(jid, id);
+    if (!v) throw new Error('找不到这张图片');
+    return this.media(jid, id, v, 'image', opts);
+  }
+
+  async media(jid, id, v, type, opts = {}) {
+    const image = type === 'image';
+    const max = image ? IMAGE_MAX_BYTES : VOICE_MAX_BYTES;
+    if (!this.transport) throw new Error(image ? '还没连上' : '还没连上，暂时不能转文字');
     const download = opts.download || downloadContentFromMessage;
     const get = async () => {
       let stream = null;
       let timer;
       const read = (async () => {
-        stream = await download({ mediaKey: Buffer.from(v.mk, 'base64'), directPath: v.dp || undefined, url: v.url || undefined }, 'audio', { options: { dispatcher: this.transport.dispatcher } });
+        stream = await download({ mediaKey: Buffer.from(v.mk, 'base64'), directPath: v.dp || undefined, url: v.url || undefined }, type, { options: { dispatcher: this.transport.dispatcher } });
         const parts = [];
         let size = 0;
         for await (const chunk of stream) {
           size += chunk.length;
-          if (size > VOICE_MAX_BYTES) throw new Error('语音太大，请在手机上听');
+          if (size > max) throw new Error(image ? '图片太大' : '语音太大，请在手机上听');
           parts.push(chunk);
         }
         return Buffer.concat(parts);
       })();
-      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('下载语音超时')), VOICE_TIMEOUT_MS); });
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(image ? '下载图片超时' : '下载语音超时')), VOICE_TIMEOUT_MS); });
       try {
         return await Promise.race([read, late]);
       } finally {
@@ -447,10 +463,12 @@ export class Session {
       const code = e?.output?.statusCode || e?.data?.statusCode;
       if (![404, 410].includes(code) || !this.sock || this.status !== 'open') throw e;
       // 链接过期：让手机重新上传（手机要在线），拿到新地址再下一次
-      const message = { audioMessage: { mediaKey: Buffer.from(v.mk, 'base64'), directPath: v.dp, url: v.url } };
+      const field = image ? 'imageMessage' : 'audioMessage';
+      const message = { [field]: { mediaKey: Buffer.from(v.mk, 'base64'), directPath: v.dp, url: v.url } };
       const updated = await this.sock.updateMediaMessage({ key: { remoteJid: jid, id, fromMe: false, ...(v.p ? { participant: v.p } : {}) }, message });
-      const a = updated?.message?.audioMessage || message.audioMessage;
-      this.store.setVoicePath(jid, id, a.directPath, a.url);
+      const a = updated?.message?.[field] || message[field];
+      if (image) this.store.setImagePath(jid, id, a.directPath, a.url);
+      else this.store.setVoicePath(jid, id, a.directPath, a.url);
       v.dp = a.directPath || v.dp;
       v.url = a.url || v.url;
       return get();

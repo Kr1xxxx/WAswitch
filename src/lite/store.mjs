@@ -1,5 +1,6 @@
 // 轻量模式的聊天缓存：只存文字和类型说明（图片、语音等显示成“[图片]”），不下载媒体。
 // 客户发来的语音另外记下载信息（mediaKey、directPath、url，几百字节），转文字时才下载（见 session.mjs 的 voice）。
+// 客户发来的图片也一样记下载信息，识图时才下载（见 session.mjs 的 image、src/image-read.js）。
 // 每个对话最多保留 500 条，加密后写盘（见 vault.mjs）。
 import path from 'node:path';
 import { getContentType, normalizeMessageContent, isJidGroup, isJidBroadcast, isJidNewsletter, jidNormalizedUser, proto } from 'baileys';
@@ -11,6 +12,7 @@ export const MAX_NAMES = 2000; // 联系人名称最多记这么多（通讯录�
 export const MAX_ALT_PN = 5000; // @lid -> 真实号码映射上限（超出按最近使用/插入顺序裁剪）
 export const MAX_SENT = 50; // 自己发出的消息保留原文，对方没收到、请求重发时用
 export const MAX_VOICES = 1000; // 客户发来的语音的下载信息最多记这么多条（最早的先删）
+export const MAX_IMAGES = 1000; // 客户发来的图片的下载信息最多记这么多条（最早的先删）
 
 const ALT_PN_RE = /^\d{6,20}(?::\d+)?@s\.whatsapp\.net$/;
 // 统一 @lid 键格式（去掉可能带的设备号 :12），保证 addMessage / captureCrm / backfillItems / peerNumber 查写一致
@@ -70,6 +72,16 @@ export function voiceOf(message) {
   return { mk, dp: String(a.directPath || '').slice(0, 500), url: String(a.url || '').slice(0, 1000), s: Math.max(0, Math.round(toNumber(a.seconds))) };
 }
 
+// 客户发来的图片：识图时下载要用的信息；不是图片、或信息不全返回 null
+export function imageOf(message) {
+  const content = normalizeMessageContent(message);
+  const a = content && getContentType(content) === 'imageMessage' ? content.imageMessage : null;
+  if (!a || !a.mediaKey || !(a.directPath || a.url)) return null;
+  const mk = Buffer.from(a.mediaKey).toString('base64');
+  if (!mk) return null;
+  return { mk, dp: String(a.directPath || '').slice(0, 500), url: String(a.url || '').slice(0, 1000) };
+}
+
 // 消息 → 要显示的文字；不显示的返回 null
 export function textOf(message) {
   const content = normalizeMessageContent(message);
@@ -95,6 +107,7 @@ export class ChatStore {
     this.altPn = new Map(); // 隐私编号 @lid（规范化键）-> 真实号码 jid（remoteJidAlt / lidMapping，持久化且有界）
     this.sent = new Map(); // 消息 id -> 自己发出的消息原文（protobuf，base64），最近 MAX_SENT 条
     this.voices = new Map(); // `${jid}|${消息 id}` -> 客户语音的下载信息 { mk, dp, url, s, p(群成员) }，最近 MAX_VOICES 条
+    this.images = new Map(); // `${jid}|${消息 id}` -> 客户图片的下载信息 { mk, dp, url, p(群成员) }，最近 MAX_IMAGES 条
     this.save = debounced(() => {
       try { writeSealed(this.file, this.key, this.toJSON()); } catch (e) { onError(e); }
     }, 10000);
@@ -105,6 +118,7 @@ export class ChatStore {
       for (const [jid, name] of (data.names || []).slice(-MAX_NAMES)) this.names.set(jid, name);
       for (const [id, b64] of data.sent || []) this.sent.set(id, b64);
       for (const [k, v] of (data.voices || []).slice(-MAX_VOICES)) this.voices.set(k, v);
+      for (const [k, v] of (Array.isArray(data.images) ? data.images : []).slice(-MAX_IMAGES)) this.images.set(k, v);
       for (const entry of (Array.isArray(data.altPn) ? data.altPn : []).slice(-MAX_ALT_PN)) {
         if (!Array.isArray(entry) || entry.length < 2) continue;
         const k = lidKey(entry[0]);
@@ -121,6 +135,7 @@ export class ChatStore {
       names: [...this.names.entries()],
       sent: [...this.sent.entries()],
       voices: [...this.voices.entries()],
+      images: [...this.images.entries()],
       altPn: [...this.altPn.entries()],
     };
   }
@@ -233,6 +248,13 @@ export class ChatStore {
       this.voices.set(`${jid}|${key.id}`, { ...voice, ...(key.participant ? { p: String(key.participant) } : {}) });
       if (this.voices.size > MAX_VOICES) this.voices.delete(this.voices.keys().next().value);
     }
+    // 客户发来的图片：消息上只标 img，下载信息另放（识图用）
+    const image = key.fromMe ? null : imageOf(msg.message);
+    if (image) {
+      item.img = 1;
+      this.images.set(`${jid}|${key.id}`, { ...image, ...(key.participant ? { p: String(key.participant) } : {}) });
+      if (this.images.size > MAX_IMAGES) this.images.delete(this.images.keys().next().value);
+    }
     list.push(item);
     list.sort((a, b) => a.ts - b.ts);
     if (list.length > MAX_PER_CHAT) list.splice(0, list.length - MAX_PER_CHAT);
@@ -264,6 +286,17 @@ export class ChatStore {
 
   // 转文字用：这条语音的下载信息；没有返回 null
   voice(jid, id) { return this.voices.get(`${jid}|${id}`) || null; }
+
+  // 识图用：这张图片的下载信息；没有返回 null
+  image(jid, id) { return this.images.get(`${jid}|${id}`) || null; }
+
+  setImagePath(jid, id, dp, url) {
+    const v = this.images.get(`${jid}|${id}`);
+    if (!v) return;
+    v.dp = String(dp || v.dp).slice(0, 500);
+    v.url = String(url || v.url).slice(0, 1000);
+    this.save.schedule();
+  }
 
   // 手机重新上传后（旧链接过期），换成新的下载地址
   setVoicePath(jid, id, dp, url) {
@@ -311,6 +344,7 @@ export class ChatStore {
     this.msgs.delete(jid);
     this.unreadKeys.delete(jid);
     for (const k of [...this.voices.keys()]) if (k.startsWith(`${jid}|`)) this.voices.delete(k);
+    for (const k of [...this.images.keys()]) if (k.startsWith(`${jid}|`)) this.images.delete(k);
     this.save.schedule();
   }
 }

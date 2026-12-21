@@ -29,6 +29,17 @@ const STORE_MAX = 3000; // 每个号最多记这么多张图的结果（最早�
 const KINDS = new Set(['payment', 'photo', 'unreadable']);
 const PAY_FIELDS = ['amount', 'currency', 'method', 'time', 'txn'];
 
+// 页面或轻量号上的消息编号 -> WhatsApp 自己的消息编号（和 crm/queue.js 的 keyIdOf 一样，来财靠它对上同一条消息）
+function imgKeyOf(mid) {
+  if (typeof mid !== 'string') return '';
+  let s = mid.trim();
+  const comp = /^(?:true|false)_[^_]+_(.+)$/.exec(s);
+  if (comp) s = comp[1];
+  const four = /^([A-Za-z0-9_.:-]{6,128})_\d+(?::\d+)?@(?:c\.us|s\.whatsapp\.net|lid)$/.exec(s);
+  if (four) s = four[1];
+  return /^[A-Za-z0-9_.:-]{6,128}$/.test(s) ? s : '';
+}
+
 const oneLine = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
 const monthOf = (t) => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth() + 1}`; };
 
@@ -76,10 +87,9 @@ function imageLine(res, caption = '') {
 }
 
 // 图片下面显示的那一块（网页号、轻量号共用）：{ kind, tag, desc, rows: [[名字, 值]] }。
-// 看不清的只显示一行灰字；付款截图显示有的几项
+// 看不清的不显示（不打扰）；付款截图显示有的几项
 function imageBlock(res) {
-  if (!res) return null;
-  if (res.kind === 'unreadable') return { kind: 'unreadable', tag: '图', desc: '看不清这张图', rows: [] };
+  if (!res || res.kind === 'unreadable') return null;
   if (res.kind === 'payment') {
     const p = res.payment || {};
     const rows = [['金额', p.amount ? amountText(p.amount) : ''], ['币种', p.currency || ''], ['方式', p.method || ''], ['时间', p.time || ''], ['交易号', p.txn || '']]
@@ -383,6 +393,6 @@ function withImageLines(msgs, lookup, notImage = () => false) {
 }
 
 module.exports = {
-  ImageStore, ImageReader, makeShrink, cleanResult, imageLine, imageBlock, paymentText, amountText, withImageLines,
+  ImageStore, ImageReader, makeShrink, imgKeyOf, cleanResult, imageLine, imageBlock, paymentText, amountText, withImageLines,
   MAX_AGE_MS, PER_READ, RETRY_MS, SIDE, QUALITY, JPEG_MAX,
 };

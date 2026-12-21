@@ -97,10 +97,17 @@ const SELECTORS = {
   // 认不出方向时再看：只有自己发的消息才带发送状态的勾（单勾、双勾、发送中的钟）
   messageTick: '[data-icon="msg-check"], [data-icon="msg-dblcheck"], [data-icon="msg-time"], [data-icon="msg-check-light"], [data-icon="msg-dblcheck-light"], [data-icon="tail-out"]',
   // 引用的消息、链接预览是可点的块，跳过里面的文字
-  // 软件自己加在气泡里的译文（data-wasw-tr，见 paintTranslations）也跳过，不当成消息文字
-  messageSkip: '[role="button"], .quoted-mention, [data-wasw-tr]',
+  // 软件自己加在气泡里的译文（data-wasw-tr，见 paintTranslations）、识图说明（data-wasw-img，见 paintImages）也跳过，不当成消息文字
+  messageSkip: '[role="button"], .quoted-mention, [data-wasw-tr], [data-wasw-img]',
   // 语音气泡：播放按钮、语音图标或语音滑条（引用块里的不算）
   voiceMark: '[data-icon="audio-play"], [data-icon="audio-pause"], [data-icon*="ptt" i], [data-icon*="audio-download" i], [aria-label*="voice message" i], [aria-label*="语音"]',
+  // 图片气泡（识图用）：图片本身是 blob: 或 data: 的 img（还没下载完是模糊的小图），或者「打开图片」那一块。
+  // 表情（正文里带 alt 的小 img）、头像、引用块里的图不算；只是个提示，下载前还要在 WhatsApp 存储里确认这一条是图片（web-image.js）
+  imageMark: 'img[src^="blob:"], img[src^="data:image/"], [data-testid="image-thumb"], [aria-label="Open picture" i], [aria-label="打开图片"], [aria-label="打開圖片"]',
+  // 有这些的不是图片：视频、动图、文件、贴纸
+  imageNot: 'video, [data-icon*="video" i], [data-icon="media-play"], [data-icon*="gif" i], [data-icon*="doc" i], [data-icon*="sticker" i], [data-testid*="sticker" i]',
+  // 这些里面的图片不算这条消息的：引用的消息、软件自己加的块
+  imageSkip: '[data-testid="quoted-message"], .quoted-mention, [data-wasw-tr], [data-wasw-img], [aria-label*="引用"], [aria-label*="quoted" i]',
 };
 
 // 返回 { state: 'logged_in' | 'needs_qr' | 'unknown', reason }：
@@ -538,7 +545,7 @@ function textWithEmoji(el) {
 const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
   const parsePre = ${parsePre.toString()};
   const textWithEmoji = ${textWithEmoji.toString()};
-  const S = ${JSON.stringify({ main: SELECTORS.chatMain, title: SELECTORS.chatTitle, msg: SELECTORS.message, body: SELECTORS.messageBody, text: SELECTORS.messageText, skip: SELECTORS.messageSkip, mIn: SELECTORS.messageIn, mOut: SELECTORS.messageOut, bubble: SELECTORS.bubble, tick: SELECTORS.messageTick, voice: SELECTORS.voiceMark, loggedIn: SELECTORS.loggedIn, qr: SELECTORS.needsQr })};
+  const S = ${JSON.stringify({ main: SELECTORS.chatMain, title: SELECTORS.chatTitle, msg: SELECTORS.message, body: SELECTORS.messageBody, text: SELECTORS.messageText, skip: SELECTORS.messageSkip, mIn: SELECTORS.messageIn, mOut: SELECTORS.messageOut, bubble: SELECTORS.bubble, tick: SELECTORS.messageTick, voice: SELECTORS.voiceMark, img: SELECTORS.imageMark, imgNot: SELECTORS.imageNot, imgSkip: SELECTORS.imageSkip, loggedIn: SELECTORS.loggedIn, qr: SELECTORS.needsQr })};
   const first = (root, list) => { for (const s of list) { const el = root.querySelector(s); if (el) return el; } return null; };
   const main = document.querySelector(S.main);
   // 没打开对话：还停在二维码页（没登录）时单独说，翻译页提示“扫码登录后可用”
@@ -730,7 +737,17 @@ const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
     // 下载要用页面上的编号：带 true_/false_ 的整条，或者新版只有消息自己的编号（一串十六进制，web-voice.js 按它在存储里找）；按内容算的编号不算
     const outside = (sel) => [...n.querySelectorAll(sel)].some((x) => !x.closest(S.skip));
     const voice = !out && /^((true|false)_|[0-9A-Fa-f]{16,}$)/.test(domId || '') && outside(S.voice) && !outside('span.selectable-text, .copyable-text');
-    return voice ? { id, out, text: '', t: r.t, voice: 0, ...raw } : { id, out, text, t: r.t, ...raw };
+    if (voice) return { id, out, text: '', t: r.t, voice: 0, ...raw };
+    // 客户发来的图片（识图用）：图片不在引用块里、不是正文里的表情、不是小头像；有视频、动图、文件、贴纸标记的不算。
+    // 和语音一样要有页面上的编号；说明文字照常是 text
+    const small = (x) => {
+      const w = Math.max(x.getBoundingClientRect().width, x.naturalWidth || 0, Number(x.getAttribute('width')) || 0);
+      return w > 0 && w < 64;
+    };
+    const emoji = (x) => x.tagName === 'IMG' && (/emoji/i.test(String(x.className || '')) || !!x.closest('span.selectable-text, [data-testid*="selectable-text"]'));
+    const own = (sel) => [...n.querySelectorAll(sel)].filter((x) => !x.closest(S.imgSkip));
+    const img = !out && /^((true|false)_|[0-9A-Fa-f]{16,}$)/.test(domId || '') && !own(S.imgNot).length && own(S.img).some((x) => !emoji(x) && !small(x));
+    return img ? { id, out, text, t: r.t, img: 1, ...raw } : { id, out, text, t: r.t, ...raw };
   };
   const msgs = [];
   let size = 0;
@@ -809,6 +826,7 @@ const cleanTime = (t) => {
 
 const cleanMsgs = (list, n) => (Array.isArray(list) ? list : []).filter((m) => m && typeof m.id === 'string' && typeof m.text === 'string').slice(-n)
   .map((m) => ({ id: m.id.slice(0, 300), out: m.out === true, text: m.text.slice(0, 4000), t: cleanTime(m.t), ...(m.voice === 0 && m.out !== true ? { voice: 0 } : {}),
+    ...(m.img === 1 && m.out !== true && m.voice !== 0 ? { img: 1 } : {}),
     ...(typeof m.raw === 'string' && m.raw ? { raw: m.raw.slice(0, 300) } : {}) }));
 
 const cleanRead = (r, n) => ({ ok: true, title: typeof r.title === 'string' ? r.title.slice(0, 100) : '', chat: typeof r.chat === 'string' ? r.chat.slice(0, 100) : '', group: r.group === true, oneToOne: r.oneToOne === true,
@@ -1439,6 +1457,137 @@ async function paintTranslations(wc, list, look) {
     ? { h: e.h, rect: { x: num(e.rect.x), y: num(e.rect.y), w: num(e.rect.w), h: num(e.rect.h) }, top: num(e.top) }
     : null;
   return { clicks, edit };
+}
+
+// 识图的结果放在 WhatsApp 页面里客户图片的气泡里、图片（有说明文字时是说明文字）下面（data-wasw-img，见 image-read.js 的 imageBlock）。
+// 一般的图：灰色小标签「图」+ 一句说明；付款截图：绿色小卡片，标题「付款截图」，下面是有的几项（金额、币种、方式、时间、交易号）。
+// 颜色和译文块一样跟着 WhatsApp 自己的主题（看原文的字色），用 inlineLook 给的 Radix 浅色或深色色阶
+const IMG_CSS = (K) => [
+  `[data-wasw-img] { --hair: 1px; --fs-s: ${K.fsS}; --r-s: ${K.rS}; display: block; margin-top: 6px; padding-top: 6px; border-top: var(--hair) solid ${K.line}; color: ${K.strong}; font-size: inherit; font-weight: 400; line-height: 1.55; text-align: start; white-space: normal; overflow-wrap: anywhere; }`,
+  '@media (min-resolution: 2dppx) { [data-wasw-img] { --hair: .5px; } }',
+  `[data-wasw-img] [data-wasw-tag] { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: var(--r-s); background: ${K.btn}; color: ${K.text}; font-size: var(--fs-s); line-height: 18px; white-space: nowrap; vertical-align: 1px; }`,
+  `[data-wasw-img] [data-wasw-pay] { padding: 6px 8px; border: var(--hair) solid ${K.okLine}; border-radius: var(--r-s); background: ${K.okBg}; }`,
+  `[data-wasw-img] [data-wasw-pay] [data-wasw-tag] { margin: 0; padding: 0; background: transparent; color: ${K.ok}; font-weight: 600; }`,
+  `[data-wasw-img] [data-wasw-pay-desc] { margin-top: 2px; color: ${K.text}; font-size: var(--fs-s); }`,
+  '[data-wasw-img] dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 4px 0 0; font-size: var(--fs-s); }',
+  `[data-wasw-img] dt { color: ${K.text}; white-space: nowrap; }`,
+  `[data-wasw-img] dd { margin: 0; color: ${K.strong}; font-weight: 600; min-width: 0; }`,
+  `[data-wasw-img] [data-wasw-pad] { display: inline-block; width: ${TR_SPACER}px; height: 1px; }`,
+].join('\n');
+const IMG_PAINT_CODE = (list, look) => `(() => {
+  const L = ${JSON.stringify(list)};
+  const CSS_BY_TONE = ${JSON.stringify({ light: IMG_CSS((look && look.light) || {}), dark: IMG_CSS((look && look.dark) || {}) })};
+  const S = ${JSON.stringify({ main: SELECTORS.chatMain, body: SELECTORS.messageBody, skip: SELECTORS.messageSkip, mIn: SELECTORS.messageIn, bubble: SELECTORS.bubble, img: SELECTORS.imageMark, imgSkip: SELECTORS.imageSkip })};
+  const bubOf = (msg) => (msg.matches(S.mIn) ? msg : msg.querySelector(S.mIn) || msg.querySelector(S.bubble) || msg);
+  const main = document.querySelector(S.main);
+  const want = new Map();
+  if (main) for (const e of L) if (e && typeof e.id === 'string' && e.id) want.set(e.id, e);
+  let changed = false;
+  for (const n of [...document.querySelectorAll('[data-wasw-img]')]) {
+    const m = n.parentElement && n.parentElement.closest('[data-id]');
+    if (!main || !m || !main.contains(n) || !want.has(m.getAttribute('data-id'))) { n.remove(); changed = true; }
+  }
+  // 深色还是浅色：译文块认过就跟它（window.__wsTr.tone），没有就看第一张图气泡的字色
+  const luma = (c) => {
+    if (!/^rgb/.test(c)) return null;
+    const n = (c.match(/[\\d.]+/g) || []).slice(0, 3).map(Number);
+    if (n.length < 3 || n.some((v) => !(v >= 0))) return null;
+    const f = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(n[0]) + 0.7152 * f(n[1]) + 0.0722 * f(n[2]);
+  };
+  const w = window.__wsImg || (window.__wsImg = {});
+  let tone = (window.__wsTr && window.__wsTr.tone) || w.tone || 'light';
+  if (!(window.__wsTr && window.__wsTr.tone) && main) {
+    for (const e of want.values()) {
+      const msg = main.querySelector('[data-id="' + CSS.escape(e.id) + '"]');
+      if (!msg) continue;
+      const l = luma(getComputedStyle(bubOf(msg)).color);
+      if (l !== null) { tone = l > 0.4 ? 'dark' : 'light'; break; }
+    }
+  }
+  w.tone = tone;
+  let style = document.querySelector('style[data-wasw-img-style]');
+  if (!want.size) { if (style) style.remove(); }
+  else if (!style || style.textContent !== CSS_BY_TONE[tone]) {
+    if (!style) { style = document.createElement('style'); style.setAttribute('data-wasw-img-style', ''); }
+    style.textContent = CSS_BY_TONE[tone];
+    if (!style.parentElement) (document.head || document.documentElement).appendChild(style);
+  }
+  if (!main) return { n: 0 };
+  // 放在气泡里：说明文字（正文块）那一层的后面；没有说明文字就放在图片那一层的后面。气泡尾巴、隐藏标签这类先跳过
+  const anchorOf = (msg) => {
+    const bub = bubOf(msg);
+    let mark = null;
+    for (const sel of S.body) { for (const b of bub.querySelectorAll(sel)) if (!b.closest(S.skip)) { mark = b; break; } if (mark) break; }
+    if (!mark) mark = [...bub.querySelectorAll(S.img)].find((x) => !x.closest(S.imgSkip)) || null;
+    if (!mark || mark === bub) return { parent: bub, after: null };
+    let row = mark;
+    while (row.parentElement && row.parentElement !== bub) row = row.parentElement;
+    return row.parentElement === bub ? { parent: bub, after: row } : { parent: bub, after: null };
+  };
+  const el = (tag, attr, ...kids) => { const x = document.createElement(tag); if (attr) x.setAttribute(attr, ''); x.append(...kids); return x; };
+  // 往上翻着看：放完后把屏幕上第一条消息挪回原处
+  const msgs = main.querySelectorAll('[data-id]');
+  let sc = null;
+  let bottom = false;
+  const last = msgs.length ? msgs[msgs.length - 1] : null;
+  for (let p = last && last.parentElement; p && p !== main; p = p.parentElement) {
+    if (p.scrollHeight <= p.clientHeight + 4) continue;
+    const cs = getComputedStyle(p);
+    if (cs.overflowY !== 'auto' && cs.overflowY !== 'scroll') continue;
+    sc = p;
+    bottom = cs.flexDirection === 'column-reverse' ? Math.abs(p.scrollTop) <= 120 : p.scrollHeight - p.clientHeight - p.scrollTop <= 120;
+    break;
+  }
+  let pin = null;
+  if (sc && !bottom) {
+    const top = sc.getBoundingClientRect().top;
+    for (const m of msgs) { const r = m.getBoundingClientRect(); if (r.height && r.bottom > top) { pin = { m, y: r.top }; break; } }
+  }
+  let n = 0;
+  for (const e of want.values()) {
+    const msg = main.querySelector('[data-id="' + CSS.escape(e.id) + '"]');
+    if (!msg) continue;
+    const sig = JSON.stringify([e.kind, e.tag, e.desc, e.rows]);
+    let node = null;
+    for (const x of msg.querySelectorAll('[data-wasw-img]')) { if (!node) node = x; else { x.remove(); changed = true; } }
+    n += 1;
+    if (node && node.getAttribute('data-sig') === sig) continue;
+    if (!node) { node = document.createElement('div'); node.setAttribute('data-wasw-img', ''); node.setAttribute('dir', 'auto'); }
+    node.setAttribute('data-sig', sig);
+    node.setAttribute('data-kind', String(e.kind || ''));
+    const pad = el('span', 'data-wasw-pad');
+    pad.setAttribute('aria-hidden', 'true');
+    if (e.kind === 'payment') {
+      const box = el('div', 'data-wasw-pay', el('span', 'data-wasw-tag', String(e.tag || '')));
+      if (e.desc) box.append(el('div', 'data-wasw-pay-desc', String(e.desc)));
+      const rows = Array.isArray(e.rows) ? e.rows : [];
+      if (rows.length) box.append(el('dl', null, ...rows.flatMap((r) => [el('dt', null, String(r[0] || '')), el('dd', null, String(r[1] || ''))])));
+      node.replaceChildren(box, pad);
+    } else {
+      node.replaceChildren(el('span', 'data-wasw-tag', String(e.tag || '')), String(e.desc || ''), pad);
+    }
+    if (!node.parentElement || !msg.contains(node)) {
+      const a = anchorOf(msg);
+      if (a.after) a.after.after(node); else a.parent.appendChild(node);
+    }
+    changed = true;
+  }
+  if (changed && sc && bottom) {
+    if (getComputedStyle(sc).flexDirection === 'column-reverse') sc.scrollTop = 0;
+    else sc.scrollTop = sc.scrollHeight;
+  } else if (changed && pin && pin.m.isConnected) {
+    const d = pin.m.getBoundingClientRect().top - pin.y;
+    if (Math.abs(d) >= 1) sc.scrollTop += d;
+  }
+  return { n };
+})()`;
+
+// 把识图的结果放进页面（只放给的这些，别的拿掉）。list: [{ id: 页面上的编号, kind, tag, desc, rows }]
+async function paintImages(wc, list, look) {
+  if (!wc || wc.isDestroyed() || wc.isLoading()) return false;
+  const res = await runIsolated(wc, IMG_PAINT_CODE(Array.isArray(list) ? list.slice(0, 100) : [], look || {}), { timeout: TIMEOUTS.short, caller: 'paintImages' });
+  return !!res.ok;
 }
 
 // 顶栏“客户当地时间”和客户资料卡用：当前打开的对话是谁。
@@ -2178,5 +2327,5 @@ async function readSelection(wc) {
   return { text: r.text.slice(0, 4000), src: typeof r.src === 'string' ? r.src.slice(0, 4000) : '', copyOnly: r.copyOnly === true, x: n(r.x), y: n(r.y), w: n(r.w), h: n(r.h), top: n(r.top), vw: n(r.vw), vh: n(r.vh) };
 }
 
-module.exports = { PENCIL_D, TIMEOUTS, runIsolated, runMainReadonly, setIsolatedObserver, takeChatSnaps, MAX_MSGS_LIMIT, SELECTORS, loginState, loginStateDetail, pageShown, readChatList, findQuickRow, QUICK_ROW_CODE, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
+module.exports = { PENCIL_D, TIMEOUTS, runIsolated, runMainReadonly, setIsolatedObserver, takeChatSnaps, MAX_MSGS_LIMIT, SELECTORS, loginState, loginStateDetail, pageShown, readChatList, findQuickRow, QUICK_ROW_CODE, readOpenChat, waitChatChange, stopChatWatch, paintTranslations, PAINT_CODE, paintImages, IMG_PAINT_CODE, readChatPeer, lookupPeerPhone, readOwnNumber, focusCompose, composeState, readSelection, parseWid, READ_CHAT_CODE, READ_PEER_CODE, SELECTION_CODE, parsePre };
 
