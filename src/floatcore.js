@@ -12,6 +12,7 @@ const crypto = require('crypto');
 const { textKey, cleanVia, VIEW_MAX } = require('./trstore');
 const { isChinese } = require('./langdetect');
 const TrInfo = require('./shell/tr-info');
+const { imgKeyOf } = require('./image-read');
 
 const KEEP_PER_ACCOUNT = 200;
 const BACKFILL = 5; // 打开自动翻译或切到一个对话时，最近 5 条没翻的照常自动翻（算额度）
@@ -40,7 +41,8 @@ function contextFrom(list, h) {
     const i = list.findIndex((m) => m.h === h);
     list = i >= 0 && !list[i].voice ? list.slice(0, i) : [];
   }
-  return list.filter((m) => !m.voice).slice(-CONTEXT_N).map(({ out, text }) => ({ out, text }));
+  // 没转文字的语音、没有说明文字的图片不算；有说明文字的图片只用说明文字
+  return list.filter((m) => !m.voice && !(m.img && !m.cap)).slice(-CONTEXT_N).map(({ out, text, img, cap }) => ({ out, text: img ? cap : text }));
 }
 const hashOf = (accId, dataId) => crypto.createHash('sha256').update(`${accId}|${dataId}`).digest('hex').slice(0, 16);
 // data-id: false_<对话>_<消息编号>[_<群成员>]，第二段是对话
@@ -107,6 +109,12 @@ const isVoice = (m) => !!m && typeof m.voice === 'number';
 const webSrc = (m) => (m.id.startsWith('false_') ? { dataId: typeof m.raw === 'string' && m.raw ? m.raw : m.id } : null);
 // 翻译栏显示的消息：客户发来的，有文字或是语音
 const shown = (m) => !m.out && (!!String(m.text || '').trim() || isVoice(m));
+// 客户发来的图片（识图用，见 image-read.js）：img 是 1；记下 WhatsApp 的消息编号（和 crm/queue.js 的 keyIdOf 一样），按它找识图结果
+const isImg = (m) => !!m && m.img === 1 && !m.out && !isVoice(m);
+const imgRow = (m) => {
+  const cap = String(m.text || '').trim() ? String(m.text).slice(0, 1000) : '';
+  return { text: cap || '[图片]', img: imgKeyOf(m.id), cap };
+};
 
 // 消息上显示的时间（WhatsApp 页面上写的“几点几分”），认不出就空着
 const hhmm = (t) => (t && Number.isInteger(t.h) && Number.isInteger(t.mi) ? `${String(t.h).padStart(2, '0')}:${String(t.mi).padStart(2, '0')}` : '');
@@ -176,12 +184,15 @@ function fromLite(view, jid) {
     if (!m || !m.id) continue;
     const text = liteText(m.text);
     const voice = !m.me && typeof m.voice === 'number' && Number.isFinite(m.voice);
-    if (!text.trim() && !voice) continue;
+    // 客户发来的图片：没有说明文字也留着（识图、「AI 回复」要知道客户发过图）
+    const img = !m.me && !voice && (m.img === 1 || /^\[图片\]/.test(String(m.text || '')));
+    if (!text.trim() && !voice && !img) continue;
     const d = m.ts ? new Date(m.ts * 1000) : null;
     // raw：轻量聊天页上这条消息的编号（译文显示在消息下面时按它对上）
     const row = { id: `${!!m.me}_${chat}_${String(m.id).replace(/_/g, '')}`, raw: String(m.id), out: !!m.me, text, t: d ? { h: d.getHours(), mi: d.getMinutes(), at: d.getTime() } : null };
     // 语音：时长和下载用的对话、消息编号（只留在主进程，见 viewOf）
     if (voice) Object.assign(row, { text: '', voice: Math.max(0, Math.round(m.voice)), src: { jid: String(jid), id: String(m.id) } });
+    if (img) row.img = 1;
     msgs.push(row);
   }
   const listed = (Array.isArray(view.chats) ? view.chats : []).find((c) => c && c.jid === jid);
@@ -463,9 +474,10 @@ class FloatCore {
     // 当前对话最近的消息（双方都有），入队时从这里截上下文；只在内存里，不含 data-id。
     // 下面判断“和上次读到的接不接得上”还要用上次的 st.recent，所以最后才写回
     // 没文字的语音记成「[语音]」（带 voice 标记，翻译的上下文跳过它，见 contextFrom）：AI 回复要知道客户发过语音
-    const recent = msgs.filter((m) => String(m.text || '').trim() || isVoice(m)).slice(-RECENT).map((m) => {
+    // 客户发来的图片也记上（带 img、cap，「AI 回复」把它换成识图的说明，见 image-read.js 的 withImageLines）
+    const recent = msgs.filter((m) => String(m.text || '').trim() || isVoice(m) || isImg(m)).slice(-RECENT).map((m) => {
       const at = msgAt(m);
-      const row = String(m.text || '').trim()
+      const row = isImg(m) ? { h: msgHash(accId, m.id), out: false, ...imgRow(m) } : String(m.text || '').trim()
         ? { h: msgHash(accId, m.id), out: !!m.out, text: String(m.text).slice(0, 1000) }
         : { h: msgHash(accId, m.id), out: !!m.out, text: '[语音]', voice: true };
       if (at) row.at = at;
@@ -951,7 +963,7 @@ class FloatCore {
 
   recentOf(accId) {
     const st = this.accs.get(accId);
-    return st ? st.recent.map(({ out, text, at }) => (at ? { out, text, at } : { out, text })) : [];
+    return st ? st.recent.map(({ out, text, at, img, cap }) => ({ ...(at ? { out, text, at } : { out, text }), ...(img ? { img, cap } : {}) })) : [];
   }
 
   lastIncomingHash(accId) {
@@ -1297,10 +1309,10 @@ class FloatCore {
 
 // 读到的消息 -> 「AI 回复」看的聊天：[{ out, text, at? }]，没转文字的语音是「[语音]」，空的不要
 const aiMsgs = (msgs) => (Array.isArray(msgs) ? msgs : [])
-  .filter((m) => m && (String(m.text || '').trim() || isVoice(m)))
+  .filter((m) => m && (String(m.text || '').trim() || isVoice(m) || isImg(m)))
   .map((m) => {
     const at = msgAt(m);
-    const row = { out: !!m.out, text: String(m.text || '').trim() ? String(m.text).slice(0, 1000) : '[语音]' };
+    const row = isImg(m) ? { out: false, ...imgRow(m) } : { out: !!m.out, text: String(m.text || '').trim() ? String(m.text).slice(0, 1000) : '[语音]' };
     if (at) row.at = at;
     return row;
   });

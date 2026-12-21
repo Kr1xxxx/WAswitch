@@ -2156,7 +2156,8 @@ async function persisted() {
   const lr = fromLite(lv, jid);
   assert(lr.ok);
   assert.strictEqual(lr.title, '+4915112345678', '没名字用号码，客户名单能对上');
-  assert.deepStrictEqual(lr.msgs.map((m) => [m.out, m.text]), [[false, 'Hallo, ist das noch verfügbar?'], [true, 'Ja'], [false, 'Wie dieses hier'], [false, '[ok] danke']]);
+  // 客户发来的图片（识图）：没有说明文字的也留着，带 img；有说明文字的只翻说明
+  assert.deepStrictEqual(lr.msgs.map((m) => [m.out, m.text, m.img || 0]), [[false, 'Hallo, ist das noch verfügbar?', 0], [true, 'Ja', 0], [false, '', 1], [false, 'Wie dieses hier', 1], [false, '[ok] danke', 0]]);
   assert(lr.msgs.every((m) => m.id.split('_').length === 3 && m.id.split('_')[1] === jid), '编号能认出是哪个对话');
   assert(Number.isInteger(lr.msgs[0].t.h) && Number.isInteger(lr.msgs[0].t.mi));
   assert.strictEqual(fromLite({ ...lv, title: 'Lukas' }, jid).title, 'Lukas');

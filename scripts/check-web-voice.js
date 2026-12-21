@@ -1,7 +1,7 @@
 // 自检：src/web-voice.js 网页号语音在后台拿音频，和 wa-page.js 读页面时认出语音。
 // 用模仿 WhatsApp 的本地测试页（假号码、德国客户，@lid 私聊 + 群里的语音）和假的媒体服务器，不联网、不用账号。
 // 查：找到这一条并解密；钥匙错 → 读不到；404/410 → 过期；还没写进存储 → 重试后才报；没有 model-storage 时不新建；
-// 页面 HTML 和点击/滚动/聚焦/DOM 变动前后一致；读的同时页面自己升级数据库不被卡住；只连 *.whatsapp.net；日志里没有号码和钥匙。
+// 页面 HTML 和点击/滚动/聚焦/DOM 变动前后一致；读的同时页面自己升级数据库不被卡住；只连 mmg.whatsapp.net、不跟随跳转；日志里没有号码和钥匙。
 // 运行：xvfb-run -a npx electron --no-sandbox scripts/check-web-voice.js
 const { app, BrowserWindow } = require('electron');
 const crypto = require('crypto');
@@ -32,8 +32,9 @@ function encrypt(data, key) {
 }
 const file = encrypt(ogg, mediaKey);
 const fetched = [];
+let redirect = '';
 let origin = '';
-const okFetch = (body = file, status = 200) => async (url, o) => { fetched.push(url); origin = (o && o.headers && o.headers.Origin) || ''; return new Response(status === 200 ? new Uint8Array(body) : null, { status }); };
+const okFetch = (body = file, status = 200) => async (url, o) => { fetched.push(url); origin = (o && o.headers && o.headers.Origin) || ''; redirect = (o && o.redirect) || ''; return new Response(status === 200 ? new Uint8Array(body) : null, { status }); };
 
 const mk = JSON.stringify([...mediaKey]);
 const rec = (id, x) => `s.put(Object.assign({ id: ${JSON.stringify(id)}, type: 'ptt', mimetype: 'audio/ogg; codecs=opus', mediaKey: new Uint8Array(${mk}), directPath: '/v/t62.7117-24/fake.enc', body: 'SECRETBODY' }, ${JSON.stringify(x || {})}));`;
@@ -96,6 +97,7 @@ app.whenReady().then(async () => {
   r = await wv.fetchVoice(wc, okFetch(), VOICE, { accId: 'a1' });
   check(r.ok && r.data.subarray(0, 4).toString('latin1') === 'OggS' && r.data.length === ogg.length && r.seconds === 7, `解密出 OGG、时长 7 秒（${r.seconds}）`);
   check(fetched[0] === 'https://mmg.whatsapp.net/v/t62.7117-24/fake.enc', `只去 WhatsApp 媒体服务器下载（${fetched[0]}）`);
+  check(redirect === 'error', `不跟随跳转（redirect: ${redirect}）`);
   check(origin === '', '下载不带 Origin（ses.fetch 带了会按跨域规则拦）');
   r = await wv.fetchVoice(wc, okFetch(), GROUP, { accId: 'a1' });
   check(r.ok && r.seconds === 3, '群里的语音也能拿到');
@@ -160,7 +162,7 @@ app.whenReady().then(async () => {
 
   // 9. 只放行 WhatsApp 的服务器
   check(wv.mediaUrl({ url: 'https://evil.example/x' }) === '' && wv.mediaUrl({ url: 'https://mmg.whatsapp.net.evil.example/x' }) === '' && wv.mediaUrl({ url: 'http://mmg.whatsapp.net/x' }) === '', '别的网站、http 不放行');
-  check(wv.mediaUrl({ url: 'https://media-fra3-1.cdn.whatsapp.net/v/x' }) !== '', 'WhatsApp CDN 地址放行');
+  check(wv.mediaUrl({ url: 'https://media-fra3-1.cdn.whatsapp.net/v/x' }) === '' && wv.mediaUrl({ url: 'https://mmg.whatsapp.net:8443/v/x' }) === '' && wv.mediaUrl({ url: 'https://mmg.whatsapp.net/v/x' }) === 'https://mmg.whatsapp.net/v/x', '只放行 mmg.whatsapp.net（443），别的 whatsapp.net 主机、别的端口不放行');
   r = await wv.fetchVoice(wc, okFetch(), 'not-a-data-id', { accId: 'a1' });
   check(r.kind === 'nomedia', '编号不像 WhatsApp 的：不读');
 

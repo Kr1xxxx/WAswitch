@@ -77,6 +77,10 @@ async function handle(m) {
     case 'voice':
       if (!s) throw new Error('这个号没有在运行');
       return s.voice(m.jid, m.msgId);
+    // 识图：下载客户发来的一张图片，只给主进程（不写盘）
+    case 'image':
+      if (!s) throw new Error('这个号没有在运行');
+      return s.image(m.jid, m.msgId);
     case 'peer':
       return s ? s.peerNumber(m.jid) : '';
     case 'shutdown':

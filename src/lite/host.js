@@ -196,6 +196,12 @@ class LiteProc {
     return this.request({ type: 'voice', id, jid, msgId }, 120000);
   }
 
+  // 识图：下载客户发来的一张图片（只在内存里），返回 Uint8Array
+  image(id, jid, msgId) {
+    if (!this.sessions.has(id) || !this.proc) return Promise.reject(new Error('这个号没有在运行'));
+    return this.request({ type: 'image', id, jid, msgId }, 120000);
+  }
+
   // MCP read_messages：按名称或号码找对话、读最近的消息（只读本机缓存）
   ask(msg) {
     if (!this.sessions.has(msg.id)) return Promise.resolve({ ok: false, reason: 'notrunning' });
@@ -317,6 +323,11 @@ class LiteHost extends EventEmitter {
   voice(id, jid, msgId) {
     const p = this.procOf(id);
     return p ? p.voice(id, jid, msgId) : Promise.reject(new Error('这个号没有在运行'));
+  }
+
+  image(id, jid, msgId) {
+    const p = this.procOf(id);
+    return p ? p.image(id, jid, msgId) : Promise.reject(new Error('这个号没有在运行'));
   }
 
   // 两个后台进程的 pid（内存统计用）

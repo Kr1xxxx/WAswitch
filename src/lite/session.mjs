@@ -8,7 +8,9 @@
 //   - 被退出登录（401）或拒绝连接（403）后不再重连，交给用户处理
 import fs from 'node:fs';
 import net from 'node:net';
-import makeWASocket, { Browsers, DisconnectReason, downloadContentFromMessage } from 'baileys';
+import { Readable } from 'node:stream';
+import makeWASocket, { Browsers, DisconnectReason } from 'baileys';
+import waMedia from '../wa-media.js';
 import QRCode from 'qrcode';
 import { makeTransport, makeDirectTransport } from './transport.mjs';
 import { makeAuthState } from './vault.mjs';
@@ -18,6 +20,7 @@ import { crmItem, backfillItems } from './crm.mjs';
 
 export const SEND_LIMIT = 10;
 export const VOICE_MAX_BYTES = 16 * 1024 * 1024; // 一条语音最多下载这么多（5 分钟的语音一般不到 1 MB）
+export const IMAGE_MAX_BYTES = 12 * 1024 * 1024; // 一张图片最多下载这么多（WhatsApp 发图一般不到 1 MB）
 const VOICE_TIMEOUT_MS = 45 * 1000;
 const SEND_WINDOW_MS = 60 * 1000;
 const MAX_TEXT = 4000;
@@ -61,6 +64,33 @@ export function browserFor(os) {
   if (os === 'darwin') return Browsers.macOS('Desktop');
   if (os === 'win32') return Browsers.windows('Desktop');
   return Browsers.ubuntu('Desktop');
+}
+
+// 下载并解密一个媒体文件（语音、图片），代替 Baileys 的 downloadContentFromMessage：
+// 地址只拼成 https://mmg.whatsapp.net + directPath，不跟随跳转（Baileys 用消息里 url 的主机、会跟随跳转，也不验校验码）；
+// 密文最多读 max 加一点（补齐和校验码），先验校验码再解密。走这个号自己的代理（dispatcher）。
+// 返回一个只有解密后内容的流；HTTP 出错时抛带 output.statusCode 的错（404、410 要请手机重新上传）
+export async function downloadMedia({ mediaKey, directPath }, type, opts = {}) {
+  const url = waMedia.mediaUrl({ directPath });
+  if (!url) throw new Error('bad_host');
+  const res = await fetch(url, {
+    dispatcher: opts.options?.dispatcher,
+    method: 'GET',
+    redirect: 'error',
+    headers: { Origin: 'https://web.whatsapp.com' },
+    ...(opts.signal ? { signal: opts.signal } : {}),
+  });
+  if (!res.ok) {
+    try { await res.body?.cancel(); } catch { /* 不要了 */ }
+    throw Object.assign(new Error(`HTTP ${res.status}`), { output: { statusCode: res.status } });
+  }
+  const max = opts.max || VOICE_MAX_BYTES;
+  const file = await waMedia.readCapped(res, max + 32);
+  if (!file) throw new Error(opts.tooBig || 'too_big');
+  const d = waMedia.decryptMedia(file, mediaKey, type === 'image' ? 'WhatsApp Image Keys' : 'WhatsApp Audio Keys');
+  file.fill(0);
+  if (!d.ok) throw new Error(type === 'image' ? '图片文件不对' : '语音文件不对，请在手机上听');
+  return Readable.from([d.data]);
 }
 
 export class Session {
@@ -118,7 +148,9 @@ export class Session {
         // 对方的 WhatsApp 名字：通讯录名字、对方自己设的名字（store 在 addMessage 时已经记下 pushName）
         const jid = String(m.key.remoteJid || '');
         const name = this.store ? this.store.nameOf(jid) || this.store.nameOf(`${r.item.peer}@s.whatsapp.net`) : '';
-        items.push(name ? { ...r.item, name } : r.item);
+        // 客户发来的图片（下载信息在本机缓存里）：带上对话编号，主进程拿去识图（见 src/image-read.js）；队列不存它
+        const img = !r.item.out && this.store?.image?.(jid, String(m.key.id)) ? { imgJid: jid } : {};
+        items.push(name ? { ...r.item, name, ...img } : { ...r.item, ...img });
       } catch { /* 这一条取不出来就跳过 */ }
     }
     if (sock !== this.sock || this.crmSince !== since || (!items.length && !skipped)) return;
@@ -416,27 +448,46 @@ export class Session {
   async voice(jid, id, opts = {}) {
     const v = this.store?.voice(jid, id);
     if (!v) throw new Error('找不到这条语音，请在手机上听');
-    if (!this.transport) throw new Error('还没连上，暂时不能转文字');
-    const download = opts.download || downloadContentFromMessage;
+    return this.media(jid, id, v, 'audio', opts);
+  }
+
+  // 识图用：下载并解密客户发来的一张图片，只放内存，不写盘（和语音一样走这个号自己的代理，过期先请手机重新上传）
+  async image(jid, id, opts = {}) {
+    const v = this.store?.image(jid, id);
+    if (!v) throw new Error('找不到这张图片');
+    return this.media(jid, id, v, 'image', opts);
+  }
+
+  async media(jid, id, v, type, opts = {}) {
+    const image = type === 'image';
+    const max = image ? IMAGE_MAX_BYTES : VOICE_MAX_BYTES;
+    const tooBig = image ? '图片太大' : '语音太大，请在手机上听';
+    if (!this.transport) throw new Error(image ? '还没连上' : '还没连上，暂时不能转文字');
+    const download = opts.download || downloadMedia;
     const get = async () => {
+      // 地址自己拼：只用 directPath（或正好是 mmg.whatsapp.net 的 url 的路径），消息里带的主机不用
+      const dp = waMedia.mediaPath(v.dp, v.url);
+      if (!dp) throw new Error(image ? '图片地址不对' : '语音地址不对，请在手机上听');
       let stream = null;
       let timer;
+      const stop = new AbortController();
       const read = (async () => {
-        stream = await download({ mediaKey: Buffer.from(v.mk, 'base64'), directPath: v.dp || undefined, url: v.url || undefined }, 'audio', { options: { dispatcher: this.transport.dispatcher } });
+        stream = await download({ mediaKey: Buffer.from(v.mk, 'base64'), directPath: dp }, type, { host: waMedia.MEDIA_HOST, max, tooBig, signal: stop.signal, options: { dispatcher: this.transport.dispatcher } });
         const parts = [];
         let size = 0;
         for await (const chunk of stream) {
           size += chunk.length;
-          if (size > VOICE_MAX_BYTES) throw new Error('语音太大，请在手机上听');
+          if (size > max) throw new Error(tooBig);
           parts.push(chunk);
         }
         return Buffer.concat(parts);
       })();
-      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('下载语音超时')), VOICE_TIMEOUT_MS); });
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(image ? '下载图片超时' : '下载语音超时')), VOICE_TIMEOUT_MS); });
       try {
         return await Promise.race([read, late]);
       } finally {
         clearTimeout(timer);
+        stop.abort();
         read.catch(() => {});
         try { stream?.destroy?.(); } catch { /* 已经结束 */ }
       }
@@ -447,10 +498,12 @@ export class Session {
       const code = e?.output?.statusCode || e?.data?.statusCode;
       if (![404, 410].includes(code) || !this.sock || this.status !== 'open') throw e;
       // 链接过期：让手机重新上传（手机要在线），拿到新地址再下一次
-      const message = { audioMessage: { mediaKey: Buffer.from(v.mk, 'base64'), directPath: v.dp, url: v.url } };
+      const field = image ? 'imageMessage' : 'audioMessage';
+      const message = { [field]: { mediaKey: Buffer.from(v.mk, 'base64'), directPath: v.dp, url: v.url } };
       const updated = await this.sock.updateMediaMessage({ key: { remoteJid: jid, id, fromMe: false, ...(v.p ? { participant: v.p } : {}) }, message });
-      const a = updated?.message?.audioMessage || message.audioMessage;
-      this.store.setVoicePath(jid, id, a.directPath, a.url);
+      const a = updated?.message?.[field] || message[field];
+      if (image) this.store.setImagePath(jid, id, a.directPath, a.url);
+      else this.store.setVoicePath(jid, id, a.directPath, a.url);
       v.dp = a.directPath || v.dp;
       v.url = a.url || v.url;
       return get();

@@ -20,6 +20,7 @@ const ReplyLang = require('./shell/reply-lang');
 const { friendly } = require('./errtext');
 const { buildReplyContext, parseReply, replyChat, lastTexts } = require('./reply-ai');
 const { hasReplyModelPicker, resolveReplyModel } = require('./cloud-caps');
+const { imgKeyOf, imageBlock, withImageLines } = require('./image-read');
 
 function setupTranslateIpc(ctx) {
   const {
@@ -157,7 +158,13 @@ function setupTranslateIpc(ctx) {
       const crmCustomer = stillSameChat && typeof ctx.crmMatched === 'function'
         ? ctx.crmMatched(acc.id, meta ? { jid: meta.jid, title: meta.title || v.title, group: meta.group, msgIds: meta.msgIds } : { title: v.title })
         : null;
-      const replyCtx = buildReplyContext({ msgs: chatMsgs, note: c ? c.note : '', crmCustomer, turns: talk, ask: a, target, limit, len: prefs.len, topic });
+      // 客户发来的图片：还没识图的先排进去、最多等 8 秒，再把图片换成识图的说明（「[图片：…]」「[付款截图：…]」）
+      if (typeof ctx.imageKick === 'function') {
+        const keys = chatMsgs.filter((m) => m && m.img && ctx.imageReader && ctx.imageReader.open(acc.id, m.img)).map((m) => m.img).slice(-10);
+        if (keys.length) { try { await ctx.imageKick(acc.id, keys, IMG_WAIT_MS); } catch {} }
+        if (run.ac.signal.aborted) return { error: '已取消', kind: 'cancel' };
+      }
+      const replyCtx = buildReplyContext({ msgs: imgLines(acc.id, chatMsgs), note: c ? c.note : '', crmCustomer, turns: talk, ask: a, target, limit, len: prefs.len, topic });
       const raw = effectiveModel !== 'auto'
         ? await ctx.translator.reply(replyCtx, run.ac.signal, { model: effectiveModel })
         : await ctx.translator.reply(replyCtx, run.ac.signal);
@@ -177,6 +184,10 @@ function setupTranslateIpc(ctx) {
     }
   });
   handleShell('tr:reply:cancel', () => { if (replyRun) replyRun.ac.abort(); return true; });
+  // 识图的结果（见 image-read.js）：ctx.imageReader 在 main.js 里建好
+  const IMG_WAIT_MS = 8000;
+  const imgResult = (accId, k) => (ctx.imageReader ? ctx.imageReader.result(accId, k) : null);
+  const imgLines = (accId, msgs) => withImageLines(msgs, (k) => imgResult(accId, k), (k) => !!ctx.imageReader && ctx.imageReader.notImage(accId, k));
   // 「AI 回复」给哪位客户写：对上客户资料（没填语言的也算，要的是备注）
   const replyCustomer = (accId, title) => (title ? matchChatCustomer(ctx.customerStore.list().filter((x) => !parkedCustomer(x)), accId, title, false) : null);
   // 每个对话和 AI 的几轮对话（见 ai-replies.js）：界面停手 300ms 发来，空的就删
@@ -192,7 +203,7 @@ function setupTranslateIpc(ctx) {
   function aiCtxOf(acc) {
     if (!acc || !floatCore) return { last: [], incomingSig: '' };
     return {
-      last: lastTexts(floatCore.recentOf(acc.id)).slice(-3),
+      last: lastTexts(imgLines(acc.id, floatCore.recentOf(acc.id))).slice(-3),
       incomingSig: floatCore.lastIncomingHash(acc.id),
     };
   }
@@ -431,12 +442,14 @@ function setupTranslateIpc(ctx) {
         text: RADIX.hex('slate', 11), strong: RADIX.hex('slate', 12), line: RADIX.hex('slate', 6), bad: RADIX.hex('red', 11),
         warn: RADIX.hex('amber', 11), warnBg: RADIX.hex('amber', 3), warnLine: RADIX.hex('amber', 7),
         btn: RADIX.hex('slate', 4), btnHover: RADIX.hex('slate', 5), focus: RADIX.hex('blue', 8),
+        ok: RADIX.hex('green', 11), okBg: RADIX.hex('green', 3), okLine: RADIX.hex('green', 7),
       },
       dark: {
         ...base,
         text: RADIX.hexDark('slate', 12), strong: RADIX.hexDark('slate', 12), line: RADIX.hexDark('slate-a', 6), bad: RADIX.hexDark('red', 11),
         warn: RADIX.hexDark('amber', 11), warnBg: RADIX.hexDark('amber', 3), warnLine: RADIX.hexDark('amber', 7),
         btn: RADIX.hexDark('slate-a', 4), btnHover: RADIX.hexDark('slate-a', 5), focus: RADIX.hexDark('blue', 8),
+        ok: RADIX.hexDark('green', 11), okBg: RADIX.hexDark('green', 3), okLine: RADIX.hexDark('green', 7),
       },
     });
   };
@@ -588,6 +601,46 @@ function setupTranslateIpc(ctx) {
     if (repaint) inlineAgain = true;
     if (inlineAgain) { inlineAgain = false; inlineSoon(); }
   }
+  // ---- 识图的说明放在图片下面（见 image-read.js、wa-page.js 的 paintImages）----
+  // 用最近一次读到的消息（inlineRead）；和译文放哪无关，读到对话就放。网页号放进 WhatsApp 页面，轻量号发给聊天页（lite:img）
+  let imgTimer = null;
+  let imgBusy = false;
+  let imgAgain = false;
+  function imageList(r) {
+    if (!ctx.imageReader) return [];
+    const out = [];
+    const seen = new Set();
+    for (const m of [...(r.msgs || []), ...(r.vis || [])]) {
+      if (!m || m.out || m.img !== 1) continue;
+      const dom = r.lite ? String(m.raw || '') : (m.raw || (/^(true|false)_chat:/.test(m.id) ? '' : m.id));
+      const k = imgKeyOf(m.id);
+      if (!dom || !k || seen.has(dom)) continue;
+      seen.add(dom);
+      const b = imageBlock(ctx.imageReader.result(r.accId, k));
+      if (b) out.push({ id: dom, ...b });
+    }
+    return out;
+  }
+  function imageSoon() {
+    if (imgTimer) return;
+    imgTimer = setTimeout(() => { imgTimer = null; imagePaint(); }, 30);
+  }
+  async function imagePaint() {
+    if (imgBusy) { imgAgain = true; return; }
+    const r = inlineRead;
+    if (!r || r.accId !== ctx.activeId) return;
+    const list = imageList(r);
+    if (r.lite) {
+      const wc = ctx.shellView && ctx.shellView.webContents;
+      if (wc && !wc.isDestroyed()) wc.send('lite:img', { accountId: r.accId, list });
+      return;
+    }
+    if (!r.wc || r.wc.isDestroyed()) return;
+    imgBusy = true;
+    try { await waPage.paintImages(r.wc, list, inlineLook()); } catch { /* 超时：下次读到再放 */ } finally { imgBusy = false; }
+    if (imgAgain) { imgAgain = false; imageSoon(); }
+  }
+
   // 换成「右侧工作台」：所有网页号页面里放的译文都拿掉，轻量聊天页也清掉
   function inlineClearAll() {
     for (const view of views.values()) {
@@ -660,6 +713,9 @@ function setupTranslateIpc(ctx) {
           if (changed) changed = rememberDetected(target.acc.id) || changed;
           if (changed || was !== 'ok') pushFloat();
           inlineSoon(); // 每次读到都放一遍：WhatsApp 重画了气泡、译文块被冲掉时补回来（没变就不动页面）
+          imageSoon(); // 识图的说明也一样
+          // 轻量号：读到对话时把还没识图的客户图片排进去（网页号在 CRM 采集读对话时排，见 main.js 的 crmReadWeb）
+          if (target.lite && typeof ctx.liteImages === 'function') { try { ctx.liteImages(target.acc.id, liteJid, r.msgs || []); } catch {} }
         } else if (r.why === 'nochat' || r.why === 'qr') {
           if (inlineRead && inlineRead.accId === target.acc.id) { inlineRead = null; inlineLiteClear(target.acc.id); }
           const cleared = floatCore.clearChat(target.acc.id);
@@ -908,6 +964,8 @@ function setupTranslateIpc(ctx) {
     get floatTimer() { return floatTimer; },
     get inlineBusy() { return inlineBusy; },
     get floatCore() { return floatCore; },
+    // 识图有了新结果：当前号的图片下面马上放上
+    imageChanged(accId) { if (accId === ctx.activeId) imageSoon(); },
     // 选中文字翻译的小视图（sel-translate.js）：编辑小窗也放在它里面
     useSelTr(s) { selTr = s; },
     trEdit,
