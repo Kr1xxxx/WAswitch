@@ -207,7 +207,7 @@ const run = async () => {
   document.querySelector('.ar-model-trig').click();
   await window.__wait(50);
   const row = document.querySelector('.ar-model-menu .ar-msgs-row');
-  const optState = () => [...document.querySelectorAll('.ar-model-menu .ar-msgs-opt')].map((x) => `${x.textContent}:${x.getAttribute('aria-checked')}`);
+  const optState = () => [...document.querySelectorAll('.ar-model-menu .ar-msgs-opt[data-msgs]')].map((x) => `${x.textContent}:${x.getAttribute('aria-checked')}`);
   const rowCs = row ? getComputedStyle(row) : null;
   const fontOf = (sel) => { const cs = getComputedStyle(document.querySelector(sel)); return `${cs.fontSize}/${cs.fontWeight}`; };
   const msgsRow = {
@@ -242,6 +242,40 @@ const run = async () => {
   await window.__wait(40);
   window.__push({ aiPrefs: { msgs: 20, model: 'gemini:gemini-3.8-flash' } });
   await window.__wait(80);
+  // 菜单里第二行「回复长度」简洁 / 标准：默认标准；点「简洁」发 aiPrefs、菜单收起、焦点回模型按钮；主进程推来的跟上
+  const lenState = () => [...document.querySelectorAll('.ar-model-menu .ar-msgs-opt[data-len]')].map((x) => `${x.textContent}:${x.getAttribute('aria-checked')}`);
+  window.__aiPrefs = [];
+  document.querySelector('.ar-model-trig').click();
+  await window.__wait(50);
+  {
+    const rows = [...document.querySelectorAll('.ar-model-menu .ar-msgs-row')];
+    const lr = rows[1];
+    const m = document.querySelector('.ar-model-menu');
+    msgsRow.len = {
+      rows: rows.length,
+      role: lr && lr.getAttribute('role'),
+      label: lr && lr.getAttribute('aria-label'),
+      text: lr && lr.querySelector('.ar-msgs-label').textContent,
+      roles: lr ? [...lr.querySelectorAll('.ar-msgs-opt')].map((x) => x.getAttribute('role')) : [],
+      before: lenState(),
+      sepTop: lr ? getComputedStyle(lr).borderTopStyle : '',
+      fitsMenu: !!lr && lr.querySelector('.ar-msgs-opts').getBoundingClientRect().right <= m.getBoundingClientRect().right - 1 && lr.scrollWidth <= lr.clientWidth + 1,
+      inside: !!lr && lr.getBoundingClientRect().bottom <= m.getBoundingClientRect().bottom,
+    };
+    lr.querySelector('.ar-msgs-opt[data-len="short"]').click();
+    await window.__wait(80);
+    msgsRow.len.prefs = window.__aiPrefs.slice();
+    msgsRow.len.menuClosed = document.querySelector('.ar-model-menu').hidden;
+    msgsRow.len.refocused = document.activeElement === document.querySelector('.ar-model-trig');
+    msgsRow.len.after = lenState();
+    window.__push({ aiPrefs: { msgs: 20, model: 'gemini:gemini-3.8-flash', len: 'normal' } });
+    await window.__wait(80);
+    msgsRow.len.pushed = lenState();
+    window.__push({ aiPrefs: { msgs: 20, model: 'gemini:gemini-3.8-flash' } });
+    await window.__wait(80);
+    msgsRow.len.missing = lenState();
+  }
+
   // 两组单选分开读：模型一组、读最近消息一组
   const listEl = document.querySelector('.ar-model-menu .ar-model-list');
   msgsRow.modelGroup = { role: listEl && listEl.getAttribute('role'), label: listEl && listEl.getAttribute('aria-label'), items: listEl ? listEl.querySelectorAll('.ar-model-item').length : 0, menuLabel: document.querySelector('.ar-model-menu').getAttribute('aria-label') };
@@ -252,7 +286,7 @@ const run = async () => {
   kTrig.focus();
   await window.__keys(['Enter']);
   const kb = {};
-  const act = () => { const a = document.activeElement; return a && a.classList.contains('ar-model-item') ? `model:${a.dataset.modelId}` : (a && a.classList.contains('ar-msgs-opt') ? `msgs:${a.dataset.msgs}` : (a === document.querySelector('.ar-model-trig') ? 'trig' : (a && a.className) || '')); };
+  const act = () => { const a = document.activeElement; return a && a.classList.contains('ar-model-item') ? `model:${a.dataset.modelId}` : (a && a.classList.contains('ar-msgs-opt') ? (a.dataset.len ? `len:${a.dataset.len}` : `msgs:${a.dataset.msgs}`) : (a === document.querySelector('.ar-model-trig') ? 'trig' : (a && a.className) || '')); };
   kb.openEnter = { open: !document.querySelector('.ar-model-menu').hidden, focus: act() };
   const order = [...document.querySelectorAll('.ar-model-menu .ar-model-item, .ar-model-menu .ar-msgs-opt')];
   const downs = order.length - 1 - order.indexOf(document.activeElement);
@@ -315,7 +349,7 @@ const run = async () => {
     const m = document.querySelector('.ar-model-menu');
     const l = m.querySelector('.ar-model-list');
     const mr = m.getBoundingClientRect();
-    const rr = m.querySelector('.ar-msgs-row').getBoundingClientRect();
+    const rr = [...m.querySelectorAll('.ar-msgs-row')].pop().getBoundingClientRect();
     msgsRow.seven = {
       items: l.querySelectorAll('.ar-model-item').length,
       rowInside: rr.top >= mr.top - 0.5 && rr.bottom <= mr.bottom + 0.5 && rr.height > 20,
@@ -608,7 +642,7 @@ const run = async () => {
     hasQuotesAfterUndo: !!document.querySelector('.ar-q'),
   };
 
-  // 10) 没有模型菜单（只有一个模型、老服务端）：条数下拉在输入框左下「读最近 N 条消息」，有了对话「新对话」也在，350 宽放得下；
+  // 10) 没有模型菜单（只有一个模型、老服务端）：条数下拉「读最近 N 条」和回复长度下拉在输入框左下，有了对话「新对话」也在，350 宽放得下；
   //     切换「40 条」发送 aiPrefs；重画后新的下拉框还是 40 条、焦点还在它上面
   const prevModels = window.__over.aiModels;
   window.__push({ aiModels: [] });
@@ -626,6 +660,10 @@ const run = async () => {
     font: fs('.ar-box-left .ar-msgs-sel'),
     newChatShown: !!document.querySelector('.ar-new-chat') && !document.querySelector('.ar-new-chat').hidden,
     selW: Math.round(msgSel.getBoundingClientRect().width),
+    len: (() => {
+      const l = document.querySelector('.ar-box-left .ar-len-sel');
+      return l ? { value: l.value, options: [...l.options].map((o) => `${o.value}:${o.textContent}`), aria: l.getAttribute('aria-label'), font: fs('.ar-box-left .ar-len-sel'), afterMsgs: l.previousElementSibling === msgSel } : null;
+    })(),
     lay: { ...window.__layout(), leftOverflow: (() => { const l = document.querySelector('.ar-box-left'); return l.scrollWidth > l.clientWidth + 1; })() },
   };
   msgSel.focus();
@@ -641,6 +679,19 @@ const run = async () => {
   window.__push({ aiPrefs: { msgs: 10, model: 'auto' } });
   await window.__wait(100);
   out.prefsSyncNoFocus = document.querySelector('.ar-box-left .ar-msgs-sel').value;
+  // 回复长度下拉：换成简洁发 aiPrefs，重画后还是简洁、焦点还在；主进程推来标准时跟上
+  window.__aiPrefs = [];
+  const lenSel = document.querySelector('.ar-box-left .ar-len-sel');
+  lenSel.focus();
+  lenSel.value = 'short';
+  lenSel.dispatchEvent(new Event('change', { bubbles: true }));
+  await window.__wait(100);
+  const lenAfter = document.querySelector('.ar-box-left .ar-len-sel');
+  out.lenChange = { prefs: window.__aiPrefs.slice(), value: lenAfter.value, focused: document.activeElement === lenAfter };
+  lenAfter.blur();
+  window.__push({ aiPrefs: { msgs: 10, model: 'auto', len: 'normal' } });
+  await window.__wait(100);
+  out.lenSyncNoFocus = document.querySelector('.ar-box-left .ar-len-sel').value;
   window.__push({ aiPrefs: prevPrefs });
   await window.__wait(100);
 
@@ -650,6 +701,7 @@ const run = async () => {
   out.over = {
     overText: document.querySelector('.ar-over') ? document.querySelector('.ar-over').textContent : '',
     selDisabled: document.querySelector('.ar-box-left .ar-msgs-sel').disabled,
+    lenDisabled: document.querySelector('.ar-box-left .ar-len-sel').disabled,
     putStillEnabled: !document.querySelector('.ar-latest .ar-put').disabled,
     regenDisabled: document.querySelector('.ar-latest .ar-regen').disabled,
     quickDisabled: document.querySelector('.ar-quick').disabled,
@@ -1390,13 +1442,24 @@ app.whenReady().then(async () => {
     assert.deepStrictEqual(M.after, ['10 条:false', '20 条:false', '40 条:true'], '选中挪到 40 条');
     assert.deepStrictEqual(M.pushed, ['10 条:true', '20 条:false', '40 条:false'], '主进程推来的条数跟到菜单里');
     assert.deepStrictEqual(M.pushedOpen, { opts: ['10 条:false', '20 条:false', '40 条:true'], menuOpen: true }, '菜单开着时推来 40 条：选中跟过去，菜单不收起');
+    {
+      const L = M.len;
+      assert.deepStrictEqual([L.rows, L.role, L.label, L.text, L.roles], [2, 'group', '回复长度', '回复长度', ['menuitemradio', 'menuitemradio']], `菜单第二行「回复长度」：${JSON.stringify(L)}`);
+      assert.deepStrictEqual(L.before, ['简洁:false', '标准:true'], '默认标准');
+      assert.deepStrictEqual([L.sepTop, L.fitsMenu, L.inside], ['none', true, true], `「回复长度」紧跟上一行、放得下、在菜单里：${JSON.stringify(L)}`);
+      assert.deepStrictEqual(L.prefs, [{ len: 'short' }], '点「简洁」发 aiPrefs');
+      assert.deepStrictEqual([L.menuClosed, L.refocused], [true, true], '点了回复长度菜单收起、焦点回到模型按钮');
+      assert.deepStrictEqual(L.after, ['简洁:true', '标准:false']);
+      assert.deepStrictEqual(L.pushed, ['简洁:false', '标准:true'], '主进程推来的回复长度跟到菜单里');
+      assert.deepStrictEqual(L.missing, ['简洁:false', '标准:true'], '老设置里没有回复长度时当标准');
+    }
     assert.deepStrictEqual(M.modelGroup, { role: 'group', label: '模型', items: 4, menuLabel: '选择 AI 模型' }, '模型一组、读最近消息一组分开');
     const K = M.kb;
     assert.deepStrictEqual(K.openEnter, { open: true, focus: 'model:gemini:gemini-3.8-flash' }, `回车打开菜单，焦点到选中的模型：${JSON.stringify(K)}`);
-    assert.strictEqual(K.afterDowns, 'msgs:40', `下键一路走到「40 条」：${JSON.stringify(K)}`);
-    assert.deepStrictEqual([K.wrapDown, K.end, K.home, K.wrapUp], ['model:auto', 'msgs:40', 'model:auto', 'msgs:40'], `下键到底回到第一个，End、Home、上键从头到尾：${JSON.stringify(K)}`);
-    assert.deepStrictEqual([K.prefs, K.closed, K.focusAfter], [[{ msgs: 40 }], true, 'trig'], `回车选「40 条」：发 aiPrefs、菜单收起、焦点回模型按钮：${JSON.stringify(K)}`);
-    assert.deepStrictEqual(K.opts, ['10 条:false', '20 条:false', '40 条:true']);
+    assert.strictEqual(K.afterDowns, 'len:normal', `下键一路走过模型、条数，到最后的「标准」：${JSON.stringify(K)}`);
+    assert.deepStrictEqual([K.wrapDown, K.end, K.home, K.wrapUp], ['model:auto', 'len:normal', 'model:auto', 'len:normal'], `下键到底回到第一个，End、Home、上键从头到尾：${JSON.stringify(K)}`);
+    assert.deepStrictEqual([K.prefs, K.closed, K.focusAfter], [[{ len: 'normal' }], true, 'trig'], `回车选「标准」：发 aiPrefs、菜单收起、焦点回模型按钮：${JSON.stringify(K)}`);
+    assert.deepStrictEqual(K.opts, ['10 条:false', '20 条:true', '40 条:false']);
     assert.deepStrictEqual(K.upOpen, { open: true, focus: 'model:gemini:gemini-3.8-flash' }, `模型按钮上按上键打开菜单：${JSON.stringify(K)}`);
     assert.deepStrictEqual(K.esc, { closed: true, focus: 'trig' }, 'Esc 收起菜单，焦点回模型按钮');
     assert.deepStrictEqual(K.mouseOpen, { open: true, focus: 'trig' }, '鼠标点开菜单时焦点不挪');
@@ -1522,19 +1585,23 @@ app.whenReady().then(async () => {
   {
     const N = r.noPicker;
     assert.deepStrictEqual([N.hasTrig, N.hasRow, N.inBox], [false, false, true], '没有模型菜单时条数下拉在输入框左下');
-    assert.strictEqual(N.text, '读最近 20 条消息');
-    assert.deepStrictEqual(N.options, ['10:读最近 10 条消息', '20:读最近 20 条消息', '40:读最近 40 条消息']);
+    assert.strictEqual(N.text, '读最近 20 条');
+    assert.deepStrictEqual(N.options, ['10:读最近 10 条', '20:读最近 20 条', '40:读最近 40 条']);
+    assert.deepStrictEqual(N.len, { value: 'normal', options: ['short:简洁', 'normal:标准'], aria: '回复长度', font: '12px/400', afterMsgs: true }, `没有模型菜单时回复长度下拉在条数下拉右边，默认标准：${JSON.stringify(N.len)}`);
     assert.deepStrictEqual([N.aria, N.hasTitle, N.font], ['读最近几条消息', false, '12px/400']);
     assert.strictEqual(N.newChatShown, true, '这一步有对话，「新对话」在');
-    assert.deepStrictEqual([N.lay.wrapped, N.lay.clipped, N.lay.barOverlap, N.lay.leftCollide, N.lay.leftOverflow], [[], [], false, false, false], `没有模型菜单 + 新对话：350 宽放得下「读最近 20 条消息」：${JSON.stringify(N)}`);
+    assert.deepStrictEqual([N.lay.wrapped, N.lay.clipped, N.lay.barOverlap, N.lay.leftCollide, N.lay.leftOverflow], [[], [], false, false, false], `没有模型菜单 + 新对话：350 宽放得下「读最近 20 条」和「标准」：${JSON.stringify(N)}`);
   }
   assert.deepStrictEqual(r.prefsChange, [{ msgs: 40 }]);
+  assert.deepStrictEqual(r.lenChange, { prefs: [{ len: 'short' }], value: 'short', focused: true }, '换成简洁：发 aiPrefs，重画后还是简洁、焦点还在');
+  assert.strictEqual(r.lenSyncNoFocus, 'normal', '主进程推来的回复长度跟到下拉框');
   assert.deepStrictEqual(r.prefsSelAfter, { value: '40', focused: true }, '换了条数重画后，新的下拉框是 40 条、焦点还在它上面');
   assert.strictEqual(r.prefsSyncNoFocus, '10', '主进程推来的条数跟到输入框左下的下拉框');
 
   // 额度用完与恢复
   assert.strictEqual(r.over.overText, '本月 AI 回复额度已用完，请找管理员');
   assert.strictEqual(r.over.selDisabled, true);
+  assert.strictEqual(r.over.lenDisabled, true, '额度用完时回复长度下拉也变灰');
   assert.strictEqual(r.over.putStillEnabled, true);
   assert.strictEqual(r.over.regenDisabled, true, '额度用完时换一版禁用');
   assert.strictEqual(r.over.quickDisabled, true, '额度用完时帮我回禁用');
