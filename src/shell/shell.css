@@ -87,6 +87,8 @@ body.collapsed .head { justify-content: center; padding: 0; }
 :is(#side, .side-surface) .icon-btn.on { background: var(--side-active); color: var(--side-text); }
 .label { font-size: var(--fs-s); font-weight: var(--fw-strong); color: var(--charcoal-10); letter-spacing: .04em; padding: 2px 8px; }
 .list { display: flex; flex-direction: column; gap: 3px; min-height: 0; overflow-y: auto; }
+/* 这些行贴着会裁切的外框：焦点环画在里面，四边都看得见 */
+#side .list :is(.row, .tab, .group-head):focus-visible, .presets .preset:focus-visible { outline-offset: -2px; }
 .row { position: relative; display: flex; align-items: center; gap: 9px; height: 44px; padding: 0 8px; border: var(--hair) solid transparent; border-radius: var(--r-m); background: transparent; color: var(--side-text); text-align: left; width: 100%; }
 .row:hover { background: var(--side-hover); }
 .row.on { background: var(--side-active); border-color: var(--side-border); box-shadow: inset 0 1px 0 var(--white-a1); --dot-ring: var(--side-active); }
