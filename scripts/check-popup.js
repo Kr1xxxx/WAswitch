@@ -3,6 +3,7 @@
 // 点“打开”回到主进程、到时间自动收走、空闲后窗口关掉、勿扰时不弹、
 // 拔掉接上显示器和改缩放后重新摆到该在的屏幕右上角（假的几块屏幕）、
 // 鼠标不在卡片上时窗口一定点穿（页面没报“移开了”也一样：窗口被挪走、卡片收走、鼠标跳到透明处）。
+// 按下和松开之间来了新消息，这一下点击照样算（真鼠标事件）；上锁、清空、按着的这张被收走时不等松开。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-popup.js
 //      加 SHOT_DIR=目录 会把弹窗截图存下来（PR 里贴图用）
 const path = require('path');
@@ -217,6 +218,7 @@ app.whenReady().then(async () => {
 
   await checkDisplays();
   await checkHoverRelease();
+  await checkPress();
 
   fs.writeSync(2, '通知弹窗自检通过\n'); // 写到 stderr：app.exit 会把还没刷出去的 stdout 丢掉
   app.exit(0);
@@ -414,4 +416,114 @@ async function checkHoverRelease() {
 
   p.onAction(w.webContents, p.queue.items[0].uid, 'close');
   assert(await until(() => !w.isVisible(), 2000), '收走后窗口藏起来');
+}
+
+// 按下和松开之间来了更新：重画会换掉按着的按钮，点击就没了，所以先压着，松开后再画。
+// 但要遮住或收走的（上锁、全部清空、按着的这张被收走）马上画，不等松开
+async function checkPress() {
+  const fake = new EventEmitter(); // 鼠标不在弹窗里：主进程会发悬停作废，新卡片放最上面（会把第 3 张挤下去）
+  Object.assign(fake, { getAllDisplays: () => screen.getAllDisplays(), getPrimaryDisplay: () => screen.getPrimaryDisplay(), getCursorScreenPoint: () => ({ x: -100, y: -100 }) });
+  let lock = false;
+  const acts = [];
+  const p = new PopupWindow({
+    getWindow: () => null,
+    account: (id) => ACC[id] || null,
+    locked: () => lock,
+    settings: () => ({ popupSeconds: 0, popupSound: true, popupDnd: false }),
+    onOpen: (c) => acts.push(`open ${c.chat}`),
+    onLater: (c) => acts.push(`later ${c.chat}`),
+    idleSeconds: () => 0,
+  }, { idleCloseMs: 60 * 1000, screen: fake });
+  popups.push(p);
+  p.lastSound = Infinity; // 先不响
+  const js = (code) => p.win.webContents.executeJavaScript(code);
+  const msg = (chat, text, count = 1) => p.show({ key: `m:de:${chat}`, kind: 'msg', accId: 'de', chat, text, count });
+  const FOLLOW = { key: 'app:follow', kind: 'app', title: '跟进提醒', text: '该跟进 Emma Schneider 了', sensitive: true };
+  const text = () => js('document.body.innerText');
+  // 清空后摆上这几张（最后一张在最上面）
+  const reset = async (...cards) => {
+    p.queue.clear(); p.render();
+    lock = false; acts.length = 0;
+    for (const c of cards) if (typeof c === 'string') msg(c, `Hallo von ${c}`); else p.show(c);
+    assert(await until(async () => p.win && p.ready && p.win.isVisible() && (await js('document.querySelectorAll(".nt").length')) === Math.min(3, cards.length)), '卡片摆好了');
+    await js('if (window.__downs === undefined) { window.__downs = 0; window.__ups = 0; window.addEventListener("mousedown", () => { window.__downs += 1; }, true); window.addEventListener("mouseup", () => { window.__ups += 1; }, true); } 0');
+  };
+  const mouse = async (type, at, seen) => {
+    const n = await js(`window.${seen}`);
+    p.win.webContents.sendInputEvent({ type, ...at, button: 'left', clickCount: 1 });
+    assert(await until(async () => (await js(`window.${seen}`)) > n), `页面收到 ${type}`);
+  };
+  // 按住第 i 张卡片上的按钮，返回松开的函数
+  const press = async (i, sel) => {
+    const at = await js(`(() => { const r = document.querySelectorAll(".nt")[${i}].querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+    p.win.webContents.sendInputEvent({ type: 'mouseMove', ...at });
+    await mouse('mouseDown', at, '__downs');
+    return () => mouse('mouseUp', at, '__ups');
+  };
+  const SOON = 700; // 比最多压的 1.5 秒短得多：在这之内画出来才算「马上」
+
+  await reset('Emma Schneider', 'Lucas Martin');
+  // 提示音：换成只数次数的替身（前面都没响过，页面还没建真的）
+  await js('window.__dings = 0; window.AudioContext = class { constructor() { window.__dings += 1; throw new Error("stub"); } }; 0');
+  let up = await press(1, '.btn.pri');
+  p.lastSound = 0;
+  msg('Emma Schneider', 'Sind Sie da?', 2);
+  assert(await until(() => js('window.__dings > 0'), SOON), '按着时来新消息：提示音不等松开');
+  assert(!(await text()).includes('Sind Sie da?'), '按着时画面先不动');
+  await up();
+  assert(await until(() => acts.length > 0, 1000), '按下和松开之间同一个客户又发一条：点「打开」照样算');
+  assert.deepStrictEqual(acts, ['open Emma Schneider'], '打开的是按着的那个客户');
+  assert(await until(async () => !(await text()).includes('Emma') && (await text()).includes('Lucas'), 1000), '松开后画最新的：打开的那张收走了');
+
+  // 按着第 3 张的 ✕ 时来了新客户，第 3 张被挤进「还有 1 条」：不算收走，点击照样算
+  await reset('Emma Schneider', 'Lucas Martin', 'Olivia Bennett');
+  up = await press(2, '.x');
+  msg('Chloé Dubois', 'Bonjour !');
+  await wait(150);
+  assert(!(await text()).includes('Chloé'), '按着时新卡片先不画，按钮不挪位');
+  await up();
+  assert(await until(() => p.queue.size === 3, 1000), '按着时来了新客户：点 ✕ 照样收起');
+  assert(!p.queue.items.some((x) => x.chat === 'Emma Schneider'), '收起的是按着的那张');
+  assert(await until(async () => (await text()).includes('Chloé'), 1000), '松开后新卡片画出来');
+
+  // 一直按着不放：最多压 1.5 秒
+  await reset('Emma Schneider');
+  up = await press(0, '.btn.pri');
+  msg('Emma Schneider', 'Noch da?', 2);
+  assert(await until(async () => (await text()).includes('Noch da?'), 2500), '一直按着：到时间照样画');
+  await up();
+
+  // 上锁：名字和内容马上遮住，不等松开；前面已经压着一条的也一样
+  await reset('Emma Schneider', 'Lucas Martin');
+  up = await press(1, '.btn.pri');
+  msg('Olivia Bennett', 'Any update?');
+  await wait(100);
+  lock = true; p.refresh();
+  assert(await until(async () => !/Emma|Lucas|Olivia|Hallo/.test(await text()), SOON), '按着时上锁：名字和内容马上遮住');
+  await up();
+  await wait(100);
+  assert(!/Emma|Lucas|Olivia|Any update/.test(await text()), '松开后也不会把压着的旧内容画出来');
+
+  // 只有带客户名字的跟进提醒（没有锁的头像）时上锁
+  await reset(FOLLOW);
+  up = await press(0, '.btn.pri');
+  lock = true; p.refresh();
+  assert(await until(async () => !(await text()).includes('Emma'), SOON), '按着时上锁：跟进提醒里的客户名字马上遮住');
+  await up();
+
+  // 按着的这张被收走（号被删了、在手机上读了），别的还在
+  await reset('Emma Schneider', 'Lucas Martin');
+  up = await press(1, '.btn.pri');
+  p.dropKey('m:de:Emma Schneider');
+  assert(await until(async () => !(await text()).includes('Emma'), SOON), '按着的这张被收走：马上不见');
+  await up();
+  await wait(100);
+  assert.deepStrictEqual(acts, [], '收走以后松开不算点击');
+
+  // 退出登录、换人：主进程清空队列（notify.js 的 clearPopups），页面马上清空
+  await reset('Emma Schneider', 'Lucas Martin');
+  up = await press(1, '.btn.pri');
+  p.queue.clear(); p.render();
+  assert(await until(async () => (await js('document.querySelectorAll(".nt").length')) === 0, SOON), '按着时全部清空：页面马上清空');
+  assert(!p.win.isVisible(), '全部清空：窗口藏起来');
 }

@@ -6,8 +6,10 @@
 //   2. 下载：在存储里找到这一条、按图片的钥匙解密出 JPEG；贴纸（存储里不是图片）不下载；钥匙不对、解出来不是图片都算读不到；太早的不下载
 //   3. 识图：先只发 sha，来财说没见过（need_image）再发图片（长边不超过 1024 的 JPEG，sha 对得上）；结果记在本机，重开还在、不再问；
 //      别的消息里同一张图来财按 sha 直接给（不再发图片）；自己发的、超过 31 天的不问；一次最多 10 张、从新到旧
-//   4. 来财关了识图（off）：不再问；本月额度用完（budget）：这个月不再问，下个月再问；来财出错（ai_failed）：隔 1 分钟、10 分钟各再试一次，之后不再试；
+//   4. 来财关了识图（off）：不再问；本月额度用完（budget）：这个月不再问，下个月再问；来财说这张没看成（ai_failed）：隔 1 分钟、10 分钟各再试一次，之后不再试；
+//      来财连不上、超时、太频繁、5xx：不算图片的次数，整个队列停 1–10 分钟（听 Retry-After 的），断多久都不会把图片丢掉，也不会一直问；
 //      图片太大（too_large）不再试；没登录团队不问
+//      删掉一个号：它的结果从记录文件里去掉，正在看的那张晚到也不再写回去，别的号不动
 //   5. 图片下面的说明块：放在气泡里、图片（或说明文字）下面；付款截图是绿色小卡片，列出金额、币种、方式、时间、交易号；读页面不把它当成消息文字；
 //      WhatsApp 深色时换深色色阶；拿掉时一起拿掉
 //   6. 「AI 回复」的上下文：「客户：[图片：…]」「客户：[付款截图：…]」，还没看过的是「客户：[图片]」
@@ -123,6 +125,8 @@ function fakeCloud() {
       if (st.mode === 'off') return send(403, { ok: false, code: 'off' });
       if (st.mode === 'budget') return send(429, { ok: false, code: 'budget' });
       if (st.mode === 'fail') return send(502, { ok: false, code: 'ai_failed' });
+      if (st.mode === 'rate') { res.setHeader('Retry-After', String(st.retryAfter)); return send(429, { ok: false, code: 'rate', ...(st.inBody ? { retry_after_s: st.inBody } : {}) }); }
+      if (st.mode === '503') return send(503, { ok: false });
       if (st.mode === 'too_large') return send(413, { ok: false, code: 'too_large' });
       if (body.length > 700 * 1024) return send(413, { ok: false, code: 'too_large' });
       const id = `${j.team_id}|${j.peer}|${j.k}`;
@@ -461,7 +465,7 @@ app.whenReady().then(async () => {
     if (q) await bad.idle('b1', [job.k], 10000);
     tries.push(q);
   }
-  check(JSON.stringify(tries) === JSON.stringify([1, 0, 1, 0, 0, 1, 0]) && cloud.st.calls.length - calls0 === 3, `来财出错：隔 1 分钟、10 分钟各再试一次，之后不再试（${tries.join(',')}）`);
+  check(JSON.stringify(tries) === JSON.stringify([1, 0, 1, 0, 0, 1, 0]) && cloud.st.calls.length - calls0 === 3, `来财说这张没看成：隔 1 分钟、10 分钟各再试一次，之后不再试（${tries.join(',')}）`);
   clock = now;
   cloud.st.mode = 'too_large';
   calls0 = cloud.st.calls.length;
@@ -479,6 +483,114 @@ app.whenReady().then(async () => {
   await nl.idle('b1', ['NL0001'], 10000);
   check(cloud.st.calls.length === calls0 && !nl.result('b1', 'NL0001') && nl.want([fresh('NL', 1)]) === 1, '没登录团队：不发，也不记失败（登录后再排）');
   await nl.idle('b1', ['NL0001'], 10000);
+
+  // 来财用不了：图片不丢，也不一直问。打开的对话每 15 秒读一次，断 1 小时，恢复后再读 15 分钟
+  {
+    let asked = 0;
+    let down = null;
+    const ok = (body) => (body.image ? { ok: true, status: 200, json: { ok: true, status: 'done', kind: 'photo', desc: '睫毛盒子' } } : { ok: true, status: 200, json: { ok: true, status: 'need_image' } });
+    for (const [name, answer] of [
+      ['连不上', () => { throw { kind: 'network' }; }],
+      ['超时', () => { throw { kind: 'timeout' }; }],
+      ['90 秒到点被掐断', () => { throw { kind: 'cancel' }; }],
+      ['503', () => ({ ok: false, status: 503, json: null, retryAfter: null })],
+      ['429，要等 2 分钟', () => ({ ok: false, status: 429, json: { ok: false, code: 'rate' }, retryAfter: 120000 })],
+    ]) {
+      clock = now;
+      asked = 0;
+      down = answer;
+      const r5 = new ImageReader({ store: new ImageStore(path.join(tmp, 'outage.json'), { now: () => clock }), now: () => clock, log: keep, shrink: () => Buffer.from('jpg'),
+        call: async (body) => { asked += 1; return down ? down() : ok(body); } });
+      r5.deps.store.saveSoon = () => {};
+      const five = [1, 2, 3, 4, 5].map((i) => ({ ...fresh('OUT', i), at: now - i, get: async () => ({ ok: true, data: Buffer.from('x') }) }));
+      const keys = five.map((j) => j.k);
+      const hour = async (minutes) => { for (let t = 0; t < minutes * 60; t += 15) { r5.want(five); await r5.idle('b1', keys, 5000); clock += 15000; } };
+      await hour(60);
+      const during = asked;
+      down = null;
+      await hour(15);
+      const got = keys.filter((k) => r5.result('b1', k)).length;
+      check(during >= 5 && during <= (name.includes('2 分钟') ? 30 : 60) && got === 5, `来财${name}：断 1 小时只问了 ${during} 次，恢复后 5 张都看完（${got} 张）`);
+    }
+    // Retry-After：请求头是秒（translate.js 换成毫秒），回答里的 retry_after_s 也是秒；最少 1 分钟、最多 10 分钟
+    cloud.st.mode = 'rate';
+    const waits = [];
+    for (const [retryAfter, inBody] of [[120, 0], [5, 0], [7200, 0], [0, 300]]) {
+      clock = now;
+      cloud.st.retryAfter = retryAfter;
+      cloud.st.inBody = inBody;
+      const r6 = makeReader(path.join(tmp, 'rate.json'));
+      r6.want([fresh('RATE', 1)]);
+      await r6.idle('b1', ['RATE0001'], 10000);
+      waits.push((r6.pauseUntil - clock) / 1000);
+    }
+    check(JSON.stringify(waits) === '[120,60,600,300]', `太频繁：按来财说的等，最少 60 秒、最多 600 秒（${waits.join(',')}）`);
+    // 停着的时候：等结果的马上放行；退出登录、换了人以后不用再等
+    cloud.st.mode = '503';
+    clock = now;
+    calls0 = cloud.st.calls.length;
+    const r7 = makeReader(path.join(tmp, 'reset.json'));
+    r7.want([fresh('RST', 1), fresh('RST', 2)]);
+    const freed = await r7.idle('b1', ['RST0001', 'RST0002'], 10000);
+    const held = r7.want([fresh('RST', 3)]);
+    if (r7.reset) r7.reset();
+    cloud.st.mode = 'normal';
+    const after = r7.want([fresh('RST', 3)]);
+    await r7.idle('b1', ['RST0003'], 10000);
+    check(freed && held === 0 && after === 1 && r7.result('b1', 'RST0003') && cloud.st.calls.length - calls0 === 3, `停着时不排、等的人马上放行，退出登录后重新开始（${cloud.st.calls.length - calls0} 次）`);
+    // 有一张怎么问都让来财 500：别的照样看完
+    clock = now;
+    const r8 = new ImageReader({ store: new ImageStore(path.join(tmp, 'poison.json')), now: () => clock, log: keep, shrink: () => Buffer.from('jpg'),
+      call: async (body) => (body.k === 'PSN0000' ? { ok: false, status: 500, json: null } : ok(body)) });
+    r8.deps.store.saveSoon = () => {};
+    const mix = [0, 1, 2, 3].map((i) => ({ ...fresh('PSN', i), k: `PSN000${i}`, at: now - i, get: async () => ({ ok: true, data: Buffer.from('x') }) }));
+    for (let t = 0; t < 5 * 60; t += 15) { r8.want(mix); await r8.idle('b1', mix.map((j) => j.k), 5000); clock += 15000; }
+    check(mix.slice(1).every((j) => r8.result('b1', j.k)), '有一张总让来财出错：不拦着别的图');
+    // 从 WhatsApp 下载时断网：这张晚点再试，不丢，也不停别的号的
+    clock = now;
+    let offline = true;
+    const r9 = makeReader(path.join(tmp, 'dl.json'));
+    const dl = { ...fresh('DL', 1), at: now, get: async () => (offline ? { kind: 'network' } : { ok: true, data: photo(80, 60, 61) }) };
+    for (let t = 0; t < 60; t += 1) { r9.want([dl]); await r9.idle('b1', [dl.k], 5000); clock += 60000; }
+    const other = r9.want([{ ...fresh('DL', 2, 'b2'), at: clock }]);
+    await r9.idle('b2', ['DL0002'], 10000);
+    offline = false;
+    for (let t = 0; t < 11; t += 1) { r9.want([dl]); await r9.idle('b1', [dl.k], 5000); clock += 60000; }
+    check(other === 1 && r9.result('b2', 'DL0002') && r9.result('b1', 'DL0001'), '下载时断网 1 小时：别的号照常，连上后这张也看完');
+    clock = now;
+    cloud.st.mode = 'normal';
+  }
+
+  // 删掉一个号
+  {
+    const file = path.join(tmp, 'gone.json');
+    let answer = null;
+    const gone = makeReader(file, { call: (body) => (body.k === 'LATE0001' ? new Promise((ok) => { answer = ok; }) : translator.callCloud('ai/image', body, AbortSignal.timeout(10000), { max: 64 * 1024 })) });
+    gone.deps.store.put('c1', 'KEEP0001', { kind: 'payment', desc: '付款截图', payment: { amount: '80.00', currency: 'EUR', method: 'PayPal', time: null, txn: 'TX1' } });
+    gone.deps.store.put('c2', 'KEEP0002', { kind: 'photo', desc: '睫毛盒子', payment: null });
+    gone.fails.set('c1|F', { n: 1, until: 0 });
+    gone.skip.set('c1|S', 'bad');
+    gone.skip.set('c2|S', 'bad');
+    gone.want([{ ...fresh('LATE', 1, 'c1'), at: clock - 10 }, fresh('NEXT', 1, 'c1'), fresh('NEXT', 2, 'c2')]);
+    while (!answer) await sleep(10);
+    const waiting = gone.idle('c1', ['LATE0001', 'NEXT0001'], 5000);
+    if (gone.forget) gone.forget('c1');
+    const woke = await waiting;
+    const before = results.length;
+    answer({ ok: true, status: 200, json: { ok: true, status: 'done', kind: 'photo', desc: '晚到的说明' } });
+    await gone.idle('c2', ['NEXT0002'], 10000);
+    gone.deps.store.flush();
+    const accs = JSON.parse(fs.readFileSync(file, 'utf8')).accs;
+    check(woke && JSON.stringify(Object.keys(accs)) === '["c2"]' && accs.c2.KEEP0002 && accs.c2.NEXT0002 && !results.slice(before).some((x) => x.startsWith('c1|')), `删掉的号：记录文件里没有它了，晚到的结果也不写回去，别的号照常（剩 ${Object.keys(accs).join(',')}）`);
+    check(![...gone.fails.keys(), ...gone.skip.keys(), ...gone.pending.keys()].some((k) => k.startsWith('c1|')) && gone.skip.has('c2|S'), '删掉的号：内存里记的也清掉');
+    // 记录文件一时读不了的时候删号：读回来以后也不带上它
+    const blocked = new ImageStore(file, { now: () => clock });
+    const { readFileSync } = fs;
+    fs.readFileSync = (f, ...a) => { if (f === file) throw Object.assign(new Error('locked'), { code: 'EBUSY' }); return readFileSync(f, ...a); };
+    try { blocked.load(); if (blocked.forgetAccount) blocked.forgetAccount('c2'); } finally { fs.readFileSync = readFileSync; }
+    blocked.flush();
+    check(!JSON.parse(fs.readFileSync(file, 'utf8')).accs.c2, '记录文件读不了时删的号：能读了再去掉');
+  }
 
   // ---- 5. 图片下面的说明块 ----
   const RD = (mode) => RADIX[mode === 'dark' ? 'hexDark' : 'hex'];

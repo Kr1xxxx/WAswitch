@@ -317,6 +317,8 @@ class MemoryManager {
       const kb = m.memory.privateBytes || m.memory.workingSetSize;
       byPid.set(m.pid, kb / 1024);
     }
+    // 页面已经没了的号（反复出错停掉、停用）不再算；轻量号由下面的 extraUsage 重新记
+    for (const id of this.usageMB.keys()) if (!this.hooks.views.has(id)) this.usageMB.delete(id);
     for (const [id, mb] of (this.hooks.extraUsage ? this.hooks.extraUsage(byPid) : [])) this.usageMB.set(id, mb);
     for (const [id, view] of this.hooks.views) {
       const wc = view.webContents;

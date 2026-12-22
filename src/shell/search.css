@@ -2,7 +2,7 @@
 .page.sr-page { gap: 24px; }
 .sr-bar { display: flex; gap: 8px; }
 .sr-q { flex: 1; min-width: 0; height: var(--h-l); box-sizing: border-box; padding: 0 12px; border: var(--hair) solid var(--field); border-radius: var(--r-m); background: var(--white); font-size: var(--fs-m); color: var(--sand-12); }
-.sr-q::placeholder { color: var(--sand-9); opacity: 1; }
+.sr-q::placeholder { color: var(--sand-11); opacity: 1; }
 .sr-q:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
 .sr-go { flex: none; white-space: nowrap; }
 .sr-list { display: flex; flex-direction: column; gap: 20px; }

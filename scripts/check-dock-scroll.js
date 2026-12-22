@@ -1,6 +1,7 @@
 // 翻译页“收到的消息”列表：翻译过程中不能上下跳（shen 2026-10-27）。
 // 用真的 shell 页面 + 假的主进程，模拟慢翻译：每条消息 翻译中 → 译文，有时同一时刻推两次状态。
-// 检查：1) 滚到中间时，看着的那条消息一直在原处；2) 停在最底下时，新消息来了照样跟到底。
+// 检查：1) 滚到中间时，看着的那条消息一直在原处；2) 停在最底下时，新消息来了照样跟到底；
+// 3) AI 回复页往上翻着，把旧的一版放进输入框：列表不动，焦点留在这一版里，整个工作台不重建。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-dock-scroll.js（窗口要显示出来，不然没有动画帧；xvfb 下看不见）
 const path = require('path');
 const assert = require('assert');
@@ -114,6 +115,40 @@ const scenario = async (mode) => {
   return out;
 };
 
+const putOld = async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  let gets = 0;
+  const base = window.wa;
+  window.wa = new Proxy({}, { get: (_t, k) => (k === 'dockGet' ? async () => { gets += 1; return window.__dock || null; } : base[k]) });
+  const turns = [1, 2, 3, 4, 5].flatMap((i) => [{ who: 'me', kind: 'ask', text: `第 ${i} 次` }, { who: 'ai', kind: 'draft', reply: `Hallo Emma, Version ${i}. Das Modell ist wieder auf Lager. `.repeat(3), zh: `第 ${i} 版`, edited: false }]);
+  window.__insertResult = 'ok';
+  window.__cbs.state({ accounts: [{ id: 'a1', name: 'Lukas', color: '#3b82f6' }], groups: [], activeId: 'a1', page: 'account', panelOpen: true, panelTab: 'ai', platform: 'linux', collapsed: false });
+  window.__dock = { seq: 1, accountId: 'a1', readable: 'ok', title: 'Emma Schmidt', chatKey: 'eeeeeeeeeeeeeeee', draft: null, items: [], modes: { out: [], in: [] }, langs: ['德语'], target: '德语', autoTarget: '德语',
+    aiReply: true, aiOver: false, aiDraft: { turns, ask: '' }, aiCtx: { last: ['Hallo'], incomingSig: 's1' }, aiPrefs: { msgs: 20, model: 'auto' } };
+  window.__cbs.dock(JSON.parse(JSON.stringify(window.__dock)));
+  await wait(700);
+  const talk = () => document.querySelector('.ar-talk');
+  const btn = () => document.querySelector('.ar-card[data-turn-idx="1"] .ar-put');
+  const note = () => { const n = document.querySelector('.ar-note'); return n ? n.textContent : ''; };
+  const room = talk().scrollHeight - talk().clientHeight;
+  talk().scrollTop = 0;
+  await wait(150);
+  const host = document.querySelector('.ar-host');
+  gets = 0;
+  btn().click();
+  await wait(300);
+  const out = { room, top: talk().scrollTop, sameHost: host === document.querySelector('.ar-host'), gets, inserted: (window.__inserted || []).length, label: btn().textContent, note: /已贴进聊天框/.test(note()) };
+  await wait(1200);
+  window.__insertResult = 'chat_changed';
+  const box = document.querySelector('.ar-card[data-turn-idx="1"] .ar-reply');
+  box.focus();
+  box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+  await wait(300);
+  out.refused = /聊天已切换/.test(note());
+  out.focus = document.activeElement.dataset.k || document.activeElement.tagName;
+  return out;
+};
+
 // 一个窗口跑两轮，每轮重新加载页面（关掉再开新窗口，第二次加载会失败）
 let w = null;
 const errs = [];
@@ -172,6 +207,15 @@ app.whenReady().then(async () => {
   })()`);
   assert(empty, '没找到列表区的空状态 .empty-line');
   assert.deepStrictEqual([empty.text, empty.size, empty.color, empty.hint], ['先在左边点开一个聊天。', '14px', empty.want, false], `列表区空状态：${JSON.stringify(empty)}`);
+  // 3) AI 回复页：旧的一版放进输入框
+  await w.loadFile(path.join(__dirname, '..', 'src', 'shell', 'index.html'));
+  w.focus(); w.webContents.focus();
+  const put = await w.webContents.executeJavaScript(`(${putOld})()`);
+  assert(put.room > 200, `AI 列表够长 ${JSON.stringify(put)}`);
+  assert.deepStrictEqual([put.inserted, put.label, put.note], [1, '已放进', true], `放进去了，按钮和提示都在 ${JSON.stringify(put)}`);
+  assert.deepStrictEqual([put.top, put.sameHost, put.gets], [0, true, 0], `列表停在原处，工作台不整块重建，不多问一次主进程 ${JSON.stringify(put)}`);
+  assert.deepStrictEqual([put.refused, put.focus], [true, 'reply-1'], `没放进去：说明出来，光标留在这一版里 ${JSON.stringify(put)}`);
+  assert.deepStrictEqual(errs, [], '页面没有报错');
   console.log(`翻译页滚动自检通过（中间：${mid.frames.length} 帧位置不变，新消息出「新消息」，点了回到最新；底部：跟到最新；回复框无灰字提示；空状态一句话）`);
   app.exit(0);
 }).catch((e) => { console.error(e); app.exit(1); });

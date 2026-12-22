@@ -2146,12 +2146,11 @@ function panelData() {
     })),
   };
 }
-// MCP 修改客户资料（update_customer）和撤销用的接口，见 customer-mcp.js。改完让界面刷新客户名单
+// MCP 修改客户资料（update_customer）和撤销用的接口，见 customer-mcp.js
 Object.assign(mcpHooks, guardMcp(customerHooks({
   store: () => customerStore,
   findAcc: (id) => findAcc(id),
   parked: parkedCustomer,
-  onChange: () => { if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('panel:changed'); },
 })));
 
 // 跟进提醒：每分钟看一次，到时间的弹通知，只写名字（通知会显示在锁屏上，不写电话和备注）
@@ -3472,6 +3471,7 @@ function liteProxyUrl(acc) {
 }
 
 function startLite(acc) {
+  if (removing.has(acc.id)) return;
   const url = liteProxyUrl(acc);
   if (url === null) {
     setProblem(acc.id, {
@@ -3499,8 +3499,10 @@ function startLite(acc) {
 
 // 正在建页面的号：启动队列、切号按需加载与恢复可能同时启动同一个号，单飞共享同一在途 Promise
 const viewStarting = new Map();
+// 正在删、数据还没清完的号：清完以前不能再启动，不然账号没了页面还活着
+const removing = new Set();
 function startAccount(acc, loadDelay = 0) {
-  if (isParked(acc)) return Promise.resolve();
+  if (isParked(acc) || removing.has(acc.id)) return Promise.resolve();
   if (acc.teamNeedsProxy) { problems.set(acc.id, { ...TEAM_PROXY_PROBLEM }); return Promise.resolve(); }
   if (isLite(acc)) { startLite(acc); return Promise.resolve(); }
   if (viewStarting.has(acc.id)) return viewStarting.get(acc.id);
@@ -3868,8 +3870,8 @@ function openEditor(id, prefill = null, { focus = true } = {}) {
 async function removeAccount(id, { timeoutMs } = {}) {
   const acc = findAcc(id);
   if (!acc) return 'not_found';
-  // 已经有一个确认框在等用户时，不再叠第二个
-  if (activeConfirm) return 'busy';
+  // 已经有一个确认框在等用户时，不再叠第二个；正在删的号不再删一遍
+  if (activeConfirm || removing.has(id)) return 'busy';
   const abort = new AbortController();
   activeConfirm = { abort, accountIds: new Set([String(id)]) };
   const timer = timeoutMs ? setTimeout(() => abort.abort(), timeoutMs) : null;
@@ -3895,56 +3897,63 @@ async function removeAccount(id, { timeoutMs } = {}) {
   }
   if (response !== 1 || abort.signal.aborted || uiPrivacyLocked()) return 'cancelled';
   if (!findAcc(id)) return 'not_found';
-  swAuthTracker.forgetAccount(id);
-  hangGuard.forget(id);
-  netWatch.forget(id);
-  blindWatch.forget(id);
-  if (typeof syncProbe !== 'undefined') syncProbe?.abortAccount(id);
-  if (typeof fullSync !== 'undefined') fullSync?.onRemoveAccount(acc);
-  dropBootQueued(id);
-  const lite = isLite(acc);
-  if (lite) await liteHost.logout(id); else destroyView(id);
-  problems.delete(id);
-  exitIps.delete(id);
-  exitChanges.delete(id);
-  loginStates.delete(id);
-  liteStates.delete(id);
-  liteViews.delete(id);
-  liteUnreadChats.delete(id);
-  liteOpen.delete(id);
-  lastPeers.delete(id);
-  resetLiteBackfill(id);
-  manualFollowup.onRemoveAccount(id);
-  urTr.dropAccount(id);
-  urZoneDropAccount(id);
-  followup.forget(id);
-  mcp?.controller.gate.clearAccount(id);
-  notifier.forget(id);
-  clearDownloadToast();
-  chatNames().dropAccount(id);
-  if (translator) translator.forgetAccount(id);
-  if (trIpc.floatCore) trIpc.floatCore.forget(id);
-  memoryManager.forget(id);
-  avatars?.clear(id);
-  if (!lite) await session.fromPartition(`persist:wa-${id}`).clearStorageData();
-  if (team) team.forget(acc); // 来财那边坐席还在：记下来，同步时不再建回来
-  const wasPrimary = acc.primary;
-  accounts = accounts.filter((a) => a.id !== id);
-  trIpc.forgetDrafts(id); // 号已经不在了：之后晚到的草稿不再收
-  // 删掉主号后，第一个网页版账号自动成为主号
-  const newPrimary = wasPrimary ? accounts.find((a) => a.mode === 'web') : null;
-  if (newPrimary) newPrimary.primary = true;
-  saveAccounts();
-  primaryClash.delete(id);
-  // 主号换了：轻量小号只在保存时和主号比过出口，在后台和新主号再比一次（和在编辑里换主号一样）
-  if (newPrimary && accounts.some(isLite)) comparePrimary();
-  // 删掉磁盘上的数据文件夹；文件还被占用时删不掉，下次启动会再清理
-  const dir = lite ? liteDir(id) : partitionDir(id);
-  if (dir) fs.rm(dir, { recursive: true, force: true }, (e) => { if (e) console.warn(`暂时删不掉账号 ${id} 的数据，下次启动再清理`); });
-  if (page === 'editor' && editorId === id) page = 'account';
-  if (aiRequest && aiRequest.id === id) setAiRequest(null);
-  activate(visibleAccounts()[0]?.id ?? null);
-  return 'removed';
+  removing.add(id);
+  try {
+    swAuthTracker.forgetAccount(id);
+    hangGuard.forget(id);
+    netWatch.forget(id);
+    blindWatch.forget(id);
+    if (typeof syncProbe !== 'undefined') syncProbe?.abortAccount(id);
+    if (typeof fullSync !== 'undefined') fullSync?.onRemoveAccount(acc);
+    dropBootQueued(id);
+    const lite = isLite(acc);
+    if (lite) await liteHost.logout(id); else destroyView(id);
+    problems.delete(id);
+    exitIps.delete(id);
+    exitChanges.delete(id);
+    loginStates.delete(id);
+    liteStates.delete(id);
+    liteViews.delete(id);
+    liteUnreadChats.delete(id);
+    liteOpen.delete(id);
+    lastPeers.delete(id);
+    resetLiteBackfill(id);
+    manualFollowup.onRemoveAccount(id);
+    urTr.dropAccount(id);
+    urZoneDropAccount(id);
+    followup.forget(id);
+    mcp?.controller.gate.clearAccount(id);
+    notifier.forget(id);
+    clearDownloadToast();
+    chatNames().dropAccount(id);
+    if (translator) translator.forgetAccount(id);
+    if (trIpc.floatCore) trIpc.floatCore.forget(id);
+    memoryManager.forget(id);
+    avatars?.clear(id);
+    if (!lite) await session.fromPartition(`persist:wa-${id}`).clearStorageData();
+    if (team) team.forget(acc); // 来财那边坐席还在：记下来，同步时不再建回来
+    const wasPrimary = acc.primary;
+    accounts = accounts.filter((a) => a.id !== id);
+    trIpc.forgetDrafts(id); // 号已经不在了：之后晚到的草稿不再收
+    imageReader?.forget(id); // 识图的说明、付款信息也一样
+    // 删掉主号后，第一个网页版账号自动成为主号
+    const newPrimary = wasPrimary ? accounts.find((a) => a.mode === 'web') : null;
+    if (newPrimary) newPrimary.primary = true;
+    saveAccounts();
+    primaryClash.delete(id);
+    // 主号换了：轻量小号只在保存时和主号比过出口，在后台和新主号再比一次（和在编辑里换主号一样）
+    if (newPrimary && accounts.some(isLite)) comparePrimary();
+    // 删掉磁盘上的数据文件夹；文件还被占用时删不掉，下次启动会再清理
+    const dir = lite ? liteDir(id) : partitionDir(id);
+    if (dir) fs.rm(dir, { recursive: true, force: true }, (e) => { if (e) console.warn(`暂时删不掉账号 ${id} 的数据，下次启动再清理`); });
+    if (page === 'editor' && editorId === id) page = 'account';
+    if (aiRequest && aiRequest.id === id) setAiRequest(null);
+    // 删的不是正在看的号：留在原来的号上（findAcc 找不到停着的号，那种照旧换到第一个）
+    if (findAcc(activeId)) refresh(); else activate(visibleAccounts()[0]?.id ?? null);
+    return 'removed';
+  } finally {
+    removing.delete(id);
+  }
 }
 
 // 代理认证必须属于请求的 session；严禁向软件自身的后台/探测域名（laicrm.com/ipinfo.io）注入账号凭据。
@@ -4571,7 +4580,7 @@ function setupTeam() {
         manualFollowup.onPersonChanged();
         urTr.clear();
         urZoneMemo.clear();
-        crmQueue?.dropBad(); crmIpc?.reset(); avatars?.personChanged(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
+        crmQueue?.dropBad(); crmIpc?.reset(); avatars?.personChanged(); imageReader?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
         searchReset(); shelfClose();
       },
       onTokenGone: () => {
@@ -4586,7 +4595,7 @@ function setupTeam() {
         manualFollowup.onTokenGone();
         urTr.clear();
         urZoneMemo.clear();
-        crmIpc?.reset(); avatars?.clear(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
+        crmIpc?.reset(); avatars?.clear(); imageReader?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
         searchReset(); shelfClose();
       },
       onUpgradeRequired,
@@ -5225,24 +5234,6 @@ onShell('panel:tab', (tab, opts) => {
   panelTab = tab;
   togglePanel(true);
 });
-handleShell('panel:data', () => panelData());
-handleShell('cust:save', (data) => {
-  if (!data || typeof data !== 'object') return null;
-  const existing = typeof data.id === 'string' ? customerStore.get(data.id) : null;
-  if (existing && parkedCustomer(existing)) return null;
-  const accountId = typeof data.accountId === 'string' && findAcc(data.accountId) ? data.accountId : (customerStore.get(data.id)?.accountId || activeId || '');
-  const ok = customerStore.upsert({ id: data.id, accountId, name: data.name, phone: data.phone, note: data.note, tags: data.tags, followUpAt: data.followUpAt, lang: data.lang });
-  if (ok) trIpc.pushFloat(); // 悬浮窗和面板的目标语言可能跟着这个客户变
-  return ok ? panelData() : null;
-});
-handleShell('cust:delete', (id) => {
-  const snap = typeof id === 'string' ? customerStore.get(id) : null;
-  const old = snap && !parkedCustomer(snap) ? customerStore.remove(id) : false;
-  if (old) {
-    offerUndo({ kind: 'panel', where: 'panel', text: `已删除「${shortName(old.name || old.phone)}」` }, () => { customerStore.restore(old); trIpc.pushFloat(); });
-  }
-  return panelData();
-});
 // 返回有没有真的写进剪贴板：界面只在成功时打对勾
 handleShell('panel:copy', (text) => copyText(text));
 // 插入到聊天框（翻译页、AI 回复页的「放进输入框」）：做法见 compose-insert.js。
@@ -5316,7 +5307,6 @@ function rememberNumber(accountId, digits, name) {
   if (old && (!nm || nm === old.name)) return;
   if (!customerStore.upsert(old ? { ...old, name: nm } : { accountId, name: nm, phone: `+${digits}` })) return;
   trIpc.pushFloat(); // 回复的目标语言可能跟着这个客户
-  if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('panel:changed');
 }
 // 开聊页号码框下面那一行（边打边看）：认出的国家、整理好的号码、国家码是不是按所选的号补的、位数对不对、
 // 客户当地时区、客户资料里已有的客户（所选的号下的优先；停着的号下的不算）。打开时主进程再按同一套规则算一遍

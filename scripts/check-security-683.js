@@ -1665,7 +1665,7 @@ test('R2 Blocker-2: crm-card + dock 双向解罩守卫（loading->ready/429 解�
     // ③ 联动 src/shell/dock.js 的真实 dockOnState：A -> B -> A 快切回命中 alreadyOnChat + clearSwitching() 恢复 Alice
     const dockSrc = fs.readFileSync(path.join(ROOT, 'src', 'shell', 'dock.js'), 'utf8');
     const fnStart = dockSrc.indexOf('function dockOnState(st)');
-    const fnEnd = dockSrc.indexOf('window.wa.onDock(dockOnState);', fnStart);
+    const fnEnd = dockSrc.indexOf('const dockMoved = ', fnStart);
     assert.ok(fnStart > 0 && fnEnd > fnStart);
     let syncCalls = 0;
     const dockCtx = {

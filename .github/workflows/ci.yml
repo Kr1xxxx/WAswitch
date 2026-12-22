@@ -162,6 +162,8 @@ jobs:
         run: node scripts/check-insert-chat.js
       - name: 工作台选着译文时列表重画不弄没选区
         run: xvfb-run -a npx electron --no-sandbox scripts/check-dock-select.js
+      - name: 按着鼠标时来了推送，点击不丢自检
+        run: xvfb-run -a npx electron --no-sandbox scripts/check-press-render.js
       - name: 工作台页签只放页签、自动翻译开关在「回复」那一行、回复框一层白框、任何时候只有一个黑色主按钮
         run: xvfb-run -a npx electron --no-sandbox scripts/check-dock-compose.js
       - name: 翻译页 ⇄（没翻过先认原文语言）
@@ -210,6 +212,8 @@ jobs:
         run: node scripts/check-avatar.js && xvfb-run -a npx electron --no-sandbox scripts/check-avatar-page.js
       - name: 页面崩溃重建和保存设置同时发生
         run: xvfb-run -a node scripts/check-view-race.js
+      - name: 删除账号（删别的号不换号、清数据期间点不开）
+        run: xvfb-run -a node scripts/check-remove-account.js
       - name: 写盘一直失败时软件照常打开、不退出
         run: xvfb-run -a node scripts/check-write-fail.js
       - name: 工作台每次打开、换号、换客户都在翻译页

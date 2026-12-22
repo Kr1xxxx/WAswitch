@@ -257,19 +257,8 @@ function setupTranslateIpc(ctx) {
     return { ...r, target };
   }
   handleShell('seltr:translate', ({ accountId, text } = {}) => (accountId === ctx.activeId ? selTranslate(text) : { error: '当前账号变了，请重新选', kind: 'input' }));
-  // 当前对话对上的客户（用客户填的语言翻译）。只在用户点翻译时读一次对话标题，隔离环境只读，不碰页面
+  // 当前对话对上的客户（用客户填的语言翻译）
   const chatCustomer = (accId, title) => matchChatCustomer(ctx.customerStore.list().filter((c) => !parkedCustomer(c)), accId, title);
-  handleShell('tr:chatlang', async (accountId) => {
-    const acc = findAcc(accountId);
-    if (!acc || accountId !== ctx.activeId || ctx.page !== 'account' || ctx.locked || isLite(acc) || problems.has(acc.id)) return null;
-    const view = views.get(acc.id);
-    if (!view || view.webContents.isDestroyed()) return null;
-    const r = await waPage.readOpenChat(view.webContents);
-    if (!r.ok || accountId !== ctx.activeId) return null;
-    const c = chatCustomer(acc.id, r.title);
-    return { title: r.title, lang: c ? c.lang : '', name: c ? c.name : '' };
-  });
-  handleShell('tr:lang', ({ accountId, lang } = {}) => { if (findAcc(accountId)) ctx.translator.setAccountLang(accountId, lang); return trState(); });
   handleShell('tmode:save', (data) => {
     if (!data || typeof data !== 'object') return { error: '数据不对' };
     const rec = ctx.modeStore.upsert({ id: data.id, name: data.name, direction: data.direction, prompt: data.prompt, temperature: data.temperature });

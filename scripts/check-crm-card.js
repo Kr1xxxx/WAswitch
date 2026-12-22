@@ -150,6 +150,7 @@ app.whenReady().then(async () => {
     await page(`window.__replies.push((req) => Promise.resolve({ ok: true, customer: ${F}.customer({ version: 4, tags: req.fields.tags, card: (() => { const c = ${F}.card(); c.facts.find((r) => r.key === 'tags').items = req.fields.tags; return c; })() }) })); 1`);
     await click('.lc-addtag');
     await wait();
+    check(await page(`(() => { const i = document.querySelector('.lc-tagin'), p = i.parentElement; return Math.abs(p.getBoundingClientRect().right - i.getBoundingClientRect().right) < 1 && i.getBoundingClientRect().width >= 96; })()`), '新标签的输入框用满这一行剩下的宽度');
     await type('.lc-tagin', '样品');
     await key('.lc-tagin', { key: 'Enter', isComposing: true });
     check((await calls('save')).length === 0, '标签框里选字时的回车不存');

@@ -55,6 +55,22 @@ app.whenReady().then(async () => {
       }
     }
 
+    // ---- 复制按钮：复制成了才说「已复制」 ----
+    await load();
+    const copyBtn = (how) => js(async (h) => {
+      const real = window.mcp.copy;
+      if (h === 'throw') window.mcp.copy = async () => { throw new Error('clip'); };
+      if (h === 'false') window.mcp.copy = async () => false;
+      const b = document.querySelector('[data-copy]');
+      const label = b.textContent;
+      await b.onclick();
+      window.mcp.copy = real;
+      return { title: b.title, kept: !!label && b.textContent === label, tick: b.classList.contains('copy-ok') };
+    }, how);
+    assert.deepStrictEqual(await copyBtn('throw'), { title: '', kept: true, tick: false }, '复制报错：不说「已复制」');
+    assert.deepStrictEqual(await copyBtn('false'), { title: '', kept: true, tick: false }, '没有可复制的：不说「已复制」');
+    assert.deepStrictEqual(await copyBtn('ok'), { title: '已复制', kept: false, tick: true }, '复制成了：打对勾');
+
     // ---- 2. 开关的颜色 ----
     await load({ layer2: true, drafts: true, customers: true, helpers: true, customerEdit: true, preview: false });
     await wait(500); // 等开关变色的过渡（--fx 250ms）走完
@@ -114,6 +130,8 @@ app.whenReady().then(async () => {
     let L = await layout();
     assert.deepStrictEqual([L.bad, L.wide, L.scroll], [[], [], 0], `默认大小（内容宽 ${L.width}）：${JSON.stringify(L)}`);
     for (const d of L.desc) assert(d.lines <= 2, `默认大小下开关名和后果最多两行：${JSON.stringify(d)}`);
+    const gapOf = () => js(() => { const b = document.getElementById('regenerate').getBoundingClientRect(); const e = document.getElementById('noClients'); const up = e.hidden ? document.querySelector('table') : e; return Math.round(b.top - up.getBoundingClientRect().bottom); });
+    assert.strictEqual(await gapOf(), 10, '客户端表格和「断开全部并更换 token」隔 10px');
     await shot('mcp-settings-620');
     await js(() => document.getElementById('layer2').closest('label').scrollIntoView());
     await shot('mcp-settings-620-perms');

@@ -173,7 +173,9 @@ $('regenerate').onclick = async (e) => {
 for (const b of document.querySelectorAll('[data-copy]')) {
   const label = b.textContent;
   b.onclick = async () => {
-    await window.mcp.copy(b.dataset.copy);
+    let ok = false;
+    try { ok = (await window.mcp.copy(b.dataset.copy)) !== false; } catch { /* 没复制成 */ }
+    if (!ok) return; // 没复制成：不打对勾，原来的文字留着，可以再点
     clearTimeout(b._t);
     if (!b.classList.contains('copy-ok')) b.style.minWidth = `${b.offsetWidth}px`;  // 高度由 CSS 固定
     b.replaceChildren(Icons.svg('check', 14));

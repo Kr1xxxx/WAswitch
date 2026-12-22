@@ -2,6 +2,7 @@
 // 1) 打字停手后、翻译后、改译文后都存草稿（按 号 + chatKey）；2) 换对话时马上把上一个对话的写下来，回复框换成新对话的（正在打字也换）；
 // 3) 切回来、重启（重新加载页面）都从主进程给的 draft 恢复，包括“已手动修改”；4) 翻译途中换了对话，译文不落到新对话；
 // 5) 还没认出对话时写的，认出来后归到那个对话；6) 清空回复框也发出去（主进程收到空的就删）。
+// 7) 光标在回复框里时在别处换了号：打到一半的字存成原来那个号的草稿，第一下「放进输入框」就能放进新号，换回来字还在。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-dock-draft.js
 const path = require('path');
 const assert = require('assert');
@@ -18,7 +19,8 @@ const helpers = () => {
     paused: '', auto: true, dailyCap: 500, hasProvider: true, primaryId: 'cloud', fallbackId: '',
     providers: [{ id: 'cloud', name: '来财', model: 'DeepSeek' }], modes: { out: [{ id: 'o', name: '标准' }], in: [{ id: 'i', name: '收到' }] }, inModeId: 'i',
     langs: ['英语', '德语'], target: '英语', targetSrc: 'default', autoTarget: '英语', canRemember: true, ...over });
-  window.__push = (over) => { const d = window.__base(over); window.__dock = d; window.__cbs.dock(JSON.parse(JSON.stringify(d))); };
+  // 和真的主进程一样带编号：晚到的旧状态不能盖掉新的
+  window.__push = (over) => { window.__seq = (window.__seq || 0) + 1; const d = { ...window.__base(over), seq: window.__seq }; window.__dock = d; window.__cbs.dock(JSON.parse(JSON.stringify(d))); };
   window.__wait = (ms) => new Promise((r) => setTimeout(r, ms));
   window.__type = (sel, str) => { const el = document.querySelector(sel); el.focus(); for (const c of str) { el.value += c; el.dispatchEvent(new Event('input', { bubbles: true })); } };
   window.__enter = () => document.querySelector('.dk-in').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
@@ -243,6 +245,53 @@ const part4 = async () => {
 };
 
 // 对方写中文（shen 2026-11-06）：自动选择时写中文不调模型，原文就是译文；手动选了语言照常翻；写外文翻成中文
+// 不在软件界面里点（快捷键、通知、点 WhatsApp 页面）换了号，光标还留在工作台的框里
+const part6 = async () => {
+  const out = {};
+  const KA = 'aaaaaaaaaaaaaaaa'; const KB = 'bbbbbbbbbbbbbbbb';
+  const state = (activeId, panelTab) => window.__cbs.state({ accounts: [{ id: 'a1', name: 'Shop', color: '#3b82f6' }, { id: 'a2', name: 'Lyon', color: '#3b82f6' }], groups: [], activeId, page: 'account', panelOpen: true, panelTab, platform: 'linux', collapsed: false });
+  const oliver = { accountId: 'a2', title: 'Oliver Bennett', chatKey: KB, draft: { text: 'hi', out: 'Hello Oliver', src: 'hi', edited: false, fixed: false, warn: [], ai: false } };
+  window.__insertResult = 'ok';
+  window.__inserted = []; window.__drafts = [];
+  // 翻译页：打到一半（还没到 300 毫秒，没存过）换号
+  state('a1', 'translate'); window.__push({ chatKey: KA });
+  await window.__wait(100);
+  window.__type('.dk-in', '您好，这款');
+  state('a2', 'translate'); window.__push(oliver);
+  await window.__wait(200);
+  out.saved = window.__last(KA);
+  out.box = window.__box();
+  document.querySelector('.dk-insert').click();
+  await window.__wait(100);
+  out.inserted = window.__inserted.slice();
+  out.pushAfter = window.__box().out;
+  state('a1', 'translate'); window.__push({ chatKey: KA, draft: out.saved && out.saved.d });
+  await window.__wait(200);
+  out.back = window.__box().text;
+  // 状态先到、对话晚到：中间接着打的字还算原来那个号的
+  window.__type('.dk-in', '有');
+  state('a2', 'translate');
+  out.midFocus = document.activeElement.className;
+  window.__type('.dk-in', '货');
+  window.__push(oliver);
+  await window.__wait(200);
+  out.mid = window.__last(KA);
+  out.midBox = window.__box().text;
+  // AI 回复页：要求写到一半换号
+  const ai = (over) => window.__push({ aiReply: true, aiOver: false, aiCtx: { last: ['Hi'], incomingSig: 's1' }, aiPrefs: { msgs: 20, model: 'auto' }, ...over });
+  window.__aiDrafts = []; window.__inserted = [];
+  state('a1', 'ai'); ai({ chatKey: KA, aiDraft: null });
+  await window.__wait(200);
+  window.__type('[data-k="ask"]', '写得客气');
+  state('a2', 'ai'); ai({ accountId: 'a2', title: 'Oliver Bennett', chatKey: KB, aiDraft: { turns: [{ who: 'me', kind: 'ask', text: 'x' }, { who: 'ai', kind: 'draft', reply: 'Dear Oliver', zh: '你好', edited: false }], ask: '' } });
+  await window.__wait(200);
+  out.aiSaved = [...window.__aiDrafts].reverse().find((x) => x.chat === KA) || null;
+  document.querySelector('.ar-put').click();
+  await window.__wait(100);
+  out.aiInserted = window.__inserted.slice();
+  return out;
+};
+
 const part5 = async () => {
   const out = {};
   window.__cbs.state({ accounts: [{ id: 'a1', name: 'Shop', color: '#3b82f6' }], groups: [], activeId: 'a1', page: 'account', panelOpen: true, panelTab: 'translate', platform: 'linux', collapsed: false });
@@ -393,6 +442,19 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(r5.manual, { calls: 2, target: '德语', out: 'TR(德语):您好' }, `手动选了语言照常翻 ${JSON.stringify(r5.manual)}`);
   assert.deepStrictEqual(r5.enter, { calls: 2, inserted: ['好的'] }, `对方写中文按回车直接放进输入框 ${JSON.stringify(r5.enter)}`);
   assert.deepStrictEqual(r5.same, { calls: 0, inserted: ['10:30 ok'] }, `译文和原文一样时放进输入框不再翻 ${JSON.stringify(r5.same)}`);
+  await w.loadFile(path.join(__dirname, '..', 'src', 'shell', 'index.html'));
+  await w.webContents.executeJavaScript(`(${helpers})()`);
+  w.focus(); w.webContents.focus();
+  const r6 = await w.webContents.executeJavaScript(`(${part6})()`);
+  assert.deepStrictEqual(r6.inserted, ['Hello Oliver'], `换号后第一下「放进输入框」就放进去 ${JSON.stringify(r6)}`);
+  assert(r6.saved && r6.saved.acc === 'a1' && r6.saved.d.text === '您好，这款', `打到一半的字存成原来那个号的草稿 ${JSON.stringify(r6.saved)}`);
+  assert.strictEqual(r6.box.text, 'hi', `换号后回复框是新号的草稿 ${JSON.stringify(r6.box)}`);
+  assert.strictEqual(r6.back, '您好，这款', `换回来字还在 ${JSON.stringify(r6.back)}`);
+  assert(/dk-in/.test(r6.midFocus), `换号重画后光标还在回复框里 ${r6.midFocus}`);
+  assert(r6.mid && r6.mid.acc === 'a1' && r6.mid.d.text === '您好，这款有货', `对话还没到时接着打的字也算原来那个号的 ${JSON.stringify(r6.mid)}`);
+  assert.strictEqual(r6.midBox, 'hi', `新号的草稿没混进别的字 ${JSON.stringify(r6.midBox)}`);
+  assert(r6.aiSaved && r6.aiSaved.acc === 'a1' && r6.aiSaved.d.ask === '写得客气', `AI 页写到一半的要求存在原来那个号 ${JSON.stringify(r6.aiSaved)}`);
+  assert.deepStrictEqual(r6.aiInserted, ['Dear Oliver'], `AI 页换号后第一下也放进去 ${JSON.stringify(r6.aiInserted)}`);
   assert.deepStrictEqual(errs, [], '页面没有报错');
   console.log('回复草稿自检通过（停手存、翻译存、换对话先存再换、切回和重启恢复、翻译途中换对话不串、未认出对话时归位、清空删、空对话、刚换对话就打字、放进输入框后不留、换号换对话回翻译页）');
   app.exit(0);
