@@ -114,6 +114,8 @@ app.whenReady().then(async () => {
     let L = await layout();
     assert.deepStrictEqual([L.bad, L.wide, L.scroll], [[], [], 0], `默认大小（内容宽 ${L.width}）：${JSON.stringify(L)}`);
     for (const d of L.desc) assert(d.lines <= 2, `默认大小下开关名和后果最多两行：${JSON.stringify(d)}`);
+    const gapOf = () => js(() => { const b = document.getElementById('regenerate').getBoundingClientRect(); const e = document.getElementById('noClients'); const up = e.hidden ? document.querySelector('table') : e; return Math.round(b.top - up.getBoundingClientRect().bottom); });
+    assert.strictEqual(await gapOf(), 10, '客户端表格和「断开全部并更换 token」隔 10px');
     await shot('mcp-settings-620');
     await js(() => document.getElementById('layer2').closest('label').scrollIntoView());
     await shot('mcp-settings-620-perms');

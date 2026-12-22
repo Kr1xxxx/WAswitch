@@ -279,6 +279,48 @@ app.whenReady().then(async () => {
     `轻量号搜索框聚焦应保留全局 2px --focus 焦点环，实际 ${JSON.stringify(liteFocus)}`,
   );
 
+  // 1d) 未读角标不盖图标和头像字、不被裁；静音图标不挤名字；键盘焦点环画在行里面
+  const badgeAccs = accounts.map((a) => (a.id === 'a1' ? { ...a, unread: 120 } : a.id === 'a2' ? { ...a, name: 'Marco 西班牙', muted: true, unread: 12 }
+    : a.id === 'a3' ? { ...a, muted: true, problemShort: '代理断开，端口没有打开，正在自动重试', unread: 5 } : a.id === 'a5' ? { ...a, phone: '', muted: true } : a));
+  for (const collapsed of [false, true]) {
+    await push({ activeId: 'a1', page: 'account', collapsed, accounts: badgeAccs });
+    const bell = await js(() => {
+      const b = document.querySelector('#side .bell'); const d = b.querySelector('.dot').getBoundingClientRect(); const i = b.querySelector('svg').getBoundingClientRect();
+      return { text: b.querySelector('.dot').textContent, over: d.bottom - i.top, right: document.querySelector('#side').getBoundingClientRect().right - d.right };
+    });
+    assert(bell.text === '99+' && bell.over <= 2 && bell.right >= 0, `${collapsed ? '收起' : '展开'}时铃铛角标不盖住铃铛、不出侧栏：${JSON.stringify(bell)}`);
+  }
+  await js(() => { document.querySelector('#side .list').scrollTop = 0; });
+  const dots = await js(() => [...document.querySelectorAll('#side .acc-row .dot')].map((d) => {
+    const r = d.getBoundingClientRect(); const a = d.parentElement.getBoundingClientRect(); const l = d.closest('.list').getBoundingClientRect();
+    return { text: d.textContent, down: r.bottom - a.top, top: r.top - l.top, right: l.right - r.right };
+  }));
+  assert(dots.some((d) => d.text === '9+') && dots.every((d) => d.down <= 10 && d.top >= 0 && d.right >= 0), `收起时头像角标少盖字、不被列表裁掉：${JSON.stringify(dots)}`);
+  await push({ activeId: 'a1', page: 'account', accounts: badgeAccs.slice(0, 6) }); // 号少，没有滚动条占宽度
+  const mutes = await js(() => Object.fromEntries([...document.querySelectorAll('#side .acc-row')].filter((r) => r.querySelector('.mute')).map((r) => {
+    const n = r.querySelector('.name-text'); const m = r.querySelector('.mute'); const i = m.querySelector('svg').getBoundingClientRect(); const box = (m.closest('.sub') || r).getBoundingClientRect();
+    return [n.textContent, { cut: n.scrollWidth > n.clientWidth, inSub: !!m.closest('.sub'), title: m.title, shown: i.width === 13 && i.right <= box.right + 0.5 }];
+  })));
+  const muteOk = { cut: false, inSub: true, title: '不弹通知', shown: true };
+  assert.deepStrictEqual([mutes['Marco 西班牙'], mutes['Sophie FR']], [muteOk, muteOk], `静音图标在第二行（问题写得很长时也露全），名字不被挤短：${JSON.stringify(mutes)}`);
+  assert.deepStrictEqual(mutes['Europe Account 5'] && [mutes['Europe Account 5'].inSub, mutes['Europe Account 5'].shown], [false, true], `没有第二行的号，静音图标放在名字右边：${JSON.stringify(mutes)}`);
+  const ring = (sel) => js((s) => { const el = document.querySelector(s); el.focus(); const cs = getComputedStyle(el); return [cs.outlineStyle, cs.outlineWidth, cs.outlineOffset]; }, sel);
+  w.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });
+  w.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' });
+  await wait(80);
+  const inRing = ['solid', '2px', '-2px'];
+  assert.deepStrictEqual([await ring('#side .acc-row'), await ring('#side .group-head')], [inRing, inRing], '侧栏账号行、分组头的焦点环画在里面，不被列表裁掉');
+  await push({ page: 'settings', panelOpen: false });
+  assert.deepStrictEqual(await ring('#side .tab'), inRing, '设置导航的焦点环画在里面');
+
+  // 1e) 开聊历史：名字很长时省略名字，号码始终完整
+  await push({ page: 'opennum', panelOpen: false, openHistory: [{ accountId: 'a1', phone: '+49 151 2345 6789', name: 'Friseurbedarf Schneider Großhandel Süddeutschland', at: Date.now() }] });
+  const oh = await js(() => {
+    const who = document.querySelector('.oh-who').getBoundingClientRect(); const n = document.querySelector('.oh-name'); const num = document.querySelector('.oh-num');
+    return { cut: n.scrollWidth > n.clientWidth, num: num.textContent, full: num.getBoundingClientRect().right <= who.right + 0.5 && num.scrollWidth <= num.clientWidth + 1 };
+  });
+  assert.deepStrictEqual(oh, { cut: true, num: '+49 151 2345 6789', full: true }, `开聊历史号码显示全：${JSON.stringify(oh)}`);
+
   // 2) Electron user-select: none 铁律（主壳、顶栏、工作台、翻译页、设置页、关于页）
   await push({ activeId: 'a1', page: 'account', panelOpen: true, panelTab: 'translate' });
   const mainSel = await js(() => {
@@ -327,6 +369,11 @@ app.whenReady().then(async () => {
   assert.strictEqual(tpSel.head, 'none', `翻译页标题应为 none，实际 ${tpSel.head}`);
   assert.strictEqual(tpSel.histHead, 'none', `最近记录标题应为 none，实际 ${tpSel.histHead}`);
   assert.strictEqual(tpSel.text, 'text', `翻译页文本框应为 text，实际 ${tpSel.text}`);
+
+  const histVis = () => js(() => getComputedStyle(document.querySelector('.tp-hist-head')).visibility);
+  assert.strictEqual(await histVis(), 'hidden', '还没有记录时不显示「最近记录」标题');
+  await js(() => { tp.hist.push({ src: '有货', out: 'Auf Lager', at: Date.now() }); tpHist(true); });
+  assert.strictEqual(await histVis(), 'visible', '有了记录就显示「最近记录」');
 
   // 设置页 › 快捷设置：标题、标签、磁贴、按钮全为 none，且分组采用 14px 圆角纯白卡 + 拨动开关
   await push({ page: 'settings', panelOpen: false });
