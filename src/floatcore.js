@@ -75,7 +75,6 @@ const keyedId = (dataId) => REAL_ID.test(String(dataId)) || !!synth(dataId);
 const idShape = (dataId) => (REAL_ID.test(String(dataId)) ? '带号码' : synth(dataId) ? '无前缀' : HASHED_ID.test(String(dataId)) ? '按内容' : '其他');
 const msgHash = (accId, dataId) => hashOf(accId, msgKey(dataId));
 const chatHash = (accId, dataId) => hashOf(accId, `chat|${chatOf(dataId)}`);
-const PHONE_CHAT = /@(?:c\.us|s\.whatsapp\.net)$/;
 // 核对过的 pair（{ pn, lid }）对得上这次读到的消息：消息编号里正好是两个对话编号，一个是这个号码的、一个是这个隐私编号。
 // 返回两边各一条消息的编号 { pn, lid }，对不上返回 null
 const pairChats = (msgs, pair) => {
