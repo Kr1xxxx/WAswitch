@@ -52,6 +52,7 @@ const K_STK = '7E9D4A6F3B2C1D0E5F6A7B8C9D0E1F2A';
 const K_EMO = '8F0E5B7A4C3D2E1F6A7B8C9D0E1F2A3B';
 const K_QUO = '9A1F6C8B5D4E3F2A7B8C9D0E1F2A3B4C';
 const K_VID = 'AB207D9C6E5F4A3B8C9D0E1F2A3B4C5D';
+const K_CLK = 'CD429FBE8A7B6C5D0E1F2A3B4C5D6E7F';
 const K_OLD = 'BC318EAD7F6A5B4C9D0E1F2A3B4C5D6E';
 
 // 按 WhatsApp 的办法加密（info：图片 'WhatsApp Image Keys'）
@@ -84,14 +85,15 @@ const pic = (k) => `<div role="button" aria-label="Open picture" class="x1"><img
 const Y = new Date(Date.now() - 24 * 3600 * 1000);
 const DAY = `${Y.getMonth() + 1}/${Y.getDate()}/${Y.getFullYear()}`;
 const caption = (text) => `<div class="copyable-text" data-pre-plain-text="[06:29, ${DAY}] Emma Schneider: "><div><span dir="ltr" data-testid="selectable-text" class="selectable-text"><span>${text}</span></span></div></div>`;
-const row = (k, inner, mine = false) => `<div role="row"><div tabindex="-1" data-id="${k}" class="x1n2onr6"><div class="_amjv"><div class="r${mine ? ' o' : ''}"><div data-testid="msg-container" class="x9f619">${mine ? '' : TAIL}${inner}<div class="m"><div data-testid="msg-meta"><span>06:31</span>${mine ? '<span data-icon="msg-dblcheck"></span>' : ''}</div></div></div></div></div></div></div>`;
+const row = (k, inner, mine = false) => `<div role="row"><div tabindex="-1" data-id="${k}" class="x1n2onr6"><div class="_amjv"><div class="r${mine ? ' o' : ''}"><div data-testid="msg-container" class="x9f619">${mine ? '' : TAIL}${inner}<div class="m"><div data-testid="msg-meta"><span dir="auto">06:31</span>${mine ? '<span data-icon="msg-dblcheck"></span>' : ''}</div></div></div></div></div></div></div>`;
 const quote = '<div data-testid="quoted-message" role="button" aria-label="引用的消息"><img src="data:image/jpeg;base64,/9j/" width="120" height="80" alt=""><span>照片</span></div>';
 const EMOJI = '<img alt="👍" class="emoji" width="20" height="20" src="data:image/png;base64,iVBOR">';
 const rows = [
   row(K_TEXT, caption('Guten Morgen!')),
+  row(K_CLK, caption('15:03')),
   row(K_IMG, pic(K_IMG)),
   row(K_CAP, pic(K_CAP) + caption('Wie dieses hier')),
-  row(K_PAY, pic(K_PAY)),
+  row(K_PAY, pic(K_PAY)).replace('data-testid="msg-meta"', 'class="meta-x"').replace('06:31', '6:31 PM'), // 时间那块没有标记、12 小时制
   row(K_OWN, pic(K_OWN), true),
   row(K_STK, `<img class="pic" style="width:160px;height:160px" src="blob:https://web.whatsapp.com/${K_STK.toLowerCase()}" alt="">`),
   row(K_EMO, caption(`Super ${EMOJI}`)),
@@ -162,6 +164,8 @@ app.whenReady().then(async () => {
   const read = await waPage.readOpenChat(wc);
   const of = (k) => read.ok && read.msgs.find((m) => m.raw === k);
   check(read.ok && of(K_IMG) && of(K_IMG).img === 1 && of(K_IMG).text === '' && of(K_IMG).out === false, `客户没写说明文字的图片：img、没有文字（${JSON.stringify(of(K_IMG))}）`);
+  check(of(K_PAY).img === 1 && of(K_PAY).text === '' && of(K_VID).text === '' && of(K_OWN).text === '', `气泡上的时间不当成图片、视频的文字（${JSON.stringify([of(K_PAY).text, of(K_VID).text, of(K_OWN).text])}）`);
+  check(of(K_CLK) && of(K_CLK).text === '15:03', '客户自己打的「15:03」照常是文字');
   check(of(K_CAP) && of(K_CAP).img === 1 && of(K_CAP).text === 'Wie dieses hier', `带说明文字的图片：img，说明文字照常读到（${JSON.stringify(of(K_CAP))}）`);
   check(of(K_OWN) && of(K_OWN).out === true && of(K_OWN).img === undefined, '自己发的图片不算');
   check(of(K_EMO) && of(K_EMO).img === undefined && /Super/.test(of(K_EMO).text), `正文里的表情不算图片（${JSON.stringify(of(K_EMO))}）`);
