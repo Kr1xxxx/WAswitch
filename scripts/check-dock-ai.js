@@ -570,6 +570,7 @@ const run = async () => {
   out.copyAndSelectCss = { copied: window.__copies.slice(), copyBtnText, userSelect };
 
   // 7) 活跃选区重绘保护：在 .ar-host 内拖选文字时，2 秒轮询推来新状态暂缓重绘、选区不丢失；选区清掉后补画
+  document.activeElement.blur(); // 用鼠标选字时焦点会离开写要求的框（放进输入框以后焦点还留在框里）
   const sayNode = document.querySelector('.ar-latest .ar-ai-say');
   const rng = document.createRange();
   rng.setStart(sayNode.firstChild, 0);

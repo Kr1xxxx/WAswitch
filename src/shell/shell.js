@@ -1766,7 +1766,8 @@ function crmPlace(scroll) {
 
 // 导入结果：新加几条，已经有的、内容不全的各跳过几条
 const importSay = (r, unit) => `导入了 ${r.added} ${unit}${r.dup ? `，${r.dup} ${unit}已经有了` : ''}${r.bad ? `，${r.bad} ${unit}内容不全跳过` : ''}`;
-function panelSay(msg, bad = false) { pn.msg = msg; pn.bad = bad; renderPanel(true); }
+// 只记下结果，不重画：调 panelInsert 的 dockInsert、arInsert 自己会读 pn.msg 再画（整块重建会把列表滚到底、丢焦点）
+function panelSay(msg, bad = false) { pn.msg = msg; pn.bad = bad; }
 // chat：这段是给哪个对话写的 { chatKey, title }（面板上显示的那个对话）。主进程对一遍页面上现在打开的，换了对话就不放
 async function panelInsert(text, chat) {
   const acc = active();
