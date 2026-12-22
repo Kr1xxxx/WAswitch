@@ -38,6 +38,7 @@ const ar = {
   acc: null,
   key: '', // `${号}|${chatKey}`，chatKey 为空表示尚未识别出的新对话
   emptyTitle: '', // 未识别出 chatKey 时记住当前对话标题，识别出来同人才归属
+  req: null, // 最近发出的一条请求 { run, key }
   turns: [], // 从旧到新：{ who:'me', kind:'ask', text, label? } / { who:'ai', kind:'draft', reply, zh, say?, edited, aiText? } / { who:'ai', kind:'answer', text }
   ask: '', // 底部框里未发出的草稿
   prefs: { msgs: 20, model: 'auto', thinking: '', len: 'normal' }, // 读最近几条聊天 + 选用的模型 + 自己选的思考等级（'' = 没选过，用公司的）+ 回复长度（主进程持久化，所有对话共用）
@@ -374,6 +375,7 @@ function arAdopt(st) {
   // 尚未识别出 chatKey 时起草的内容，识别出同一人对话后归属到该对话
   if (ar.key && oldAcc === st.accountId && !oldChat && st.chatKey && !st.aiDraft && (arHas() || (ar.busy && ar.pend)) && ar.emptyTitle && title === ar.emptyTitle) {
     ar.key = key;
+    if (ar.busy && ar.req) ar.req.key = key; // 正在写的这一条也跟过来，不然回来时当成别的对话的丢掉，一直停在「正在写」
     ar.emptyTitle = '';
     ar.sent = '';
     arSyncIncoming(st);
@@ -427,6 +429,7 @@ async function arSend(text, label = '', topic = '') {
   const target = arTarget(st);
   const sentKey = st.accountId ? `${st.accountId}|${st.chatKey || ''}` : '';
   const p = { run: ++ar.run, key: sentKey };
+  ar.req = p;
   const turns = ar.turns.map((t) => ({ ...t }));
   const prevSeen = ar.seenIncoming;
   const curSig = arIncomingSig(st);

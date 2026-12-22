@@ -1045,6 +1045,41 @@ const run = async () => {
     savedDraft: (() => { const t = window.__last() && window.__last().d.turns.find((x) => x.kind === 'draft'); return t ? { aiText: t.aiText, edited: t.edited } : null; })(),
   };
 
+  // 17b) 请求进行中认出了对话（同一个标题，chatKey 从空变成有）：回来的结果照样处理，不会一直停在「正在写」；真的换了对话照样丢弃
+  {
+    const NEW = { title: 'Nora Jensen', aiDraft: null, aiCtx: { last: ['Hej'], incomingSig: 'sig-nora' } };
+    const see = () => ({ busy: ar.busy, stop: !!document.querySelector('.ar-send.stop'), ask: document.querySelector('.ar-ask').value, readOnly: document.querySelector('.ar-ask').readOnly, note: (document.querySelector('.ar-note span') || {}).textContent || '', late: document.querySelector('#panel').textContent.includes('Late answer') || [...document.querySelectorAll('#panel textarea')].some((t) => t.value.includes('Late answer')) });
+    // 先在还没认出的对话里发一条、押着不回；steps 是这期间来的推送，然后才回 answer
+    const run = async (steps, answer) => {
+      window.__push({ title: 'Clara Weber', chatKey: '', aiDraft: null, aiCtx: { last: ['Hallo'], incomingSig: 'sig-clara' } });
+      await window.__wait(80);
+      window.__push({ ...NEW, chatKey: '' });
+      await window.__wait(80);
+      window.__aiDrafts = [];
+      let done;
+      window.__trReply = () => new Promise((res) => { done = res; });
+      window.__type('.ar-ask', '问她要多少');
+      window.__btn('发给 AI').click();
+      await window.__wait(80);
+      for (const st of steps) { window.__push(st); await window.__wait(80); }
+      done(answer);
+      await window.__wait(120);
+      window.__trReply = null;
+      return see();
+    };
+    const KNOWN = { ...NEW, chatKey: '9999999999999991' };
+    const OTHER = { title: 'Lukas Becker', chatKey: '9999999999999992', aiDraft: null, aiCtx: { last: ['Hallo'], incomingSig: 'sig-lukas' } };
+    const MOVED = { error: '对话变了，请重新点', kind: 'input' };
+    const LATE = { reply: 'Late answer', zh: '晚到的' };
+    out.recognised = {
+      failed: await run([KNOWN], MOVED),
+      answered: await run([KNOWN], LATE),
+      left: await run([OTHER], LATE),
+      knownThenLeft: await run([KNOWN, OTHER], LATE),
+      knownThenLeftSaved: (window.__aiDrafts || []).filter((x) => x.chat === '9999999999999991' && x.d).map((x) => x.d.ask).pop(),
+    };
+  }
+
   // 18) R1 回归 I-1 + N-2：AI 生成期间客户发来新消息不吞提示条；点新消息条起草失败后提示条自动恢复
   window.__push({
     title: 'Emma Wilson',
@@ -1913,6 +1948,12 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.emptyAndGapSync.samePersonKept, '先记一句要点', '空对话同人识别出 chatKey 后归属保留');
   assert.strictEqual(r.emptyAndGapSync.diffPersonAsk, '', '空对话换人后丢弃旧草稿');
   assert.strictEqual(r.emptyAndGapSync.gapSelected, '【交期】');
+  const idle = { busy: false, stop: false, ask: '', readOnly: false, note: '', late: false };
+  assert.deepStrictEqual(r.recognised.failed, { ...idle, ask: '问她要多少', note: '对话变了，请重新点' }, '请求中认出对话、回来是错误：不再停在「正在写」，写的话放回输入框');
+  assert.deepStrictEqual(r.recognised.answered, { ...idle, late: true }, '请求中认出对话、写好了：照样显示');
+  assert.deepStrictEqual(r.recognised.left, idle, '请求中真的换了对话：晚到的结果丢弃');
+  assert.deepStrictEqual(r.recognised.knownThenLeft, idle, '认出后又换了对话：晚到的结果照样丢弃');
+  assert.strictEqual(r.recognised.knownThenLeftSaved, '问她要多少', '认出后又换了对话：写的话存在认出的那个对话里');
   assert(r.emptyAndGapSync.zhSynced.includes('5 days') && !r.emptyAndGapSync.zhSynced.includes('【交期】'), `编辑【交期】后应同步更新中文：${r.emptyAndGapSync.zhSynced}`);
   assert.deepStrictEqual(r.i1AndN2, { i1BarAfterReturn: true, n2BarRestoredAfterFail: true }, 'I-1 生成期间新消息不吞 + N-2 失败恢复提示条');
   assert.deepStrictEqual(r.i2.i2DuringTyping, { barVisible: true, sameInput: true, valKept: '正在打字别打断', caretAt: 3 }, 'I-2 聚焦输入时新消息条即时同步且不破坏光标草稿');
