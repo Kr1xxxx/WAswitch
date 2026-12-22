@@ -1701,7 +1701,9 @@ function crmShow() {
   syncCrmDot();
   crmStrip();
 }
-if (crmFn('onCrm')) window.wa.onCrm((st) => { if (crmTake(st)) crmShow(); });
+// 换了号、换了对话、客户卡关了：按着鼠标也马上换（pressHold 见 dock.js）
+const crmMoved = (st) => !st || !crm.st || ['accountId', 'chat', 'peer', 'jid', 'chatKey'].some((k) => (st[k] || '') !== (crm.st[k] || '')) || !!st.on !== !!crm.st.on;
+if (crmFn('onCrm')) window.wa.onCrm((st) => pressHold('crm', crmMoved(st), () => { if (crmTake(st)) crmShow(); }));
 // 翻译页和 AI 回复页页签下面那一行（仅已建档老客单聊）：Salon Schneider　报价中　下次跟进 明天 ›，点了打开客户资料；未建档新客单聊不再放黑钮，改为「客户资料」页签右上 6px 轻点。
 // 客户资料页不放（那一页本身就是这个客户）
 function crmStripEl() {
@@ -3517,7 +3519,13 @@ function render(forceContent = false) {
 
 // 工作台只有客户资料、翻译、AI 回复三页：不认得的页（比如 2026-12-04 去掉的话术 'replies'）当翻译
 const WB_TABS = ['customers', 'translate', 'ai'];
-window.wa.onState((state) => {
+// 状态里决定「在看什么、能不能看」的几样：变了就绝不压着（pressHold 见 dock.js）。
+// AI 请求也算：aiAnswer 只回「同意」，不带是哪一条，压着会让人点到没看见的那条
+const stateCtx = (st) => JSON.stringify([st.activeId, st.page, !!st.locked, !!st.loginLocked,
+  !!(st.team && st.team.upgradeRequired), (st.team && st.team.login) || '', st.editorId || '', st.editorNonce || 0,
+  (st.lite && st.lite.openJid) || '', st.aiRequest || null, (st.accounts || []).map((a) => a.id).sort()]);
+const stateMoved = (st) => !st || !s || stateCtx(st) !== stateCtx(s);
+window.wa.onState((state) => pressHold('state', stateMoved(state), () => {
   if (state && state.panelTab && !WB_TABS.includes(state.panelTab)) state.panelTab = 'translate';
   if (state && state.team && state.team.upgradeRequired === false && loginForm.upgradeRequired) {
     loginForm.upgradeRequired = false;
@@ -3528,4 +3536,4 @@ window.wa.onState((state) => {
   }
   s = state;
   render();
-});
+}));

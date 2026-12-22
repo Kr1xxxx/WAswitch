@@ -49,6 +49,39 @@ const dk = {
   runSeq: 0, // 在途翻译请求代数：翻历史/换对话/换号/退登递增，丢弃过期慢回包
 };
 
+// ---- 按着鼠标时先压住主进程的推送 ----
+// 界面每次推送都整块重画，按下和松开之间换掉了按钮，这一下点击就没了。按着主键时推送先留着（每种只留最新的），松开后再画；
+// 最多压 1.5 秒。换了号、换了对话、锁屏这类（urgent）绝不压：马上画，同一种更早压着的丢掉。
+// 状态、客户卡（shell.js）和这里的 dock 共用，三个文件里最先加载的是这个，所以放在这里
+const PRESS_MAX_MS = 1500;
+const press = { on: false, timer: 0, held: new Map() }; // held：哪种推送 → 怎么画
+function pressHold(kind, urgent, run) {
+  press.held.delete(kind); // 新的来了，旧的不要；重新放进去就排在最后，按到的先后画
+  if (press.on && !urgent) press.held.set(kind, run);
+  else run();
+}
+const pressDrop = (kind) => press.held.delete(kind);
+function pressFlush() {
+  clearTimeout(press.timer);
+  press.on = false;
+  const runs = [...press.held.values()];
+  press.held.clear();
+  for (const run of runs) { try { run(); } catch (e) { console.error('[press]', e); } }
+}
+document.addEventListener('pointerdown', (e) => {
+  if (press.on || !e.isPrimary || e.button !== 0) return;
+  press.on = true;
+  press.timer = setTimeout(pressFlush, PRESS_MAX_MS);
+}, true);
+// click 紧跟着 pointerup 发，下一轮再画；还没画之前到的推送照样压着，先后不会乱
+function pressEnd() {
+  if (!press.on) return;
+  clearTimeout(press.timer);
+  press.timer = setTimeout(pressFlush, 0);
+}
+for (const ev of ['pointerup', 'pointercancel', 'dragend']) document.addEventListener(ev, pressEnd, true);
+window.addEventListener('blur', pressEnd);
+
 const DOCK_HIST_MAX = 50;
 const DOCK_HIST_TEXT_MAX = 4000;
 const dockPrivacyLocked = () => !!(s && (s.locked || s.loginLocked || (typeof isUpgradePage === 'function' && isUpgradePage()) || (s.team && s.team.upgradeRequired && s.team.login === 'ok')));
@@ -270,6 +303,7 @@ function dockAdopt(st) {
 }
 window.addEventListener('beforeunload', () => { dockHistRestore(); dockDraftFlush(); });
 function dockResetSession() {
+  pressDrop('dock');
   clearTimeout(dk.draftTimer);
   dk.draftTimer = null;
   dockAbortRun();
@@ -371,7 +405,9 @@ function dockOnState(st) {
   if (arVisible()) arRender(false);
   if (before !== dk.unread && s) refreshPanelHead();
 }
-window.wa.onDock(dockOnState);
+// 换了号、换了对话、读不到了：按着鼠标也马上换
+const dockMoved = (st) => !st || !dk.st || ['accountId', 'chatKey', 'title', 'readable'].some((k) => (st[k] || '') !== (dk.st[k] || ''));
+window.wa.onDock((st) => pressHold('dock', dockMoved(st), () => dockOnState(st)));
 async function dockFetch() {
   try { const st = await window.wa.dockGet(); if (st && !dockStale(st)) { dockAdopt(st); arAdopt(st); dockCountUnread(); } } catch {}
   dockRender(true);
