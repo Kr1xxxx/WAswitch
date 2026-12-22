@@ -99,6 +99,8 @@ const SELECTORS = {
   // 引用的消息、链接预览是可点的块，跳过里面的文字
   // 软件自己加在气泡里的译文（data-wasw-tr，见 paintTranslations）、识图说明（data-wasw-img，见 paintImages）也跳过，不当成消息文字
   messageSkip: '[role="button"], .quoted-mention, [data-wasw-tr], [data-wasw-img]',
+  // 气泡右下角的时间和勾
+  messageMeta: '[data-testid="msg-meta"]',
   // 语音气泡：播放按钮、语音图标或语音滑条（引用块里的不算）
   voiceMark: '[data-icon="audio-play"], [data-icon="audio-pause"], [data-icon*="ptt" i], [data-icon*="audio-download" i], [aria-label*="voice message" i], [aria-label*="语音"]',
   // 图片气泡（识图用）：图片本身是 blob: 或 data: 的 img（还没下载完是模糊的小图），或者「打开图片」那一块。
@@ -545,7 +547,7 @@ function textWithEmoji(el) {
 const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
   const parsePre = ${parsePre.toString()};
   const textWithEmoji = ${textWithEmoji.toString()};
-  const S = ${JSON.stringify({ main: SELECTORS.chatMain, title: SELECTORS.chatTitle, msg: SELECTORS.message, body: SELECTORS.messageBody, text: SELECTORS.messageText, skip: SELECTORS.messageSkip, mIn: SELECTORS.messageIn, mOut: SELECTORS.messageOut, bubble: SELECTORS.bubble, tick: SELECTORS.messageTick, voice: SELECTORS.voiceMark, img: SELECTORS.imageMark, imgNot: SELECTORS.imageNot, imgSkip: SELECTORS.imageSkip, loggedIn: SELECTORS.loggedIn, qr: SELECTORS.needsQr })};
+  const S = ${JSON.stringify({ main: SELECTORS.chatMain, title: SELECTORS.chatTitle, msg: SELECTORS.message, body: SELECTORS.messageBody, text: SELECTORS.messageText, skip: SELECTORS.messageSkip, meta: SELECTORS.messageMeta, mIn: SELECTORS.messageIn, mOut: SELECTORS.messageOut, bubble: SELECTORS.bubble, tick: SELECTORS.messageTick, voice: SELECTORS.voiceMark, img: SELECTORS.imageMark, imgNot: SELECTORS.imageNot, imgSkip: SELECTORS.imageSkip, loggedIn: SELECTORS.loggedIn, qr: SELECTORS.needsQr })};
   const first = (root, list) => { for (const s of list) { const el = root.querySelector(s); if (el) return el; } return null; };
   const main = document.querySelector(S.main);
   // 没打开对话：还停在二维码页（没登录）时单独说，翻译页提示“扫码登录后可用”
@@ -584,14 +586,17 @@ const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
     return null;
   };
   // 正文：先找文字 span；找不到就拿正文块的文字（复制一份再去掉引用/链接预览，不碰页面）
+  // 没有正文块的（没写说明文字的图片、视频）：气泡右下角的时间、视频时长也是 span[dir]，不能当成文字
+  const CLOCK = /^(?:(?:上午|下午|晚上|凌晨)\\s*)?\\d{1,2}[:.]\\d{2}(?:\\s?[ap]\\.?\\s?m\\.?)?$/i;
   const textOf = (n) => {
     const body = first(n, S.body) || (n.matches('[data-pre-plain-text]') ? n : null);
     const t = body ? parsePre(body.getAttribute('data-pre-plain-text')) : null;
     const root = body || n;
     for (const sel of S.text) {
       for (const sp of root.querySelectorAll(sel)) {
-        if (sp.closest(S.skip)) continue;
+        if (sp.closest(S.skip) || sp.closest(S.meta)) continue;
         const v = String(sp.textContent || '');
+        if (!body && CLOCK.test(v.trim())) continue;
         if (v.trim()) return { text: v, t, pre: body ? body.getAttribute('data-pre-plain-text') || '' : '' };
       }
     }
