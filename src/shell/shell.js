@@ -748,7 +748,7 @@ function renderTop() {
 
 // 右侧工作台顶部的切页：客户资料（未建档新客单聊时右上 6px 暖橙轻点）/ 翻译（翻译有未读数）/ AI 回复（服务器开通了才有，见 ai-reply.js）。
 // 做成等分的分段按钮，这一行只放页签（2026-12-13）：自动翻译开关在翻译页「回复」那一行右边（dock.js 的 dockTabTools），
-// 读最近几条和新对话在 AI 输入框左下（ai-reply.js 的 arBoxTools）。
+// 读最近几条在 AI 输入框左下的菜单里（ai-reply.js 的 arBoxTools），新对话在 AI 回复页最上面（arTop）。
 // 没有收起按钮了（shen 2026-10-27），收起用顶栏的“工作台”按钮或 Ctrl/Cmd + Shift + K。
 // 页签都不带图标（2026-12-04 去掉了翻译的）；话术页 2026-12-04 去掉了（存着的话术留在本机，MCP 的 list_quick_replies 还能读）
 function crmUnsavedDot() {
