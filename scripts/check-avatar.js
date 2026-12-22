@@ -2,7 +2,7 @@
 //   1. 地址：只认 https 的 *.whatsapp.net，不认 static.whatsapp.net、别的端口、带用户名的
 //   2. 防止配错人：同一个号码、同一张图隔 10 秒以上两次；中间读到别人、别的图、断了都重来；认给了别人的图不要
 //   3. 先问是不是客户，不是就不下载；现在不能问（wait）不算出错
-//   4. 多久一次：存好 7 天，不是客户 / held 24 小时，出错 1 小时、最多 3 次，429 按来财说的等，404 这次运行不再传
+//   4. 多久一次：存好 7 天，不是客户 / held 1 小时，出错 1 小时、最多 3 次，429 按来财说的等，404 这次运行不再传
 //   5. 一次一张；锁屏、删号、退出登录时在排的不传；图片用完清零；请求只有 v、peer、image
 //   6. 记录文件：没有号码、地址，拿号码直接算散列对不上；重开还在；坏文件从空的开始；最多 5000 条；系统不能加密就不写盘
 //   7. 日志里没有地址、号码，每个号每种情况一行
@@ -132,7 +132,7 @@ test('图还在加载、群、认不出号码、没有照片', async () => {
   assert.equal(h.asked.length, 1, '号码不对的不问');
 });
 
-test('不是客户不下载，24 小时后才再问；现在不能问（wait）下次再来；存好 7 天', async () => {
+test('不是客户不下载，1 小时后才再问；现在不能问（wait）下次再来；存好 7 天', async () => {
   const h = harness();
   h.who = () => 'wait';
   await h.open(DE);
@@ -143,13 +143,13 @@ test('不是客户不下载，24 小时后才再问；现在不能问（wait）�
   h.who = () => 'yes';
   h.clock += NOT_MS - 60000;
   await h.open(DE);
-  assert.equal(h.gets.length, 0, '24 小时内不再问');
+  assert.equal(h.gets.length, 0, '1 小时内不再问');
   h.clock += 60000;
   h.answer = () => reply(200, { ok: true, status: 'held' });
   await h.open(DE);
   assert.equal(h.sent.length, 1);
   await h.open(DE);
-  assert.equal(h.sent.length, 1, 'held 也是 24 小时');
+  assert.equal(h.sent.length, 1, 'held 也是 1 小时');
   h.clock += NOT_MS;
   h.answer = stored;
   await h.open(DE);
