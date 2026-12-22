@@ -60,7 +60,10 @@ class Guard {
     if (own && own.peer !== peer) {
       this.miss(accId);
       // 只读到过一次的归属可能就是换对话那一下看错的：两边都不算，重新认；认准了的不改
-      if (!own.sure) this.owner.delete(pic);
+      if (!own.sure) {
+        this.owner.delete(pic);
+        for (const [id, l] of this.last) if (l.path === pic) this.last.delete(id);
+      }
       return false;
     }
     const now = this.now();

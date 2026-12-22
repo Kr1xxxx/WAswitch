@@ -88,6 +88,9 @@ test('防止配错人', () => {
   assert.equal(g.see('c', UK, '/9'), false, '认准了的不改');
   assert.equal(g.see('c', DE, '/9'), false); t += 15000;
   assert.equal(g.see('c', DE, '/9'), true);
+  // 在另一个号里和别人对上了：两个号都重新认
+  g.see('d', UK, '/8'); t += 5000; g.see('e', DE, '/8'); t += 5000;
+  assert.equal(g.see('d', UK, '/8'), false);
   // 中间读到别的号码、别的图、断了：重来
   for (const between of [() => g.see('a', DE, '/1'), () => g.see('a', UK, '/3'), () => g.miss('a')]) {
     g.miss('a');
