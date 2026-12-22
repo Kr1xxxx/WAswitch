@@ -376,11 +376,15 @@ const bodyBytes = (ctx, model) => Buffer.byteLength(JSON.stringify(replyBody(ctx
 
 // 回复长度选了「简洁」（len === 'short'）：在本轮 <ask> 后面补一句，让每一版都写短（云端提示词不用改）
 const SHORT_ASK = '（回复写简短：一两句话，只回要紧的。）';
-function askWithLen(ask, len) {
+// 「报价」「核对订单」要一项一行列清单，「一两句话」会让 AI 漏掉明细：换成只管清单以外的话
+const SHORT_LIST_ASK = '（清单照样一项一行写全；清单以外的话尽量少。）';
+const LIST_TOPICS = ['quote', 'confirm'];
+function askWithLen(ask, len, topic = '') {
   const a = String(ask || '').trim();
   if (len !== 'short') return a.slice(0, ASK_CHARS);
-  const room = ASK_CHARS - SHORT_ASK.length - 1;
-  return a ? `${a.slice(0, room)}\n${SHORT_ASK}` : SHORT_ASK;
+  const tail = LIST_TOPICS.includes(topic) ? SHORT_LIST_ASK : SHORT_ASK;
+  const room = ASK_CHARS - tail.length - 1;
+  return a ? `${a.slice(0, room)}\n${tail}` : tail;
 }
 
 // 快捷起草按钮的话题：云端按它只带话术库里对应的段落（没有或不认识就不带这个字段，云端按聊天内容挑）
@@ -391,7 +395,7 @@ const REPLY_TOPICS = ['follow', 'pay', 'quote', 'confirm', 'after'];
 function buildReplyContext({ msgs, note, crmCustomer, turns, ask, target, limit = MSGS, len = 'normal', topic = '', now = Date.now() } = {}) {
   const lang = typeof target === 'string' && target.trim() ? esc(oneLine(target).slice(0, TARGET_CHARS)) : '英语';
   const today = ymd(new Date(now));
-  const a = esc(askWithLen(ask, len));
+  const a = esc(askWithLen(ask, len, topic));
   const lines = chatLines(msgs, limit);
   const last = lastLines(msgs);
   const rounds = talkRounds(turns);
@@ -457,6 +461,6 @@ function parseReply(text) {
 }
 
 module.exports = {
-  buildReplyContext, REPLY_TOPICS, askWithLen, SHORT_ASK, formatCustomerSummary, replyBody, parseReply, replyChat, chatLines, lastLines, lastTexts, talkRounds, draftEdits, bodyBytes, chars,
+  buildReplyContext, REPLY_TOPICS, askWithLen, SHORT_ASK, SHORT_LIST_ASK, formatCustomerSummary, replyBody, parseReply, replyChat, chatLines, lastLines, lastTexts, talkRounds, draftEdits, bodyBytes, chars,
   REPLY_PROTOCOL, REPLY_TEMP, REPLY_MAX_TOKENS, BODY_MAX, CONTENT_MAX, CUSTOMER_MAX_CHARS, NOTE_CHARS, MSGS, MSGS_MAX, CHAT_CHARS, DRAFT_CHARS, ASK_CHARS, LAST_MAX, TALK_TURNS,
 };

@@ -439,6 +439,12 @@ assert.strictEqual(R.BODY_MAX, require('../src/translate').CLOUD_BODY_MAX);
   const longAsk = R.askWithLen('x'.repeat(2000), 'short');
   assert(longAsk.length <= 1000 && longAsk.endsWith(R.SHORT_ASK), `太长的要求截短后仍带简洁那句：${longAsk.length}`);
   assert.strictEqual(R.buildReplyContext({ msgs: [], ask: '报价', len: 'short' }).ask, `报价\n${R.SHORT_ASK}`);
+  // 「报价」「核对订单」选了简洁也要把清单列全，不能补「一两句话」
+  for (const topic of ['quote', 'confirm']) {
+    assert.strictEqual(R.buildReplyContext({ msgs: [], ask: '列清单', len: 'short', topic }).ask, `列清单\n${R.SHORT_LIST_ASK}`, topic);
+    assert.strictEqual(R.buildReplyContext({ msgs: [], ask: '列清单', len: 'normal', topic }).ask, '列清单', topic);
+  }
+  for (const topic of ['follow', 'pay', 'after']) assert.strictEqual(R.buildReplyContext({ msgs: [], ask: 'x', len: 'short', topic }).ask, `x\n${R.SHORT_ASK}`, topic);
   assert.strictEqual(R.buildReplyContext({ msgs: [], ask: '报价' }).ask, '报价');
 
   console.log('AI 回复 v2 结构化协议与解析：通过');
