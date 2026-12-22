@@ -332,6 +332,9 @@ app.whenReady().then(async () => {
   // 1f) 问题页：只在一句话结束的地方换行
   await push({ activeId: 'a3', page: 'account', accounts: accounts.map((a) => (a.id === 'a3' ? { ...a, problem: '填好代理并测试通过后才会联网扫码。代理只保存在这台电脑上，不会上传到后台。' } : a)) });
   const sents = await js(() => {
+    // 每台机器的中文字体宽窄不同：把面板收到刚好放下最长的一句，一定要换行
+    const sent = [...document.querySelectorAll('.panel p .sent')].map((x) => x.getBoundingClientRect().width);
+    document.querySelector('.panel').style.width = `${Math.ceil(Math.max(...sent)) + 4}px`;
     const t = document.createTreeWalker(document.querySelector('.panel p'), NodeFilter.SHOW_TEXT); const out = []; let top = null;
     for (let n = t.nextNode(); n; n = t.nextNode()) for (let i = 0; i < n.length; i += 1) {
       const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + 1); const y = Math.round(r.getBoundingClientRect().top);
