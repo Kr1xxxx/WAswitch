@@ -2,7 +2,7 @@
 // 点开对话是唯一的起因：不去问 WhatsApp 要谁的头像，不批量取，不点、不滚动、不改页面（地址由 wa-page.js 的 HEAD_PIC_CODE 只读带回）。
 // 只处理单聊、正在看的号；切走前存下的那几份不算（main.js 的 crmReadWeb 管）。
 //   - 防止配错人：同一个号码、同一张图（按地址里的路径认），隔 10 秒以上读到两次，中间这个号没读到别的号码或别的图，才算数；
-//     一张图认准了是一个号码的，再在别的号码那里出现就不要；还没认准就在两个号码那里出现，两边都重新认
+//     一张图认准了是一个号码的，再在别的号码那里出现就不要；还没认准就在两个号码那里出现，两边都重新认，后一个要离开再点开
 //   - 先问来财这个号码是不是这个成员的客户（和客户卡同一份缓存），不是就不下载
 //   - 只从 https 的 *.whatsapp.net 下载（static.whatsapp.net 是默认图标，不要），走这个号自己的会话，不跟随跳转，一次一张，最多 1 MB
 //   - 多久一次：存好了 7 天内不再传；不是客户、来财说先不存（held）1 小时内不再问；出错隔 1 小时，一次运行最多试 3 次；
@@ -56,19 +56,22 @@ class Guard {
 
   // 这次读到的能不能用
   see(accId, peer, pic) {
+    const now = this.now();
+    const was = this.last.get(accId);
+    const again = !!was && was.peer === peer && was.path === pic;
+    if (again && was.bad) return false;
     const own = this.owner.get(pic);
     if (own && own.peer !== peer) {
-      this.miss(accId);
       // 只读到过一次的归属可能就是换对话那一下看错的：两边都不算，重新认；认准了的不改
       if (!own.sure) {
         this.owner.delete(pic);
         for (const [id, l] of this.last) if (l.path === pic) this.last.delete(id);
       }
+      // 这一次打开里这张图不再要（可能一直是上一个人的旧图）：换成别的图，或离开再点开，才重新数
+      this.last.set(accId, { peer, path: pic, at: now, bad: true });
       return false;
     }
-    const now = this.now();
-    const was = this.last.get(accId);
-    const same = !!was && was.peer === peer && was.path === pic && now >= was.at;
+    const same = again && now >= was.at;
     if (!same) this.last.set(accId, { peer, path: pic, at: now });
     const ok = same && now - was.at >= SAME_MS;
     this.owner.delete(pic);

@@ -81,13 +81,19 @@ test('防止配错人', () => {
   assert.equal(g.see('a', UK, '/2'), true);
   // 换对话那一下看错过一次（A 的图配上了 B 的号码）：不认准，回到 A 重新认，不会一直拒绝；认准以后再配上 B 就不要
   g.see('c', UK, '/9'); t += 15000;
-  assert.equal(g.see('c', DE, '/9'), false, '两个号码都出现过，重新认');
+  for (let i = 0; i < 4; i += 1) { assert.equal(g.see('c', DE, '/9'), false, '两个号码都出现过：这次打开里不再要'); t += 15000; }
+  g.miss('c'); // 离开再点开
   assert.equal(g.see('c', DE, '/9'), false); t += 15000;
   assert.equal(g.see('c', DE, '/9'), true);
   assert.equal(g.see('c', UK, '/9'), false); t += 15000;
   assert.equal(g.see('c', UK, '/9'), false, '认准了的不改');
   assert.equal(g.see('c', DE, '/9'), false); t += 15000;
   assert.equal(g.see('c', DE, '/9'), true);
+  // A 的图读到过一次，换到 B 后一直是旧图：读多少次都不给 B；B 自己的图到了照常认
+  g.see('f', DE, '/7'); t += 15000;
+  for (let i = 0; i < 4; i += 1) { assert.equal(g.see('f', UK, '/7'), false); t += 15000; }
+  assert.equal(g.see('f', UK, '/6'), false); t += 15000;
+  assert.equal(g.see('f', UK, '/6'), true);
   // 在另一个号里和别人对上了：两个号都重新认
   g.see('d', UK, '/8'); t += 5000; g.see('e', DE, '/8'); t += 5000;
   assert.equal(g.see('d', UK, '/8'), false);

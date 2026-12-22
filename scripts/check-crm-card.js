@@ -60,7 +60,7 @@ app.whenReady().then(async () => {
     await click('.lc-more');
     check((await texts('.lc-more')).join() === '收起更多资料' && (await texts('.lc-more-wrap dt')).length === 8, '点开显示 more 的 8 行');
     check(await page("localStorage.getItem('crmCard.more') === '1'"), '开合记住');
-    check(JSON.stringify(await texts('.lc-contacts .lc-contact-title')) === JSON.stringify(['Emma Schneider主', 'Jonas Weber']), '联系人：名字，主联系人后面「主」');
+    check(JSON.stringify(await texts('.lc-contacts .lc-contact-title')) === JSON.stringify(['Emma Schneider', 'Jonas Weber']), '联系人：只写名字，第一位不标「主」');
     check((await texts('.lc-contacts .lc-toggle')).join() === '联系人（2）', '联系人（2）');
     await click('.lc-contacts .lc-toggle');
     check(!(await has('.lc-contact')) && await page("localStorage.getItem('crmCard.contacts') === '0'"), '联系人能收起，记住');

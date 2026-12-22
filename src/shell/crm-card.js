@@ -1050,7 +1050,7 @@ function create(api) {
         rows.push(el('div', { class: `lc-cfield${ic ? '' : ' lc-cfield-text'}`, 'data-key': r.key }, dt, dd));
       }
       box.append(el('div', { class: 'lc-contact' },
-        el('div', { class: 'lc-contact-title' }, el('strong', null, (p.name || '') + (p.cut ? '…' : '')), p.main ? el('span', { class: 'lc-main' }, '主') : null),
+        el('div', { class: 'lc-contact-title' }, el('strong', null, (p.name || '') + (p.cut ? '…' : ''))),
         rows.length ? el('dl', { class: 'lc-cfields' }, ...rows) : null));
     }
     if (card.contacts_more) box.append(el('div', { class: 'lc-contact lc-muted' }, `还有 ${card.contacts_more} 位联系人`));
