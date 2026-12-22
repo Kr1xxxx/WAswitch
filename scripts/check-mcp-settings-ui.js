@@ -55,6 +55,22 @@ app.whenReady().then(async () => {
       }
     }
 
+    // ---- 复制按钮：复制成了才说「已复制」 ----
+    await load();
+    const copyBtn = (how) => js(async (h) => {
+      const real = window.mcp.copy;
+      if (h === 'throw') window.mcp.copy = async () => { throw new Error('clip'); };
+      if (h === 'false') window.mcp.copy = async () => false;
+      const b = document.querySelector('[data-copy]');
+      const label = b.textContent;
+      await b.onclick();
+      window.mcp.copy = real;
+      return { title: b.title, kept: !!label && b.textContent === label, tick: b.classList.contains('copy-ok') };
+    }, how);
+    assert.deepStrictEqual(await copyBtn('throw'), { title: '', kept: true, tick: false }, '复制报错：不说「已复制」');
+    assert.deepStrictEqual(await copyBtn('false'), { title: '', kept: true, tick: false }, '没有可复制的：不说「已复制」');
+    assert.deepStrictEqual(await copyBtn('ok'), { title: '已复制', kept: false, tick: true }, '复制成了：打对勾');
+
     // ---- 2. 开关的颜色 ----
     await load({ layer2: true, drafts: true, customers: true, helpers: true, customerEdit: true, preview: false });
     await wait(500); // 等开关变色的过渡（--fx 250ms）走完

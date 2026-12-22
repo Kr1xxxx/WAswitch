@@ -101,9 +101,6 @@ app.whenReady().then(async () => {
         if (k === 'teamLater' || k === 'showLogin' || k === 'updateInstall' || k === 'updateCheck' || k === 'add' || k === 'teamRetry' || k === 'showPage') {
           return async (...args) => { window.__mock.calls.push([k, ...args]); return { ok: true }; };
         }
-        if (k === 'openSettings') {
-          return window.__mock.hasOpenSettings ? async (...args) => { window.__mock.calls.push(['openSettings', ...args]); return { ok: true }; } : undefined;
-        }
         if (k === 'editorLoad') return async () => window.__mock.editorData;
         if (k === 'editorPorts') return async () => { window.__mock.calls.push(['editorPorts']); return []; };
         if (k === 'editorDirty') return () => {};
@@ -666,19 +663,13 @@ app.whenReady().then(async () => {
   assert.strictEqual(welBound.sideSettingsText, '设置', '0 账号欢迎页左栏底部应保留克制的「设置」入口');
   await shot('waswitch-pr-welcome-2x.png');
 
-  // 点击欢迎页左栏「设置」入口：支持真实 showPage('settings') 及 openSettings 回调
-  const welSettingsCheck = await js(() => {
-    const btn = document.querySelector('#side .ob-side-settings');
-    btn.click();
-    const showPageCalled = window.__mock.calls.some((c) => c[0] === 'showPage' && c[1] === 'settings');
-    window.__mock.hasOpenSettings = true;
-    btn.click();
-    const openSettingsCalled = window.__mock.calls.some((c) => c[0] === 'openSettings');
-    window.__mock.hasOpenSettings = false;
-    return { showPageCalled, openSettingsCalled };
+  // 点击欢迎页左栏「设置」入口：打开设置页
+  const welSettingsCalls = await js(() => {
+    const before = window.__mock.calls.length;
+    document.querySelector('#side .ob-side-settings').click();
+    return window.__mock.calls.slice(before);
   });
-  assert.strictEqual(welSettingsCheck.showPageCalled, true, '点击欢迎页左栏「设置」应触发 showPage("settings")');
-  assert.strictEqual(welSettingsCheck.openSettingsCalled, true, '存在 window.wa.openSettings 时应优先调用 openSettings()');
+  assert.deepStrictEqual(welSettingsCalls, [['showPage', 'settings']], '点击欢迎页左栏「设置」只触发一次 showPage("settings")');
 
   // 点击展开 Clash 说明（等 250ms 旋转过渡落位后再断言与截图）+ 点击「添加第一个账号」
   await js(() => { document.querySelector('.ob-clash-toggle').click(); });

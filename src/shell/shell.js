@@ -167,7 +167,6 @@ function fx(slot, key, el, cls = 'fx-in', first = true) {
   if (el && fxChanged(slot, key, first)) fxPlay(el, cls);
   return el;
 }
-const fxReduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // 去掉条件不成立时留下的 null，避免 append 把它当成文字 "null"
 const kids = (...xs) => xs.flat().filter((x) => x !== null && x !== undefined && x !== false);
@@ -445,8 +444,7 @@ function renderOnboardingSide() {
         class: 'ob-side-settings',
         onclick: () => {
           settingsTab = 'quick';
-          if (typeof window.wa.openSettings === 'function') window.wa.openSettings();
-          else window.wa.showPage('settings');
+          window.wa.showPage('settings');
           render(true);
         },
       }, icon('settings', 14), h('span', null, '设置')) : null)));
@@ -1804,7 +1802,6 @@ async function trLoad() {
   if (!tr.cfg) return; // 读不到就不重画，免得一直重试
   if (s.page === 'settings' && (settingsTab === 'translate' || settingsTab === 'quick')) render(true);
 }
-const modesFor = (dir) => tr.modes.filter((m) => m.direction === dir || m.direction === 'both');
 // ---------- 设置 › 翻译 ----------
 // 翻译只走来财（#209）：这页只放翻译习惯（译文位置、行业词汇、自动翻译、角色设定、模式）
 let trModeEdit = null;
