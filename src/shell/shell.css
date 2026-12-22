@@ -901,7 +901,10 @@ body.wa-view #panel { border-left-color: transparent; }
 
 /* ---------- 右侧工作台的「AI 回复」页（自然滚动对话流 + 暖纸一体化多模型底盒，ai-reply.js） ---------- */
 .ar-host, .ar { display: flex; flex-direction: column; flex: 1; min-height: 0; user-select: none; }
-/* 输入框左下：读最近几条消息（只在没有模型菜单时）与新对话 */
+/* 最上面一行：「新对话」靠右，没有对话时整行不占地方 */
+.ar-top { flex: none; display: flex; justify-content: flex-end; padding: 2px 12px 0; }
+.ar-top:has(> .ar-new-chat[hidden]) { display: none; }
+/* 输入框左下：读最近几条消息（只在没有模型菜单时） */
 .ar-msgs-sel {
   -webkit-appearance: none; appearance: none; flex: none;
   height: var(--h-s); padding: 0 18px 0 4px; border: 0; border-radius: var(--r-s);
@@ -997,14 +1000,12 @@ body.wa-view #panel { border-left-color: transparent; }
 .ar-model-trig { display: inline-flex; align-items: center; gap: 5px; height: var(--h-s); max-width: 100%; min-width: 0; flex: 0 1 auto; padding: 0 6px 0 4px; border: 0; border-radius: var(--r-s); background: transparent; font: inherit; font-size: var(--fs-s); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
 .ar-model-trig:hover:not(:disabled), .ar-model-trig[aria-expanded="true"] { background: var(--sand-a3); }
 .ar-model-trig:disabled { opacity: .5; cursor: default; }
-/* 模型名至少留 6 个字宽（名字本来就短的不撑宽，见 ai-reply.js 的 arFitModelName），再长才省略；
-   「新对话」出来时左下放不下，先不显示「推荐」这类小字（工作台固定 350 宽） */
+/* 模型名至少留 6 个字宽（名字本来就短的不撑宽，见 ai-reply.js 的 arFitModelName），再长才省略 */
 .ar-model-name { font-weight: var(--fw-regular); color: var(--sand-12); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ar-model-hint { font-weight: var(--fw-regular); color: var(--sand-10); flex: none; }
-/* 只有一个模型时按钮上写「20 条」「思考：中」 */
-.ar-set-val + .ar-set-val { margin-left: 3px; }
+/* 只有一个模型时按钮上写「设置」，改过的写「40 条」「思考：低」「简洁」 */
+.ar-set-vals { display: inline-flex; gap: 8px; flex: none; }
 .ar-set-val { flex: none; font-weight: var(--fw-regular); color: var(--sand-12); font-variant-numeric: tabular-nums; }
-.ar-box-left:has(.ar-new-chat:not([hidden])) .ar-model-hint { display: none; }
 .ar-model-chev { flex: none; color: var(--sand-10); display: inline-flex; transition: transform var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
 .ar-model-trig[aria-expanded="true"] .ar-model-chev { transform: rotate(180deg); color: var(--sand-12); }
 /* 「帮我回」和右边的发送圆钮一样高 32，样子同卡片里的「换一版」：白底细边、不加阴影 */
@@ -1039,7 +1040,7 @@ body.wa-view #panel { border-left-color: transparent; }
 .ar-mi-hint { font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-10); white-space: nowrap; }
 .ar-mi-chk { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; color: var(--sand-12); opacity: 0; }
 .ar-model-item[aria-checked="true"] .ar-mi-chk { opacity: 1; }
-/* 菜单最下面：读最近 10 / 20 / 40 条消息，再下面是思考 关 / 低 / 中 / 高、回复长度 简洁 / 标准，几行共用最上面一条分隔线（有模型菜单时放这里，底栏左下只放模型和新对话） */
+/* 菜单最下面：读最近 10 / 20 / 40 条消息，再下面是思考 关 / 低 / 中 / 高、回复长度 简洁 / 标准，几行共用最上面一条分隔线（有模型菜单时放这里，底栏左下只放模型） */
 .ar-msgs-row, .ar-think-row { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; padding: 6px 0 0 8px; border-top: var(--hair) solid var(--gold-4); }
 .ar-msgs-label, .ar-think-label { font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-11); white-space: nowrap; }
 .ar-msgs-opts, .ar-think-opts { display: inline-flex; align-items: center; gap: 2px; flex: none; }

@@ -232,6 +232,7 @@
         <button class="tb-tab" role="tab" data-tab="translate">翻译</button>
         <button class="tb-tab on" role="tab" data-tab="ai">AI 回复</button>
       </div>
+      <div class="ar-top"><button class="ar-link ar-new-chat" type="button">新对话</button></div>
       <div class="ar-talk" role="log" aria-label="和 AI 的对话" style="overflow: visible">
         <div class="ar-round-block">
           <div class="ar-b ar-me">帮我报价，她想要 100 盒</div>
@@ -259,7 +260,6 @@
           <div class="ar-box-bar">
             <div class="ar-box-left">
               <select class="ar-msgs-sel" aria-label="读最近几条消息"><option value="20" selected>读最近 20 条</option></select><select class="ar-msgs-sel ar-len-sel" aria-label="回复长度"><option value="normal" selected>标准</option></select>
-              <button class="ar-link ar-new-chat" type="button">新对话</button>
             </div>
             <div class="ar-box-right">
               <button class="ar-quick" type="button">帮我回</button>
@@ -288,7 +288,6 @@
             <div class="ar-box-bar">
               <div class="ar-box-left">
                 <select class="ar-msgs-sel" aria-label="读最近几条消息" disabled><option value="20" selected>读最近 20 条</option></select><select class="ar-msgs-sel ar-len-sel" aria-label="回复长度" disabled><option value="normal" selected>标准</option></select>
-                <button class="ar-link ar-new-chat" type="button" disabled>新对话</button>
               </div>
               <div class="ar-box-right">
                 <button class="ar-quick" type="button" disabled>帮我回</button>
@@ -328,7 +327,7 @@
           </div>
         </div>
       </div>
-      <!-- 只有一个模型又有思考等级：左下按钮写「20 条 思考：中」，旁边还有「新对话」 -->
+      <!-- 只有一个模型又有思考等级：都和默认一样时左下按钮写「设置」（改过的见最下面一块） -->
       <div class="ar" style="width: 350px; height: 112px; flex: none; justify-content: flex-end">
         <div class="ar-composer">
           <div class="ar-chips" role="group" aria-label="快捷起草"><button class="ar-chip" type="button">跟进</button><button class="ar-chip" type="button">催付款</button><button class="ar-chip" type="button">报价</button><button class="ar-chip" type="button">核对订单</button><button class="ar-chip" type="button">售后</button></div>
@@ -336,8 +335,7 @@
             <textarea class="ar-ask" rows="1" aria-label="发给 AI 的话" placeholder="写要点或直接问，回车发送"></textarea>
             <div class="ar-box-bar">
               <div class="ar-box-left">
-                <button class="ar-model-trig" type="button" aria-haspopup="menu" aria-expanded="false"><span class="ar-set-val ar-set-msgs">20 条</span><span class="ar-set-val ar-set-think">思考：中</span><span class="ar-model-chev" aria-hidden="true"><i data-ico="chevron-down" data-size="12"></i></span></button>
-                <button class="ar-link ar-new-chat" type="button">新对话</button>
+                <button class="ar-model-trig" type="button" aria-haspopup="menu" aria-expanded="false"><span class="ar-set-vals"><span class="ar-set-val">设置</span></span><span class="ar-model-chev" aria-hidden="true"><i data-ico="chevron-down" data-size="12"></i></span></button>
               </div>
               <div class="ar-box-right">
                 <button class="ar-quick" type="button">帮我回</button>
@@ -613,6 +611,27 @@
     <div class="lite-msgs">
       <div class="lite-msg"><span class="text">[图片] Wie dieses hier?</span><div class="lite-img"><span class="lite-img-tag">图</span>睫毛托盘照片，C 卷 0.07，12 mm</div><span class="time">09:12</span></div>
       <div class="lite-msg"><span class="text">[图片]</span><div class="lite-img"><div class="lite-img-pay"><span class="lite-img-pay-tag">付款截图</span><div class="lite-img-pay-desc">PayPal 付款完成的截图</div><dl><dt>金额</dt><dd>1,250.00</dd><dt>币种</dt><dd>USD</dd><dt>方式</dt><dd>PayPal</dd><dt>时间</dt><dd>2026-12-20 14:32</dd><dt>交易号</dt><dd>9XK41207MB3385620</dd></dl></div></div><span class="time">09:14</span></div>
+    </div>
+  </section>
+
+  <section data-shot="ai-reply-set">
+    <h2>AI 回复：左下按钮写改过的几项</h2>
+    <div class="ar" style="width: 350px; height: 112px; flex: none; justify-content: flex-end">
+      <div class="ar-composer">
+        <div class="ar-chips" role="group" aria-label="快捷起草"><button class="ar-chip" type="button">跟进</button><button class="ar-chip" type="button">催付款</button><button class="ar-chip" type="button">报价</button><button class="ar-chip" type="button">核对订单</button><button class="ar-chip" type="button">售后</button></div>
+        <div class="ar-box">
+          <textarea class="ar-ask" rows="1" aria-label="发给 AI 的话" placeholder="写要点或直接问，回车发送"></textarea>
+          <div class="ar-box-bar">
+            <div class="ar-box-left">
+              <button class="ar-model-trig" type="button" aria-haspopup="menu" aria-expanded="false"><span class="ar-set-vals"><span class="ar-set-val">40 条</span><span class="ar-set-val">思考：低</span><span class="ar-set-val">简洁</span></span><span class="ar-model-chev" aria-hidden="true"><i data-ico="chevron-down" data-size="12"></i></span></button>
+            </div>
+            <div class="ar-box-right">
+              <button class="ar-quick" type="button">帮我回</button>
+              <button class="ar-send" type="button" disabled aria-label="发给 AI"><i data-ico="arrow-up" data-size="16"></i></button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
   <script src="ar-sections.js"></script>
