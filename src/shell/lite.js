@@ -65,7 +65,7 @@ function makeLitePage(id) {
   let lastRev = -1;
   let lastMsgKey = '';
   let statusKey = '';
-  let sending = false;
+  const sending = new Set(); // 正在发送的对话：只挡这个对话，别的对话照常能发
   const drafts = new Map();
   // 收到的消息下面显示的译文（主进程 lite:tr 发来，按消息编号）；设置里选了「右侧工作台」时是空的
   let trs = new Map();
@@ -105,6 +105,7 @@ function makeLitePage(id) {
     input.value = drafts.get(jid)?.text || '';
     input.style.height = '';
     err.textContent = '';
+    sendBtn.disabled = sending.has(jid);
   }
 
   function drawList() {
@@ -283,13 +284,13 @@ function makeLitePage(id) {
 
   async function send() {
     const text = input.value;
-    if (sending || !text.trim() || !openJid) return;
+    if (!text.trim() || !openJid || sending.has(openJid)) return;
     const jid = openJid;
     // 提交就清空输入框（和 WhatsApp 一样），发送期间接着打的字不会和已发出的话混在一起
     drafts.delete(jid);
     input.value = '';
     input.style.height = '';
-    sending = true;
+    sending.add(jid);
     sendBtn.disabled = true;
     err.textContent = '';
     // 没发出去：原文放回去。用户这期间在这个对话里又写了别的就不覆盖
@@ -310,8 +311,8 @@ function makeLitePage(id) {
       restore();
       if (openJid === jid) err.textContent = '发送失败，请重试';
     } finally {
-      sending = false;
-      sendBtn.disabled = false;
+      sending.delete(jid);
+      sendBtn.disabled = sending.has(openJid);
     }
   }
   sendBtn.onclick = send;
