@@ -3,6 +3,7 @@
 //
 // 规则（经 shen 同意）：只在隔离环境（isolated world）里只读检查，不在页面自己的环境里运行脚本，
 // 不修改页面。掉线检测不读聊天内容；MCP 第二层只在用户确认后读对话列表（预览默认不读）和当前打开对话的消息（read_messages）。
+// 对话顶栏的头像只读地址（readOpenChat 的 pic，见 HEAD_PIC_CODE），员工点开的那个对话才读；不点开、不去问 WhatsApp。
 // 两个例外：
 //   1. （shen 2026-10-30 选的）设置里「译文显示在消息下面」时，paintTranslations 在客户消息的气泡里、原文下面
 //      加一块译文（带 data-wasw-tr，只用 textContent），换成「右侧工作台」就全部拿掉。
@@ -521,6 +522,7 @@ const MAX_MSGS_LIMIT = 50;
 // 译文显示在消息下面时另外带回「屏幕上看得到的消息」（vis，上下各多算一屏）：往上翻到更早的记录时，
 // 存过的译文、「翻译」按钮也放得上（最后 20 条那份照旧给翻译栏用）。最多 50 条，总共最多 40000 字
 const MAX_VIS = 50;
+const PIC_URL_MAX = 2000; // 头像地址最多这么长（平时三四百个字符）
 // Shared read-only identity snapshot. Mixed/transitional DOMs fail closed.
 function chatIdentity(main) {
   if (!main) return '';
@@ -544,7 +546,27 @@ function textWithEmoji(el) {
   }
   return s;
 }
-const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
+// 顶栏里对方的头像（客户头像用，见 crm/avatar.js）：和标题、消息在同一次执行里读，只读 img 的地址，不下载、不点开。
+// 只有收到的消息证明了这是谁的对话才给：单聊，收到的消息正好只有一个发送人名字，而且就是标题（只有自己发的消息时不给）。
+// 返回 null（这次不能断定：群、认不准、图片还在加载）、''（没有照片，是默认图标）、'blob:' / 'data:'（只说是哪种）或图片地址
+const HEAD_PIC_CODE = `
+  const headPic = () => {
+    const head = t && t.closest('header');
+    if (!head || !oneToOne || senders.size !== 1) return null;
+    // 名字前面的第一张图；名字里的、名字后面的、表情都不算
+    const emoji = (x) => /emoji/i.test(String(x.className || '')) || /\\p{Extended_Pictographic}|\\p{Regional_Indicator}/u.test(x.getAttribute('alt') || '');
+    const x = [...head.querySelectorAll('img')].find((i) => !t.contains(i) && (t.compareDocumentPosition(i) & 2) && !emoji(i));
+    if (!x) return '';
+    // 换对话时新图还没到，页面上可能还画着上一张：地址和画出来的不是同一张就不要
+    const w = x.naturalWidth;
+    const h = x.naturalHeight;
+    if (!x.complete || !x.src || x.currentSrc !== x.src || w < 24 || h < 24 || Math.abs(w - h) > Math.max(w, h) * 0.05) return null;
+    const local = /^(blob|data):/.exec(x.src);
+    if (local) return local[0];
+    return x.src.length <= ${PIC_URL_MAX} ? x.src : null;
+  };`;
+// pic：另外带回顶栏头像的地址，只有 CRM 读正在看的对话时才开；不开时读到的和以前完全一样
+const readChatCode = (max = MAX_MSGS, vis = false, pic = false) => `(() => {
   const parsePre = ${parsePre.toString()};
   const textWithEmoji = ${textWithEmoji.toString()};
   const S = ${JSON.stringify({ main: SELECTORS.chatMain, title: SELECTORS.chatTitle, msg: SELECTORS.message, body: SELECTORS.messageBody, text: SELECTORS.messageText, skip: SELECTORS.messageSkip, meta: SELECTORS.messageMeta, mIn: SELECTORS.messageIn, mOut: SELECTORS.messageOut, bubble: SELECTORS.bubble, tick: SELECTORS.messageTick, voice: SELECTORS.voiceMark, img: SELECTORS.imageMark, imgNot: SELECTORS.imageNot, imgSkip: SELECTORS.imageSkip, loggedIn: SELECTORS.loggedIn, qr: SELECTORS.needsQr })};
@@ -810,12 +832,13 @@ const readChatCode = (max = MAX_MSGS, vis = false) => `(() => {
     vsize += m.text.length;
     vis.push(m);
   }
-  return { ok: true, title, chat, group, oneToOne, msgs, bottom, pair, vis };` : `
-  return { ok: true, title, chat, group, oneToOne, msgs, bottom, pair };`}
+  return { ok: true, title, chat, group, oneToOne, msgs, bottom, pair, vis };` : `${pic ? HEAD_PIC_CODE : ''}
+  return { ok: true, title, chat, group, oneToOne, msgs, bottom, pair${pic ? ', pic: headPic()' : ''} };`}
 })()`;
 const READ_CHAT_CODE = readChatCode(MAX_MSGS);
 const READ_CHAT_VIS_CODE = readChatCode(MAX_MSGS, true);
 const READ_CHAT_MAX_CODE = readChatCode(MAX_MSGS_LIMIT);
+const READ_CHAT_PIC_CODE = readChatCode(MAX_MSGS_LIMIT, false, true);
 
 const cleanTime = (t) => {
   if (!t || typeof t !== 'object') return null;
@@ -910,12 +933,14 @@ async function checkPairRead(wc, raw, base, waitMs) {
 
 // max：最多读几条（默认 20，最多 50；CRM 采集读 50 条）。只读页面上已经显示出来的消息，不滚动。
 // vis：另外带回屏幕上看得到的消息（只在默认的 20 条时有，译文显示在消息下面用）
+// pic：另外带回顶栏头像的地址（pic，见 HEAD_PIC_CODE），默认不带；和 vis 不能一起用
 // pairWaitMs：手机号和隐私编号混在一起时最多等核对多久（见 pairState）
-async function readOpenChat(wc, { max = MAX_MSGS, vis = false, pairWaitMs = PAIR_WAIT_MS } = {}) {
+async function readOpenChat(wc, { max = MAX_MSGS, vis = false, pic = false, pairWaitMs = PAIR_WAIT_MS } = {}) {
   if (!wc || wc.isDestroyed() || wc.isLoading()) return { ok: false, why: 'loading' };
   const n = Number.isInteger(max) ? Math.min(Math.max(max, 1), MAX_MSGS_LIMIT) : MAX_MSGS;
   const withVis = vis === true && n === MAX_MSGS;
-  const code = withVis ? READ_CHAT_VIS_CODE : n === MAX_MSGS ? READ_CHAT_CODE : n === MAX_MSGS_LIMIT ? READ_CHAT_MAX_CODE : readChatCode(n);
+  const withPic = pic === true && !withVis;
+  const code = withPic ? (n === MAX_MSGS_LIMIT ? READ_CHAT_PIC_CODE : readChatCode(n, false, true)) : withVis ? READ_CHAT_VIS_CODE : n === MAX_MSGS ? READ_CHAT_CODE : n === MAX_MSGS_LIMIT ? READ_CHAT_MAX_CODE : readChatCode(n);
   const res = await runIsolated(wc, code, { timeout: TIMEOUTS.short, caller: 'readOpenChat' });
   let out;
   if (!res.ok) {
@@ -926,7 +951,8 @@ async function readOpenChat(wc, { max = MAX_MSGS, vis = false, pairWaitMs = PAIR
       const title = r && typeof r.title === 'string' ? r.title.slice(0, 100) : '';
       out = { ok: false, why: (r && r.why) || 'bad', ...(title ? { title } : {}) };
     } else {
-      out = { ...cleanRead(r, n), ...(withVis ? { vis: cleanMsgs(r.vis, MAX_VIS) } : {}) };
+      out = { ...cleanRead(r, n), ...(withVis ? { vis: cleanMsgs(r.vis, MAX_VIS) } : {}),
+        ...(withPic ? { pic: typeof r.pic === 'string' ? r.pic.slice(0, PIC_URL_MAX) : null } : {}) };
       if (r.pair != null) {
         const got = await checkPairRead(wc, r, out, pairWaitMs);
         out = got.read || { ok: false, why: 'mixed' };

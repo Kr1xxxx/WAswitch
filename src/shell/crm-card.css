@@ -23,8 +23,6 @@
   --lai-warn: #7a5a12;          /* --warning：永久备注标题 */
   --lai-warn-line: rgba(168, 123, 18, .26);
   --lai-warn-bg: #faf2da;       /* --warning-bg */
-  --lai-main-bg: #dde8f3;       /* 「主」 */
-  --lai-main-fg: #2b4f73;
   --lai-day: #29a046;           /* 当地时间白天的点 */
   --lai-level-a: #4c1d95;       /* 客户等级 A 的圆 */
   --lai-pay-ali: #e67e22;       /* 付款方式胶囊的点（--oc-pay-*） */
@@ -138,7 +136,6 @@
 .lc-contact + .lc-contact { border-top: var(--hair) solid var(--lai-border-soft); }
 .lc-contact-title { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; min-height: 28px; }
 .lc-contact-title strong { font-weight: var(--fw-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.lc-main { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--r-s); background: var(--lai-main-bg); color: var(--lai-main-fg); font-size: var(--fs-s); font-weight: var(--fw-strong); flex: none; }
 /* 联系方式：图标 16px + 值占满；名称只给读屏和悬停提示（2026-12-14）。
    中间一列只有社交账号行的平台名用，别的行的值从第二列一直占到最后，左边和平台名对齐 */
 .lc-cfields { margin: 0; display: grid; grid-template-columns: 16px auto minmax(0, 1fr); column-gap: 8px; row-gap: 6px; align-items: start; }

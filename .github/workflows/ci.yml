@@ -206,6 +206,8 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-image-read.js
       - name: 识图说明块在真软件里放到图片下面
         run: xvfb-run -a -s "-screen 0 1920x1200x24" node scripts/check-image-app.js
+      - name: 客户头像自检（顶栏头像怎么读、防止配错人、多久一次、只问来财说是客户的、走这个号的会话下载、日志和记录里没有号码）
+        run: node scripts/check-avatar.js && xvfb-run -a npx electron --no-sandbox scripts/check-avatar-page.js
       - name: 页面崩溃重建和保存设置同时发生
         run: xvfb-run -a node scripts/check-view-race.js
       - name: 写盘一直失败时软件照常打开、不退出

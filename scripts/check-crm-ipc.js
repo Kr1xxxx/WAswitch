@@ -1544,3 +1544,44 @@ test('R1 Blocker 1 + Nit 2：快切 A->B->A 复用 inflight、多号同客、ens
   assert.equal(switched, true, '群聊 JID 不得因数字前缀与 peer 相同而早退');
   assert.equal(h.last().chat, 'switching');
 });
+
+test('客户头像问是不是客户（customerState）：工作台没开也查，用同一份缓存；不让后台识别跟着跑，查不成不留出错提示', async () => {
+  const chat = { ok: true, chat: `${DE}@c.us`, title: 'Lena', group: false, msgs: [{ id: 'n1', out: false, text: 'My new mail: anna@weber-studio.example' }] };
+  const extracts = (h) => h.fake.calls.filter((c) => c.route === 'extract').length;
+  const h = harness({ panel: false });
+  const observed = [];
+  h.ipc.watch.observe = (o) => { observed.push(o.peer); return false; };
+  await h.open(`${DE}@c.us`, 'Lena');
+  assert.equal(h.lookups(), 0, '工作台没开：客户卡自己不查');
+  // 来财连不上：说出错；工作台打开时照常自己再查，不是停在出错
+  h.fake.next('net');
+  assert.equal(await h.ipc.customerState(DE), 'error');
+  assert.equal(h.ipc.stateFor('a').phase, 'loading');
+  assert.equal(await h.ipc.customerState(DE), 'yes');
+  const n = h.lookups();
+  assert.equal(await h.ipc.customerState(DE), 'yes');
+  assert.equal(h.lookups(), n, '缓存里有就不再问');
+  h.ipc.onChat('a', chat.chat, chat);
+  assert.deepEqual(observed, [], '工作台没开：后台识别不因为头像的查询开始');
+  h.panel = true;
+  h.ipc.onChat('a', chat.chat, chat);
+  assert.deepEqual(observed, [DE], '工作台开了照常识别');
+  assert.equal(h.lookups(), n, '客户卡用同一份缓存');
+  assert.equal(extracts(h), 0);
+  assert.equal(await h.ipc.customerState(UK), 'no');
+  assert.equal(await h.ipc.customerState(''), 'wait');
+  // 429 期间、锁着、没登录：不发请求
+  h.fake.next({ status: 429, error: 'rate_limited', extra: { retry_after_s: 120 } });
+  assert.equal(await h.ipc.customerState(FR), 'wait');
+  const m = h.lookups();
+  assert.equal(await h.ipc.customerState(FR), 'wait');
+  h.clock += 121000;
+  h.ctx.locked = true;
+  assert.equal(await h.ipc.customerState(FR), 'wait');
+  h.ctx.locked = false;
+  h.ready = false;
+  assert.equal(await h.ipc.customerState(FR), 'wait');
+  assert.equal(h.lookups(), m);
+  h.ready = true;
+  assert.equal(await h.ipc.customerState(FR), 'yes');
+});

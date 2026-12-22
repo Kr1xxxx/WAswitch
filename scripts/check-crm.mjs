@@ -438,7 +438,7 @@ await test('网页版每个对话读最后 50 条，@lid 和新版编号按对�
   assert.equal(MAX_MSGS_LIMIT, 50);
   const main = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   const fn = main.slice(main.indexOf('async function crmReadWeb'), main.indexOf('const crmWebReader'));
-  assert.ok(fn.includes('readOpenChat(wc, { max: waPage.MAX_MSGS_LIMIT })'), '读 50 条');
+  assert.ok(fn.includes('readOpenChat(wc, { max: waPage.MAX_MSGS_LIMIT, pic: looking })'), '读 50 条，正在看的号另外带回头像地址');
   assert.ok(fn.includes('webPeerNumber(wc, acc.id, peer)') && fn.includes('crmWeb.collectRead('), '查号码、收进队列都经 collectRead');
   // collectRead：编号里没有号码时查这个对话的号码，带上是不是单聊；查到的号码交给 WebReader
   const t = parsePre('[11:00, 2026/10/24] x: ');
@@ -516,6 +516,7 @@ await test('网页版后台号也读打开着的对话：正在看的 15 秒，�
   };
   let hang = null;
   let snapHang = null;
+  const heads = []; // 交给客户头像的
   const reads = [];
   const dones = [];
   // 切走前存下的几份（wa-page.js 的 takeChatSnaps）：w1 上回过 Oliver、马上切走了
@@ -528,8 +529,9 @@ await test('网页版后台号也读打开着的对话：正在看的 15 秒，�
     findAcc: (id) => accs.find((a) => a.id === id), crmOn: (a) => !!a, isLite: () => false, problems: new Map(), views, pendingLoad: new Set(),
     isWhatsAppUrl: (u) => u.startsWith('https://web.whatsapp.com'), withTimeout, crmWeb: crmWebMod, crmQueue: q, crmWebReader: new WebReader(),
     webPeerNumber: async () => '', webImagesWant: () => {}, CRM_READ_STEP_MS: 50, Date, Set, Map, console: { log: (l) => logs.push(l) },
-    waPage: { MAX_MSGS_LIMIT: waPage.MAX_MSGS_LIMIT, readOpenChat: (wc) => { reads.push(wc.id); return hang && hang.id === wc.id ? hang.p : Promise.resolve(chats[wc.id]); },
+    waPage: { MAX_MSGS_LIMIT: waPage.MAX_MSGS_LIMIT, readOpenChat: (wc, o) => { reads.push(wc.id); if (chats[wc.id].pic !== undefined && !o.pic) throw new Error('后台号不该读头像'); return hang && hang.id === wc.id ? hang.p : Promise.resolve(chats[wc.id]); },
       takeChatSnaps: (wc) => (snapHang && snapHang.id === wc.id ? snapHang.p : Promise.resolve({ reads: (snaps[wc.id] || []).slice(), done: () => { dones.push(wc.id); snaps[wc.id] = []; } })) },
+    avatars: { see: (...a) => heads.push(['see', ...a]), miss: (id) => heads.push(['miss', id]) },
     page: 'account', locked: false, activeId: 'w1', win: { isVisible: () => true, isMinimized: () => true },
   };
   const code = main.slice(main.indexOf('// 网页版号：每个号读各自打开着的那个对话'), main.indexOf('// 每个对话读到过哪些消息（只在内存里）'));
@@ -567,6 +569,25 @@ await test('网页版后台号也读打开着的对话：正在看的 15 秒，�
   snapRelease({ reads: [], done: () => dones.push('late') });
   await run.crmReadWeb('w1');
   assert.ok(q.load().get('w1').items.some((x) => x.text === 'Tracking attached') && dones.at(-1) === 'w1', '下次再取到并确认');
+  // 客户头像：只给正在看的号、打开着的那个对话（w1 存下的 Oliver 那份不给）；锁着、后台号、读到一半切走了都不给
+  assert.ok(heads.every((h) => h[0] === 'miss'), '锁着时一次都不给');
+  ctx.locked = false;
+  heads.length = 0;
+  chats.w1 = { ...chats.w1, title: 'Emma Schneider', chat: '4915111111111@c.us', msgs: [{ id: 'false_4915111111111@c.us_3EB0WB', out: false, text: 'Hallo', t }], pic: 'https://media.cdn.whatsapp.net/v/a.jpg' };
+  snaps.w1 = [{ ok: true, title: 'Oliver Brown', chat: '447700900123@c.us', group: false, oneToOne: true, msgs: [{ id: 'true_447700900123@c.us_3EB0WC', out: true, text: 'Bye', t }] }];
+  await run.crmReadWeb('w1');
+  await run.crmReadWeb('w2');
+  assert.deepEqual(heads, [['see', 'w1', '4915111111111', chats.w1.pic], ['miss', 'w2']], '只给打开着的对话，后台号不给');
+  heads.length = 0;
+  const left = run.crmReadWeb('w1');
+  ctx.activeId = 'w2';
+  await left;
+  assert.deepEqual(heads, [['miss', 'w1']], '读的时候切走了不给');
+  ctx.activeId = 'w1';
+  chats.w1 = { ...chats.w1, oneToOne: false };
+  heads.length = 0;
+  await run.crmReadWeb('w1');
+  assert.deepEqual(heads, [['see', 'w1', '', chats.w1.pic]], '断定不了是单聊：不给号码');
   // 页面不在 WhatsApp 上（主进程卡过后停在空地址）、还在加载：不读
   const n = reads.length;
   views.get('w2').webContents.getURL = () => 'about:blank';
