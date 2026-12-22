@@ -4581,7 +4581,7 @@ function setupTeam() {
         manualFollowup.onPersonChanged();
         urTr.clear();
         urZoneMemo.clear();
-        crmQueue?.dropBad(); crmIpc?.reset(); avatars?.personChanged(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
+        crmQueue?.dropBad(); crmIpc?.reset(); avatars?.personChanged(); imageReader?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
         searchReset(); shelfClose();
       },
       onTokenGone: () => {
@@ -4596,7 +4596,7 @@ function setupTeam() {
         manualFollowup.onTokenGone();
         urTr.clear();
         urZoneMemo.clear();
-        crmIpc?.reset(); avatars?.clear(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
+        crmIpc?.reset(); avatars?.clear(); imageReader?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
         searchReset(); shelfClose();
       },
       onUpgradeRequired,
