@@ -2146,12 +2146,11 @@ function panelData() {
     })),
   };
 }
-// MCP 修改客户资料（update_customer）和撤销用的接口，见 customer-mcp.js。改完让界面刷新客户名单
+// MCP 修改客户资料（update_customer）和撤销用的接口，见 customer-mcp.js
 Object.assign(mcpHooks, guardMcp(customerHooks({
   store: () => customerStore,
   findAcc: (id) => findAcc(id),
   parked: parkedCustomer,
-  onChange: () => { if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('panel:changed'); },
 })));
 
 // 跟进提醒：每分钟看一次，到时间的弹通知，只写名字（通知会显示在锁屏上，不写电话和备注）
@@ -5235,24 +5234,6 @@ onShell('panel:tab', (tab, opts) => {
   panelTab = tab;
   togglePanel(true);
 });
-handleShell('panel:data', () => panelData());
-handleShell('cust:save', (data) => {
-  if (!data || typeof data !== 'object') return null;
-  const existing = typeof data.id === 'string' ? customerStore.get(data.id) : null;
-  if (existing && parkedCustomer(existing)) return null;
-  const accountId = typeof data.accountId === 'string' && findAcc(data.accountId) ? data.accountId : (customerStore.get(data.id)?.accountId || activeId || '');
-  const ok = customerStore.upsert({ id: data.id, accountId, name: data.name, phone: data.phone, note: data.note, tags: data.tags, followUpAt: data.followUpAt, lang: data.lang });
-  if (ok) trIpc.pushFloat(); // 悬浮窗和面板的目标语言可能跟着这个客户变
-  return ok ? panelData() : null;
-});
-handleShell('cust:delete', (id) => {
-  const snap = typeof id === 'string' ? customerStore.get(id) : null;
-  const old = snap && !parkedCustomer(snap) ? customerStore.remove(id) : false;
-  if (old) {
-    offerUndo({ kind: 'panel', where: 'panel', text: `已删除「${shortName(old.name || old.phone)}」` }, () => { customerStore.restore(old); trIpc.pushFloat(); });
-  }
-  return panelData();
-});
 // 返回有没有真的写进剪贴板：界面只在成功时打对勾
 handleShell('panel:copy', (text) => copyText(text));
 // 插入到聊天框（翻译页、AI 回复页的「放进输入框」）：做法见 compose-insert.js。
@@ -5326,7 +5307,6 @@ function rememberNumber(accountId, digits, name) {
   if (old && (!nm || nm === old.name)) return;
   if (!customerStore.upsert(old ? { ...old, name: nm } : { accountId, name: nm, phone: `+${digits}` })) return;
   trIpc.pushFloat(); // 回复的目标语言可能跟着这个客户
-  if (shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('panel:changed');
 }
 // 开聊页号码框下面那一行（边打边看）：认出的国家、整理好的号码、国家码是不是按所选的号补的、位数对不对、
 // 客户当地时区、客户资料里已有的客户（所选的号下的优先；停着的号下的不算）。打开时主进程再按同一套规则算一遍

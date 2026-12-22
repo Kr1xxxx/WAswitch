@@ -14,7 +14,6 @@ window.wa = new Proxy({}, { get: (_t, k) => {
   if (k === 'aiPrefs') return (p) => { (window.__aiPrefs = window.__aiPrefs || []).push(p); };
   if (k === 'aiDraft') return (acc, chat, d) => { (window.__aiDrafts = window.__aiDrafts || []).push({ acc, chat, d: d === null ? null : JSON.parse(JSON.stringify(d)) }); };
   if (k === 'dockLang') return async () => window.__dock || null;
-  if (k === 'panelData') return async () => ({ customers: [] });
   if (k === 'panelTab') return (tab) => { (window.__panelTabs = window.__panelTabs || []).push(tab); };
   if (k === 'panelCopy') return async (t) => { (window.__copies = window.__copies || []).push(t); return window.__copyOk !== false; };
   // __insertChats：每次带的对话 { chatKey, title }（面板上是给哪个对话写的）

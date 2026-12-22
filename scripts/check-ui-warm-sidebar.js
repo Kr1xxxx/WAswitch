@@ -59,9 +59,6 @@ app.whenReady().then(async () => {
     const orig = window.wa;
     window.wa = new Proxy(orig, {
       get(t, k) {
-        if (k === 'panelData') return async () => ({
-          customers: [{ id: 'c1', name: 'Emma Wilson', phone: '+44 7700 900123', accountId: 'a1', tags: ['VIP'], note: 'Weekly wholesale order' }],
-        });
         if (k === 'trConfig') return async () => ({ auto: {}, dailyCaps: [500], modes: [], display: 'panel' });
         if (k === 'trFloatState') return async () => ({ items: [], seq: 1 });
         if (k === 'crmGet') return async () => ({
