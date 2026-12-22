@@ -3480,7 +3480,7 @@ function render(forceContent = false) {
   // 卡片内容：账号页每次都画（很轻）；编辑页只在打开时画一次，避免打字时被重置
   const key = s.page === 'editor' ? `editor:${s.editorId || 'new'}:${s.editorNonce}` : s.page;
   if (s.page === 'editor') {
-    if (forceContent || key !== shown) $content.replaceChildren(editorPage(s.editorId));
+    if (key !== shown) $content.replaceChildren(editorPage(s.editorId)); // 表单自己更新；别处的 render(true)（点设置、自检跑完）不能清掉没保存的字
   } else if (s.page === 'settings') {
     // 设置页里的下拉框打开时不重画，免得被关掉
     // 输入框正在输入时也不重画（团队页的登记表单）
