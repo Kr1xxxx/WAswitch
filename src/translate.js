@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const { writeJsonAtomic, readJsonRetry } = require('./atomic');
 const asr = require('./asr');
-const { cleanReplyModels, cleanReplyModelId } = require('./cloud-caps');
+const { cleanReplyModels, cleanReplyModelId, cleanServerNote, cleanThinking, cleanThinkingLevels, cleanThinkingByModel } = require('./cloud-caps');
 const { replyBody } = require('./reply-ai');
 
 const PROTOCOL = 1;
@@ -377,7 +377,15 @@ function serviceText(row) {
 }
 // 「AI 回复」专属错误处理：409 / 402 等一律输出 AI 回复直白文案，不串到翻译报错；
 // 老服务端尚未上线 v: 2 时返回 400（非 upstream_rejected）或无 min_version 的 426，不误判为客户端版本太旧。
+// 新服务端拒绝时带 message（一句直白的中文，说哪里不对、找谁）：有就显示它，kind 照旧按状态码算；
+// 401 / 403 / 426 用自己的字（重新登录、电脑被停用、更新版本），没有 message 的老服务端照旧。
 function replyCloudError(status, j, after = null) {
+  const base = replyCloudErrorBase(status, j, after);
+  if (status === 401 || status === 403 || status === 426) return base;
+  const msg = cleanServerNote(j && j.message);
+  return msg ? { ...base, text: msg } : base;
+}
+function replyCloudErrorBase(status, j, after) {
   const code = j && typeof j.error === 'string' ? j.error : '';
   const who = j && typeof j.provider === 'string' && j.provider.trim() ? j.provider.trim().slice(0, 40) : 'AI 回复服务';
   const hasMinVer = !!(j && typeof j.min_version === 'string' && j.min_version);
@@ -770,11 +778,16 @@ class Translator {
         ready: j.ready === true,
         overBudget: j.over_budget === true,
         replyOver: j.reply_over === true,
+        replyNote: cleanServerNote(j.reply_note), // AI 回复开着但用不了时，来财说的原因（老服务端没有）
         todo: j.todo === true,
         reply: j.reply === true,
         customers: j.customers === true,
         replyModels: cleanReplyModels(j.reply_models),
         replyDefaultModel: cleanReplyModelId(j.reply_default_model),
+        // reply_thinking：公司的思考等级（没有是 null）；reply_thinking_levels(_by_model)：模型能用的等级（老服务端没有时为空）
+        replyThinking: cleanThinking(j.reply_thinking),
+        replyThinkingLevels: cleanThinkingLevels(j.reply_thinking_levels),
+        replyThinkingLevelsByModel: cleanThinkingByModel(j.reply_thinking_levels_by_model),
       };
     } catch (e) {
       return { error: (e && e.text) || '连不上来财', kind: (e && e.kind) || 'network' };
@@ -810,7 +823,7 @@ class Translator {
     try {
       let res;
       try {
-        res = await this.callCloud('ai/chat', replyBody(replyCtx, opts && opts.model), ac.signal);
+        res = await this.callCloud('ai/chat', replyBody(replyCtx, opts && opts.model, opts && opts.thinking), ac.signal);
       } catch (e) {
         if (e && e.kind === 'timeout') throw { kind: 'timeout', text: '超过 45 秒没有回应' };
         throw e;

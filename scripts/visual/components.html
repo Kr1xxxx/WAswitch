@@ -298,16 +298,17 @@
           </div>
         </div>
       </div>
-      <div class="ar" style="width: 350px; height: 280px; flex: none; justify-content: flex-end">
+      <div class="ar" style="width: 350px; height: 320px; flex: none; justify-content: flex-end">
         <div class="ar-composer">
           <div class="ar-model-menu" role="menu" aria-label="选择 AI 模型">
             <div class="ar-model-list" role="group" aria-label="模型">
             <button class="ar-model-item" type="button" role="menuitemradio" aria-checked="true"><span class="ar-mi-name">自动</span><span class="ar-mi-right"><span class="ar-mi-hint">推荐</span><span class="ar-mi-chk" aria-hidden="true"><i data-ico="check" data-size="14"></i></span></span></button>
             <button class="ar-model-item" type="button" role="menuitemradio" aria-checked="false" data-force="hover"><span class="ar-mi-name">Gemini 3.8 Flash</span><span class="ar-mi-right"><span class="ar-mi-hint">均衡</span><span class="ar-mi-chk" aria-hidden="true"><i data-ico="check" data-size="14"></i></span></span></button>
             <button class="ar-model-item" type="button" role="menuitemradio" aria-checked="false"><span class="ar-mi-name">DeepSeek Chat</span><span class="ar-mi-right"><span class="ar-mi-hint">均衡</span><span class="ar-mi-chk" aria-hidden="true"><i data-ico="check" data-size="14"></i></span></span></button>
-            <button class="ar-model-item" type="button" role="menuitemradio" aria-checked="false"><span class="ar-mi-name">Claude Sonnet 5.5</span><span class="ar-mi-right"><span class="ar-mi-hint">均衡</span><span class="ar-mi-chk" aria-hidden="true"><i data-ico="check" data-size="14"></i></span></span></button>
             </div>
-            <div class="ar-msgs-row" role="group" aria-label="读最近消息"><span class="ar-msgs-label" aria-hidden="true">读最近消息</span><span class="ar-msgs-opts"><button class="ar-msgs-opt" type="button" role="menuitemradio" aria-checked="false">10 条</button><button class="ar-msgs-opt" type="button" role="menuitemradio" aria-checked="true">20 条</button><button class="ar-msgs-opt" type="button" role="menuitemradio" aria-checked="false">40 条</button></span></div><div class="ar-msgs-row ar-len-row" role="group" aria-label="回复长度"><span class="ar-msgs-label" aria-hidden="true">回复长度</span><span class="ar-msgs-opts"><button class="ar-msgs-opt" type="button" role="menuitemradio" aria-checked="false">简洁</button><button class="ar-msgs-opt" type="button" role="menuitemradio" aria-checked="true">标准</button></span></div>
+            <div class="ar-msgs-row" role="group" aria-label="读最近消息"><span class="ar-msgs-label" aria-hidden="true">读最近消息</span><span class="ar-msgs-opts"><button class="ar-msgs-opt" type="button" role="menuitemradio" aria-checked="false">10 条</button><button class="ar-msgs-opt" type="button" role="menuitemradio" aria-checked="true">20 条</button><button class="ar-msgs-opt" type="button" role="menuitemradio" aria-checked="false">40 条</button></span></div>
+            <div class="ar-think-row" role="group" aria-label="思考"><span class="ar-think-label" aria-hidden="true">思考</span><span class="ar-think-opts"><button class="ar-think-opt" type="button" role="menuitemradio" aria-checked="false" aria-label="思考：关">关</button><button class="ar-think-opt" type="button" role="menuitemradio" aria-checked="false" aria-label="思考：低">低</button><button class="ar-think-opt" type="button" role="menuitemradio" aria-checked="true" aria-label="思考：中">中</button><button class="ar-think-opt" type="button" role="menuitemradio" aria-checked="false" aria-label="思考：高">高</button></span></div>
+            <div class="ar-msgs-row ar-len-row" role="group" aria-label="回复长度"><span class="ar-msgs-label" aria-hidden="true">回复长度</span><span class="ar-msgs-opts"><button class="ar-msgs-opt" type="button" role="menuitemradio" aria-checked="false">简洁</button><button class="ar-msgs-opt" type="button" role="menuitemradio" aria-checked="true">标准</button></span></div>
           </div>
           <div class="ar-box">
             <textarea class="ar-ask" rows="1" aria-label="发给 AI 的话" placeholder="写要点或直接问，回车发送"></textarea>
@@ -318,6 +319,25 @@
                   <span class="ar-model-hint">推荐</span>
                   <span class="ar-model-chev" aria-hidden="true"><i data-ico="chevron-down" data-size="12"></i></span>
                 </button>
+              </div>
+              <div class="ar-box-right">
+                <button class="ar-quick" type="button">帮我回</button>
+                <button class="ar-send" type="button" disabled aria-label="发给 AI"><i data-ico="arrow-up" data-size="16"></i></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <!-- 只有一个模型又有思考等级：左下按钮写「20 条 思考：中」，旁边还有「新对话」 -->
+      <div class="ar" style="width: 350px; height: 112px; flex: none; justify-content: flex-end">
+        <div class="ar-composer">
+          <div class="ar-chips" role="group" aria-label="快捷起草"><button class="ar-chip" type="button">跟进</button><button class="ar-chip" type="button">催付款</button><button class="ar-chip" type="button">报价</button><button class="ar-chip" type="button">核对订单</button><button class="ar-chip" type="button">售后</button></div>
+          <div class="ar-box">
+            <textarea class="ar-ask" rows="1" aria-label="发给 AI 的话" placeholder="写要点或直接问，回车发送"></textarea>
+            <div class="ar-box-bar">
+              <div class="ar-box-left">
+                <button class="ar-model-trig" type="button" aria-haspopup="menu" aria-expanded="false"><span class="ar-set-val ar-set-msgs">20 条</span><span class="ar-set-val ar-set-think">思考：中</span><span class="ar-model-chev" aria-hidden="true"><i data-ico="chevron-down" data-size="12"></i></span></button>
+                <button class="ar-link ar-new-chat" type="button">新对话</button>
               </div>
               <div class="ar-box-right">
                 <button class="ar-quick" type="button">帮我回</button>
