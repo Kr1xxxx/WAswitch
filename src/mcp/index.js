@@ -6,6 +6,7 @@ const { app, BrowserWindow, ipcMain, clipboard, Menu } = require('electron');
 const path = require('path');
 const { McpController } = require('./server');
 const { editMenuTemplate, editActions } = require('../page-menu');
+const copyText = require('../copy-text').makeCopyText(clipboard);
 
 // bridgeArgs：Claude Desktop 配置里用 WAswitch 自带的 Electron 运行 stdio 桥接时的参数
 // onStatus：状态变了（开关、运行、出错）时通知主程序刷新设置页
@@ -77,10 +78,8 @@ function setupMcp({ hooks, lockLocalPage, uiDir = __dirname, bridgeArgs, onStatu
     return { view: view(), ...r };
   });
   handle('mcp:revoke', (_e, key) => { controller.gate.revoke(key); return view(); });
-  handle('mcp:copy', (_e, key) => {
-    const text = snippets(controller.status())[key];
-    if (text) clipboard.writeText(text);
-  });
+  // 返回有没有真的写进剪贴板：设置窗只在成功时打对勾
+  handle('mcp:copy', (_e, key) => copyText(snippets(controller.status())[key]));
 
   function openSettings() {
     if (win && !win.isDestroyed()) { win.show(); win.focus(); return; }

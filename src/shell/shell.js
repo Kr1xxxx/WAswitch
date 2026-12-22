@@ -898,8 +898,7 @@ async function runUndo(o) {
   let ok = false;
   try { ok = await window.wa.undo(o.token); } catch {}
   if (!ok) return;
-  if (o.kind === 'panel') { renderPanel(true); }
-  else if (o.kind === 'tr') { try { const r = await window.wa.trConfig(); tr.cfg = r.config; tr.modes = r.modes; } catch {} render(true); }
+  if (o.kind === 'tr') { try { const r = await window.wa.trConfig(); tr.cfg = r.config; tr.modes = r.modes; } catch {} render(true); }
   else if (o.kind === 'notif') loadNotifLog();
   else if (o.kind === 'netlog') loadNetLog();
 }
