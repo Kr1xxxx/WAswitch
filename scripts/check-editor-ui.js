@@ -135,6 +135,53 @@ app.whenReady().then(async () => {
     const editLite = await look();
     assert.equal(editLite.proxyHint[editLite.proxyHint.length - 1], '改了代理会重新连接，不用重新扫码。', `lite edit: reconnect hint ${editLite.proxyHint}`);
     console.log('PASS 5: editor ports list, no side panel, smile icon, right-aligned buttons');
+
+    // 别处引起的整页重画（点侧栏「设置」主进程正在问要不要放弃、隔离自检跑完）不能清掉没保存的字；
+    // 每个控件点一遍，中间都插一次重画，看它们自己会不会更新、会不会被打回原样
+    const editData = { ...webNew, id: 'a3', isNew: false, name: 'Lyon Office', note: 'VIP', emoji: '', proxy: '', groups: [{ id: 'g1', name: '欧洲' }], groupId: '', otherDirect: [] };
+    await openEditor(editData, 200);
+    await js(`(() => {
+      const base = window.wa;
+      window.__pages = []; window.__tests = 0; window.__saves = []; window.__saveReply = { error: '代理地址不对' }; window.__portCalls = 0;
+      window.wa = new Proxy({}, { get: (_t, key) => key === 'showPage' ? (...a) => { window.__pages.push(a); }
+        : key === 'editorTest' ? async () => { window.__tests += 1; return { ok: true, ip: '192.0.2.7', country: 'TEST', ms: 9 }; }
+        : key === 'editorSave' ? async (d) => { window.__saves.push(d); return window.__saveReply; }
+        : key === 'editorPorts' ? async () => { window.__portCalls += 1; return ${JSON.stringify(ports)}; }
+        : base[key] });
+      window.q = (x) => document.querySelector('#content ' + x);
+      window.type = (label, v) => { const i = q('[aria-label="' + label + '"]'); i.value = ''; for (const c of v) { i.value += c; i.dispatchEvent(new Event('input', { bubbles: true })); } };
+      window.toggle = (el) => { el.checked = !el.checked; el.dispatchEvent(new Event('change', { bubbles: true })); };
+      window.box = (text) => [...document.querySelectorAll('#content .check-row')].find((l) => l.textContent.includes(text)).querySelector('input');
+      return true;
+    })()`);
+    const step = async (name, act, ok) => { await js(`${act}; render(true); true`); await wait(120); assert.ok(await js(ok), `${name}: ${ok}`); };
+    await step('typed name and note stay', `type('名称', 'Lyon Neu'); type('备注', 'Neu')`, `q('[aria-label="名称"]').value === 'Lyon Neu' && q('[aria-label="备注"]').value === 'Neu'`);
+    await step('settings gear only asks', `document.querySelector('#side .foot [aria-label="设置"]').click()`, `__pages.length === 1 && q('[aria-label="名称"]').value === 'Lyon Neu'`);
+    await step('plain state push', `__cbs.state(JSON.parse(JSON.stringify(s)))`, `q('[aria-label="名称"]').value === 'Lyon Neu'`);
+    await step('emoji opens', `q('.emoji-btn').click()`, `!q('.emoji-grid').hidden && document.querySelectorAll('.emoji-cell').length > 5`);
+    await step('emoji picked', `window.__emo = q('.emoji-cell:nth-child(3)').title; q('.emoji-cell:nth-child(3)').click()`, `q('.emoji-grid').hidden && q('.emoji-btn').getAttribute('aria-label') === '图标：' + __emo`);
+    await step('colour', `q('.swatch:nth-child(4)').click()`, `q('.swatch:nth-child(4)').classList.contains('on') && document.querySelectorAll('.swatch.on').length === 1`);
+    await step('group', `q('[aria-label="分组"]').value = 'g1'; q('[aria-label="分组"]').dispatchEvent(new Event('change', { bubbles: true }))`, `q('[aria-label="分组"]').value === 'g1'`);
+    await step('calls', `toggle(box('允许通话'))`, `box('允许通话').checked`);
+    await step('primary', `toggle(box('这是主号'))`, `box('这是主号').checked`);
+    await step('proxy preset', `[...document.querySelectorAll('.preset')].find((b) => /7893/.test(b.textContent)).click()`, `q('[aria-label="代理地址"]').value === 'socks5://127.0.0.1:7893' && /7893/.test(q('.preset.on').textContent)`);
+    await step('re-detect', `window.__n = __portCalls; q('.preset-refresh').click()`, `__portCalls === __n + 1 && q('.preset-refresh').textContent === '重新检测' && !q('.preset-refresh').disabled`);
+    await step('test', `q('[data-morph^="editorTest:"]').click()`, `__tests === 1 && /192\\.0\\.2\\.7/.test(q('.note.ok').textContent)`);
+    await step('save error', `[...document.querySelectorAll('#content button')].find((b) => b.textContent === '保存').click()`, `q('[role="alert"]').textContent === '代理地址不对' && ![...document.querySelectorAll('#content button')].find((b) => b.textContent === '保存').disabled`);
+    assert.deepEqual(await js(`(() => { const d = __saves[0]; return [d.name, d.note, d.proxy, d.groupId, d.allowCalls, d.primary]; })()`), ['Lyon Neu', 'Neu', 'socks5://127.0.0.1:7893', 'g1', true, true], 'save sends what is on screen');
+    // 存好（或放弃）以后离开，再打开同一个号：重新读，不留上次没保存的字
+    await js(`__cbs.state({ ...JSON.parse(JSON.stringify(s)), page: 'settings' }); true`); await wait(100);
+    await openEditor({ ...editData, name: 'Lyon Saved' }, 201);
+    assert.equal(await js(`q('[aria-label="名称"]').value`), 'Lyon Saved', 'reopening the same account loads it again');
+    await js(`type('名称', 'x'); true`);
+    await openEditor({ ...editData, name: 'Lyon Again' }, 202);
+    assert.equal(await js(`q('[aria-label="名称"]').value`), 'Lyon Again', 'opening it again from the editor itself (new nonce) loads it again');
+    await openEditor(webNew, 203);
+    await step('account type', `q('[data-mode="lite"]').click()`, `q('[data-mode="lite"]').classList.contains('on') && !q('.lite-risk').hidden`);
+    await openEditor({ ...webNew, proxy: '' }, 204);
+    assert.equal(await js(`q('.ed-proxy-body').hidden`), true, 'new direct account starts with the proxy part folded');
+    await step('proxy unfolds', `[...document.querySelectorAll('#content button')].find((b) => b.textContent === '展开配置代理').click()`, `!q('.ed-proxy-body').hidden`);
+    console.log('PASS 6: unrelated full renders keep unsaved edits; every editor control updates itself; reopening reloads');
     win.destroy(); app.exit(0);
   } catch (error) { console.error(error); win.destroy(); app.exit(1); }
 }).catch(error => { console.error(error); app.exit(1); });

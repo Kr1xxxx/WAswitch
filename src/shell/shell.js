@@ -167,7 +167,6 @@ function fx(slot, key, el, cls = 'fx-in', first = true) {
   if (el && fxChanged(slot, key, first)) fxPlay(el, cls);
   return el;
 }
-const fxReduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // 去掉条件不成立时留下的 null，避免 append 把它当成文字 "null"
 const kids = (...xs) => xs.flat().filter((x) => x !== null && x !== undefined && x !== false);
@@ -290,7 +289,7 @@ function accountRow(acc) {
   const sub = showBlindSub ? blindTip : baseSub;
   const mute = quiet ? h('span', { class: 'mute', title: acc.muted ? '不弹通知' : '所在分组整组不弹通知' }, icon('bell-off', 13)) : null;
   const row = h('button', {
-    class: `row acc-row${on ? ' on' : ''}`, style: { '--acc-color': acc.color }, title: tip, 'aria-current': on ? 'true' : null,
+    class: `row acc-row${on ? ' on' : ''}`, 'data-k': acc.id, style: { '--acc-color': acc.color }, title: tip, 'aria-current': on ? 'true' : null,
     onclick: () => window.wa.switchTo(acc.id),
     oncontextmenu: (e) => { e.preventDefault(); window.wa.context(acc.id); },
   },
@@ -330,6 +329,7 @@ function groupHead(g) {
   chev.classList.add('gchev');
   const head = h('button', {
     class: `group-head${g.collapsed ? ' closed' : ''}`,
+    'data-k': g.id,
     title: `${g.name}：${g.count} 个号${g.muted ? '，整组不弹通知' : ''}${g.collapsed ? '（已折叠，点开）' : ''}\n右键：改名、整组不弹通知、解散`,
     'aria-expanded': String(!g.collapsed),
     onclick: () => window.wa.groupToggle(g.id),
@@ -445,18 +445,46 @@ function renderOnboardingSide() {
         class: 'ob-side-settings',
         onclick: () => {
           settingsTab = 'quick';
-          if (typeof window.wa.openSettings === 'function') window.wa.openSettings();
-          else window.wa.showPage('settings');
+          window.wa.showPage('settings');
           render(true);
         },
       }, icon('settings', 14), h('span', null, '设置')) : null)));
 }
 
+// 键盘焦点停在侧栏、顶栏的哪个按钮上：整块重画后放回同一个。认 data-k（账号、分组），没有就认 aria-label，再没有认字。
+// 只管键盘走过去的（:focus-visible）：鼠标点过的不放回，免得凭空冒出焦点环；焦点已经在别处、锁着时也不动
+const focusKey = (b) => b.dataset.k || b.getAttribute('aria-label') || b.textContent;
+function keepFocus(root, draw) {
+  const at = document.activeElement;
+  const key = at && at.tagName === 'BUTTON' && root.contains(at) && at.matches(':focus-visible') ? focusKey(at) : '';
+  draw();
+  if (!key || document.activeElement !== document.body || s.locked || s.loginLocked || isUpgradePage()) return;
+  const b = [...root.querySelectorAll('button')].find((x) => focusKey(x) === key);
+  if (b) b.focus({ preventScroll: true });
+}
+
+let sideActive = null; // 侧栏上次画的时候在看哪个号
 function renderSide() {
   if (dragId) { sideStale = true; return; }
   // 正在给分组改名：不重画，免得输入框被换掉
   const editing = document.activeElement && document.activeElement.classList.contains('group-name');
   if (editing && s.editGroupId) return;
+  // 账号多了列表能滚：重画后停在原来的位置（设置页的分页列表是另一个，不接着用）
+  const old = $side.querySelector('.list');
+  const [top, kind] = old ? [old.scrollTop, old.dataset.list] : [0, ''];
+  keepFocus($side, drawSide);
+  const list = $side.querySelector('.list');
+  const switched = sideActive !== s.activeId;
+  sideActive = s.activeId;
+  if (!top || !list || list.dataset.list !== kind) return;
+  list.scrollTop = top;
+  // 换到了露不出来的号：照旧回到最上面
+  const row = switched && list.querySelector('.acc-row.on');
+  if (!row) return;
+  const [r, box] = [row.getBoundingClientRect(), list.getBoundingClientRect()];
+  if (r.bottom <= box.top || r.top >= box.bottom) list.scrollTop = 0;
+}
+function drawSide() {
   const mac = s.platform === 'darwin';
   const upgLocked = isUpgradePage();
   $side.classList.toggle('upgrade-locked', upgLocked);
@@ -470,7 +498,7 @@ function renderSide() {
   if (s.page === 'settings' && !upgLocked) {
     $side.append(
       h('button', { class: 'back', onclick: () => window.wa.showPage('account') }, icon('chevron-left', 14), '返回账号'),
-      h('div', { class: 'list' }, settingsGroups().map(([title, tabs], i) => [
+      h('div', { class: 'list', 'data-list': 'settings' }, settingsGroups().map(([title, tabs], i) => [
         i ? h('div', { class: 'tab-group' }, title) : null,
         ...tabs.map(([id, label]) =>
           h('button', { class: `tab${settingsTab === id ? ' on' : ''}`, onclick: () => { settingsTab = id; trSay = ''; render(true); } }, label,
@@ -481,9 +509,9 @@ function renderSide() {
   $side.append(...kids(
     h('div', { class: 'head' },
       s.collapsed ? null : h('span', { class: 'brand' }, 'WAswitch'),
-      h('button', { class: 'icon-btn', title: label, 'aria-label': label, onclick: () => window.wa.toggleCollapse() }, icon('panel-left', 18))),
+      h('button', { class: 'icon-btn', 'data-k': 'collapse', title: label, 'aria-label': label, onclick: () => window.wa.toggleCollapse() }, icon('panel-left', 18))),
     sideLabel(),
-    h('div', { class: 'list' }, accountList()),
+    h('div', { class: 'list', 'data-list': 'accounts' }, accountList()),
     s.collapsed ? null : h('div', { class: 'label side-tools' }, '工具'),
     h('div', { class: 'tool-list' },
       h('button', { class: `row tool-row${s.page === 'translate' ? ' on' : ''}`, title: '翻译', 'aria-label': '翻译', 'aria-current': s.page === 'translate' ? 'page' : null, onclick: () => window.wa.showPage('translate') },
@@ -573,7 +601,7 @@ function updateCard() {
   if (u && ['downloading', 'downloaded'].includes(u.status)) {
     if (u.status === 'downloaded' && updateHidden === u.version) return null;
     if (u.status === 'downloading') {
-      return h('button', { class: 'updcard busy', title: !u.manual ? '下载完自动更新' : u.userAsked ? '下载完会自动打开安装包' : '下载好后会提示你', onclick: openAbout },
+      return h('button', { class: 'updcard busy', 'data-k': 'updcard', title: !u.manual ? '下载完自动更新' : u.userAsked ? '下载完会自动打开安装包' : '下载好后会提示你', onclick: openAbout },
         h('div', { class: 'top' }, h('span', { class: 'updicon' }, icon('download', 13)), h('span', { class: 'grow' }, `正在下载 ${u.version}`), h('b', null, `${u.percent}%`)),
         h('div', { class: 'progress thin' }, h('span', { style: { width: `${u.percent}%` } })));
     }
@@ -731,7 +759,7 @@ function renderTop() {
   exit.dataset.fit = acc.problem || exit.classList.contains('night') ? 4 : 2;
   const clock = clockChip(acc);
   clock.dataset.fit = 3;
-  $top.replaceChildren(...kids(
+  keepFocus($top, () => $top.replaceChildren(...kids(
     emojiImg(acc, 16), h('span', { class: 'who', title: acc.note || null }, acc.name),
     acc.note ? h('span', { class: 'who-note', 'data-fit': 1 }, acc.note) : null,
     h('span', { class: 'grow' }),
@@ -743,7 +771,7 @@ function renderTop() {
       // 常用资料（shelf-ui.js）：只有网页号有
       lite ? null : h('button', { class: `icon-btn shelf-btn${s.shelfOpen ? ' on' : ''}`, title: '常用资料', 'aria-label': '常用资料', 'aria-pressed': String(!!s.shelfOpen), onclick: () => window.wa.shelfToggle() }, icon('folder-open', 18)),
       h('button', { class: `icon-btn${s.panelOpen ? ' on' : ''}`, title: `工作台：客户资料、翻译、AI 回复（${s.platform === 'darwin' ? 'Cmd' : 'Ctrl'} + Shift + K）`, 'aria-label': '工作台', 'aria-pressed': String(!!s.panelOpen), onclick: () => window.wa.panelToggle() }, icon('panel-right', 18)),
-      h('button', { class: 'icon-btn', title: '账号菜单（右键账号也可以打开）', 'aria-label': '账号菜单', onclick: () => window.wa.context(acc.id, 'top') }, icon('ellipsis', 18)))));
+      h('button', { class: 'icon-btn', title: '账号菜单（右键账号也可以打开）', 'aria-label': '账号菜单', onclick: () => window.wa.context(acc.id, 'top') }, icon('ellipsis', 18))))));
   fitTop();
 }
 
@@ -1702,7 +1730,9 @@ function crmShow() {
   syncCrmDot();
   crmStrip();
 }
-if (crmFn('onCrm')) window.wa.onCrm((st) => { if (crmTake(st)) crmShow(); });
+// 换了号、换了对话、客户卡关了：按着鼠标也马上换（pressHold 见 dock.js）
+const crmMoved = (st) => !st || !crm.st || ['accountId', 'chat', 'peer', 'jid', 'chatKey'].some((k) => (st[k] || '') !== (crm.st[k] || '')) || !!st.on !== !!crm.st.on;
+if (crmFn('onCrm')) window.wa.onCrm((st) => pressHold('crm', crmMoved(st), () => { if (crmTake(st)) crmShow(); }));
 // 翻译页和 AI 回复页页签下面那一行（仅已建档老客单聊）：Salon Schneider　报价中　下次跟进 明天 ›，点了打开客户资料；未建档新客单聊不再放黑钮，改为「客户资料」页签右上 6px 轻点。
 // 客户资料页不放（那一页本身就是这个客户）
 function crmStripEl() {
@@ -1735,7 +1765,8 @@ function crmPlace(scroll) {
 
 // 导入结果：新加几条，已经有的、内容不全的各跳过几条
 const importSay = (r, unit) => `导入了 ${r.added} ${unit}${r.dup ? `，${r.dup} ${unit}已经有了` : ''}${r.bad ? `，${r.bad} ${unit}内容不全跳过` : ''}`;
-function panelSay(msg, bad = false) { pn.msg = msg; pn.bad = bad; renderPanel(true); }
+// 只记下结果，不重画：调 panelInsert 的 dockInsert、arInsert 自己会读 pn.msg 再画（整块重建会把列表滚到底、丢焦点）
+function panelSay(msg, bad = false) { pn.msg = msg; pn.bad = bad; }
 // chat：这段是给哪个对话写的 { chatKey, title }（面板上显示的那个对话）。主进程对一遍页面上现在打开的，换了对话就不放
 async function panelInsert(text, chat) {
   const acc = active();
@@ -1744,7 +1775,7 @@ async function panelInsert(text, chat) {
   if (r === 'chat_changed') return panelSay('聊天已切换，没有放进输入框', true);
   if (r === 'busy') return panelSay('页面没响应，没有放进输入框，请再点一次', true);
   if (acc.mode === 'lite' && r === 'lite') {
-    if (active()?.id !== pn.accountId) return panelSay('当前账号变了，请再点一次', true); // 等主进程回话时换了号
+    if (active()?.id !== acc.id) return panelSay('当前账号变了，请再点一次', true); // 等主进程回话时换了号
     // 轻量模式的输入框就在软件界面里：直接填进去，不碰剪贴板
     const box = $content.querySelector('.lite-compose textarea');
     if (!box) return panelSay('先在左边打开一个对话', true);
@@ -1772,7 +1803,6 @@ async function trLoad() {
   if (!tr.cfg) return; // 读不到就不重画，免得一直重试
   if (s.page === 'settings' && (settingsTab === 'translate' || settingsTab === 'quick')) render(true);
 }
-const modesFor = (dir) => tr.modes.filter((m) => m.direction === dir || m.direction === 'both');
 // ---------- 设置 › 翻译 ----------
 // 翻译只走来财（#209）：这页只放翻译习惯（译文位置、行业词汇、自动翻译、角色设定、模式）
 let trModeEdit = null;
@@ -1970,7 +2000,13 @@ function renderPanel(force = false) {
   const sig = `${s.activeId}|${tab}|${s.accounts.map((a) => a.id + a.name).join(',')}`;
   if (wasHidden || sig !== pn.sig) crmFetch(); // 工作台刚显示、换了页或号：要一次来财客户卡
   if (!force && !wasHidden && sig === pn.sig && $panel.firstChild) return;
-  if (!force && pn.tab === tab && $panel.contains(document.activeElement) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+  // 正在面板里打字：不重画。换了号例外（翻译、AI 回复页）：要跟着换到新号，不然「放进输入框」第一下会被当成换了号挡掉；
+  // 打到一半的字已经在 dk、ar 里，换号时存成原来那个号的草稿
+  const at = document.activeElement;
+  const typing = !force && pn.tab === tab && $panel.contains(at) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(at.tagName);
+  if (typing && (tab === 'customers' || pn.accountId === s.activeId)) return;
+  const back = !typing || !document.hasFocus() ? '' : at.dataset.k ? `[data-k="${at.dataset.k}"]` : at.classList.contains('dk-in') ? '.dk-in' : '';
+  const refocus = () => { const el = back && $panel.querySelector(back); if (el) el.focus({ preventScroll: true }); };
   pn.sig = sig;
   const tabChanged = fxChanged('wb-tab', tab, false);
   // 来财客户卡的表单（crmBusy）不在这里清：卡只建一次，换页时整块挪走、回来原样放回
@@ -1983,6 +2019,7 @@ function renderPanel(force = false) {
     const host = h('div', { class: 'dk-host' });
     $panel.replaceChildren(...kids(panelHead(), crmStripEl(), host));
     dockRender(true);
+    refocus();
     // 从设置页回来（可能刚改了翻译设置）：主进程那时不推状态，这里重新拿一次
     if (dk.st) dockFetch();
     if (tabChanged) fxPlay(host, 'fx-fade');
@@ -1992,6 +2029,7 @@ function renderPanel(force = false) {
     const host = h('div', { class: 'ar-host' });
     $panel.replaceChildren(...kids(panelHead(), crmStripEl(), host));
     arRender(true);
+    refocus();
     if (dk.st) dockFetch();
     if (tabChanged) fxPlay(host, 'fx-fade');
     return;
@@ -3440,7 +3478,7 @@ function render(forceContent = false) {
   // 卡片内容：账号页每次都画（很轻）；编辑页只在打开时画一次，避免打字时被重置
   const key = s.page === 'editor' ? `editor:${s.editorId || 'new'}:${s.editorNonce}` : s.page;
   if (s.page === 'editor') {
-    if (forceContent || key !== shown) $content.replaceChildren(editorPage(s.editorId));
+    if (key !== shown) $content.replaceChildren(editorPage(s.editorId)); // 表单自己更新；别处的 render(true)（点设置、自检跑完）不能清掉没保存的字
   } else if (s.page === 'settings') {
     // 设置页里的下拉框打开时不重画，免得被关掉
     // 输入框正在输入时也不重画（团队页的登记表单）
@@ -3518,7 +3556,13 @@ function render(forceContent = false) {
 
 // 工作台只有客户资料、翻译、AI 回复三页：不认得的页（比如 2026-12-04 去掉的话术 'replies'）当翻译
 const WB_TABS = ['customers', 'translate', 'ai'];
-window.wa.onState((state) => {
+// 状态里决定「在看什么、能不能看」的几样：变了就绝不压着（pressHold 见 dock.js）。
+// AI 请求也算：aiAnswer 只回「同意」，不带是哪一条，压着会让人点到没看见的那条
+const stateCtx = (st) => JSON.stringify([st.activeId, st.page, !!st.locked, !!st.loginLocked,
+  !!(st.team && st.team.upgradeRequired), (st.team && st.team.login) || '', st.editorId || '', st.editorNonce || 0,
+  (st.lite && st.lite.openJid) || '', st.aiRequest || null, (st.accounts || []).map((a) => a.id).sort()]);
+const stateMoved = (st) => !st || !s || stateCtx(st) !== stateCtx(s);
+window.wa.onState((state) => pressHold('state', stateMoved(state), () => {
   if (state && state.panelTab && !WB_TABS.includes(state.panelTab)) state.panelTab = 'translate';
   if (state && state.team && state.team.upgradeRequired === false && loginForm.upgradeRequired) {
     loginForm.upgradeRequired = false;
@@ -3529,4 +3573,4 @@ window.wa.onState((state) => {
   }
   s = state;
   render();
-});
+}));

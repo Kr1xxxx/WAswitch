@@ -16,7 +16,6 @@
   --lai-chip: #e8e6dc;          /* 标签底 */
   --lai-hover: #f5f4ee;         /* 悬停、分段选择底 */
   --lai-primary: #2f6396;       /* --primary：「展开更多资料」 */
-  --lai-primary-hover: #234d76; /* --primary 悬停 */
   --lai-accent: #d97757;        /* 主按钮「保存」「新建客户」 */
   --lai-accent-hover: #d27050;  /* 主按钮悬停 */
   --lai-danger: #c5280c;        /* --danger */
@@ -97,7 +96,6 @@
 .lc-level { display: block; flex: none; }
 /* 圆和字的颜色由 crm-card.js 按等级（levelStyle）写在 style 上 */
 .lc-level text { font-size: var(--fs-s); font-weight: var(--fw-strong); }
-.lc-country { display: inline-flex; align-items: center; gap: 8px; font-weight: var(--fw-regular); }
 .lc-dot { width: 6px; height: 6px; border-radius: var(--r-full); background: var(--lai-day); flex: none; }
 .lc-dot.night { background: var(--lai-text-2); opacity: .5; }
 .lc-time { font-variant-numeric: tabular-nums; }
