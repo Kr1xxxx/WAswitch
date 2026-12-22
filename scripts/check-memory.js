@@ -519,6 +519,25 @@ assert.ok(!t.reloads.includes('a0'), '不能刷新正在看的账号');
 assert.strictEqual(new Set(t.reloads).size, t.reloads.length, '同一个号一小时内只能刷一次');
 console.log('✓ 超上限时只刷后台涨得多的号，一小时', t.reloads.length, '次');
 
+// 2a. 页面反复出错被停掉（视图没了、没有调 forget）：最后那个数不再算进总占用，不为它刷别的号；轻量号的占用照算
+{
+  usage.clear();
+  t = setup(4, 350, { recycleMB: 0, capMB: 3072 });
+  t.m.hooks.extraUsage = () => [['lite', 120]];
+  for (let i = 0; i < 6; i += 1) { t.m.check(); minutes(1); } // 量底数
+  usage.set(4, 1500);
+  t.m.measure();
+  assert.strictEqual(t.m.usageMB.get('a3'), 1500);
+  t.m.hooks.views.delete('a3');
+  usage.delete(4);
+  for (const pid of [2, 3]) usage.set(pid, 850);
+  for (let i = 0; i < 90; i += 1) { t.m.check(); minutes(1); }
+  assert.strictEqual(t.m.usageMB.has('a3'), false, '没有页面的号不该还有占用');
+  assert.strictEqual(t.m.totalMB(), 350 + 850 + 850 + 120, `总占用只算还在的（${t.m.totalMB()}）`);
+  assert.deepStrictEqual(t.reloads, [], '实际没超上限，不该刷新别的号');
+  console.log('✓ 页面停掉的号不再算占用，轻量号照算');
+}
+
 // 2b. 新默认线（800 MB + 涨幅 200 MB）精准触发 & 全部防误刷护栏
 {
   usage.clear();
