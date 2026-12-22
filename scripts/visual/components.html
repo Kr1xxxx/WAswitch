@@ -639,7 +639,7 @@
   <!-- 新加的块放在最后：放在中间会把后面每一块往下推，它们的基准图会跟着差几个像素 -->
   <section data-shot="primary">
     <h2>主按钮的其他样子</h2>
-    <!-- 主按钮悬停、按下；AI 回复：最新的卡、旧的卡、已放进；轻量号真的会发出去的「发送」 -->
+    <!-- 主按钮悬停、按下；AI 回复：最新的卡、旧的卡、已放进（平常、悬停）；轻量号真的会发出去的「发送」（平常、悬停） -->
     <div class="line">
       <button class="btn primary" data-force="hover">悬停</button>
       <button class="btn primary" data-force="hover active">按下</button>
@@ -647,8 +647,10 @@
       <button class="btn primary ar-put">放进输入框</button>
       <button class="btn ar-put">放进输入框</button>
       <button class="btn primary ar-put done">已放进</button>
+      <button class="btn primary ar-put done" data-force="hover">已放进</button>
       <span class="gap"></span>
       <button class="btn primary lite-send">发送</button>
+      <button class="btn primary lite-send" data-force="hover">发送</button>
     </div>
     <!-- 底色本身有颜色的地方，主按钮是墨色：顶部黄色提示条、关于页有新版本的绿色卡 -->
     <div id="aibar"><span class="grow">AI 想切到「Lukas」</span><button class="btn">忽略</button><button class="btn primary">切换</button></div>

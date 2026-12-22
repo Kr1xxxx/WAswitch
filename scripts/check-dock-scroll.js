@@ -152,6 +152,13 @@ const putOld = async () => {
   out.refused = /聊天已切换/.test(note());
   out.focus = document.activeElement.dataset.k || document.activeElement.tagName;
   out.putsAfter = puts();
+  // 最新那张稿子后面 AI 又回了一句话（没有新稿子）：主按钮还在最新的稿子上
+  const d = window.__dock;
+  window.__dock = { ...d, seq: d.seq + 1, chatKey: 'ffffffffffffffff', title: 'Oliver Brown', aiDraft: { turns: [...turns, { who: 'me', kind: 'ask', text: '这款多久到货' }, { who: 'ai', kind: 'answer', text: '一般 7 到 10 天。' }], ask: '' } };
+  window.__cbs.dock(JSON.parse(JSON.stringify(window.__dock)));
+  await wait(400);
+  out.putsTalk = puts();
+  out.lastTalk = [...document.querySelectorAll('.ar-talk *')].some((e) => e.textContent === '一般 7 到 10 天。');
   return out;
 };
 
@@ -221,6 +228,7 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual([put.inserted, put.label, put.note], [1, '已放进', true], `放进去了，按钮和提示都在 ${JSON.stringify(put)}`);
   // 只有最新那张卡的「放进输入框」是主按钮，旧的是普通按钮；旧的放进去了变绿，过一会变回普通按钮（shen 2026-12-22）
   assert.deepStrictEqual([put.puts0, put.putsDone, put.putsAfter], [['普通', '普通', '普通', '普通', '主按钮'], ['绿', '普通', '普通', '普通', '主按钮'], ['普通', '普通', '普通', '普通', '主按钮']], '每张卡「放进输入框」的颜色');
+  assert.deepStrictEqual([put.lastTalk, put.putsTalk], [true, ['普通', '普通', '普通', '普通', '主按钮']], '稿子后面跟一句只回话：主按钮还在最新的稿子上');
   assert.deepStrictEqual([put.top, put.sameHost, put.gets], [0, true, 0], `列表停在原处，工作台不整块重建，不多问一次主进程 ${JSON.stringify(put)}`);
   assert.deepStrictEqual([put.refused, put.focus], [true, 'reply-1'], `没放进去：说明出来，光标留在这一版里 ${JSON.stringify(put)}`);
   assert.deepStrictEqual(errs, [], '页面没有报错');
