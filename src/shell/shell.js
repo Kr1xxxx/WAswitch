@@ -1775,7 +1775,7 @@ async function panelInsert(text, chat) {
   if (r === 'chat_changed') return panelSay('聊天已切换，没有放进输入框', true);
   if (r === 'busy') return panelSay('页面没响应，没有放进输入框，请再点一次', true);
   if (acc.mode === 'lite' && r === 'lite') {
-    if (active()?.id !== pn.accountId) return panelSay('当前账号变了，请再点一次', true); // 等主进程回话时换了号
+    if (active()?.id !== acc.id) return panelSay('当前账号变了，请再点一次', true); // 等主进程回话时换了号
     // 轻量模式的输入框就在软件界面里：直接填进去，不碰剪贴板
     const box = $content.querySelector('.lite-compose textarea');
     if (!box) return panelSay('先在左边打开一个对话', true);
@@ -2001,7 +2001,13 @@ function renderPanel(force = false) {
   const sig = `${s.activeId}|${tab}|${s.accounts.map((a) => a.id + a.name).join(',')}`;
   if (wasHidden || sig !== pn.sig) crmFetch(); // 工作台刚显示、换了页或号：要一次来财客户卡
   if (!force && !wasHidden && sig === pn.sig && $panel.firstChild) return;
-  if (!force && pn.tab === tab && $panel.contains(document.activeElement) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+  // 正在面板里打字：不重画。换了号例外（翻译、AI 回复页）：要跟着换到新号，不然「放进输入框」第一下会被当成换了号挡掉；
+  // 打到一半的字已经在 dk、ar 里，换号时存成原来那个号的草稿
+  const at = document.activeElement;
+  const typing = !force && pn.tab === tab && $panel.contains(at) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(at.tagName);
+  if (typing && (tab === 'customers' || pn.accountId === s.activeId)) return;
+  const back = !typing || !document.hasFocus() ? '' : at.dataset.k ? `[data-k="${at.dataset.k}"]` : at.classList.contains('dk-in') ? '.dk-in' : '';
+  const refocus = () => { const el = back && $panel.querySelector(back); if (el) el.focus({ preventScroll: true }); };
   pn.sig = sig;
   const tabChanged = fxChanged('wb-tab', tab, false);
   // 来财客户卡的表单（crmBusy）不在这里清：卡只建一次，换页时整块挪走、回来原样放回
@@ -2014,6 +2020,7 @@ function renderPanel(force = false) {
     const host = h('div', { class: 'dk-host' });
     $panel.replaceChildren(...kids(panelHead(), crmStripEl(), host));
     dockRender(true);
+    refocus();
     // 从设置页回来（可能刚改了翻译设置）：主进程那时不推状态，这里重新拿一次
     if (dk.st) dockFetch();
     if (tabChanged) fxPlay(host, 'fx-fade');
@@ -2023,6 +2030,7 @@ function renderPanel(force = false) {
     const host = h('div', { class: 'ar-host' });
     $panel.replaceChildren(...kids(panelHead(), crmStripEl(), host));
     arRender(true);
+    refocus();
     if (dk.st) dockFetch();
     if (tabChanged) fxPlay(host, 'fx-fade');
     return;
