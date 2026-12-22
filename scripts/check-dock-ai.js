@@ -1,7 +1,7 @@
 // 工作台「AI 回复」自然滚动对话流版 Electron 自检（src/shell/ai-reply.js）：
 // 覆盖：
 // 1) 页签那一行只放页签；读最近 10/20/40 条在模型菜单最下面一行（没有模型菜单时是输入框左下的下拉框），新对话在这一页最上面靠右（没有对话时不显示），彻底无「留 N 轮」下拉框；
-//    「思考」关/低/中/高在「读最近消息」下面一行，只列当前模型能用的档；只有一个模型时左下是「N 条 思考：X」按钮和三行菜单（加「回复长度」）；来财没给等级就没有；
+//    「思考」关/低/中/高在「读最近消息」下面一行，只列当前模型能用的档；只有一个模型时左下是「设置」（改过的才写出来）按钮和三行菜单（加「回复长度」）；来财没给等级就没有；
 // 2) 未开聊（0 轮）：客户刚发来最近 3 句（无重复起草大按钮），支持有原话/无原话两种空态，底部输入框支持直接打字回车、空框 Tab 或点「帮我回」开聊；
 // 3) 纯 say（先问后答/拒答）无白卡无按钮；say + reply + zh 混合同轮合一；
 // 4) 开聊后（>= 1 轮）：隐藏顶部客户原话区，所有轮次从旧到新全部自然展开滚动，彻底无折叠条；历史建议卡可直接点「放进输入框 / 换一版 / 复制」；
@@ -73,7 +73,7 @@ const helpers = () => {
     const tabs = document.querySelector('.wb-tabs');
     const panel = document.querySelector('#panel').getBoundingClientRect();
     const one = (el) => { const r = el.getBoundingClientRect(); const lh = parseFloat(getComputedStyle(el).lineHeight) || 21; return r.height < lh * 1.9 || el.classList.contains('tb-tab'); };
-    const labels = [...document.querySelectorAll('#panel .tb-tab, #panel .wb-tabs button, #panel .ar-box-left button, #panel .ar-box-left select, #panel .ar-acts button, #panel .ar-gap-note, #panel .ar-new-text, #panel .ar-model-trig, #panel .ar-quick, #panel .ar-chip')].filter((el) => el.offsetParent);
+    const labels = [...document.querySelectorAll('#panel .tb-tab, #panel .wb-tabs button, #panel .ar-new-chat, #panel .ar-box-left button, #panel .ar-box-left select, #panel .ar-acts button, #panel .ar-gap-note, #panel .ar-new-text, #panel .ar-model-trig, #panel .ar-quick, #panel .ar-chip')].filter((el) => el.offsetParent);
     const clipped = [...document.querySelectorAll('#panel .wb-tabs button, #panel .ar-new-chat, #panel .ar-box-left select, #panel .ar-acts button, #panel .ar-new-text, #panel .ar-quick, #panel .ar-chip')].filter((el) => el.offsetParent && el.scrollWidth > el.clientWidth + 1);
     // 输入框底栏左右两块不能叠在一起（左边条数、模型，右边帮我回和发送）
     const left = document.querySelector('.ar-box-left');
@@ -888,6 +888,15 @@ const run = async () => {
       await window.__wait(100);
       th.single.all = [...document.querySelectorAll('.ar-set-val')].map((x) => x.textContent);
       th.single.allLay = { ...window.__layout(), leftOverflow: (() => { const l = document.querySelector('.ar-box-left'); return l.scrollWidth > l.clientWidth + 1; })() };
+      // 正在打字时不重画：按钮上的字照样跟上，输入框还是原来那个
+      window.__push({ aiPrefs: { msgs: 20, model: 'auto', thinking: '', len: 'normal' } });
+      await window.__wait(100);
+      const askEl = document.querySelector('.ar-ask');
+      askEl.focus();
+      window.__push({ aiPrefs: { msgs: 40, model: 'auto', thinking: '', len: 'normal' } });
+      await window.__wait(100);
+      th.single.typing = { text: [...document.querySelectorAll('.ar-set-val')].map((x) => x.textContent), same: document.querySelector('.ar-ask') === askEl && document.activeElement === askEl };
+      askEl.blur();
       // 自己选的和公司的一样：不算改过；公司的等级换了，自己选的那档就写出来
       window.__push({ aiPrefs: { msgs: 20, model: 'auto', thinking: 'medium', len: 'normal' } });
       await window.__wait(100);
@@ -1874,6 +1883,7 @@ app.whenReady().then(async () => {
     assert.deepStrictEqual(S.pushed, ['40 条', '思考：低'], '推来 40 条和记住的「关」：当前模型关不了，按钮写「思考：低」');
     assert.deepStrictEqual(S.all, ['40 条', '思考：高', '简洁'], '三项都改过：都写在按钮上');
     assert.deepStrictEqual([S.allLay.wrapped, S.allLay.clipped, S.allLay.barOverlap, S.allLay.leftCollide, S.allLay.leftOverflow], [[], [], false, false, false], `三项都写 350 宽放得下：${JSON.stringify(S.allLay)}`);
+    assert.deepStrictEqual(S.typing, { text: ['40 条'], same: true }, '正在打字时按钮上的字也跟上，输入框不重画');
     assert.deepStrictEqual(S.same, ['设置'], '自己选的和公司的一样：不写');
     assert.deepStrictEqual(S.coChanged, ['思考：中'], '公司换成高、自己选的是中：写「思考：中」');
     assert.strictEqual(S.overDisabled, true, '额度用完时按钮不能点');
