@@ -49,6 +49,8 @@ function peerOf(jid, name, peer) {
   return /^\d{7,15}$/.test(String(peer.digits || '')) ? peer.digits : '';
 }
 
+const NO_TEXT = '[非文字消息]'; // 图片、语音这类没有文字的消息，来财按它认（full-sync-page.js 也是这一句）
+
 // 返回 null（不收）、{ skip: 'nonumber' | 'notime' } 或 { item }。
 // name：打开的对话的标题（对方在 WhatsApp 里的名字，queue.js 会去掉像号码的）
 // peer：见 peerOf；不给就只收编号里带号码的
@@ -63,7 +65,7 @@ function webItem(msg, since, now, name = '', peer = null) {
   const { at, approx } = time;
   if (at < since) return null;
   if (!digits) return { skip: 'nonumber' }; // @lid 或新版编号：拿不到真实号码
-  const text = typeof msg.text === 'string' && msg.text ? msg.text : '[非文字消息]';
+  const text = typeof msg.text === 'string' && msg.text ? msg.text : NO_TEXT;
   const item = { mid: msg.id.slice(0, 300), peer: digits, out: p.out, at, approx, text };
   if (typeof name === 'string' && name) item.name = name.slice(0, 100);
   return { item };
@@ -126,7 +128,7 @@ async function collectRead({ accId, r, reader, queue, now = Date.now, peerNumber
   return { n, got, images: imageItems(r, peer, now()) };
 }
 
-// 这次读到的客户图片（识图用，见 image-read.js）：认得出号码的，{ mid, peer, at, caption, dataId, timeKnown }。
+// 这次读到的客户图片（识图用，见 image-read.js）：认得出号码的，{ mid, peer, name, at, caption, dataId, timeKnown }。
 // mid、peer 和进上传队列的一样算（webItem 的 partsOf、peerOf），来财按它们对上同一条消息；dataId 是页面上的编号，下载时在 WhatsApp 存储里找。
 // 没有说明文字的图片页面上常常读不出时间：先按读到的顺序给一个接近现在的时间（越靠下越新），下载前再按 WhatsApp 存储里的时间查是不是最近 31 天的
 const IMAGE_DAYS_MS = 31 * 24 * 3600 * 1000;
@@ -142,10 +144,17 @@ function imageItems(r, peer, now) {
     if (!digits) return;
     const time = timeOf(m.t, now);
     if (time && time.at < now - IMAGE_DAYS_MS) return;
-    out.push({ mid: m.id.slice(0, 300), peer: digits, at: time ? time.at : now - (list.length - i), timeKnown: !!time,
+    out.push({ mid: m.id.slice(0, 300), peer: digits, name: typeof r.title === 'string' ? r.title.slice(0, 100) : '', at: time ? time.at : now - (list.length - i), timeKnown: !!time,
       caption: typeof m.text === 'string' ? m.text : '', dataId: typeof m.raw === 'string' && m.raw ? m.raw : m.id });
   });
   return out;
+}
+
+// 页面上读不出时间的图片（没有说明文字）进不了上传队列，来财就没有这一条，看不到识图的说明。
+// 识图时在 WhatsApp 存储里查到这一条的时间（at），按它补进队列。返回是否新加入；读得出时间的已经在队列里，不补
+function queueImage(queue, accId, it, at, now = Date.now()) {
+  if (it.timeKnown || !timeOf({ at }, now)) return false;
+  return queue.add(accId, { mid: it.mid, peer: it.peer, out: false, at, text: it.caption || NO_TEXT, name: it.name });
 }
 
 // 网页号多久读一次打开着的对话：员工正在看的号（looking）15 秒，别的号 60 秒。
@@ -156,5 +165,5 @@ function dueReads(ids, looking, lastAt, now) {
   return ids.filter((id) => now - (lastAt.get(id) || 0) >= (id === looking ? READ_LOOKING_MS : READ_BG_MS) - 1000);
 }
 
-module.exports = { imageItems, webItem, timeOf, phoneOfChat, WebReader, collectRead, dueReads, READ_LOOKING_MS, READ_BG_MS };
+module.exports = { imageItems, queueImage, webItem, timeOf, phoneOfChat, WebReader, collectRead, dueReads, READ_LOOKING_MS, READ_BG_MS };
 

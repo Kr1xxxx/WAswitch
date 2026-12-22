@@ -4380,13 +4380,17 @@ const crmWebReader = new crmWeb.WebReader();
 // ---- 识图：把读到的客户图片排给 imageReader（见 image-read.js）----
 // 只给在同步到来财的号（crmOn）：来财按团队号、对方号码、消息编号对上聊天记录里的那一条。没登录团队不排
 const imageOn = (acc) => !!imageReader && !!translator && !!translator.cloud() && crmOn(acc);
-// 网页号：crmReadWeb 读到的图片（crm/web.js 的 imageItems），下载走这个号自己的会话
+// 网页号：crmReadWeb 读到的图片（crm/web.js 的 imageItems），下载走这个号自己的会话。
+// 页面上读不出时间的，查到存储里的时间后补进上传队列（queueImage），来财才有这一条、看得到说明
 function webImagesWant(acc, wc, items) {
   if (!Array.isArray(items) || !items.length || !imageOn(acc)) return;
   const ses = session.fromPartition(`persist:wa-${acc.id}`);
   imageReader.want(items.map((it) => ({
     accId: acc.id, k: imgKeyOf(it.mid), teamId: acc.teamId, peer: it.peer, at: it.at, caption: it.caption,
-    get: () => (wc.isDestroyed() ? Promise.resolve({ kind: 'loading' }) : webImage.fetchImage(wc, (url, o) => ses.fetch(url, o), it.dataId, { accId: acc.id, since: Date.now() - 31 * 24 * 3600 * 1000 })),
+    get: () => (wc.isDestroyed() ? Promise.resolve({ kind: 'loading' }) : webImage.fetchImage(wc, (url, o) => ses.fetch(url, o), it.dataId, {
+      accId: acc.id, since: Date.now() - 31 * 24 * 3600 * 1000,
+      onTime: (at) => { if (crmOn(acc)) crmWeb.queueImage(crmQueue, acc.id, it, at); },
+    })),
   })));
 }
 // 轻量号：后台进程下载（只在内存里）。没有下载信息（这个版本以前收到的）、地址不是 WhatsApp 的、文件不对、太大：算读不到，不再试
