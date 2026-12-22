@@ -660,7 +660,7 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: var(--fw-strong); letter-s
 
 .icon-btn.bell { position: relative; }
 .icon-btn.bell.on { background: var(--side-active); color: var(--side-text); }
-.icon-btn.bell .dot { top: -2px; right: -4px; border-color: var(--tint); }
+.icon-btn.bell .dot { top: -10px; right: -4px; border-color: var(--tint); }
 .ov-list, .ov-log { gap: 2px; padding: 8px; }
 .ov-row, .ov-logrow { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border: none; border-radius: var(--r-m); background: transparent; font: inherit; text-align: left; width: 100%; }
 button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
