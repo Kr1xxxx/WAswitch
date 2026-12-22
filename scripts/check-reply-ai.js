@@ -212,6 +212,11 @@ assert.deepStrictEqual(R.replyBody(ctx, 'gemini:gemini-3.8-flash'), {
   model: 'gemini:gemini-3.8-flash',
 }, '指定具体模型时透传 model 字段');
 assert(R.bodyBytes(ctx, 'gemini:gemini-3.8-flash') > R.bodyBytes(ctx), 'bodyBytes 计入可选 model 字段');
+// 快捷起草按钮的话题：认识的才带，放在 today 后面；不认识或没给就不带这个字段
+assert.strictEqual(R.buildReplyContext({ ...turn1, topic: 'quote' }).topic, 'quote', '认识的话题原样带上');
+assert.deepStrictEqual(R.REPLY_TOPICS, ['follow', 'pay', 'quote', 'confirm', 'after']);
+assert(!('topic' in R.buildReplyContext({ ...turn1, topic: 'hello' })), '不认识的话题不带');
+assert(!('topic' in R.buildReplyContext(turn1)), '没给话题不带');
 const noNote = R.buildReplyContext({ msgs: [msg(false, 'Price?'), msg(true, 'Let me check')], target: '德语', now });
 assert.deepStrictEqual(noNote, {
   chat: ['客户：Price?', '我：Let me check'],
@@ -426,6 +431,15 @@ assert.strictEqual(R.BODY_MAX, require('../src/translate').CLOUD_BODY_MAX);
   assert(longWithTagAtEdge.startsWith('客户：Long Salon；国家：德国；'), '结构化头字段优先保留');
   const surrogateEdge = R.formatCustomerSummary({ note: `${'a'.repeat(996)}😀` }); // '备注：'(3) + 996 = 999，第 1000 位落在代理对高代理
   assert.strictEqual(surrogateEdge.length, 999, '代理对边界退 1 位，不截断半个 UTF-16 代理对');
+
+  // 回复长度：标准原样；简洁在要求后补一句，要求太长先截再补，补的那句一定在
+  assert.strictEqual(R.askWithLen('  报价  ', 'normal'), '报价');
+  assert.strictEqual(R.askWithLen('报价', 'short'), `报价\n${R.SHORT_ASK}`);
+  assert.strictEqual(R.askWithLen('', 'short'), R.SHORT_ASK);
+  const longAsk = R.askWithLen('x'.repeat(2000), 'short');
+  assert(longAsk.length <= 1000 && longAsk.endsWith(R.SHORT_ASK), `太长的要求截短后仍带简洁那句：${longAsk.length}`);
+  assert.strictEqual(R.buildReplyContext({ msgs: [], ask: '报价', len: 'short' }).ask, `报价\n${R.SHORT_ASK}`);
+  assert.strictEqual(R.buildReplyContext({ msgs: [], ask: '报价' }).ask, '报价');
 
   console.log('AI 回复 v2 结构化协议与解析：通过');
 })().catch((e) => { console.error(e); process.exit(1); });

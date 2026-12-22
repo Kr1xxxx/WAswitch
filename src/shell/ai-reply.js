@@ -1,7 +1,7 @@
 // 右侧工作台的「AI 回复」页（自然滚动对话流 + 暖纸一体化多模型底盒）：
-// 1) 没有单独的子顶栏：「读最近消息 10/20/40 条」在模型菜单最下面一行（没有模型菜单时是输入框左下的下拉框），「新对话」放在底部输入框左下（.ar-box-left），没有对话时不显示「新对话」（2026-12-13）。
+// 1) 没有单独的子顶栏：「读最近消息 10/20/40 条」在模型菜单模型列表下面（没有模型菜单时是输入框左下的下拉框），「新对话」放在底部输入框左下（.ar-box-left），没有对话时不显示「新对话」（2026-12-13）。
 //    「思考 关/低/中/高」在「读最近消息」下面一行，只列这个模型能用的档，来财没给公司等级就不显示；只有一个模型时左下的按钮写「20 条 思考：中」，
-//    点开的菜单里只有这两行（350 宽放不下两个下拉框加「新对话」，2026-12-19）。
+//    点开的菜单里是读最近消息、思考、回复长度三行（350 宽放不下两个下拉框加「新对话」，2026-12-19）。
 // 2) 未开聊（0 轮）：展示客户刚发来最近 3 句，底部输入盒支持直接打字回车、空框按 Tab 或点击「帮我回」开聊。
 // 3) 开聊后（>= 1 轮）：隐藏顶部客户原话区，所有轮次按从旧到新顺序全部自然展开滚动（最多保留 20 轮，顶部「新对话」可清空），发新轮自动滚到底部。
 // 4) 取消「选中那一版」与待填项锁死：每张建议回复白卡均完整渲染外文回复（可直接微调）、中文意思、独立「放进输入框」「换一版」与「复制」按钮；
@@ -16,11 +16,22 @@ const AR_SEL_STALE_MS = 15000; // 活跃选区重绘保护超时兜底，避免�
 const AR_MODEL_RE = /^(?:auto|[a-z0-9_-]{1,32}:[a-zA-Z0-9._:/-]{1,96})$/;
 const AR_QUICK_DRAFT_ASK = '结合最近聊天，帮我直接起草一条自然得体的回复';
 const AR_QUICK_DRAFT_LABEL = '帮我回';
+// 输入框上面一排快捷起草：按业务员最近两周最常手打的几类话挑的（2026-12-21），点一下等于把这段话发给 AI
+const AR_CHIPS = [
+  ['follow', '跟进', '客户这段时间没回。结合最近聊天起草一条简短的跟进：一两句话，接着上次谈到的事问一个好回答的小问题，不客套、不催。直接起草，不用先问我。'],
+  ['pay', '催付款', '账单或付款链接已经发给客户，客户还没付。起草一条简短的付款提醒：一两句话，不列订单明细，问付款是否顺利，付了马上安排。直接起草，不用先问我。'],
+  ['quote', '报价', '按客户问到的款式和数量起草报价：不写开场白，每项一行「单价 x 数量 = 小计」，再一行运费、一行手续费、一行总价，最后最多一句问话。手续费按货款加运费算：PayPal 付 5%，阿里巴巴付 3%；聊天里看不出客户用哪种付款就用【】留空。资料里没有的价格不要编，用【】留空让我填。直接起草，不用先问我。'],
+  ['confirm', '核对订单', '把聊天里已经定下来的订单内容列成清单请客户确认：不写开场白，一项一行（款式、卷度、粗细、长度、数量、包装），最后一句请客户确认。还没定的用【】标出来。直接起草，不用先问我。'],
+  ['after', '售后', '客户反映了问题（质量、少发错发、丢件或延误）。起草一条简短的售后回复：两三句话，先道歉，再说怎么处理（重做、补发或优惠，具体用【】留空让我定），不解释原因、不推卸、不乱承诺。直接起草，不用先问我。'],
+];
 const AR_REGEN_LABEL = '换一版';
 const AR_SHORTER_LABEL = '简洁点';
 const AR_MSGS = [10, 20, 40]; // AI 读最近几条消息（ai-replies.js 的 MSGS_CHOICES）
 const AR_THINK = ['off', 'low', 'medium', 'high']; // 思考等级（cloud-caps.js 的 THINK_LEVELS）
 const AR_THINK_LABEL = { off: '关', low: '低', medium: '中', high: '高' };
+// 回复长度（ai-replies.js 的 LEN_CHOICES）：选了简洁，每一版都让 AI 写短（translate-ipc.js 在本轮要求后补一句）
+const AR_LENS = [['short', '简洁'], ['normal', '标准']];
+const arLen = (v) => (AR_LENS.some(([k]) => k === v) ? v : 'normal');
 
 const ar = {
   cap: false, // 服务器开通了 AI 回复：显示这一页
@@ -29,7 +40,7 @@ const ar = {
   emptyTitle: '', // 未识别出 chatKey 时记住当前对话标题，识别出来同人才归属
   turns: [], // 从旧到新：{ who:'me', kind:'ask', text, label? } / { who:'ai', kind:'draft', reply, zh, say?, edited, aiText? } / { who:'ai', kind:'answer', text }
   ask: '', // 底部框里未发出的草稿
-  prefs: { msgs: 20, model: 'auto', thinking: '' }, // 读最近几条聊天 + 选用的模型 + 自己选的思考等级（'' = 没选过，用公司的；主进程持久化，所有对话共用）
+  prefs: { msgs: 20, model: 'auto', thinking: '', len: 'normal' }, // 读最近几条聊天 + 选用的模型 + 自己选的思考等级（'' = 没选过，用公司的）+ 回复长度（主进程持久化，所有对话共用）
   think: null, // 来财给的思考等级 { level（公司的）, levels（当前模型能用的）, byModel（菜单里每个模型能用的） }，null = 不显示「思考」
   models: [], // 服务器下发的可选模型白名单 [{ id, label, hint }]
   defaultModel: '', // 服务器默认模型 id
@@ -81,6 +92,24 @@ const arCanQuickDraft = (st = dk.st) => !!(ar.cap && !ar.busy && !arOver() && ar
 function arQuickDraft() {
   if (!arCanQuickDraft()) return;
   arSend(AR_QUICK_DRAFT_ASK, AR_QUICK_DRAFT_LABEL);
+}
+
+function arChip(key) {
+  const c = AR_CHIPS.find((x) => x[0] === key);
+  if (!c || !arCanQuickDraft()) return;
+  arSend(c[2], c[1], c[0]);
+}
+
+function arChips() {
+  const can = arCanQuickDraft();
+  return h('div', { class: 'ar-chips', role: 'group', 'aria-label': '快捷起草' },
+    ...AR_CHIPS.map(([k, label]) => h('button', {
+      class: 'ar-chip',
+      type: 'button',
+      'data-k': `chip-${k}`,
+      disabled: !can,
+      onclick: () => arChip(k),
+    }, label)));
 }
 
 function arRegenAsk(replyText) {
@@ -158,7 +187,7 @@ function arThinkCur(levels = arThinkLevels()) {
   return arFitThink(ar.prefs.thinking || ar.think.level, levels);
 }
 
-// 输入框左下有没有向上的菜单：能选模型，或者有「思考」可选（只有一个模型时菜单里只放「读最近消息」和「思考」两行）
+// 输入框左下有没有向上的菜单：能选模型，或者有「思考」可选（只有一个模型时菜单里只放「读最近消息」「思考」「回复长度」三行）
 function arHasMenu() {
   return arHasModelPicker(ar.models) || arThinkLevels().length > 0;
 }
@@ -283,7 +312,7 @@ function arAdopt(st) {
     const model = arHasModelPicker(models)
       ? (models.some((m) => m.id === rawModel) ? rawModel : (models.some((m) => m.id === 'auto') ? 'auto' : models[0].id))
       : 'auto';
-    ar.prefs = { msgs, model, thinking };
+    ar.prefs = { msgs, model, thinking, len: arLen(st.aiPrefs.len) };
   } else if (arHasModelPicker(models) && !models.some((m) => m.id === ar.prefs.model)) {
     ar.prefs = { ...ar.prefs, model: models.some((m) => m.id === 'auto') ? 'auto' : models[0].id };
   } else if (!arHasModelPicker(models) && ar.prefs.model !== 'auto') {
@@ -375,7 +404,7 @@ function arFail(r, back) {
   arRender(true);
 }
 
-async function arSend(text, label = '') {
+async function arSend(text, label = '', topic = '') {
   const st = dk.st;
   text = String(text || '').trim();
   if (ar.busy || !st) return;
@@ -410,6 +439,7 @@ async function arSend(text, label = '') {
   try {
     const active = arActiveModel();
     const req = { accountId: st.accountId, chatKey: st.chatKey || '', target, turns, ask: text };
+    if (topic) req.topic = topic;
     if (active && active.id && active.id !== 'auto') req.model = active.id;
     r = await window.wa.trReply(req);
   } catch { r = null; }
@@ -583,20 +613,22 @@ function arSetPrefs(p) {
   let msgs = ar.prefs.msgs;
   let model = ar.prefs.model || 'auto';
   let thinking = ar.prefs.thinking || '';
+  let len = arLen(ar.prefs.len);
   if ('msgs' in p && AR_MSGS.includes(p.msgs)) { msgs = p.msgs; patch.msgs = msgs; }
   if ('thinking' in p && AR_THINK.includes(p.thinking)) { thinking = p.thinking; patch.thinking = thinking; }
+  if ('len' in p && AR_LENS.some(([k]) => k === p.len)) { len = p.len; patch.len = len; }
   if ('model' in p && typeof p.model === 'string' && AR_MODEL_RE.test(p.model.trim())) {
     model = p.model.trim();
     patch.model = model;
   }
-  ar.prefs = { msgs, model, thinking };
+  ar.prefs = { msgs, model, thinking, len };
   if (window.wa.aiPrefs && Object.keys(patch).length) window.wa.aiPrefs(patch);
   arSyncBoxTools();
   arRender(true);
 }
 
-// 输入框左下的「新对话」按钮（没有对话时不显示，起草中不能点）；读最近几条消息：有菜单（模型菜单，或只有思考没有模型时的设置菜单）时放在菜单里，
-// 没有菜单（只有一个模型又没有思考等级、老服务端）才在这里放下拉框
+// 输入框左下的「新对话」按钮（没有对话时不显示，起草中不能点）；读最近几条消息和回复长度：有菜单（模型菜单，或只有思考没有模型时的设置菜单）时放在菜单里，
+// 没有菜单（只有一个模型又没有思考等级、老服务端）才在这里放两个下拉框
 function arBoxTools(picker) {
   const sel = picker ? null : h('select', {
     class: 'ar-msgs-sel',
@@ -604,8 +636,16 @@ function arBoxTools(picker) {
     'aria-label': '读最近几条消息',
     disabled: arOver(),
     onchange: (e) => arSetPrefs({ msgs: Number(e.target.value) }),
-  }, AR_MSGS.map((n) => h('option', { value: String(n) }, `读最近 ${n} 条消息`)));
+  }, AR_MSGS.map((n) => h('option', { value: String(n) }, `读最近 ${n} 条`)));
   if (sel) sel.value = String(ar.prefs.msgs || 20);
+  const lenSel = picker ? null : h('select', {
+    class: 'ar-msgs-sel ar-len-sel',
+    'data-k': 'len-sel',
+    'aria-label': '回复长度',
+    disabled: arOver(),
+    onchange: (e) => arSetPrefs({ len: e.target.value }),
+  }, AR_LENS.map(([k, t]) => h('option', { value: k }, t)));
+  if (lenSel) lenSel.value = arLen(ar.prefs.len);
   const clearBtn = h('button', {
     class: 'ar-link ar-new-chat',
     type: 'button',
@@ -614,26 +654,33 @@ function arBoxTools(picker) {
     disabled: ar.busy,
     onclick: arClear,
   }, '新对话');
-  return [sel, clearBtn];
+  return [sel, lenSel, clearBtn];
 }
 
 // 输入框不重画时（正在打字、选着字）也要跟上额度、条数、有没有对话、在不在起草
 function arSyncBoxTools() {
   const box = $panel && $panel.querySelector('.ar-host .ar-box-left');
   if (!box) return;
-  const sel = box.querySelector('.ar-msgs-sel');
+  const sel = box.querySelector('.ar-msgs-sel:not(.ar-len-sel)');
+  const lenSel = box.querySelector('.ar-len-sel');
+  if (lenSel) {
+    lenSel.disabled = arOver();
+    if (document.activeElement !== lenSel) lenSel.value = arLen(ar.prefs.len);
+  }
   if (sel) {
     sel.disabled = arOver();
     if (document.activeElement !== sel) sel.value = String(ar.prefs.msgs || 20);
   }
   const want = String(ar.prefs.msgs || 20);
-  for (const b of $panel.querySelectorAll('.ar-host .ar-msgs-opt')) b.setAttribute('aria-checked', b.dataset.msgs === want ? 'true' : 'false');
+  for (const b of $panel.querySelectorAll('.ar-host .ar-msgs-opt[data-msgs]')) b.setAttribute('aria-checked', b.dataset.msgs === want ? 'true' : 'false');
   const think = arThinkCur();
   const setMsgs = box.querySelector('.ar-set-msgs');
   if (setMsgs) setMsgs.textContent = `${want} 条`;
   const setThink = box.querySelector('.ar-set-think');
   if (setThink && think) setThink.textContent = `思考：${AR_THINK_LABEL[think]}`;
   for (const b of $panel.querySelectorAll('.ar-host .ar-think-opt')) b.setAttribute('aria-checked', b.dataset.think === think ? 'true' : 'false');
+  const wantLen = arLen(ar.prefs.len);
+  for (const b of $panel.querySelectorAll('.ar-host .ar-msgs-opt[data-len]')) b.setAttribute('aria-checked', b.dataset.len === wantLen ? 'true' : 'false');
   const clearBtn = box.querySelector('.ar-new-chat');
   if (clearBtn) {
     clearBtn.disabled = ar.busy;
@@ -833,7 +880,7 @@ function arTalk(st) {
     const emptyKids = [];
     if (last.length) {
       emptyKids.push(h('div', { class: 'ar-ctx-head' }, h('span', null, `客户刚发来（最近 ${last.length} 句）`)));
-      emptyKids.push(h('div', { class: 'ar-quotes' }, ...last.map((t) => h('div', { class: 'ar-q' }, t))));
+      emptyKids.push(h('div', { class: 'ar-quotes' }, ...last.map((t) => h('div', { class: 'ar-q' }, h('div', { class: 'ar-q-t' }, t)))));
     }
     const note = arNote();
     if (note) emptyKids.push(note);
@@ -924,8 +971,8 @@ function arModelMenu(active) {
   if (!arHasMenu()) return null;
   const open = !!(ar.menuOpen && !ar.busy && !arOver());
   const picker = arHasModelPicker(ar.models);
-  return h('div', { class: 'ar-model-menu', role: 'menu', 'aria-label': picker ? '选择 AI 模型' : '读最近消息和思考', hidden: !open, onkeydown: arMenuKeys },
-    // 模型多了只滚这一段，最下面「读最近消息」「思考」一直看得到
+  return h('div', { class: 'ar-model-menu', role: 'menu', 'aria-label': picker ? '选择 AI 模型' : '读最近消息、思考和回复长度', hidden: !open, onkeydown: arMenuKeys },
+    // 模型多了只滚这一段，最下面「读最近消息」「思考」「回复长度」一直看得到
     picker ? h('div', { class: 'ar-model-list', role: 'group', 'aria-label': '模型' }, ...ar.models.map((item) => {
       const checked = !!active && item.id === active.id;
       return h('button', {
@@ -947,10 +994,11 @@ function arModelMenu(active) {
         h('span', { class: 'ar-mi-chk', 'aria-hidden': 'true' }, icon('check', 14))));
     })) : null,
     arMsgsRow(),
-    arThinkRow());
+    arThinkRow(),
+    arLenRow());
 }
 
-// 菜单里上下键、Home、End 在模型、「10 / 20 / 40 条」和「关 / 低 / 中 / 高」之间按顺序走（Esc 见上面的 keydown）
+// 菜单里上下键、Home、End 在模型、「10 / 20 / 40 条」、「关 / 低 / 中 / 高」和「简洁 / 标准」之间按顺序走（Esc 见上面的 keydown）
 function arMenuKeys(e) {
   if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
   const items = [...e.currentTarget.querySelectorAll('.ar-model-item, .ar-msgs-opt, .ar-think-opt')].filter((b) => !b.disabled);
@@ -997,7 +1045,7 @@ function arMsgsRow() {
     }, `${n} 条`))));
 }
 
-// 模型菜单最下面一行：思考 关 / 低 / 中 / 高（只列选着的模型能用的档；来财没给公司等级、模型不能思考就没有这一行）
+// 「读最近消息」下面一行：思考 关 / 低 / 中 / 高（只列选着的模型能用的档；来财没给公司等级、模型不能思考就没有这一行）
 function arThinkRow() {
   const levels = arThinkLevels();
   if (!levels.length) return null;
@@ -1020,6 +1068,26 @@ function arThinkRow() {
     }, AR_THINK_LABEL[x]))));
 }
 
+// 模型菜单最下面一行：回复长度 简洁 / 标准
+function arLenRow() {
+  const cur = arLen(ar.prefs.len);
+  return h('div', { class: 'ar-msgs-row ar-len-row', role: 'group', 'aria-label': '回复长度' },
+    h('span', { class: 'ar-msgs-label', 'aria-hidden': 'true' }, '回复长度'),
+    h('span', { class: 'ar-msgs-opts' }, ...AR_LENS.map(([k, t]) => h('button', {
+      class: 'ar-msgs-opt',
+      type: 'button',
+      role: 'menuitemradio',
+      'aria-checked': k === cur ? 'true' : 'false',
+      'data-len': k,
+      onclick: () => {
+        ar.menuOpen = false;
+        arSetPrefs({ len: k });
+        const trig = $panel && $panel.querySelector('.ar-model-trig');
+        if (trig && !trig.disabled) trig.focus({ preventScroll: true });
+      },
+    }, t))));
+}
+
 // 底部一层白输入框：上多行输入 + 内嵌底栏（左下多模型触发器（菜单里选读几条）或条数下拉、新对话 / 右下「帮我回」和圆形发送或停止按钮）
 function arBox() {
   const over = arOver();
@@ -1030,7 +1098,7 @@ function arBox() {
     rows: '1',
     maxlength: '1000',
     readonly: ar.busy,
-    placeholder: '直接问我怎么回，或写要点按回车发送',
+    placeholder: '写要点或直接问，回车发送',
     'aria-label': '发给 AI 的话',
   }, ar.ask);
   arAskKeys(ask);
@@ -1089,7 +1157,7 @@ function arBox() {
       if (byKey && ar.menuOpen) arFocusCheckedModel();
     },
   },
-  // 只有一个模型时按钮上写现在的条数和思考等级（「思考：中」带冒号，不写成像「正在思考」的「思考中」；菜单里只有这两行）
+  // 只有一个模型时按钮上写现在的条数和思考等级（「思考：中」带冒号，不写成像「正在思考」的「思考中」；菜单里是读最近消息、思考、回复长度三行）
   ...(active ? [
     h('span', { class: 'ar-model-name' }, active.label),
     active.hint ? h('span', { class: 'ar-model-hint' }, active.hint) : null,
@@ -1110,6 +1178,7 @@ function arBox() {
 
   return h('div', { class: 'ar-composer' },
     arModelMenu(active),
+    arChips(),
     h('div', { class: 'ar-box' },
       over ? h('div', { class: 'ar-over' }, arStopText(dk.st)) : ask,
       h('div', { class: 'ar-box-bar' },

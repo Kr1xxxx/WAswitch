@@ -202,6 +202,10 @@ jobs:
         run: xvfb-run -a npx electron --no-sandbox scripts/check-wa-page.js
       - name: 网页号语音后台读取只读、解密、读不到时的原因
         run: xvfb-run -a npx electron --no-sandbox scripts/check-web-voice.js
+      - name: 识图自检（图片标记、下载解密、按接口问来财、图片下面的说明块、AI 回复上下文）
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-image-read.js
+      - name: 识图说明块在真软件里放到图片下面
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" node scripts/check-image-app.js
       - name: 页面崩溃重建和保存设置同时发生
         run: xvfb-run -a node scripts/check-view-race.js
       - name: 写盘一直失败时软件照常打开、不退出

@@ -245,6 +245,13 @@ const fakeSafe = {
         get team() { return team; },
         get updater() { return fakeUpdater; },
         translator: null,
+        // 识图接线（这里只看 426）：构造用的类给个空壳
+        ImageReader: class { constructor(o) { this.deps = o; } },
+        ImageStore: class {},
+        makeShrink: () => () => null,
+        nativeImage: {},
+        path,
+        imageReader: null,
       };
       const wired = vm.runInNewContext(snippet, ctx);
       team = new TeamSync({

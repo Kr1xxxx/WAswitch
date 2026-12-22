@@ -70,6 +70,10 @@ function makeLitePage(id) {
   // 收到的消息下面显示的译文（主进程 lite:tr 发来，按消息编号）；设置里选了「右侧工作台」时是空的
   let trs = new Map();
   let trKey = '';
+  // 识图的说明（主进程 lite:img 发来，按消息编号）：放在图片那条消息的文字下面
+  let imgs = new Map();
+  let imgKey = '';
+  const paintedImg = new Map();
   let lastView = null;
   // 译文只换变了的那几条（不重建整列，免得用户选着的字没了）。painted：每条消息现在画着什么；
   // clicked：点过「重试」「翻译」、按钮还灰着的消息编号，主进程下次来信时一定要换回能点的；
@@ -132,6 +136,21 @@ function makeLitePage(id) {
     return h('div', { class: 'lite-tr' }, btn(e.b));
   }
 
+  // 一张图下面的识图说明：一般的图是灰色小标签「图」+ 一句说明；付款截图是绿色小卡片，下面是有的几项
+  const imgSig = (e) => (e ? JSON.stringify([e.kind, e.tag, e.desc, e.rows]) : '');
+  function imgLine(mid, me) {
+    const e = !me && imgs.get(String(mid));
+    if (!e) return null;
+    if (e.kind === 'payment') {
+      const rows = Array.isArray(e.rows) ? e.rows : [];
+      return h('div', { class: 'lite-img' }, h('div', { class: 'lite-img-pay' },
+        h('span', { class: 'lite-img-pay-tag' }, e.tag),
+        e.desc ? h('div', { class: 'lite-img-pay-desc' }, e.desc) : null,
+        rows.length ? h('dl', null, ...rows.flatMap((r) => [h('dt', null, String(r[0] || '')), h('dd', null, String(r[1] || ''))])) : null));
+    }
+    return h('div', { class: 'lite-img' }, h('span', { class: 'lite-img-tag' }, e.tag), e.desc);
+  }
+
   // 用户在消息里选着字：重画会把选区弄没（Ctrl+C 复制不到），这次先不画；选区没了（selectionchange）再补
   function msgsSelected() {
     const sel = document.getSelection();
@@ -159,6 +178,15 @@ function makeLitePage(id) {
     for (const el of msgs.querySelectorAll(':scope > .lite-msg[data-id]')) {
       const id = el.dataset.id;
       const me = el.classList.contains('me');
+      const isig = me ? '' : imgSig(imgs.get(id));
+      if (isig !== (paintedImg.get(id) || '')) {
+        paintedImg.set(id, isig);
+        const oldImg = el.querySelector(':scope > .lite-img');
+        const nextImg = imgLine(id, me);
+        if (oldImg && nextImg) oldImg.replaceWith(nextImg);
+        else if (oldImg) oldImg.remove();
+        else if (nextImg) el.insertBefore(nextImg, el.querySelector(':scope > .lite-tr') || el.querySelector(':scope > .time'));
+      }
       const sig = me ? '' : trSig(trs.get(id));
       if (sig === painted.get(id) && !(fromMain && clicked.has(id))) continue;
       painted.set(id, sig);
@@ -232,6 +260,7 @@ function makeLitePage(id) {
         h('b', { title: name }, name),
         showSub ? h('span', { class: 'lite-head-sub' }, bare) : null));
     painted.clear();
+    paintedImg.clear();
     clicked.clear();
     trHold = 0;
     clearTimeout(trHoldTimer);
@@ -239,9 +268,11 @@ function makeLitePage(id) {
     trMain = false;
     msgs.replaceChildren(...items.map((m) => {
       painted.set(String(m.id), m.me ? '' : trSig(trs.get(String(m.id))));
+      paintedImg.set(String(m.id), m.me ? '' : imgSig(imgs.get(String(m.id))));
       return h('div', { class: `lite-msg${m.me ? ' me' : ''}`, 'data-id': String(m.id) },
         m.from ? h('small', { class: 'from' }, m.from) : null,
         h('span', { class: 'text' }, linkify(m.text)),
+        imgLine(m.id, m.me),
         trLine(m.id, m.me),
         h('small', { class: 'time' }, liteTime(m.ts, true)));
     }));
@@ -371,7 +402,23 @@ function makeLitePage(id) {
     patchTrs(true);
   }
 
-  return { el, msgs, update, fill, setTr, trFlush };
+  // 主进程发来这个号当前对话的识图说明（list 为空 = 拿掉）。内容没变不重画
+  function setImg(list) {
+    const next = new Map((Array.isArray(list) ? list : []).filter((e) => e && typeof e.id === 'string').map((e) => [e.id, e]));
+    const key = [...next.values()].map((e) => e.id + imgSig(e)).join('\u0002');
+    if (key === imgKey) return;
+    imgs = next;
+    imgKey = key;
+    patchTrs();
+  }
+
+  return { el, msgs, update, fill, setTr, setImg, trFlush };
+}
+
+if (window.wa.onLiteImg) {
+  window.wa.onLiteImg(({ accountId, list } = {}) => {
+    for (const [id, p] of litePages) if (!accountId || id === accountId) p.setImg(accountId ? list : []);
+  });
 }
 
 window.wa.onLiteTr(({ accountId, list } = {}) => {

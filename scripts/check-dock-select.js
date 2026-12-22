@@ -70,7 +70,7 @@ const scenario = async () => {
     window.__cbs.dock(JSON.parse(JSON.stringify(firstAi)));
     window.__cbs.state({ accounts: [{ id: 'a1', name: 'Shop', color: '#3b82f6' }], groups: [], activeId: 'a1', page: 'account', panelOpen: true, panelTab: 'ai', platform: 'linux', collapsed: false });
     await wait(200);
-    const q = document.querySelector('.ar-talk .ar-q');
+    const q = document.querySelector('.ar-talk .ar-q .ar-q-t');
     const rq = document.createRange(); rq.setStart(q.firstChild, 0); rq.setEnd(q.firstChild, 8);
     const sq = document.getSelection(); sq.removeAllRanges(); sq.addRange(rq);
     const pickedQ = sq.toString();

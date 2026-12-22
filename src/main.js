@@ -69,6 +69,8 @@ const { TeamSync } = require('./team');
 const cloudNet = require('./cloud-net');
 const { CrmQueue, keepQueue } = require('./crm/queue');
 const crmWeb = require('./crm/web');
+const webImage = require('./web-image');
+const { ImageStore, ImageReader, makeShrink, imgKeyOf } = require('./image-read');
 const { CrmUploader } = require('./crm/upload');
 const { canEncrypt } = require('./secure-storage');
 const { problemCode } = require('./problem-codes');
@@ -2118,6 +2120,7 @@ let replyStore = null;
 let customerStore = null;
 let modeStore = null; // 翻译模式
 let translator = null;
+let imageReader = null; // 识图（见 image-read.js）：客户发来的图片交给来财看一次
 // 窗口窄时工作台默认收起，用户点开才显示
 const panelWanted = () => panelOpen && (!narrowPanel() || narrowOpen.panel);
 const panelShown = () => panelWanted() && page === 'account' && !locked && !upgradeLocked() && visibleAccounts().length > 0;
@@ -3682,6 +3685,9 @@ function bindLiteEvents() {
     if (!crmOn(acc) || !isLite(acc)) return;
     for (const item of Array.isArray(items) ? items.slice(0, 500) : []) crmQueue.add(acc.id, item);
     if (Number.isInteger(skipped) && skipped > 0) crmQueue.skip(acc.id, Math.min(skipped, 500));
+    // 客户刚发来的图片：马上排去识图
+    liteImagesWant(acc, (Array.isArray(items) ? items.slice(0, 500) : []).filter((it) => it && !it.out && typeof it.imgJid === 'string' && it.imgJid)
+      .map((it) => ({ mid: String(it.mid), peer: it.peer, at: it.at, text: it.text, jid: it.imgJid })));
   });
 }
 
@@ -4373,6 +4379,7 @@ async function crmReadWeb(id) {
         still: () => crmOn(acc),
       });
       n += got.n;
+      webImagesWant(acc, wc, got.images);
     }
     if (snaps) snaps.done();
     // 不在看的号读到了新消息：日志里记个数（没有名字、号码和内容），用来确认后台读得到
@@ -4383,6 +4390,51 @@ async function crmReadWeb(id) {
 }
 // 每个对话读到过哪些消息（只在内存里）：读不出时间的旧消息不收、跳过的只算一次
 const crmWebReader = new crmWeb.WebReader();
+
+// ---- 识图：把读到的客户图片排给 imageReader（见 image-read.js）----
+// 只给在同步到来财的号（crmOn）：来财按团队号、对方号码、消息编号对上聊天记录里的那一条。没登录团队不排
+const imageOn = (acc) => !!imageReader && !!translator && !!translator.cloud() && crmOn(acc);
+// 网页号：crmReadWeb 读到的图片（crm/web.js 的 imageItems），下载走这个号自己的会话
+function webImagesWant(acc, wc, items) {
+  if (!Array.isArray(items) || !items.length || !imageOn(acc)) return;
+  const ses = session.fromPartition(`persist:wa-${acc.id}`);
+  imageReader.want(items.map((it) => ({
+    accId: acc.id, k: imgKeyOf(it.mid), teamId: acc.teamId, peer: it.peer, at: it.at, caption: it.caption,
+    get: () => (wc.isDestroyed() ? Promise.resolve({ kind: 'loading' }) : webImage.fetchImage(wc, (url, o) => ses.fetch(url, o), it.dataId, { accId: acc.id, since: Date.now() - 31 * 24 * 3600 * 1000 })),
+  })));
+}
+// 轻量号：后台进程下载（只在内存里）。没有下载信息（这个版本以前收到的）、地址不是 WhatsApp 的、文件不对、太大：算读不到，不再试
+const LITE_LABEL_IMG = /^\[图片\]\s*/;
+const liteImageGet = (id, jid, mid) => () => liteHost.image(id, jid, mid).then(
+  (u8) => { const data = Buffer.from(u8); if (u8 && u8.fill) u8.fill(0); return { ok: true, data }; },
+  (e) => ({ kind: /找不到/.test(String(e && e.message)) ? 'nomedia' : /地址不对|文件不对|太大/.test(String(e && e.message)) ? 'badfile' : 'network' }),
+);
+function liteImagesWant(acc, list) {
+  if (!liteHost || !imageOn(acc) || !Array.isArray(list) || !list.length) return;
+  imageReader.want(list.map((x) => ({
+    accId: acc.id, k: imgKeyOf(x.mid), teamId: acc.teamId, peer: x.peer, at: x.at, caption: String(x.text || '').replace(LITE_LABEL_IMG, ''),
+    get: liteImageGet(acc.id, x.jid, x.mid),
+  })));
+}
+// 轻量号读到打开的对话（翻译那边每次读到时调）：单聊里还没识图的客户图片，查到号码后排进去
+async function liteChatImages(id, jid, msgs) {
+  const acc = findAcc(id);
+  if (!isLite(acc) || !imageOn(acc) || !/@(?:s\.whatsapp\.net|lid)$/.test(String(jid || ''))) return;
+  const since = Date.now() - 31 * 24 * 3600 * 1000;
+  const fresh = (Array.isArray(msgs) ? msgs : []).filter((m) => m && m.img === 1 && !m.out && m.raw && m.t && m.t.at > since
+    && imageReader.open(id, imgKeyOf(m.id)));
+  if (!fresh.length) return;
+  const peer = await withTimeout(liteHost.peerNumber(id, jid), 5000, '');
+  if (!/^\d{6,20}$/.test(String(peer || ''))) return;
+  liteImagesWant(acc, fresh.map((m) => ({ mid: String(m.raw), peer, at: m.t.at, text: m.text, jid })));
+}
+// 「AI 回复」写之前：网页号先读一次对话把图片排进去，再等这几张看完（最多 ms 毫秒）
+async function imageKick(id, keys, ms) {
+  const acc = findAcc(id);
+  if (!imageOn(acc)) return false;
+  if (!isLite(acc)) await withTimeout(crmReadWeb(id), 4000, null);
+  return imageReader.idle(id, keys, ms);
+}
 
 // 轻量号第一次开始采集（或这个版本第一次运行时已经在采集）：把本机缓存里最近 30 天的单聊补传一次。
 // 号要连着、连上满 2 分钟；拿不到（没在运行、超时）就下一轮再试。网页版的号只看得到打开的对话，不补传
@@ -4742,6 +4794,13 @@ app.whenReady().then(async () => {
     ready: () => (team ? team.whenSynced(10000) : Promise.resolve()),
     onAuthFailure: (status, data, token) => { if (team) team.handleAuthFailure(status, data, token); },
     onUpgradeRequired: (minVersion) => { if (team) team.noteUpgrade(minVersion); else onUpgradeRequired(); } });
+  // 识图：结果记在本机（不存图片），有了新结果就放到当前号的图片下面
+  imageReader = new ImageReader({
+    store: new ImageStore(path.join(app.getPath('userData'), 'image-read.json')),
+    call: (body) => translator.callCloud('ai/image', body, AbortSignal.timeout(90 * 1000), { max: 64 * 1024 }),
+    shrink: makeShrink(nativeImage),
+    onResult: (accId) => trIpc.imageChanged(accId),
+  });
   trIpc.setupFloatCore();
   setInterval(checkFollowUps, 60 * 1000);
   setTimeout(checkFollowUps, 15 * 1000);
@@ -5354,6 +5413,9 @@ const ctx = {
   openExternal: (url) => shell.openExternal(url),
   onPeer: (accId, info) => { rememberPeer(accId, info); crmIpc?.onPeer(accId, info); },
   crmMatched: (accId, hint) => (crmIpc ? crmIpc.matchedOf(accId, hint) : null),
+  get imageReader() { return imageReader; },
+  imageKick,
+  liteImages: (id, jid, msgs) => { liteChatImages(id, jid, msgs).catch(() => {}); },
   readChat: (accId, max) => readChatForExtract(accId, max),
   get editorPrefill() { return editorPrefill; },
   get editorColor() { return editorColor; },
@@ -5787,6 +5849,7 @@ function flushAll() {
     unreplied: writeUnrepliedNow,
     unreadLast: writeUnreadLastNow,
     chatNames: () => chatNamesStore?.flush(),
+    imageRead: () => imageReader?.deps.store.flush(),
   });
   try { if (team?.persistDirty) team.persist(); } catch {}
   return failed;

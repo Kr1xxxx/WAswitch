@@ -1,6 +1,6 @@
 {
   "name": "waswitch",
-  "version": "1.0.50",
+  "version": "1.0.51",
   "description": "在一个窗口里同时登录多个 WhatsApp 账号（每个账号独立会话）",
   "main": "src/main.js",
   "scripts": {
@@ -19,6 +19,7 @@
     "check:lite-unread": "node scripts/check-lite-unread.mjs",
     "check:wa-page": "electron scripts/check-wa-page.js",
     "check:web-voice": "electron scripts/check-web-voice.js",
+    "check:image-read": "electron scripts/check-image-read.js && node scripts/check-image-app.js",
     "check:draft": "electron scripts/check-draft.js",
     "check:read-messages": "electron scripts/check-read-messages.js",
     "check:view-race": "node scripts/check-view-race.js",
