@@ -1329,14 +1329,14 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
 @container op (max-width: 260px) { .op-see-time { display: none; } }
 .oh { container: oh / inline-size; display: flex; flex-direction: column; margin-top: 12px; }
 .oh-t { margin: 0 0 4px; padding: 0 16px; font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-11); }
-.oh-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 80px; align-items: center; gap: 16px; height: 48px; padding: 0 16px; border: 0; border-top: var(--hair) solid var(--line); border-radius: 0; background: transparent; font-family: inherit; text-align: left; }
+.oh-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 80px; align-items: center; gap: 16px; height: 48px; padding: 0 16px; border: 0; border-top: var(--hair) solid var(--line); border-radius: 0; background: transparent; font-family: inherit; text-align: left; }
 .oh-t + .oh-row { border-top-color: transparent; }
 .oh-row:hover:not(:disabled) { background: var(--white); border-radius: var(--r-m); border-top-color: transparent; }
 .oh-row:hover:not(:disabled) + .oh-row { border-top-color: transparent; }
 .oh-row:disabled { opacity: .5; cursor: default; }
 .oh-who { display: flex; align-items: baseline; gap: 12px; min-width: 0; overflow: hidden; white-space: nowrap; }
-.oh-name { font-size: var(--fs-m); font-weight: var(--fw-strong); color: var(--sand-12); }
-.oh-num { font-size: var(--fs-s); color: var(--sand-11); font-variant-numeric: tabular-nums; }
+.oh-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-m); font-weight: var(--fw-strong); color: var(--sand-12); }
+.oh-num { flex: none; font-size: var(--fs-s); color: var(--sand-11); font-variant-numeric: tabular-nums; }
 .oh-acc { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; font-size: var(--fs-s); color: var(--sand-11); white-space: nowrap; }
 .oh-acc .sw { width: 10px; height: 10px; border-radius: var(--r-full); flex: none; }
 .oh-at { font-size: var(--fs-s); color: var(--sand-11); white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
