@@ -1025,7 +1025,7 @@ function arFocusCheckedModel() {
   it.scrollIntoView({ block: 'nearest' });
 }
 
-// 模型菜单最下面一行：读最近 10 / 20 / 40 条消息
+// 模型列表下面第一行：读最近 10 / 20 / 40 条消息
 function arMsgsRow() {
   const cur = ar.prefs.msgs || 20;
   return h('div', { class: 'ar-msgs-row', role: 'group', 'aria-label': '读最近消息' },

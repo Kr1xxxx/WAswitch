@@ -356,11 +356,14 @@ const run = async () => {
     const m = document.querySelector('.ar-model-menu');
     const l = m.querySelector('.ar-model-list');
     const mr = m.getBoundingClientRect();
-    const rr = [...m.querySelectorAll('.ar-msgs-row')].pop().getBoundingClientRect();
+    // 三行都整个在菜单里，从上到下：读最近消息、思考、回复长度
+    const rows = ['.ar-msgs-row:not(.ar-think-row):not(.ar-len-row)', '.ar-think-row', '.ar-len-row'].map((q) => m.querySelector(q).getBoundingClientRect());
+    const inside = (r) => r.top >= mr.top - 0.5 && r.bottom <= mr.bottom + 0.5 && r.height > 20;
     msgsRow.seven = {
       items: l.querySelectorAll('.ar-model-item').length,
-      rowInside: rr.top >= mr.top - 0.5 && rr.bottom <= mr.bottom + 0.5 && rr.height > 20,
-      thinkInside: (() => { const t = m.querySelector('.ar-think-row').getBoundingClientRect(); return t.top >= mr.top - 0.5 && t.bottom <= rr.top + 0.5 && t.height > 20; })(),
+      msgsInside: inside(rows[0]) && rows[0].bottom <= rows[1].top + 0.5,
+      thinkInside: inside(rows[1]) && rows[1].bottom <= rows[2].top + 0.5,
+      lenInside: inside(rows[2]),
       listScrolls: l.scrollHeight > l.clientHeight + 1 && getComputedStyle(l).overflowY === 'auto',
       menuNoScroll: m.scrollHeight <= m.clientHeight + 1,
       menuH: Math.round(mr.height),
@@ -1670,7 +1673,7 @@ app.whenReady().then(async () => {
     assert.deepStrictEqual(K.esc, { closed: true, focus: 'trig' }, 'Esc 收起菜单，焦点回模型按钮');
     assert.deepStrictEqual(K.mouseOpen, { open: true, focus: 'trig' }, '鼠标点开菜单时焦点不挪');
     assert.deepStrictEqual(K.staleSpace, { open: true, focus: 'trig' }, '空格按下后焦点走了，再用鼠标点开：焦点不挪进菜单');
-    assert.deepStrictEqual(M.seven, { items: 7, rowInside: true, thinkInside: true, listScrolls: true, menuNoScroll: true, menuH: M.seven.menuH }, `7 个模型：模型那一段自己滚，「读最近消息」「思考」一直看得到：${JSON.stringify(M.seven)}`);
+    assert.deepStrictEqual(M.seven, { items: 7, msgsInside: true, thinkInside: true, lenInside: true, listScrolls: true, menuNoScroll: true, menuH: M.seven.menuH }, `7 个模型：模型那一段自己滚，「读最近消息」「思考」「回复长度」一直看得到：${JSON.stringify(M.seven)}`);
   }
   assert.strictEqual(r.modelPicker.menuOpenItems[0].checked, 'true');
   assert.strictEqual(r.modelPicker.closedByOutside, true, '点击外部关闭模型菜单');
