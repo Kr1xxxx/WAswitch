@@ -170,12 +170,53 @@
     for (const t of zone.querySelectorAll('time[data-at]')) t.textContent = timeText(Number(t.dataset.at));
   }, 30 * 1000);
 
+  // ---- 按着卡片时先压住更新 ----
+  // 每次更新都整块重画，按下和松开之间换掉了按钮，这一下点击就没了。按着卡片时更新先留着（只留最新的），松开后再画，最多压 1.5 秒
+  const PRESS_MAX_MS = 1500;
+  const press = { on: false, uid: '', timer: 0, held: null };
+  let last = state; // 主进程最近一次发来的（可能还压着没画）
+  function pressEnd() {
+    clearTimeout(press.timer);
+    press.on = false;
+    const s = press.held;
+    press.held = null;
+    if (s) { state = s; render(); }
+  }
+  document.addEventListener('pointerdown', (e) => {
+    const nt = e.target.closest('.nt');
+    if (press.on || !nt || !e.isPrimary || e.button !== 0) return;
+    press.on = true;
+    press.uid = nt.dataset.uid;
+    press.timer = setTimeout(pressEnd, PRESS_MAX_MS);
+  }, true);
+  // click 紧跟着 pointerup 发，下一轮再画
+  for (const ev of ['pointerup', 'pointercancel']) {
+    document.addEventListener(ev, () => { if (press.on) { clearTimeout(press.timer); press.timer = setTimeout(pressEnd, 0); } }, true);
+  }
+  // 不能压、要马上画的：卡片全收走（退出登录、换人）；上锁（画着的名字和内容要马上遮住）；按着的这张被收走
+  const total = (s) => s.cards.length + (s.more || 0);
+  const isLocked = (c) => !!(c.avatar && c.avatar.lock);
+  function urgent(next) {
+    if (!next.cards.length) return true;
+    if (next.cards.some(isLocked) && state.cards.some((c) => c.kind === 'msg' && !isLocked(c))) return true;
+    // 不是消息的卡片（跟进提醒等）没有锁的头像，但同一张的文字只有上锁、解锁时才会变
+    if (state.cards.some((c) => c.kind !== 'msg' && next.cards.some((n) => n.uid === c.uid && n.text !== c.text))) return true;
+    // 只是被新卡片挤进“还有 N 条”的不算收走：总数没变少
+    return !next.cards.some((c) => String(c.uid) === press.uid) && total(next) < total(last);
+  }
+
   window.pp.onState((s) => {
-    state = s || { cards: [], more: 0 };
-    if (s && s.sound) ding();
+    const next = s || { cards: [], more: 0 };
+    if (next.sound) ding(); // 提示音不等
     // 卡片都收走（窗口要藏起来）或主进程说悬停作废：忘掉记住的鼠标位置，
     // 不然窗口再显示时会拿旧位置误判“鼠标停在卡上”，把底下软件的点击挡住
-    if (!state.cards.length || (s && s.resetHover)) { lastPoint = null; hovering = false; }
+    if (!next.cards.length || next.resetHover) { lastPoint = null; hovering = false; }
+    const hold = press.on && !urgent(next);
+    last = next;
+    if (hold) { press.held = next; reportLayout(); return; } // 画面没动：卡片位置照旧报给主进程
+    press.held = null;
+    pressEnd(); // 马上画的：按着的按钮已经换掉，这一下不用再等
+    state = next;
     render();
   });
   window.pp.ready();

@@ -347,6 +347,34 @@ app.whenReady().then(async () => {
       };
     })()`);
     check(!noSuggestCheck.hasGhost && !noSuggestCheck.tabPrevented && noSuggestCheck.fillRes === 'ok' && noSuggestCheck.val === 'Bonjour Élodie, we can ship on Monday.', `轻量号无 Tab 幽灵注入/不劫持 Tab 且填草稿完好（${JSON.stringify(noSuggestCheck)}）`);
+
+    // 发送按对话分开挡：A 的还没回来时，B 照样能发；A 晚到的失败不动 B 的输入框、按钮和提示，A 的原文留着
+    {
+      const A = 'a1@s.whatsapp.net';
+      const B = 'b1@s.whatsapp.net';
+      await page(`(() => {
+        window.__sends = [];
+        window.wa.liteSend = (id, jid, text) => new Promise((done) => { window.__sends.push({ jid, text, done }); });
+        const chats = [{ jid: ${JSON.stringify(A)}, name: 'Emma Wilson', ts: 0, unread: 0, preview: '' }, { jid: ${JSON.stringify(B)}, name: 'Lukas Becker', ts: 0, unread: 0, preview: '' }];
+        litePage({ id: 'l1', proxyLabel: 'DE 7891', direct: false }, { id: 'l1', status: 'open', openJid: ${JSON.stringify(A)}, view: { rev: 70, jid: ${JSON.stringify(A)}, title: 'Emma Wilson', chats, messages: [] } });
+        window.__box = () => ({ text: document.querySelector('.lite-compose textarea').value, off: document.querySelector('.lite-send').disabled, err: document.querySelector('.lite-err').textContent, sends: window.__sends.map((x) => x.jid[0] + ':' + x.text) });
+        window.__write = (t) => { const ta = document.querySelector('.lite-compose textarea'); ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); for (const c of t) { ta.value += c; ta.dispatchEvent(new Event('input', { bubbles: true })); } };
+        window.__enter = () => document.querySelector('.lite-compose textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        window.__chat = (i) => document.querySelectorAll('.lite-chat')[i].click();
+        return true;
+      })()`);
+      const box = async (code) => { await page(`${code}; true`); await tick(); return page('window.__box()'); };
+      const same = (b, want, text) => check(JSON.stringify(b) === JSON.stringify(want), `${text}（${JSON.stringify(b)}）`);
+      same(await box("__write('Price is 5 USD'); __enter()"), { text: '', off: true, err: '', sends: ['a:Price is 5 USD'] }, 'A 发送中：输入框清空，按钮变灰');
+      same(await box("__write('wait'); __enter()"), { text: 'wait', off: true, err: '', sends: ['a:Price is 5 USD'] }, '同一个对话前一条没回来：先不发，字留着（先后不乱）');
+      same(await box("__write(''); __chat(1)"), { text: '', off: false, err: '', sends: ['a:Price is 5 USD'] }, 'A 还在发，换到 B：按钮能点');
+      same(await box("__write('Hallo Lukas'); __enter()"), { text: '', off: true, err: '', sends: ['a:Price is 5 USD', 'b:Hallo Lukas'] }, 'A 还在发，在 B 按回车：B 的发出去了');
+      same(await box("__write('Noch etwas'); window.__sends[0].done({ error: '发送失败，请重试' })"), { text: 'Noch etwas', off: true, err: '', sends: ['a:Price is 5 USD', 'b:Hallo Lukas'] }, 'A 晚到的失败：不动 B 的字、按钮和提示');
+      same(await box('__chat(0)'), { text: 'Price is 5 USD', off: false, err: '', sends: ['a:Price is 5 USD', 'b:Hallo Lukas'] }, '回到 A：没发出去的原文还在，能再发');
+      same(await box('__enter(); __chat(1)'), { text: 'Noch etwas', off: true, err: '', sends: ['a:Price is 5 USD', 'b:Hallo Lukas', 'a:Price is 5 USD'] }, '再回到还在发的 B：字还在，按钮是灰的');
+      same(await box('window.__sends[2].done({ ok: true })'), { text: 'Noch etwas', off: true, err: '', sends: ['a:Price is 5 USD', 'b:Hallo Lukas', 'a:Price is 5 USD'] }, 'A 晚到的成功：不把 B 的按钮放开');
+      same(await box('window.__sends[1].done({ ok: true })'), { text: 'Noch etwas', off: false, err: '', sends: ['a:Price is 5 USD', 'b:Hallo Lukas', 'a:Price is 5 USD'] }, 'B 发完：按钮能点，接着写的字还在');
+    }
   } catch (e) {
     console.log(`失败：出错 ${e && e.stack}`);
     failures += 1;
