@@ -63,6 +63,7 @@
     "check:font-sizes": "node scripts/check-font-sizes.js",
     "check:font-weights": "node scripts/check-font-weights.js",
     "check:colors": "node scripts/check-colors.js",
+    "check:primary": "electron scripts/check-primary.js",
     "make:colors": "node scripts/make-colors.js",
     "check:radius-motion": "node scripts/check-radius-motion.js",
     "check:control-heights": "node scripts/check-control-heights.js",

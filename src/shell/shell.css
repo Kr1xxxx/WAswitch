@@ -4,7 +4,7 @@
 @media (min-resolution: 2dppx) { :root { --hair: .5px; } }
 :root {
   --side: 200px;
-  /* 颜色只用 src/colors/radix.css 里的 Radix 变量（CI：npm run check:colors） */
+  /* 颜色只用 src/colors/radix.css 的 Radix 变量，主按钮、开关、链接用 src/colors/lai.css 的用途变量（CI：npm run check:colors） */
   /* 深炭左侧栏 */
   --tint: var(--charcoal-1);
   --side-surface: var(--charcoal-2);
@@ -50,7 +50,7 @@ div.ov-logrow .ov-name, div.ov-logrow .ov-time { user-select: text; }
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-a { color: var(--blue-11); }
+a { color: var(--link); }
 /* 下拉框统一样式：不用系统原生外观，圆角浅边框 + 自画的箭头，和输入框、按钮一个风格 */
 select {
   -webkit-appearance: none; appearance: none;
@@ -155,14 +155,14 @@ body.collapsed .side-label .add-btn { margin: 0; width: var(--h-s); height: var(
 }
 :is(.link-btn, .dk-link, .preset-refresh, .tp-link):hover:not(:disabled) { background: var(--sand-a3); color: var(--sand-12); }
 :is(.link-btn, .dk-link, .preset-refresh, .tp-link):disabled { color: var(--sand-8); cursor: default; }
-/* 勾选框：不用系统的蓝色勾选框，按 Radix 的样子画。没勾：白底 sand 8 细边；勾上：green 9 底 + 白色对勾 */
+/* 勾选框：不用系统的蓝色勾选框，按 Radix 的样子画。没勾：白底 sand 8 细边；勾上：墨色底 + 白色对勾 */
 input[type="checkbox"]:not([role="switch"]) {
   -webkit-appearance: none; appearance: none; flex: none; position: relative;
   width: 16px; height: 16px; padding: 0; border-radius: var(--r-s);
   border: var(--hair) solid var(--sand-8); background: var(--white) center / 12px 12px no-repeat;
   vertical-align: -3px; cursor: pointer;
 }
-input[type="checkbox"]:not([role="switch"]):checked { border-color: var(--green-9); background-color: var(--green-9); background-image: var(--icon-check); }
+input[type="checkbox"]:not([role="switch"]):checked { border-color: var(--control-on); background-color: var(--control-on); background-image: var(--icon-check); }
 input[type="checkbox"]:not([role="switch"]):disabled { border-color: var(--sand-6); background-color: var(--sand-3); cursor: default; }
 input[type="checkbox"]:not([role="switch"]):checked:disabled { border-color: var(--sand-8); background-color: var(--sand-8); }
 .group-head { display: flex; align-items: center; gap: 4px; height: 24px; margin-top: 6px; padding: 0 6px; border: none; border-radius: var(--r-s); background: transparent; color: var(--side-muted); font-size: var(--fs-s); font-weight: var(--fw-strong); letter-spacing: .04em; text-align: left; width: 100%; }
@@ -215,6 +215,8 @@ body.collapsed .foot .upd-check { display: none; }
 #aibar .grow { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #aibar .btn { height: var(--h-m); padding: 0 14px; }
 #aibar .grow.bad { color: var(--danger); }
+/* 底色本身有颜色的地方（黄色提示条、绿色更新卡）：主按钮用墨底白字，不用橙色 */
+#aibar, .login-err, .update-box.new { --primary: var(--text); --primary-hover: var(--control-on-hover); --primary-active: var(--control-on-hover); --on-primary: var(--white); }
 #topbar .who { color: var(--text); font-weight: var(--fw-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #topbar .who-note { color: var(--muted); font-size: var(--fs-s); white-space: nowrap; }
 /* 顶栏放不下时整块藏起放不下的（shell.js fitTop，顶栏自己宽度一变就重排），不缩成省略号；右边的按钮永远留在顶栏里 */
@@ -300,7 +302,6 @@ button.chip:hover { background: var(--amber-4); border-color: var(--amber-8); }
 .ob-actions { display: flex; flex-direction: column; gap: 10px; }
 .ob-actions[hidden] { display: none; }
 .ob-actions .btn.primary { width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
-.ob-actions .btn.primary:disabled { opacity: 1; background: var(--sand-4); border: var(--hair) solid var(--sand-6); color: var(--sand-9); }
 .ob-later-row { display: flex; align-items: center; justify-content: center; padding-top: 2px; }
 .ob-later-row[hidden] { display: none; }
 .ob-later-row .link-btn { white-space: nowrap; }
@@ -382,8 +383,12 @@ button.chip:hover { background: var(--amber-4); border-color: var(--amber-8); }
 .pdetails p a { white-space: nowrap; }
 .btn { height: var(--h-l); padding: 0 18px; border-radius: var(--r-m); border: var(--hair) solid var(--field); background: var(--white); box-shadow: inset 0 1px 0 var(--white), 0 1px 0 var(--gold-4); color: var(--text); font-size: var(--fs-m); }
 .btn:hover:not(:disabled) { background: var(--well); border-color: var(--sand-8); }
-.btn.primary { border: none; background: var(--text); box-shadow: none; color: var(--white); font-weight: var(--fw-strong); }
-.btn.primary:hover:not(:disabled) { background: var(--sand-11); }
+/* 主按钮（.btn，工作台的 .pn-btn、.dk-btn）：橙底墨字，不能点时灰底灰字，不半透明 */
+.btn.primary { border: none; box-shadow: none; font-weight: var(--fw-strong); }
+:is(.btn, .pn-btn, .dk-btn).primary { border-color: transparent; background: var(--primary); color: var(--on-primary); }
+:is(.btn, .pn-btn, .dk-btn).primary:hover:not(:disabled) { border-color: transparent; background: var(--primary-hover); color: var(--on-primary); }
+:is(.btn, .pn-btn, .dk-btn).primary:active:not(:disabled) { background: var(--primary-active); }
+:is(.btn, .pn-btn, .dk-btn).primary:disabled { opacity: 1; background: var(--primary-off); color: var(--on-primary-off); }
 .btn.danger { border-color: var(--red-6); color: var(--danger); }
 .btn.danger:hover:not(:disabled) { background: var(--red-2); border-color: var(--red-7); }
 .btn:disabled { opacity: .5; cursor: default; box-shadow: none; }
@@ -478,10 +483,10 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: var(--fw-strong); letter-s
 .setrow.solo > select { margin-top: 0; }
 .setrow.solo:has(> .tr-auto) { align-items: flex-start; }
 .badge-warn { height: 20px; padding: 0 7px; border-radius: var(--r-s); background: var(--amber-3); color: var(--amber-11); font-size: var(--fs-s); font-weight: var(--fw-regular); display: inline-flex; align-items: center; }
-/* 拨动开关：关着米色凹槽，开着整条绿色 */
+/* 拨动开关：关着米色凹槽，开着整条墨色 */
 .switch { position: relative; flex: none; width: 38px; height: 22px; border-radius: var(--r-full); border: var(--hair) solid var(--field); padding: 0; background: var(--well); box-shadow: inset 0 1px 2px var(--sand-a3); }
 .switch::after { content: ""; position: absolute; left: 2px; top: 50%; margin-top: -8px; width: 16px; height: 16px; border-radius: var(--r-full); background: var(--white); border: var(--hair) solid var(--sand-6); box-shadow: 0 1px 2px var(--sand-a3); transition: transform var(--fx) var(--fx-ease); }
-.switch[aria-checked="true"] { background: var(--green-9); border-color: var(--green-9); }
+.switch[aria-checked="true"] { background: var(--control-on); border-color: var(--control-on); }
 .switch[aria-checked="true"]::after { transform: translateX(16px); }
 .box { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; border: var(--hair) solid var(--line); border-radius: var(--r-l); background: var(--white); }
 .box.kv { display: grid; grid-template-columns: 120px 1fr; row-gap: 10px; column-gap: 12px; }
@@ -586,7 +591,8 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: var(--fw-strong); letter-s
 .lite-compose { flex: none; display: flex; gap: 8px; align-items: flex-end; padding: 8px 12px 10px; background: var(--white); border-top: var(--hair) solid var(--line); }
 .lite-compose .btn { flex: none; }
 .lite-send.btn.primary { height: var(--h-l); padding: 0 16px; border: 0; border-radius: var(--r-m); background: var(--green-9); color: var(--white); font-size: var(--fs-m); font-weight: var(--fw-strong); box-shadow: none; }
-.lite-send.btn.primary:hover:not(:disabled) { background: var(--green-10); }
+.lite-send.btn.primary:is(:hover, :active):not(:disabled) { background: var(--green-10); }
+.lite-send.btn.primary:disabled { opacity: .5; }
 .lite-compose textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--sand-10); }
 .lite-compose textarea { flex: 1; min-width: 0; resize: none; min-height: var(--h-l); max-height: 140px; border: var(--hair) solid var(--field); border-radius: var(--r-m); padding: 10px 12px; font: inherit; font-size: var(--fs-m); font-weight: var(--fw-regular); line-height: 1.55; color: var(--text); background: var(--paper); transition: border-color var(--fx) var(--fx-ease), background-color var(--fx) var(--fx-ease); }
 .lite-compose textarea:focus { border-color: var(--sand-9); background: var(--white); }
@@ -700,8 +706,6 @@ body.wa-view #panel { border-left-color: transparent; }
 .pn-btn { display: inline-flex; align-items: center; justify-content: center; height: var(--h-s); white-space: nowrap; border: var(--hair) solid var(--field); background: var(--white); border-radius: var(--r-s); padding: 0 8px; font: inherit; font-size: var(--fs-s); color: var(--soft); cursor: pointer; }
 .pn-btn:hover { color: var(--text); border-color: var(--sand-8); background: var(--well); }
 .pn-btn:disabled, .pn-btn:disabled:hover { color: var(--sand-8); border-color: var(--line); background: var(--white); cursor: default; }
-.pn-btn.primary { background: var(--text); color: var(--white); border-color: var(--text); }
-.pn-btn.primary:hover:not(:disabled) { background: var(--sand-11); border-color: var(--sand-11); color: var(--white); }
 .pn-tag { display: inline-block; padding: 0 6px; border-radius: var(--r-s); background: var(--well); font-size: var(--fs-s); color: var(--soft); margin-right: 4px; }
 .pn-msg { padding: 0 10px 6px; font-size: var(--fs-s); color: var(--muted); }
 .pn-msg.bad { color: var(--danger); }
@@ -778,7 +782,7 @@ body.wa-view #panel { border-left-color: transparent; }
 /* 工作台自动翻译开关：与设置页统一为物理凹槽拨动开关 + 槽内 Micro-LED */
 .dk-switch { position: relative; appearance: none; width: 34px; height: 20px; border-radius: var(--r-full); border: var(--hair) solid var(--field); background: var(--well); box-shadow: inset 0 1px 2px var(--sand-a3); margin: 0; cursor: pointer; transition: background-color var(--fx) var(--fx-ease), border-color var(--fx) var(--fx-ease); }
 .dk-switch::after { content: ''; position: absolute; left: 2px; top: 50%; margin-top: -7px; width: 14px; height: 14px; border-radius: var(--r-full); background: var(--white); border: var(--hair) solid var(--sand-6); box-shadow: 0 1px 2px var(--sand-a3); transition: transform var(--fx) var(--fx-ease); }
-.dk-switch:checked { background: var(--green-9); border-color: var(--green-9); }
+.dk-switch:checked { background: var(--control-on); border-color: var(--control-on); }
 .dk-switch:checked::after { transform: translateX(14px); }
 .dk-switch:disabled { opacity: .5; cursor: default; }
 .dk-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -863,9 +867,8 @@ body.wa-view #panel { border-left-color: transparent; }
 .dk-btn { flex: none; height: var(--h-s); padding: 0 10px; border: var(--hair) solid var(--field); border-radius: var(--r-s); background: var(--white); font: inherit; font-size: var(--fs-s); color: var(--text); cursor: pointer; white-space: nowrap; }
 .dk-btn:hover:not(:disabled) { border-color: var(--sand-8); background: var(--well); }
 .dk-btn:disabled { opacity: .5; cursor: default; }
-/* 还没有译文时「翻译」是这一块唯一的黑色主按钮（翻译中变成「翻译中… 取消」，还是它） */
-.dk-btn.primary { border-color: transparent; background: var(--text); color: var(--white); font-weight: var(--fw-strong); }
-.dk-btn.primary:hover:not(:disabled) { border-color: transparent; background: var(--sand-11); }
+/* 还没有译文时「翻译」是这一块唯一的主按钮（翻译中变成「翻译中… 取消」，还是它） */
+.dk-btn.primary { font-weight: var(--fw-strong); }
 .dk-swap { flex: none; width: var(--h-s); height: var(--h-s); border: 0; border-radius: var(--r-s); background: transparent; color: var(--soft); display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
 .dk-swap:hover:not(:disabled) { background: var(--sand-a3); }
 .dk-swap:disabled { opacity: .4; cursor: default; }
@@ -884,7 +887,7 @@ body.wa-view #panel { border-left-color: transparent; }
 .dk-acts { display: flex; gap: 8px; }
 .dk-acts .btn { height: var(--h-l); padding: 0 14px; font-size: var(--fs-m); }
 .dk-insert { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; }
-/* 没有译文：「放进输入框」不能点，灰的（不是黑的）；有译文才变成黑色主按钮 */
+/* 没有译文：「放进输入框」不能点，灰的；有译文才变成主按钮 */
 .dk-insert:not(.primary):disabled { opacity: 1; background: var(--well); border-color: var(--line); color: var(--sand-9); font-weight: var(--fw-strong); }
 
 .dk-row { display: flex; align-items: center; gap: 8px; }
@@ -954,10 +957,10 @@ body.wa-view #panel { border-left-color: transparent; }
 .ar-zh { padding-top: 8px; border-top: var(--hair) solid var(--gold-4); font-size: var(--fs-m); font-weight: var(--fw-regular); line-height: 1.55; color: var(--sand-11); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .ar-tok { display: inline-block; max-width: 100%; color: var(--amber-11); font-weight: var(--fw-regular); text-spacing-trim: space-all; }
 .ar-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; row-gap: 6px; margin-top: 2px; min-width: 0; white-space: nowrap; }
-.ar-put { flex: none; display: inline-flex; align-items: center; height: var(--h-m); padding: 0 10px; border: 0; border-radius: var(--r-m); font: inherit; font-size: var(--fs-s); font-weight: var(--fw-regular); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
-.ar-put.btn.primary { font-size: var(--fs-s); font-weight: var(--fw-strong); }
-.ar-put.done { background: var(--green-9); color: var(--white); }
-.ar-put.done:hover:not(:disabled) { background: var(--green-10); }
+.ar-put { flex: none; display: inline-flex; align-items: center; height: var(--h-m); padding: 0 10px; border-radius: var(--r-m); box-shadow: none; font: inherit; font-size: var(--fs-s); font-weight: var(--fw-regular); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
+.ar-put:is(.primary, .done) { font-weight: var(--fw-strong); }
+.ar-put.done { border: 0; background: var(--green-9); color: var(--white); }
+.ar-put.done:is(:hover, :active):not(:disabled) { background: var(--green-10); }
 .ar-put:disabled { opacity: .45; cursor: default; }
 .ar-regen { flex: none; height: var(--h-m); padding: 0 9px; border: var(--hair) solid var(--sand-7); border-radius: var(--r-m); background: var(--white); color: var(--sand-12); font: inherit; font-size: var(--fs-s); font-weight: var(--fw-regular); white-space: nowrap; cursor: pointer; display: inline-flex; align-items: center; transition: background-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease), border-color var(--fx) var(--fx-ease); }
 .ar-regen:hover:not(:disabled) { background: var(--gold-3); border-color: var(--sand-8); }
@@ -1223,9 +1226,12 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
 /* 状态按钮用 shell.js 的 morphBtn（转圈 → ✓ / ✗），这里只管翻译页里的尺寸和颜色 */
 .tp-btn { flex: none; height: var(--h-m); padding: 0; border: 0; border-radius: var(--r-s); font: inherit; font-size: var(--fs-m); font-weight: var(--fw-regular);
   transition: background-color var(--fx) var(--fx-ease), color var(--fx) var(--fx-ease); }
-.tp-go { width: 104px; background: var(--s12); color: var(--white); font-weight: var(--fw-strong); }
-.tp-go[data-st="ok"] { background: var(--g9); }
-.tp-go[data-st="err"] { background: var(--r9); }
+.tp-go { width: 104px; }
+.tp-go, .tp-pop-yes { background: var(--primary); color: var(--on-primary); font-weight: var(--fw-strong); }
+.tp-go[data-st="idle"]:hover, .tp-pop-yes:hover { background: var(--primary-hover); }
+.tp-go[data-st="idle"]:active, .tp-pop-yes:active { background: var(--primary-active); }
+.tp-go[data-st="ok"] { background: var(--g9); color: var(--white); }
+.tp-go[data-st="err"] { background: var(--r9); color: var(--white); }
 .tp-go[data-st="idle"]:disabled { background: var(--s5); color: var(--s11); cursor: default; }
 .tp-copy { width: 88px; background: var(--s3); color: var(--s12); }
 .tp-copy[data-st="idle"]:hover { background: var(--s4); }
@@ -1269,7 +1275,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
 .tp-pop-text { margin-right: 12px; color: var(--s12); white-space: nowrap; }
 .tp-pop-no { width: 64px; background: transparent; color: var(--s12); font-weight: var(--fw-regular); }
 .tp-pop-no:hover { background: var(--s3); }
-.tp-pop-yes { width: 64px; background: var(--s12); color: var(--white); font-weight: var(--fw-strong); }
+.tp-pop-yes { width: 64px; }
 /* 卡片矮（笔记本小屏，744 = 原来窗口 760 减卡片上下边距 16）：翻译页记录区固定三行，给翻译框留够高度；照样只在记录区里滚 */
 @container card (max-height: 744px) { .tp-hist-list { height: 120px; } }
 /* 翻译页动效：译文 / 报错 / 新记录淡入，⇄ 转半圈（--fx 250ms ease-out，减少动态效果时为 0） */

@@ -14,8 +14,6 @@
   --nt-btn: var(--gold-3);
   --nt-btn-h: var(--gold-4);
   --nt-shadow: 0 8px 24px var(--black-a3), 0 1px 3px var(--black-a2);
-  --wa: var(--sand-12);
-  --wa-ink: var(--white);
   color-scheme: light;
 }
 
@@ -60,8 +58,9 @@ time { margin-left: auto; color: var(--nt-sub); font-size: var(--fs-s); white-sp
 .acts.one { grid-template-columns: 1fr; }
 .btn { height: var(--h-s); border: 0; background: var(--nt-btn); color: var(--nt-ink); font: var(--fw-regular) var(--fs-s)/1 var(--font-ui); padding: 0 12px; border-radius: var(--r-s); cursor: pointer; }
 .btn:hover { background: var(--nt-btn-h); }
-.btn.pri { background: var(--wa); color: var(--wa-ink); font-weight: var(--fw-strong); }
-.btn.pri:hover { background: var(--sand-11); }
+.btn.pri { background: var(--primary); color: var(--on-primary); font-weight: var(--fw-strong); }
+.btn.pri:hover { background: var(--primary-hover); }
+.btn.pri:active { background: var(--primary-active); }
 
 /* 关闭：Mac 在左上角（和系统通知一样），Windows 在右上角；鼠标停在卡片上才出现 */
 .x {
