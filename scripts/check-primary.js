@@ -1,6 +1,6 @@
 // 主按钮、开关、勾选框的颜色（AGENTS.md 第 1 节，shen 2026-12-22）：
 // 1) 看得见、能点的主按钮都是橙底墨字（--primary、--on-primary），不能点的是灰底灰字（--primary-off、--on-primary-off）；
-// 2) 底色本身有颜色的地方（黄色提示条、绿色更新卡）主按钮是墨底白字；会真的发出去的「发送」和「已放进」是绿色；
+// 2) 底色本身有颜色的地方（黄色提示条和纠错建议、绿色更新卡）主按钮是墨底白字；会真的发出去的「发送」和「已放进」是绿色；
 // 3) 橙色、灰色、墨色按钮的字和底对比度都不低于 4.5；橙底上没有白字（按钮里的图标、转圈也算）；
 // 4) 开着的开关、勾上的勾选框是墨色（--control-on）。
 // 看的是组件总览页（scripts/visual/components.html）和通知弹窗，算出来的颜色和用途变量比，不写死色值。
@@ -26,7 +26,7 @@ function read() {
   const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility === 'visible'; };
   const look = (e) => { const cs = getComputedStyle(e); return { name: `${e.getAttribute('class') || e.tagName}「${(e.innerText || e.getAttribute('aria-label') || '').trim()}」`, bg: cs.backgroundColor, ink: cs.color, line: cs.borderTopColor, opacity: cs.opacity }; };
   const all = [...document.querySelectorAll('.btn.primary, .pn-btn.primary, .dk-btn.primary, .tc-btn.primary, .btn.pri, .tp-go[data-st="idle"], .tp-pop-yes')].filter(seen);
-  const kind = (e) => (e.matches('.lite-send, .ar-put.done') ? 'green' : e.disabled ? 'off' : e.closest('#aibar, .login-err, .update-box.new') ? 'ink' : 'main');
+  const kind = (e) => (e.matches('.lite-send, .ar-put.done') ? 'green' : e.disabled ? 'off' : e.closest('#aibar, .login-err, .dk-suggest, .update-box.new') ? 'ink' : 'main');
   const buttons = { main: [], off: [], ink: [], green: [] };
   for (const e of all) buttons[kind(e)].push(look(e));
   // 橙底上的白字：橙底的元素自己和里面每一层
@@ -55,8 +55,7 @@ app.whenReady().then(async () => {
     const rules = { main: ['主按钮橙底墨字', want.primary, want['on-primary']], off: ['不能点的主按钮灰底灰字', want['primary-off'], want['on-primary-off']], ink: ['有颜色的底上主按钮墨底白字', want.text, want.white], green: ['「发送」「已放进」绿底白字', want['green-9'], want.white] };
     for (const [kind, [what, bg, ink]] of Object.entries(rules)) {
       assert(buttons[kind].length, `总览页里有「${what}」这一种`);
-      // 翻译页的「翻译」不能点时用自己的一档灰
-      for (const b of buttons[kind].filter((x) => !(kind === 'off' && x.name.includes('tp-go')))) assert(b.bg === bg && b.ink === ink && b.opacity === '1', `${what}：${b.name} 底 ${b.bg}、字 ${b.ink}、不透明度 ${b.opacity}，应为底 ${bg}、字 ${ink}`);
+      for (const b of buttons[kind]) assert(b.bg === bg && b.ink === ink && b.opacity === '1', `${what}：${b.name} 底 ${b.bg}、字 ${b.ink}、不透明度 ${b.opacity}，应为底 ${bg}、字 ${ink}`);
     }
     // 每种写法的主按钮都看到了（少一种说明总览页里没放）
     for (const cls of ['btn', 'pn-btn', 'dk-btn', 'tc-btn', 'tp-go', 'tp-pop-yes']) assert(buttons.main.some((b) => b.name.split('「')[0].split(' ').includes(cls)), `总览页里有能点的 .${cls} 主按钮`);

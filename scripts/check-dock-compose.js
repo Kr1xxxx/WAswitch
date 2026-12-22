@@ -67,6 +67,8 @@ const run = async () => {
   const primary = getComputedStyle(probe).backgroundColor;
   probe.style.cssText = 'background: var(--primary-off)';
   const primaryOff = getComputedStyle(probe).backgroundColor;
+  probe.style.cssText = 'background: var(--text)';
+  const ink = getComputedStyle(probe).backgroundColor;
   probe.remove();
   out.tabs = {
     onlyTabs: [...tabs.children].every((el) => el.classList.contains('tb-tab')),
@@ -119,8 +121,8 @@ const run = async () => {
   out.keyHint = !!q('.dk-keyhint') || q('.dk-compose').textContent.includes('回车翻译');
 
   // ---- 主按钮 ----
-  // 这一块里背景是主按钮颜色的按钮（看颜色，不只看 class）；不能点的主按钮是灰底
-  const prim = () => [...document.querySelectorAll('.dk-compose button')].filter((b) => getComputedStyle(b).backgroundColor === (b.disabled ? primaryOff : primary)).map((b) => b.textContent.trim());
+  // 这一块里背景是主按钮颜色的按钮（看颜色，不只看 class）；不能点的主按钮是灰底，黄底的纠错建议里是墨底
+  const prim = () => [...document.querySelectorAll('.dk-compose button')].filter((b) => (b.disabled ? [primaryOff] : [primary, ink]).includes(getComputedStyle(b).backgroundColor)).map((b) => b.textContent.trim());
   const ins = () => q('.dk-compose .dk-insert');
   const state = () => ({ prim: prim(), insDisabled: ins().disabled, insTitle: !!ins().title, insH: Math.round(ins().getBoundingClientRect().height) });
   const btn = (t) => [...document.querySelectorAll('.dk-compose button')].find((b) => b.textContent.trim() === t);
@@ -150,7 +152,7 @@ const run = async () => {
   dockWait(0);
   done({ text: 'Hallo Emma', warn: [] });
   await wait(80);
-  out.translated = { ...state(), normal: ['纠错', '重新翻译'].every((t) => btn(t) && getComputedStyle(btn(t)).backgroundColor !== primary) };
+  out.translated = { ...state(), normal: ['纠错', '重新翻译'].every((t) => btn(t) && ![primary, ink].includes(getComputedStyle(btn(t)).backgroundColor)) };
   // 重新翻译中（已经有译文）
   btn('重新翻译').click();
   await wait(50);

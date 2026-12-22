@@ -35,7 +35,7 @@
 .lc-ic { width: var(--h-s); padding: 0; }
 .lc-primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--h-m); padding: 0 14px; border: var(--hair) solid var(--lai-accent); border-radius: var(--r-m); background: var(--lai-accent); font: inherit; font-size: var(--fs-m); font-weight: var(--fw-strong); color: var(--lai-text); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease); }
 .lc-primary:hover:not(:disabled) { background: var(--lai-accent-hover); }
-.lc-primary:disabled { opacity: .5; cursor: default; }
+.lc-primary:disabled { border-color: transparent; background: var(--primary-off); color: var(--on-primary-off); cursor: default; }
 .lc-primary.wide { width: 100%; height: var(--h-l); }
 .lc-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--h-m); padding: 0 14px; border: var(--hair) solid var(--lai-field); border-radius: var(--r-m); background: var(--lai-surface); font: inherit; font-size: var(--fs-m); font-weight: var(--fw-regular); color: var(--lai-text); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease), border-color var(--fx) var(--fx-ease); }
 .lc-secondary:hover:not(:disabled) { background: var(--lai-hover); border-color: var(--lai-field-hover); }

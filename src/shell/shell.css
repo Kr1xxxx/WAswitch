@@ -215,8 +215,8 @@ body.collapsed .foot .upd-check { display: none; }
 #aibar .grow { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #aibar .btn { height: var(--h-m); padding: 0 14px; }
 #aibar .grow.bad { color: var(--danger); }
-/* 底色本身有颜色的地方（黄色提示条、绿色更新卡）：主按钮用墨底白字，不用橙色 */
-#aibar, .login-err, .update-box.new { --primary: var(--text); --primary-hover: var(--control-on-hover); --primary-active: var(--control-on-hover); --on-primary: var(--white); }
+/* 底色本身有颜色的地方（黄色提示条和纠错建议、绿色更新卡）：主按钮用墨底白字，不用橙色 */
+#aibar, .login-err, .dk-suggest, .update-box.new { --primary: var(--text); --primary-hover: var(--control-on-hover); --primary-active: var(--control-on-hover); --on-primary: var(--white); }
 #topbar .who { color: var(--text); font-weight: var(--fw-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #topbar .who-note { color: var(--muted); font-size: var(--fs-s); white-space: nowrap; }
 /* 顶栏放不下时整块藏起放不下的（shell.js fitTop，顶栏自己宽度一变就重排），不缩成省略号；右边的按钮永远留在顶栏里 */
@@ -1232,7 +1232,7 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
 .tp-go[data-st="idle"]:active, .tp-pop-yes:active { background: var(--primary-active); }
 .tp-go[data-st="ok"] { background: var(--g9); color: var(--white); }
 .tp-go[data-st="err"] { background: var(--r9); color: var(--white); }
-.tp-go[data-st="idle"]:disabled { background: var(--s5); color: var(--s11); cursor: default; }
+.tp-go[data-st="idle"]:disabled { background: var(--primary-off); color: var(--on-primary-off); cursor: default; }
 .tp-copy { width: 88px; background: var(--s3); color: var(--s12); }
 .tp-copy[data-st="idle"]:hover { background: var(--s4); }
 .tp-copy[data-st="idle"]:active { background: var(--s5); }
