@@ -5,7 +5,8 @@
 // 3) 两个文本框只有一层白框（细线、14 圆角），没有「回车翻译 / Shift + 回车换行」；
 // 4) 任何时候只有一个黑色主按钮：没有译文时是「翻译」（翻译中是「翻译中… 取消」），有译文以后是「放进输入框」；
 //    没有译文时「放进输入框」真的不能点、提示还在；空输入、翻译中、翻好、重新翻译中、出错、纠错建议（采用、不用）、把译文删空都看一遍；
-//    纠错建议等着选时主按钮是「采用」；两位数的重试倒数不折行；底部按钮高 40。
+//    纠错建议等着选时主按钮是「采用」；两位数的重试倒数不折行；底部按钮高 40；
+// 5) 复制按钮只在框里有字时出现（打字、删空、翻译、纠错、对调、翻历史、换对话、放进输入框都跟着变），藏着时 Tab 到不了。
 // 真的 shell 页面 + 假的主进程（fixtures/dock-fake-preload.js），窗口 900×600，工作台 350px。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-dock-compose.js
 const path = require('path');
@@ -182,6 +183,42 @@ const run = async () => {
   out.cleared = state();
   outBox.blur();
   window.__trRun = null;
+
+  // ---- 复制按钮：框里没有字时看不见、按 Tab 到不了，有字就出来；每种改字的路都走一遍 ----
+  // [上面的框, 下面的框] 的复制按钮看不看得见；同时核对和框里有没有字一致
+  const copies = () => [...document.querySelectorAll('.dk-compose .dk-card')].map((c) => {
+    const b = c.querySelector('.dk-tool[aria-label="复制"]');
+    const shown = getComputedStyle(b).visibility === 'visible';
+    b.focus();
+    const focusable = document.activeElement === b;
+    b.blur();
+    return shown === !!c.querySelector('textarea').value && focusable === shown ? shown : `不一致：框里「${c.querySelector('textarea').value}」，看得见 ${shown}，能聚焦 ${focusable}`;
+  });
+  const steps = {};
+  const step = async (name, fn) => { await fn(); await wait(80); steps[name] = copies(); };
+  const clear = (sel) => { const el = q(sel); el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); };
+  const arrow = (key) => { const el = q('.dk-in'); el.focus(); el.setSelectionRange(0, 0); el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); };
+  await step('换到空的对话', () => push({ title: 'Lukas Becker', chatKey: 'bbbbbbbbbbbbbbbb', draft: null }));
+  const rowH = q('.dk-compose .dk-tools').getBoundingClientRect().height;
+  await step('打字', () => type('.dk-in', '有货'));
+  out.copyRowH = [rowH, q('.dk-compose .dk-tools').getBoundingClientRect().height];
+  q('.dk-compose .dk-tool').click();
+  await wait(50);
+  out.copied = (window.__copies || []).slice(-1);
+  await step('删空', () => clear('.dk-in'));
+  await step('再打字', () => type('.dk-in', '有货'));
+  await step('翻译', () => btn('翻译').click());
+  await step('纠错', () => btn('纠错').click());
+  await step('译文删空', () => clear('.dk-out'));
+  await step('译文手动写', () => type('.dk-out', 'Ja'));
+  await step('对调语言', () => q('.dk-swap').click());
+  await step('原文删空', () => clear('.dk-in'));
+  await step('往上翻历史', () => arrow('ArrowUp'));
+  await step('往下回到空', () => arrow('ArrowDown'));
+  await step('换到有草稿的对话', () => push({ title: 'Sophie Martin', chatKey: 'cccccccccccccccc', draft: { text: '有货', out: 'Auf Lager', src: '有货', edited: false, fixed: false, warn: [], ai: true } }));
+  await step('放进输入框', () => q('.dk-insert').click());
+  await step('正在打字时换到空的对话', () => { q('.dk-in').focus(); push({ title: 'Jonas Weber', chatKey: 'dddddddddddddddd', draft: null }); });
+  out.copySteps = steps;
   return out;
 };
 
@@ -239,6 +276,13 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.busyWait.text, '15 秒后重试… 取消');
   assert(r.busyWait.sameRow && r.busyWait.rowH <= 30 && r.busyWait.btnH <= 28, `两位数倒数时按钮和语言下拉框在一行、不折行：${JSON.stringify(r.busyWait)}`);
   one(r.cleared, '重新翻译', true, '把译文删空');
-  console.log('翻译页写回复自检通过（页签只放页签、开关在「回复」那一行、一层白框、任何时候一个黑色主按钮、底部按钮高 40）');
+  assert.deepStrictEqual(r.copySteps, {
+    换到空的对话: [false, false], 打字: [true, false], 删空: [false, false], 再打字: [true, false], 翻译: [true, true], 纠错: [true, true],
+    译文删空: [true, false], 译文手动写: [true, true], 对调语言: [true, false], 原文删空: [false, false], 往上翻历史: [true, false], 往下回到空: [false, false],
+    换到有草稿的对话: [true, true], 放进输入框: [true, true], 正在打字时换到空的对话: [false, false],
+  }, `复制按钮跟着框里有没有字走：${JSON.stringify(r.copySteps, null, 1)}`);
+  assert.deepStrictEqual(r.copied, ['有货'], '有字时点复制，复制的是框里的字');
+  assert.strictEqual(r.copyRowH[0], r.copyRowH[1], `复制按钮藏起来时位置留着，框不变高：${r.copyRowH}`);
+  console.log('翻译页写回复自检通过（页签只放页签、开关在「回复」那一行、一层白框、任何时候一个黑色主按钮、底部按钮高 40、框里没有字时没有复制按钮）');
   app.exit(0);
 }).catch((e) => { console.error(e); app.exit(1); });
