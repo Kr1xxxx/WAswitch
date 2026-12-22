@@ -235,7 +235,7 @@ button.chip:hover { background: var(--amber-4); border-color: var(--amber-8); }
 .panel { width: 440px; display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center; }
 .panel .warnicon { width: 52px; height: 52px; border-radius: var(--r-l); background: var(--red-3); color: var(--danger); display: flex; align-items: center; justify-content: center; }
 .panel h2 { margin: 0; font-size: var(--fs-xl); }
-.panel p { margin: 0; line-height: 1.65; color: var(--muted); }
+.panel p { margin: 0; line-height: 1.65; color: var(--muted); text-wrap: balance; }
 .btns { display: flex; gap: 10px; }
 /* 登录页与首次启用：方案 A 双阶领航控制台（暖纸主区 + 非对称双列工作台 + 精简 2 步欢迎页） */
 .login-page { background: var(--paper); align-items: stretch; justify-content: center; overflow-y: auto; padding: 28px 36px; }
