@@ -403,6 +403,51 @@ app.whenReady().then(async () => {
   assert.strictEqual(sb.listScheme, 'dark', `深炭侧栏列表 color-scheme 应为 dark，实际 ${sb.listScheme}`);
   assert(sb.scrollable && sb.scrolled, `侧栏列表应可正常滚动：${JSON.stringify(sb)}`);
 
+  // 3b) 状态推送整块重画侧栏：列表停在原来的位置；换到露不出来的号照旧回到最上面；设置页的分页列表不接着用
+  const listTop = () => js(() => document.querySelector('#side .list').scrollTop);
+  const scrollList = (y) => js((v) => { document.querySelector('#side .list').scrollTop = v; }, y);
+  await scrollList(150);
+  assert.strictEqual(await listTop(), 150, '列表滚到 150');
+  await push({ activeId: 'a1', page: 'account', panelOpen: true, totalMB: 851 });
+  assert.strictEqual(await listTop(), 150, '状态推送后侧栏列表不跳回最上面');
+  const seen = await js(() => {
+    const box = document.querySelector('#side .list').getBoundingClientRect();
+    return [...document.querySelectorAll('#side .acc-row')].filter((r) => r.getBoundingClientRect().top > box.top && r.getBoundingClientRect().bottom < box.bottom).map((r) => r.dataset.k);
+  });
+  await push({ activeId: seen[1], page: 'account', panelOpen: true });
+  assert.strictEqual(await listTop(), 150, '换到看得见的号：列表不动');
+  await push({ activeId: 'a1', page: 'account', panelOpen: true });
+  assert.strictEqual(await listTop(), 0, '换到露不出来的号：照旧回到最上面');
+  await scrollList(150);
+  await push({ page: 'settings', panelOpen: false });
+  assert.strictEqual(await listTop(), 0, '设置页的分页列表从头开始');
+
+  // 3c) 键盘焦点：重画后还在同一个按钮上；焦点在别处、锁着时不抢；鼠标点过的不冒出焦点环
+  w.focus(); w.webContents.focus(); await wait(80);
+  const focusAfter = async (sel, patch) => {
+    await push({ activeId: 'a1', page: 'account', panelOpen: true, unread: 0 });
+    await js(() => { document.activeElement.blur(); });
+    w.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' }); w.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' }); await wait(80);
+    await js((q) => { document.querySelector(q).focus(); window.__was = document.activeElement; }, sel);
+    await push({ activeId: 'a1', page: 'account', panelOpen: true, ...patch });
+    return js(() => ({ tag: document.activeElement.tagName, k: document.activeElement.dataset.k || document.activeElement.getAttribute('aria-label') || '', fresh: document.activeElement !== window.__was, ring: document.activeElement.matches(':focus-visible') }));
+  };
+  const more = { accounts: accounts.map((a) => (a.id === 'a7' ? { ...a, unread: 5, name: 'Lyon' } : a)) };
+  assert.deepStrictEqual(await focusAfter('#side .acc-row[data-k="a7"]', more), { tag: 'BUTTON', k: 'a7', fresh: true, ring: true }, '账号行的焦点留在同一个号上');
+  assert.deepStrictEqual(await focusAfter('#side .group-head', more), { tag: 'BUTTON', k: 'g1', fresh: true, ring: true }, '分组头的焦点留着');
+  assert.deepStrictEqual(await focusAfter('#topbar .icon-btn[aria-label="刷新"]', more), { tag: 'BUTTON', k: '刷新', fresh: true, ring: true }, '顶栏按钮的焦点留着');
+  await js(() => { const x = document.createElement('textarea'); x.id = 'elsewhere'; document.body.append(x); });
+  assert.strictEqual((await focusAfter('#elsewhere', more)).tag, 'TEXTAREA', '焦点在别的输入框里：侧栏不抢');
+  await js(() => { document.getElementById('elsewhere').remove(); });
+  assert.notStrictEqual((await focusAfter('#side .acc-row[data-k="a7"]', { locked: true })).k, 'a7', '锁上以后不把焦点放回侧栏');
+  await push({ activeId: 'a1', page: 'account', panelOpen: true });
+  const spot = await js(() => { const r = document.querySelector('#side .acc-row[data-k="a4"]').getBoundingClientRect(); return { x: Math.round(r.left + 60), y: Math.round(r.top + r.height / 2) }; });
+  for (const type of ['mouseDown', 'mouseUp']) w.webContents.sendInputEvent({ type, ...spot, button: 'left', clickCount: 1 });
+  await wait(150);
+  assert.strictEqual(await js(() => document.activeElement.dataset.k), 'a4', '鼠标点在账号行上');
+  await push({ activeId: 'a4', page: 'account', panelOpen: true });
+  assert.strictEqual(await js(() => !!document.querySelector('#side :focus-visible')), false, '鼠标点过的行重画后不冒出焦点环');
+
   // 4) 登录锁 + 426 自救页（900x600 不裁、白卡片落暖纸底、深炭侧栏遥测位琥珀微灯无全宽更新卡）
   w.setContentSize(900, 600);
   await push({

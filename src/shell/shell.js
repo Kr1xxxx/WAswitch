@@ -289,7 +289,7 @@ function accountRow(acc) {
   const showBlindSub = blind && !acc.primaryClash && !acc.exitChange;
   const sub = showBlindSub ? blindTip : baseSub;
   const row = h('button', {
-    class: `row acc-row${on ? ' on' : ''}`, style: { '--acc-color': acc.color }, title: tip, 'aria-current': on ? 'true' : null,
+    class: `row acc-row${on ? ' on' : ''}`, 'data-k': acc.id, style: { '--acc-color': acc.color }, title: tip, 'aria-current': on ? 'true' : null,
     onclick: () => window.wa.switchTo(acc.id),
     oncontextmenu: (e) => { e.preventDefault(); window.wa.context(acc.id); },
   },
@@ -329,6 +329,7 @@ function groupHead(g) {
   chev.classList.add('gchev');
   const head = h('button', {
     class: `group-head${g.collapsed ? ' closed' : ''}`,
+    'data-k': g.id,
     title: `${g.name}：${g.count} 个号${g.muted ? '，整组不弹通知' : ''}${g.collapsed ? '（已折叠，点开）' : ''}\n右键：改名、整组不弹通知、解散`,
     'aria-expanded': String(!g.collapsed),
     onclick: () => window.wa.groupToggle(g.id),
@@ -451,11 +452,40 @@ function renderOnboardingSide() {
       }, icon('settings', 14), h('span', null, '设置')) : null)));
 }
 
+// 键盘焦点停在侧栏、顶栏的哪个按钮上：整块重画后放回同一个。认 data-k（账号、分组），没有就认 aria-label，再没有认字。
+// 只管键盘走过去的（:focus-visible）：鼠标点过的不放回，免得凭空冒出焦点环；焦点已经在别处、锁着时也不动
+const focusKey = (b) => b.dataset.k || b.getAttribute('aria-label') || b.textContent;
+function keepFocus(root, draw) {
+  const at = document.activeElement;
+  const key = at && at.tagName === 'BUTTON' && root.contains(at) && at.matches(':focus-visible') ? focusKey(at) : '';
+  draw();
+  if (!key || document.activeElement !== document.body || s.locked || s.loginLocked || isUpgradePage()) return;
+  const b = [...root.querySelectorAll('button')].find((x) => focusKey(x) === key);
+  if (b) b.focus({ preventScroll: true });
+}
+
+let sideActive = null; // 侧栏上次画的时候在看哪个号
 function renderSide() {
   if (dragId) { sideStale = true; return; }
   // 正在给分组改名：不重画，免得输入框被换掉
   const editing = document.activeElement && document.activeElement.classList.contains('group-name');
   if (editing && s.editGroupId) return;
+  // 账号多了列表能滚：重画后停在原来的位置（设置页的分页列表是另一个，不接着用）
+  const old = $side.querySelector('.list');
+  const [top, kind] = old ? [old.scrollTop, old.dataset.list] : [0, ''];
+  keepFocus($side, drawSide);
+  const list = $side.querySelector('.list');
+  const switched = sideActive !== s.activeId;
+  sideActive = s.activeId;
+  if (!top || !list || list.dataset.list !== kind) return;
+  list.scrollTop = top;
+  // 换到了露不出来的号：照旧回到最上面
+  const row = switched && list.querySelector('.acc-row.on');
+  if (!row) return;
+  const [r, box] = [row.getBoundingClientRect(), list.getBoundingClientRect()];
+  if (r.bottom <= box.top || r.top >= box.bottom) list.scrollTop = 0;
+}
+function drawSide() {
   const mac = s.platform === 'darwin';
   const upgLocked = isUpgradePage();
   $side.classList.toggle('upgrade-locked', upgLocked);
@@ -469,7 +499,7 @@ function renderSide() {
   if (s.page === 'settings' && !upgLocked) {
     $side.append(
       h('button', { class: 'back', onclick: () => window.wa.showPage('account') }, icon('chevron-left', 14), '返回账号'),
-      h('div', { class: 'list' }, settingsGroups().map(([title, tabs], i) => [
+      h('div', { class: 'list', 'data-list': 'settings' }, settingsGroups().map(([title, tabs], i) => [
         i ? h('div', { class: 'tab-group' }, title) : null,
         ...tabs.map(([id, label]) =>
           h('button', { class: `tab${settingsTab === id ? ' on' : ''}`, onclick: () => { settingsTab = id; trSay = ''; render(true); } }, label,
@@ -480,9 +510,9 @@ function renderSide() {
   $side.append(...kids(
     h('div', { class: 'head' },
       s.collapsed ? null : h('span', { class: 'brand' }, 'WAswitch'),
-      h('button', { class: 'icon-btn', title: label, 'aria-label': label, onclick: () => window.wa.toggleCollapse() }, icon('panel-left', 18))),
+      h('button', { class: 'icon-btn', 'data-k': 'collapse', title: label, 'aria-label': label, onclick: () => window.wa.toggleCollapse() }, icon('panel-left', 18))),
     sideLabel(),
-    h('div', { class: 'list' }, accountList()),
+    h('div', { class: 'list', 'data-list': 'accounts' }, accountList()),
     s.collapsed ? null : h('div', { class: 'label side-tools' }, '工具'),
     h('div', { class: 'tool-list' },
       h('button', { class: `row tool-row${s.page === 'translate' ? ' on' : ''}`, title: '翻译', 'aria-label': '翻译', 'aria-current': s.page === 'translate' ? 'page' : null, onclick: () => window.wa.showPage('translate') },
@@ -572,7 +602,7 @@ function updateCard() {
   if (u && ['downloading', 'downloaded'].includes(u.status)) {
     if (u.status === 'downloaded' && updateHidden === u.version) return null;
     if (u.status === 'downloading') {
-      return h('button', { class: 'updcard busy', title: !u.manual ? '下载完自动更新' : u.userAsked ? '下载完会自动打开安装包' : '下载好后会提示你', onclick: openAbout },
+      return h('button', { class: 'updcard busy', 'data-k': 'updcard', title: !u.manual ? '下载完自动更新' : u.userAsked ? '下载完会自动打开安装包' : '下载好后会提示你', onclick: openAbout },
         h('div', { class: 'top' }, h('span', { class: 'updicon' }, icon('download', 13)), h('span', { class: 'grow' }, `正在下载 ${u.version}`), h('b', null, `${u.percent}%`)),
         h('div', { class: 'progress thin' }, h('span', { style: { width: `${u.percent}%` } })));
     }
@@ -730,7 +760,7 @@ function renderTop() {
   exit.dataset.fit = acc.problem || exit.classList.contains('night') ? 4 : 2;
   const clock = clockChip(acc);
   clock.dataset.fit = 3;
-  $top.replaceChildren(...kids(
+  keepFocus($top, () => $top.replaceChildren(...kids(
     emojiImg(acc, 16), h('span', { class: 'who', title: acc.note || null }, acc.name),
     acc.note ? h('span', { class: 'who-note', 'data-fit': 1 }, acc.note) : null,
     h('span', { class: 'grow' }),
@@ -742,7 +772,7 @@ function renderTop() {
       // 常用资料（shelf-ui.js）：只有网页号有
       lite ? null : h('button', { class: `icon-btn shelf-btn${s.shelfOpen ? ' on' : ''}`, title: '常用资料', 'aria-label': '常用资料', 'aria-pressed': String(!!s.shelfOpen), onclick: () => window.wa.shelfToggle() }, icon('folder-open', 18)),
       h('button', { class: `icon-btn${s.panelOpen ? ' on' : ''}`, title: `工作台：客户资料、翻译、AI 回复（${s.platform === 'darwin' ? 'Cmd' : 'Ctrl'} + Shift + K）`, 'aria-label': '工作台', 'aria-pressed': String(!!s.panelOpen), onclick: () => window.wa.panelToggle() }, icon('panel-right', 18)),
-      h('button', { class: 'icon-btn', title: '账号菜单（右键账号也可以打开）', 'aria-label': '账号菜单', onclick: () => window.wa.context(acc.id, 'top') }, icon('ellipsis', 18)))));
+      h('button', { class: 'icon-btn', title: '账号菜单（右键账号也可以打开）', 'aria-label': '账号菜单', onclick: () => window.wa.context(acc.id, 'top') }, icon('ellipsis', 18))))));
   fitTop();
 }
 
