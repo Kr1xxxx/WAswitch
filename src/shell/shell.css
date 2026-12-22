@@ -122,6 +122,10 @@ body.collapsed .avatar .dot { top: -8px; right: -9px; }
 :is(#side, .side-surface) .sub.bad { color: var(--charcoal-red-11); }
 :is(#side, .side-surface) .sub.warn { color: var(--charcoal-amber-11); }
 :is(#side, .side-surface) .mute { color: var(--side-muted); display: inline-flex; align-items: center; }
+/* 静音图标跟在第二行的字后面：字太长时省略的是字，图标不缩 */
+.sub.has-mute { display: flex; align-items: center; gap: 6px; }
+.sub-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sub .mute { flex: none; }
 /* 收起时不显示静音图标：上一条带 #side，要同样带上才压得过 */
 body.collapsed :is(#side, .side-surface) .mute { display: none; }
 /* 几段并排的短文字用间距隔开，不用中点（segs()，shen 2026-10-28） */
