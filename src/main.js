@@ -3943,7 +3943,8 @@ async function removeAccount(id, { timeoutMs } = {}) {
   if (dir) fs.rm(dir, { recursive: true, force: true }, (e) => { if (e) console.warn(`暂时删不掉账号 ${id} 的数据，下次启动再清理`); });
   if (page === 'editor' && editorId === id) page = 'account';
   if (aiRequest && aiRequest.id === id) setAiRequest(null);
-  activate(visibleAccounts()[0]?.id ?? null);
+  // 删的不是正在看的号：留在原来的号上（findAcc 找不到停着的号，那种照旧换到第一个）
+  if (findAcc(activeId)) refresh(); else activate(visibleAccounts()[0]?.id ?? null);
   return 'removed';
 }
 

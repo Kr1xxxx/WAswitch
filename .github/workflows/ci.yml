@@ -210,6 +210,8 @@ jobs:
         run: node scripts/check-avatar.js && xvfb-run -a npx electron --no-sandbox scripts/check-avatar-page.js
       - name: 页面崩溃重建和保存设置同时发生
         run: xvfb-run -a node scripts/check-view-race.js
+      - name: 删除账号（删别的号不换号、清数据期间点不开）
+        run: xvfb-run -a node scripts/check-remove-account.js
       - name: 写盘一直失败时软件照常打开、不退出
         run: xvfb-run -a node scripts/check-write-fail.js
       - name: 工作台每次打开、换号、换客户都在翻译页
