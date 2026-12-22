@@ -2,7 +2,7 @@
 // 点开对话是唯一的起因：不去问 WhatsApp 要谁的头像，不批量取，不点、不滚动、不改页面（地址由 wa-page.js 的 HEAD_PIC_CODE 只读带回）。
 // 只处理单聊、正在看的号；切走前存下的那几份不算（main.js 的 crmReadWeb 管）。
 //   - 防止配错人：同一个号码、同一张图（按地址里的路径认），隔 10 秒以上读到两次，中间这个号没读到别的号码或别的图，才算数；
-//     一张图先认给了一个号码，再在别的号码那里出现就不要
+//     一张图认准了是一个号码的，再在别的号码那里出现就不要；还没认准就在两个号码那里出现，两边都重新认
 //   - 先问来财这个号码是不是这个成员的客户（和客户卡同一份缓存），不是就不下载
 //   - 只从 https 的 *.whatsapp.net 下载（static.whatsapp.net 是默认图标，不要），走这个号自己的会话，不跟随跳转，一次一张，最多 1 MB
 //   - 多久一次：存好了 7 天内不再传；不是客户、来财说先不存（held）1 小时内不再问；出错隔 1 小时，一次运行最多试 3 次；
@@ -49,7 +49,7 @@ class Guard {
   constructor(now = Date.now) {
     this.now = now;
     this.last = new Map(); // 号 -> { peer, path, at }：连着读到的同一个号码、同一张图，从什么时候开始
-    this.owner = new Map(); // 图的路径 -> 先认给了哪个号码
+    this.owner = new Map(); // 图的路径 -> { peer 认给了哪个号码, sure 隔 10 秒读到过两次 }
   }
 
   miss(accId) { this.last.delete(accId); }
@@ -57,17 +57,21 @@ class Guard {
   // 这次读到的能不能用
   see(accId, peer, pic) {
     const own = this.owner.get(pic);
-    if (own && own !== peer) { this.miss(accId); return false; }
-    this.owner.delete(pic);
-    this.owner.set(pic, peer);
-    if (this.owner.size > OWNER_MAX) this.owner.delete(this.owner.keys().next().value);
-    const now = this.now();
-    const was = this.last.get(accId);
-    if (!was || was.peer !== peer || was.path !== pic || now < was.at) {
-      this.last.set(accId, { peer, path: pic, at: now });
+    if (own && own.peer !== peer) {
+      this.miss(accId);
+      // 只读到过一次的归属可能就是换对话那一下看错的：两边都不算，重新认；认准了的不改
+      if (!own.sure) this.owner.delete(pic);
       return false;
     }
-    return now - was.at >= SAME_MS;
+    const now = this.now();
+    const was = this.last.get(accId);
+    const same = !!was && was.peer === peer && was.path === pic && now >= was.at;
+    if (!same) this.last.set(accId, { peer, path: pic, at: now });
+    const ok = same && now - was.at >= SAME_MS;
+    this.owner.delete(pic);
+    this.owner.set(pic, { peer, sure: ok || !!(own && own.sure) });
+    if (this.owner.size > OWNER_MAX) this.owner.delete(this.owner.keys().next().value);
+    return ok;
   }
 }
 

@@ -6,6 +6,7 @@
 //   5. 一次一张；锁屏、删号、退出登录时在排的不传；图片用完清零；请求只有 v、peer、image
 //   6. 记录文件：没有号码、地址，拿号码直接算散列对不上；重开还在；坏文件从空的开始；最多 5000 条；系统不能加密就不写盘
 //   7. 日志里没有地址、号码，每个号每种情况一行
+//   8. main.js 的接线：接口名、会话、是不是客户、锁屏和换人都接上了
 // 用法：node scripts/check-avatar.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -13,7 +14,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { AvatarSync, Guard, Records, picOf, STORED_MS, NOT_MS, FAIL_MS, RECORD_MAX, DOWNLOAD_MAX } = require('../src/crm/avatar');
+const { AvatarSync, Guard, Records, picOf, STORED_MS, NOT_MS, FAIL_MS, RECORD_MAX, DOWNLOAD_MAX, SHRINK } = require('../src/crm/avatar');
 
 const DE = '4915112345678';
 const UK = '447700900123';
@@ -78,6 +79,15 @@ test('防止配错人', () => {
   assert.equal(g.see('a', UK, '/2'), false);
   t += 15000;
   assert.equal(g.see('a', UK, '/2'), true);
+  // 换对话那一下看错过一次（A 的图配上了 B 的号码）：不认准，回到 A 重新认，不会一直拒绝；认准以后再配上 B 就不要
+  g.see('c', UK, '/9'); t += 15000;
+  assert.equal(g.see('c', DE, '/9'), false, '两个号码都出现过，重新认');
+  assert.equal(g.see('c', DE, '/9'), false); t += 15000;
+  assert.equal(g.see('c', DE, '/9'), true);
+  assert.equal(g.see('c', UK, '/9'), false); t += 15000;
+  assert.equal(g.see('c', UK, '/9'), false, '认准了的不改');
+  assert.equal(g.see('c', DE, '/9'), false); t += 15000;
+  assert.equal(g.see('c', DE, '/9'), true);
   // 中间读到别的号码、别的图、断了：重来
   for (const between of [() => g.see('a', DE, '/1'), () => g.see('a', UK, '/3'), () => g.miss('a')]) {
     g.miss('a');
@@ -300,4 +310,44 @@ test('日志：每个号每种情况一行，没有地址、号码', async () =>
   assert.deepEqual(kinds, ['https', 'none', 'blob', 'data', 'host']);
   assert.equal(new Set(h.logs).size, h.logs.length);
   assert.ok(!/whatsapp\.net|evil|leak|SECRETSIG|\d{6,}/.test(h.logs.join('\n')), h.logs.join('\n'));
+});
+
+// main.js 的接线：上面的测试用的是替身，接口名写错、少接一处会照样通过，这里跑真的那一段
+test('main.js 接线：接口名、会话、是不是客户、缩图、锁屏和换人', async () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  const from = src.indexOf('avatars = new AvatarSync({');
+  const to = src.indexOf('\n  });', from) + 6;
+  assert.ok(from > 0 && to > from);
+  const seen = {};
+  const ctx = {
+    AvatarSync: class { constructor(d) { this.deps = d; } }, AVATAR_SHRINK: SHRINK, avatars: null, path, safeStorage: {}, nativeImage: { n: 1 }, locked: false,
+    app: { getPath: (k) => `/${k}` },
+    findAcc: (id) => ({ id }), crmOn: (acc) => acc.id === 'a',
+    crmIpc: { customerState: (peer) => `state ${peer}` },
+    session: { fromPartition: (p) => ({ fetch: (u, o) => [p, u, o] }) },
+    makeShrink: (img, opts) => { seen.shrink = [img, opts]; return () => null; },
+    translator: { callCloud: (...a) => a },
+  };
+  require('vm').runInNewContext(src.slice(from, to), ctx);
+  const d = ctx.avatars.deps;
+  assert.equal(d.file, path.join('/userData', 'avatar-sent.json'));
+  assert.deepEqual(seen.shrink, [ctx.nativeImage, SHRINK]);
+  assert.deepEqual([d.on('a'), d.on('b')], [true, false]);
+  ctx.locked = true;
+  assert.equal(d.on('a'), false, '锁屏时不传');
+  assert.equal(d.isCustomer(DE), `state ${DE}`);
+  ctx.crmIpc = null;
+  assert.equal(d.isCustomer(DE), 'wait');
+  assert.deepEqual([...d.fetch('a', 'u', 1)], ['persist:wa-a', 'u', 1]);
+  const [route, body, signal, opts] = d.call({ v: 1 }, 'sig');
+  assert.deepEqual([route, body, signal, opts.max], ['customers/avatar', { v: 1 }, 'sig', 16 * 1024]);
+  // 该停的地方都停：按函数看，挪了位置要跟着改
+  const part = (a, b) => { const i = src.indexOf(a); assert.ok(i > 0, a); const j = src.indexOf(b, i + a.length); assert.ok(j > i, b); return src.slice(i, j); };
+  assert.match(part('function setLocked(', '\n}'), /if \(on[^\n]*avatars\?\.clear\(\)/);
+  assert.match(part('async function removeAccount(', '\n}'), /avatars\?\.clear\(id\)/);
+  assert.match(part('async function checkLoginLock(', '\n}'), /avatars\?\.clear\(\)/);
+  assert.match(part('personChanged: () => {', '\n      },'), /avatars\?\.personChanged\(\)/);
+  assert.match(part('onTokenGone: () => {', '\n      },'), /avatars\?\.clear\(\)/);
+  assert.match(part("handleShell('team:logout'", '\n});'), /avatars\?\.clear\(\)/);
+  assert.match(part('function flushAll(', '\n}'), /avatars: \(\) => avatars\?\.flush\(\)/);
 });
