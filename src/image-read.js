@@ -7,7 +7,9 @@
 // 图片只在内存里：先缩到长边不超过 1024、JPEG 质量 80 再算 sha256；第一次只发 sha，来财说没见过（need_image）才把图片发过去。
 // 不写盘、不进日志；说明文字也不进日志。
 // 来财关了识图（off）：这次运行不再看；本月额度用完（budget）：到下个月再看；都不弹错误。
-// 来财出错（ai_failed、网络）：同一张最多再试 2 次，隔 1 分钟、10 分钟；图片太大（too_large）不再试。
+// 这张图本身没看成（ai_failed、回答不像样、下载链接过期）：同一张最多再试 2 次，隔 1 分钟、10 分钟；图片太大（too_large）不再试。
+// 来财连不上、超时、太频繁、5xx：不怪图片，不记次数，整个队列停一会再接着看（来财说了等多久就等多久，最少 1 分钟、最多 10 分钟）。
+// 从 WhatsApp 下载时断网也不记次数，只有这张晚点再试，不拦别的号。
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -18,6 +20,8 @@ const MAX_AGE_MS = 31 * 24 * 3600 * 1000; // 只看最近 31 天的图片
 const PER_READ = 10; // 一次读对话最多排几张
 const QUEUE_MAX = 40; // 排队最多几张（多了丢最旧的）
 const RETRY_MS = [60 * 1000, 10 * 60 * 1000]; // 出错后隔多久再试（最多再试 2 次）
+const PAUSE_MIN_MS = 60 * 1000; // 来财连不上、太频繁：整个队列停多久
+const PAUSE_MAX_MS = 10 * 60 * 1000;
 const SIDE = 1024; // 缩图：长边最多多少像素
 const QUALITY = 80;
 const SMALL_SIDE = 768; // 缩完还太大：再缩一次
@@ -114,6 +118,7 @@ class ImageStore {
     this.now = now;
     this.data = null;
     this.unreadable = false;
+    this.dropped = new Set(); // 文件读不了期间删掉的号：读回来时也去掉
     this.timer = null;
   }
 
@@ -141,6 +146,8 @@ class ImageStore {
     v = bareData(v);
     // 读不了期间新记的并进来
     if (this.data && this.unreadable) for (const [a, m] of Object.entries(this.data.accs)) v.accs[a] = Object.assign(v.accs[a] || Object.create(null), m);
+    for (const a of this.dropped) delete v.accs[a];
+    this.dropped.clear();
     this.data = v;
     this.unreadable = false;
     return v;
@@ -162,6 +169,15 @@ class ImageStore {
     m[k] = { kind: r.kind, desc: r.desc, ...(r.payment ? { pay: r.payment } : {}), at: this.now() };
     const keys = Object.keys(m);
     for (const old of keys.slice(0, Math.max(0, keys.length - STORE_MAX))) delete m[old];
+    this.saveSoon();
+  }
+
+  // 删掉的号：结果一起删
+  forgetAccount(accId) {
+    const { accs } = this.load();
+    if (this.unreadable) this.dropped.add(String(accId));
+    else if (!accs[String(accId)]) return;
+    delete accs[String(accId)];
     this.saveSoon();
   }
 
@@ -275,6 +291,7 @@ class ImageReader {
     this.now = deps.now || Date.now;
     this.log = deps.log || ((s) => console.log(s));
     this.off = false; // 来财关了识图：这次运行不再看
+    this.pauseUntil = 0; // 来财连不上、太频繁：到这个时间以前不排、不问
     this.budget = ''; // 本月额度用完：记下哪个月，到下个月再看
     this.q = [];
     this.pending = new Map(); // `${accId}|${k}` -> job
@@ -286,7 +303,7 @@ class ImageReader {
   }
 
   stopped() {
-    if (this.off) return true;
+    if (this.off || this.pauseUntil > this.now()) return true;
     if (this.budget && this.budget === monthOf(this.now())) return true;
     this.budget = '';
     return false;
@@ -347,6 +364,16 @@ class ImageReader {
     this.wake();
   }
 
+  // 删掉的号：排着的、记着的、存下的都去掉；正在看的那张结果晚到也不记
+  forget(accId) {
+    const mine = (key) => key.startsWith(`${accId}|`);
+    for (const [key, j] of this.pending) if (mine(key)) { j.gone = true; this.pending.delete(key); }
+    this.q = this.q.filter((j) => !j.gone);
+    for (const m of [this.fails, this.skip]) for (const key of m.keys()) if (mine(key)) m.delete(key);
+    this.deps.store.forgetAccount(accId);
+    this.wake();
+  }
+
   say(key, text) {
     if (this.said.has(key)) return;
     this.said.add(key);
@@ -361,7 +388,7 @@ class ImageReader {
         while (this.q.length) {
           if (this.stopped()) { this.clear(); break; }
           const job = this.q.shift();
-          try { await this.one(job); } catch (e) { this.fail(job, 'error'); this.say(`x:${e && e.name}`, `识图出错：${(e && e.name) || 'error'}`); }
+          try { await this.one(job); } catch (e) { if (!job.gone) this.fail(job, 'error'); this.say(`x:${e && e.name}`, `识图出错：${(e && e.name) || 'error'}`); }
           this.pending.delete(`${job.accId}|${job.k}`);
           this.wake();
         }
@@ -381,15 +408,39 @@ class ImageReader {
     if (f.n > RETRY_MS.length) this.say(`gave:${why}`, `识图：有图片试了 ${f.n} 次没成（${why}），这次运行不再试`);
   }
 
+  // 不是这张图的问题：不记次数，1 分钟后再试，再不行就每 10 分钟试一次（一直不成的那张不会老排在前面拦着别的）
+  later(job) {
+    const key = `${job.accId}|${job.k}`;
+    const f = this.fails.get(key) || { n: 0, until: 0 };
+    f.until = this.now() + RETRY_MS[f.waited ? 1 : 0];
+    f.waited = true;
+    this.fails.set(key, f);
+  }
+
+  // 整个队列停一会：排着的都去掉（下次读对话再排），到点自己恢复，没有定时器
+  pause(why, ms) {
+    this.pauseUntil = this.now() + Math.min(PAUSE_MAX_MS, Math.max(PAUSE_MIN_MS, ms || 0));
+    this.say(`pause:${why}`, `识图：来财暂时用不了（${why}），过一会再接着看`);
+    this.clear();
+  }
+
+  // 退出登录、换了人：排着的不要了，上一个人碰到的停顿也不带过去
+  reset() {
+    this.pauseUntil = 0;
+    this.clear();
+  }
+
   async one(job) {
     const key = `${job.accId}|${job.k}`;
     let got;
     try { got = await job.get(); } catch { got = { kind: 'network' }; }
+    if (job.gone) { if (got && got.data && got.data.fill) got.data.fill(0); return; }
     if (!got || !got.ok) {
       const kind = (got && got.kind) || 'network';
       if (kind === 'notimage') this.skip.set(key, 'notimage');
       else if (kind === 'old') this.skip.set(key, 'old');
       else if (kind === 'loading') { /* 页面在加载：下次读到再排 */ } else if (kind === 'nomedia' || kind === 'badfile') this.skip.set(key, 'bad');
+      else if (kind === 'network') this.later(job);
       else this.fail(job, kind);
       return;
     }
@@ -403,8 +454,10 @@ class ImageReader {
       const cap = oneLine(job.caption, CAPTION_MAX);
       if (cap) body.caption = cap;
       let res = await this.ask(body);
-      if (res && res.need) res = await this.ask({ ...body, image: `data:image/jpeg;base64,${jpg.toString('base64')}` });
-      if (!res) return;
+      if (res && res.need && !job.gone) res = await this.ask({ ...body, image: `data:image/jpeg;base64,${jpg.toString('base64')}` });
+      if (res && res.pause) this.pause(res.code, res.ms);
+      if (!res || job.gone) return;
+      if (res.pause) { this.later(job); return; }
       if (res.need) { this.fail(job, 'need_image'); return; }
       if (res.done) {
         this.fails.delete(key);
@@ -418,13 +471,15 @@ class ImageReader {
     } finally { jpg.fill(0); }
   }
 
-  // 问一次来财：{ done: 结果 } | { need: true } | { code } | null（这次整批不做了）
+  // 问一次来财：{ done: 结果 } | { need: true } | { code } | { code, pause: true, ms }（来财这会用不了）| null（这次整批不做了）
   async ask(body) {
     let r;
     try { r = await this.deps.call(body); } catch (e) {
       // 没登录团队、来财要求更新：这一批不做了，不记失败，下次读对话再排
       if (e && (e.kind === 'auth' || e.kind === 'login' || e.kind === 'config')) { this.clear(); return { code: 'stop' }; }
-      return { code: (e && e.kind) || 'network' };
+      // 'big'：来财答了，只是答得太长；别的（连不上、超时、断开）都是没问成
+      if (e && e.kind === 'big') return { code: 'big' };
+      return { code: (e && e.kind) || 'network', pause: true };
     }
     const j = (r && r.json) || {};
     if (r && r.ok && j.ok === true && j.status === 'need_image') return { need: true };
@@ -449,6 +504,11 @@ class ImageReader {
     }
     if (status === 401 || status === 403 || status === 426) { this.clear(); return { code: 'stop' }; }
     if (status === 413 || code === 'too_large') return { code: 'too_large' };
+    if (code !== 'ai_failed' && (status === 429 || code === 'rate' || status >= 500)) {
+      // 回答里的 retry_after_s 是秒；请求头 Retry-After 在 translate.js 里已经换成毫秒
+      const ms = Number(j.retry_after_s) > 0 ? Number(j.retry_after_s) * 1000 : Number(r.retryAfter);
+      return { code: code || `http_${status}`, pause: true, ms };
+    }
     return { code: code || `http_${status}` };
   }
 }

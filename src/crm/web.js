@@ -75,6 +75,7 @@ function webItem(msg, since, now, name = '', peer = null) {
 // 读不出时间的消息一律跳过：第一次显示也可能是滚动加载的历史，不能当作新收到。
 // 已见编号只用来避免重复累计跳过计数，不参与判断消息是否新收到。
 const MAX_IDS = 400;
+const MAX_CHATS = 200; // 最多记这么多个对话，最久没读到的先丢（丢了最多是跳过计数多算一次）
 class WebReader {
   constructor() { this.chats = new Map(); } // "账号|对话" -> Set(消息编号)
 
@@ -87,10 +88,13 @@ class WebReader {
       if (!p) continue;
       const key = `${accId}|${p.jid || `chat:${String(name).replace(/_/g, ' ')}`}`;
       let seen = this.chats.get(key);
-      if (!seen) { seen = new Set(); this.chats.set(key, seen); }
+      if (!seen) seen = new Set();
       const isNew = !seen.has(m.id);
       seen.add(m.id);
-      if (seen.size > MAX_IDS) this.chats.set(key, new Set([...seen].slice(-MAX_IDS / 2)));
+      if (seen.size > MAX_IDS) seen = new Set([...seen].slice(-MAX_IDS / 2));
+      this.chats.delete(key); // 放到最后：最近读到的
+      this.chats.set(key, seen);
+      if (this.chats.size > MAX_CHATS) this.chats.delete(this.chats.keys().next().value);
       const x = webItem(m, since, now, name, peer);
       if (!x) continue;
       if (x.item) out.items.push(x.item);

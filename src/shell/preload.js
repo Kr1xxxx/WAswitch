@@ -28,8 +28,6 @@ contextBridge.exposeInMainWorld('wa', {
   diagCopy: () => ipcRenderer.invoke('diag:copy'),
   panelToggle: (on) => ipcRenderer.send('panel:toggle', typeof on === 'boolean' ? on : null),
   panelTab: (tab, opts) => ipcRenderer.send('panel:tab', tab, opts && opts.passive === true ? { passive: true } : null),
-  panelData: () => ipcRenderer.invoke('panel:data'),
-  onPanelChanged: (cb) => ipcRenderer.on('panel:changed', () => cb()),
   // 客户资料卡（来财的客户）：主进程推来的状态（带 seq，只留最大的）、查、刷新、保存、新建、自动识别
   onCrm: (cb) => ipcRenderer.on('crm:state', (_e, st) => cb(st)),
   crmGet: () => ipcRenderer.invoke('crm:get'),
@@ -61,8 +59,6 @@ contextBridge.exposeInMainWorld('wa', {
   dockInMode: (id) => ipcRenderer.invoke('dock:inmode', id),
   dockLang: (accountId, title, lang) => ipcRenderer.invoke('dock:lang', { accountId, title, lang }),
   dockDraft: (accountId, chatKey, draft) => ipcRenderer.send('dock:draft', { accountId, chatKey, draft }),
-  custSave: (data) => ipcRenderer.invoke('cust:save', data),
-  custDelete: (id) => ipcRenderer.invoke('cust:delete', id),
   panelCopy: (text) => ipcRenderer.invoke('panel:copy', text),
   // chat：面板上是给哪个对话写的 { chatKey, title }，对话变了主进程就不放
   panelInsert: (accountId, text, chat) => ipcRenderer.invoke('panel:insert', { accountId, text, chat }),
@@ -95,8 +91,6 @@ contextBridge.exposeInMainWorld('wa', {
   trPageCancel: () => ipcRenderer.invoke('tr:page:cancel'),
   // 来财太忙、等着重试：{ lane: 'dock' | 'page', ms }，ms = 还要等多久，0 = 等完了
   onTrWait: (cb) => ipcRenderer.on('tr:wait', (_e, w) => cb(w)),
-  trChatLang: (accountId) => ipcRenderer.invoke('tr:chatlang', accountId),
-  trLang: (accountId, lang) => ipcRenderer.invoke('tr:lang', { accountId, lang }),
   tmodeSave: (data) => ipcRenderer.invoke('tmode:save', data),
   tmodeDelete: (id) => ipcRenderer.invoke('tmode:delete', id),
   notifLog: () => ipcRenderer.invoke('notif:log'),

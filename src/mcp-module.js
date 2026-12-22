@@ -25,13 +25,6 @@ const AUTO_RETRY_MS = 30 * 60 * 1000; // 软件更新后自动下载失败：过
 const TOKEN_WAIT_MS = 5 * 60 * 1000; // 软件更新后要补下，但还没登录团队：过这么久再看
 const NO_TOKEN_TEXT = '登录团队后才能下载';
 
-function sha512File(file) {
-  return new Promise((resolve, reject) => {
-    const hash = crypto.createHash('sha512');
-    fs.createReadStream(file).on('data', (c) => hash.update(c)).on('end', () => resolve(hash.digest('base64'))).on('error', reject);
-  });
-}
-
 // 下载失败的原因说人话；自己写的中文原样用
 function downloadErrorText(e) {
   if (e?.code === 'ENOSPC') return '磁盘空间不足，请腾出空间后重试';
@@ -406,4 +399,4 @@ if (require.main === module && process.argv.includes(BRIDGE_ARG)) {
   }
 }
 
-module.exports = { McpModule, loadExpected, sha512File, loadVerifiedBundle, runVerifiedBridge, FILE, BRIDGE_ARG };
+module.exports = { McpModule, loadExpected, loadVerifiedBundle, runVerifiedBridge, FILE, BRIDGE_ARG };

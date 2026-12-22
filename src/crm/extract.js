@@ -1,8 +1,7 @@
-// 客户资料自动识别与后台发现的纯逻辑：消息清洗、客户消息指纹、字段规范化与差分、新建防覆盖预填、后台监听状态机。
+// 客户资料自动识别与后台发现的纯逻辑：消息清洗、客户消息指纹、字段规范化与差分、后台监听状态机。
 // 纯 Node 模块，不碰 Electron，所有核心逻辑都在 scripts/check-crm-extract.js 里直测。
 const crypto = require('crypto');
 
-const EXTRACT_MODES = ['create', 'fill', 'watch'];
 const EXTRACT_FIELDS = ['name', 'contact', 'email', 'payment_email', 'country', 'address', 'payment_method', 'product_type', 'note'];
 const WATCH_FIELDS = ['email', 'payment_email', 'address'];
 const PRODUCT_TYPES = ['密排', '假发', '对毛'];
@@ -382,35 +381,6 @@ function diffWatchFields(customer, extractedFields, { editable, dismissed, jid }
   return out;
 }
 
-const CREATE_MORE_KEYS = new Set(['email', 'product_type', 'tags', 'note', 'address', 'payment_method', 'payment_email']);
-
-// 新客建档自动预填：严格保护用户手改过的 dirtyFields，绝不覆盖
-function applyCreatePrefill(formState, extractedFields, dirtyFields, opts = {}) {
-  if (!isObj(formState) || !isObj(extractedFields)) return { appliedKeys: [], expandedMore: false };
-  const dirty = dirtyFields instanceof Set ? dirtyFields : new Set(Array.isArray(dirtyFields) ? dirtyFields : []);
-  const cleaned = cleanExtractFields(extractedFields, opts);
-  const keys = Array.isArray(formState.keys) ? formState.keys : [];
-  const appliedKeys = [];
-  let expandedMore = false;
-
-  if (cleaned.name && !dirty.has('name')) {
-    formState.name = cleaned.name;
-    appliedKeys.push('name');
-  }
-  if (!isObj(formState.val)) formState.val = {};
-  for (const key of EXTRACT_FIELDS) {
-    if (key === 'name') continue;
-    if (!keys.includes(key)) continue;
-    if (dirty.has(key)) continue;
-    const v = cleaned[key];
-    if (!v) continue;
-    formState.val[key] = v;
-    appliedKeys.push(key);
-    if (CREATE_MORE_KEYS.has(key)) expandedMore = true;
-  }
-  return { appliedKeys, expandedMore };
-}
-
 // 后台静默监听状态机（mode: 'watch'）：防抖 + (accountId, jid, lastInMsgFingerprint) 去重 + 单飞 + AbortController + 竞态保护
 class WatchController {
   constructor({ extract, onChange, debounceMs = WATCH_DEBOUNCE_MS, maxSeen = MAX_WATCH_SEEN, maxDismissed = MAX_DISMISSED, timers } = {}) {
@@ -622,7 +592,6 @@ class WatchController {
 }
 
 module.exports = {
-  EXTRACT_MODES,
   EXTRACT_FIELDS,
   WATCH_FIELDS,
   PRODUCT_TYPES,
@@ -647,7 +616,6 @@ module.exports = {
   normalizeCompare,
   diffFillFields,
   diffWatchFields,
-  applyCreatePrefill,
   DismissedSet,
   WatchController,
 };
