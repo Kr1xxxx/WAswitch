@@ -1,6 +1,7 @@
 // 自检：删除账号。
 // 1. 删的不是正在看的号：留在原来的号上；删的是正在看的号：换到第一个；删到一个不剩：回欢迎页。
 // 2. 数据还没清完时再点这个号（切过去、重新连接、删除）：不会重新启动，也不会再删一遍；轻量号同样。
+// 3. 删掉的号，识图记下的说明也从记录文件里去掉。
 // 做法：用一个临时配置启动真的 src/main.js（代理指向没人听的端口、域名都解析不了，不联网），
 // 确认框由 fixtures/remove-account-main.js 自动点「删除」，步骤也在那里走，这里只看结果。
 // 运行：node scripts/check-remove-account.js（Linux 无界面环境用 xvfb-run）
@@ -30,6 +31,8 @@ function liteStarts(removingIds) {
     id: String(i), name: `测试号 ${i}`, color: '#16A34A', proxy: 'socks5://127.0.0.1:1', mode: 'web', primary: i === 1,
     fingerprint: { version: 2, os: process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux', region: 'SG', seed: i },
   }))));
+  const photo = { IMG0001: { kind: 'photo', desc: '睫毛盒子', at: 1 } };
+  fs.writeFileSync(path.join(profile, 'image-read.json'), JSON.stringify({ v: 1, accs: { 1: photo, 2: photo } }));
   const child = spawn(electron, ['--no-sandbox', path.join(__dirname, 'fixtures', 'remove-account-main.js')],
     { env: { ...process.env, WASWITCH_TEST_PROFILE: profile }, stdio: ['ignore', 'ignore', 'pipe'] });
   let err = '';

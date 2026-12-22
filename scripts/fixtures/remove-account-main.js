@@ -44,6 +44,10 @@ app.whenReady().then(async () => {
   await sleep(300);
   check(ids() === '2,3' && st.activeId === '3', `在看 3 号时删掉 1 号：还在看 3 号（现在 ${st.activeId}，剩 ${ids()}）`);
 
+  const images = () => Object.keys(JSON.parse(fs.readFileSync(path.join(profile, 'image-read.json'), 'utf8')).accs).join(',');
+  await until(() => images() === '2', 3000);
+  check(images() === '2', `删掉 1 号：识图记录里也没有它了（剩 ${images()}）`);
+
   // 清数据放慢到 1.5 秒（聊天多的号本来就慢），清的时候再点它、再点重新连接、再点删除
   const proto = Object.getPrototypeOf(session.defaultSession);
   const clear = proto.clearStorageData;

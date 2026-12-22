@@ -114,6 +114,7 @@ class ImageStore {
     this.now = now;
     this.data = null;
     this.unreadable = false;
+    this.dropped = new Set(); // 文件读不了期间删掉的号：读回来时也去掉
     this.timer = null;
   }
 
@@ -141,6 +142,8 @@ class ImageStore {
     v = bareData(v);
     // 读不了期间新记的并进来
     if (this.data && this.unreadable) for (const [a, m] of Object.entries(this.data.accs)) v.accs[a] = Object.assign(v.accs[a] || Object.create(null), m);
+    for (const a of this.dropped) delete v.accs[a];
+    this.dropped.clear();
     this.data = v;
     this.unreadable = false;
     return v;
@@ -162,6 +165,15 @@ class ImageStore {
     m[k] = { kind: r.kind, desc: r.desc, ...(r.payment ? { pay: r.payment } : {}), at: this.now() };
     const keys = Object.keys(m);
     for (const old of keys.slice(0, Math.max(0, keys.length - STORE_MAX))) delete m[old];
+    this.saveSoon();
+  }
+
+  // 删掉的号：结果一起删
+  forgetAccount(accId) {
+    const { accs } = this.load();
+    if (this.unreadable) this.dropped.add(String(accId));
+    else if (!accs[String(accId)]) return;
+    delete accs[String(accId)];
     this.saveSoon();
   }
 
@@ -347,6 +359,16 @@ class ImageReader {
     this.wake();
   }
 
+  // 删掉的号：排着的、记着的、存下的都去掉；正在看的那张结果晚到也不记
+  forget(accId) {
+    const mine = (key) => key.startsWith(`${accId}|`);
+    for (const [key, j] of this.pending) if (mine(key)) { j.gone = true; this.pending.delete(key); }
+    this.q = this.q.filter((j) => !j.gone);
+    for (const m of [this.fails, this.skip]) for (const key of m.keys()) if (mine(key)) m.delete(key);
+    this.deps.store.forgetAccount(accId);
+    this.wake();
+  }
+
   say(key, text) {
     if (this.said.has(key)) return;
     this.said.add(key);
@@ -361,7 +383,7 @@ class ImageReader {
         while (this.q.length) {
           if (this.stopped()) { this.clear(); break; }
           const job = this.q.shift();
-          try { await this.one(job); } catch (e) { this.fail(job, 'error'); this.say(`x:${e && e.name}`, `识图出错：${(e && e.name) || 'error'}`); }
+          try { await this.one(job); } catch (e) { if (!job.gone) this.fail(job, 'error'); this.say(`x:${e && e.name}`, `识图出错：${(e && e.name) || 'error'}`); }
           this.pending.delete(`${job.accId}|${job.k}`);
           this.wake();
         }
@@ -385,6 +407,7 @@ class ImageReader {
     const key = `${job.accId}|${job.k}`;
     let got;
     try { got = await job.get(); } catch { got = { kind: 'network' }; }
+    if (job.gone) { if (got && got.data && got.data.fill) got.data.fill(0); return; }
     if (!got || !got.ok) {
       const kind = (got && got.kind) || 'network';
       if (kind === 'notimage') this.skip.set(key, 'notimage');
@@ -403,8 +426,8 @@ class ImageReader {
       const cap = oneLine(job.caption, CAPTION_MAX);
       if (cap) body.caption = cap;
       let res = await this.ask(body);
-      if (res && res.need) res = await this.ask({ ...body, image: `data:image/jpeg;base64,${jpg.toString('base64')}` });
-      if (!res) return;
+      if (res && res.need && !job.gone) res = await this.ask({ ...body, image: `data:image/jpeg;base64,${jpg.toString('base64')}` });
+      if (!res || job.gone) return;
       if (res.need) { this.fail(job, 'need_image'); return; }
       if (res.done) {
         this.fails.delete(key);

@@ -8,6 +8,7 @@
 //      别的消息里同一张图来财按 sha 直接给（不再发图片）；自己发的、超过 31 天的不问；一次最多 10 张、从新到旧
 //   4. 来财关了识图（off）：不再问；本月额度用完（budget）：这个月不再问，下个月再问；来财出错（ai_failed）：隔 1 分钟、10 分钟各再试一次，之后不再试；
 //      图片太大（too_large）不再试；没登录团队不问
+//      删掉一个号：它的结果从记录文件里去掉，正在看的那张晚到也不再写回去，别的号不动
 //   5. 图片下面的说明块：放在气泡里、图片（或说明文字）下面；付款截图是绿色小卡片，列出金额、币种、方式、时间、交易号；读页面不把它当成消息文字；
 //      WhatsApp 深色时换深色色阶；拿掉时一起拿掉
 //   6. 「AI 回复」的上下文：「客户：[图片：…]」「客户：[付款截图：…]」，还没看过的是「客户：[图片]」
@@ -479,6 +480,37 @@ app.whenReady().then(async () => {
   await nl.idle('b1', ['NL0001'], 10000);
   check(cloud.st.calls.length === calls0 && !nl.result('b1', 'NL0001') && nl.want([fresh('NL', 1)]) === 1, '没登录团队：不发，也不记失败（登录后再排）');
   await nl.idle('b1', ['NL0001'], 10000);
+
+  // 删掉一个号
+  {
+    const file = path.join(tmp, 'gone.json');
+    let answer = null;
+    const gone = makeReader(file, { call: (body) => (body.k === 'LATE0001' ? new Promise((ok) => { answer = ok; }) : translator.callCloud('ai/image', body, AbortSignal.timeout(10000), { max: 64 * 1024 })) });
+    gone.deps.store.put('c1', 'KEEP0001', { kind: 'payment', desc: '付款截图', payment: { amount: '80.00', currency: 'EUR', method: 'PayPal', time: null, txn: 'TX1' } });
+    gone.deps.store.put('c2', 'KEEP0002', { kind: 'photo', desc: '睫毛盒子', payment: null });
+    gone.fails.set('c1|F', { n: 1, until: 0 });
+    gone.skip.set('c1|S', 'bad');
+    gone.skip.set('c2|S', 'bad');
+    gone.want([{ ...fresh('LATE', 1, 'c1'), at: clock - 10 }, fresh('NEXT', 1, 'c1'), fresh('NEXT', 2, 'c2')]);
+    while (!answer) await sleep(10);
+    const waiting = gone.idle('c1', ['LATE0001', 'NEXT0001'], 5000);
+    if (gone.forget) gone.forget('c1');
+    const woke = await waiting;
+    const before = results.length;
+    answer({ ok: true, status: 200, json: { ok: true, status: 'done', kind: 'photo', desc: '晚到的说明' } });
+    await gone.idle('c2', ['NEXT0002'], 10000);
+    gone.deps.store.flush();
+    const accs = JSON.parse(fs.readFileSync(file, 'utf8')).accs;
+    check(woke && JSON.stringify(Object.keys(accs)) === '["c2"]' && accs.c2.KEEP0002 && accs.c2.NEXT0002 && !results.slice(before).some((x) => x.startsWith('c1|')), `删掉的号：记录文件里没有它了，晚到的结果也不写回去，别的号照常（剩 ${Object.keys(accs).join(',')}）`);
+    check(![...gone.fails.keys(), ...gone.skip.keys(), ...gone.pending.keys()].some((k) => k.startsWith('c1|')) && gone.skip.has('c2|S'), '删掉的号：内存里记的也清掉');
+    // 记录文件一时读不了的时候删号：读回来以后也不带上它
+    const blocked = new ImageStore(file, { now: () => clock });
+    const { readFileSync } = fs;
+    fs.readFileSync = (f, ...a) => { if (f === file) throw Object.assign(new Error('locked'), { code: 'EBUSY' }); return readFileSync(f, ...a); };
+    try { blocked.load(); if (blocked.forgetAccount) blocked.forgetAccount('c2'); } finally { fs.readFileSync = readFileSync; }
+    blocked.flush();
+    check(!JSON.parse(fs.readFileSync(file, 'utf8')).accs.c2, '记录文件读不了时删的号：能读了再去掉');
+  }
 
   // ---- 5. 图片下面的说明块 ----
   const RD = (mode) => RADIX[mode === 'dark' ? 'hexDark' : 'hex'];

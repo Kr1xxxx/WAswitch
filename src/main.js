@@ -3936,6 +3936,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
     const wasPrimary = acc.primary;
     accounts = accounts.filter((a) => a.id !== id);
     trIpc.forgetDrafts(id); // 号已经不在了：之后晚到的草稿不再收
+    imageReader?.forget(id); // 识图的说明、付款信息也一样
     // 删掉主号后，第一个网页版账号自动成为主号
     const newPrimary = wasPrimary ? accounts.find((a) => a.mode === 'web') : null;
     if (newPrimary) newPrimary.primary = true;
