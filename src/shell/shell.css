@@ -87,6 +87,8 @@ body.collapsed .head { justify-content: center; padding: 0; }
 :is(#side, .side-surface) .icon-btn.on { background: var(--side-active); color: var(--side-text); }
 .label { font-size: var(--fs-s); font-weight: var(--fw-strong); color: var(--charcoal-10); letter-spacing: .04em; padding: 2px 8px; }
 .list { display: flex; flex-direction: column; gap: 3px; min-height: 0; overflow-y: auto; }
+/* 这些行贴着会裁切的外框：焦点环画在里面，四边都看得见 */
+#side .list :is(.row, .tab, .group-head):focus-visible, .presets .preset:focus-visible { outline-offset: -2px; }
 .row { position: relative; display: flex; align-items: center; gap: 9px; height: 44px; padding: 0 8px; border: var(--hair) solid transparent; border-radius: var(--r-m); background: transparent; color: var(--side-text); text-align: left; width: 100%; }
 .row:hover { background: var(--side-hover); }
 .row.on { background: var(--side-active); border-color: var(--side-border); box-shadow: inset 0 1px 0 var(--white-a1); --dot-ring: var(--side-active); }
@@ -105,6 +107,10 @@ body.collapsed .row { justify-content: center; padding: 0; }
 .dot.bad { background: var(--red-9); color: var(--white); }
 .dot.warn { background: var(--amber-9); color: var(--amber-12); }
 .dot.quiet { background: var(--sand-9); color: var(--white); }
+/* 收起时角标多往外让 2px，头像上的字看得清；再往上会被滚动列表裁掉 */
+body.collapsed .avatar .dot { top: -8px; right: -9px; }
+/* 号多时行会压矮：最上面那行不压，不然角标被列表上沿裁掉 */
+body.collapsed .list > .row:first-child { flex: none; }
 :is(#side, .side-surface) .dot { background: var(--side-text); color: var(--tint); }
 :is(#side, .side-surface) .dot.bad { background: var(--charcoal-red-9); color: var(--white); }
 :is(#side, .side-surface) .dot.warn { background: var(--charcoal-amber-9); color: var(--charcoal-1); }
@@ -120,13 +126,17 @@ body.collapsed .row { justify-content: center; padding: 0; }
 :is(#side, .side-surface) .sub.bad { color: var(--charcoal-red-11); }
 :is(#side, .side-surface) .sub.warn { color: var(--charcoal-amber-11); }
 :is(#side, .side-surface) .mute { color: var(--side-muted); display: inline-flex; align-items: center; }
+/* 静音图标跟在第二行的字后面：字太长时省略的是字，图标不缩 */
+.sub.has-mute { display: flex; align-items: center; gap: 6px; }
+.sub-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sub .mute { flex: none; }
 /* 收起时不显示静音图标：上一条带 #side，要同样带上才压得过 */
 body.collapsed :is(#side, .side-surface) .mute { display: none; }
 /* 几段并排的短文字用间距隔开，不用中点（segs()，shen 2026-10-28） */
 .seg + .seg { margin-left: 8px; }
 .count { color: var(--charcoal-10); font-variant-numeric: tabular-nums; }
 .pill { min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--r-full); background: var(--text); color: var(--white); font-size: var(--fs-s); font-weight: var(--fw-strong); display: flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums; }
-.pill.quiet { background: var(--sand-9); color: var(--white); }
+.pill.quiet { background: var(--sand-4); color: var(--sand-11); }
 :is(#side, .side-surface) .pill { background: var(--side-text); color: var(--tint); }
 :is(#side, .side-surface) .pill.quiet { background: var(--charcoal-5); color: var(--side-muted); }
 .side-label { display: flex; align-items: center; justify-content: space-between; }
@@ -229,7 +239,7 @@ button.chip:hover { background: var(--amber-4); border-color: var(--amber-8); }
 .panel { width: 440px; display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center; }
 .panel .warnicon { width: 52px; height: 52px; border-radius: var(--r-l); background: var(--red-3); color: var(--danger); display: flex; align-items: center; justify-content: center; }
 .panel h2 { margin: 0; font-size: var(--fs-xl); }
-.panel p { margin: 0; line-height: 1.65; color: var(--muted); }
+.panel p { margin: 0; line-height: 1.65; color: var(--muted); text-wrap: balance; }
 .btns { display: flex; gap: 10px; }
 /* 登录页与首次启用：方案 A 双阶领航控制台（暖纸主区 + 非对称双列工作台 + 精简 2 步欢迎页） */
 .login-page { background: var(--paper); align-items: stretch; justify-content: center; overflow-y: auto; padding: 28px 36px; }
@@ -495,6 +505,7 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: var(--fw-strong); letter-s
 /* ---------- 账号类型、主号 ---------- */
 .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .mode { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: var(--r-l); border: var(--hair) solid var(--field); background: var(--white); text-align: left; font-weight: var(--fw-regular); }
+.mode:hover:not(.on):not(:disabled) { background: var(--well); border-color: var(--sand-8); }
 .mode b { font-size: var(--fs-m); }
 .mode span { font-size: var(--fs-s); line-height: 1.55; color: var(--muted); }
 .mode.on { border-color: var(--text); box-shadow: 0 0 0 var(--hair) var(--text); }
@@ -660,7 +671,7 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: var(--fw-strong); letter-s
 
 .icon-btn.bell { position: relative; }
 .icon-btn.bell.on { background: var(--side-active); color: var(--side-text); }
-.icon-btn.bell .dot { top: -2px; right: -4px; border-color: var(--tint); }
+.icon-btn.bell .dot { top: -10px; right: -4px; border-color: var(--tint); }
 .ov-list, .ov-log { gap: 2px; padding: 8px; }
 .ov-row, .ov-logrow { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border: none; border-radius: var(--r-m); background: transparent; font: inherit; text-align: left; width: 100%; }
 button.ov-row:hover, button.ov-logrow:hover { background: var(--well); }
@@ -990,7 +1001,7 @@ body.wa-view #panel { border-left-color: transparent; }
 .ar-box:hover { border-color: var(--sand-7); }
 .ar-box:has(.ar-ask:focus-visible) { outline: 2px solid var(--focus); outline-offset: -1px; }
 .ar-ask { display: block; width: 100%; box-sizing: border-box; min-height: 38px; max-height: 112px; padding: 10px 12px 6px; border: 0; background: transparent; font: inherit; font-size: var(--fs-m); font-weight: var(--fw-regular); line-height: 1.55; color: var(--sand-12); resize: none; user-select: text; field-sizing: content; overflow-y: auto; }
-.ar-ask::placeholder { color: var(--sand-10); }
+.ar-ask::placeholder { color: var(--sand-11); }
 .ar-ask:focus, .ar-ask:focus-visible { outline: none; }
 .ar-over { min-height: 38px; padding: 10px 12px 6px; font-size: var(--fs-m); font-weight: var(--fw-regular); line-height: 1.55; color: var(--amber-11); user-select: text; }
 /* 下面一排：离框左、右、下都是 8px（14 − 8 = 6，和悬停底色 --r-s 同心）；左边的文字按钮自带 4px，字和上面输入框的字一样从 12px 起 */
@@ -1323,14 +1334,14 @@ button, select, a, .row, .tab { transition: background-color var(--fx) var(--fx-
 @container op (max-width: 260px) { .op-see-time { display: none; } }
 .oh { container: oh / inline-size; display: flex; flex-direction: column; margin-top: 12px; }
 .oh-t { margin: 0 0 4px; padding: 0 16px; font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--sand-11); }
-.oh-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 80px; align-items: center; gap: 16px; height: 48px; padding: 0 16px; border: 0; border-top: var(--hair) solid var(--line); border-radius: 0; background: transparent; font-family: inherit; text-align: left; }
+.oh-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 80px; align-items: center; gap: 16px; height: 48px; padding: 0 16px; border: 0; border-top: var(--hair) solid var(--line); border-radius: 0; background: transparent; font-family: inherit; text-align: left; }
 .oh-t + .oh-row { border-top-color: transparent; }
 .oh-row:hover:not(:disabled) { background: var(--white); border-radius: var(--r-m); border-top-color: transparent; }
 .oh-row:hover:not(:disabled) + .oh-row { border-top-color: transparent; }
 .oh-row:disabled { opacity: .5; cursor: default; }
 .oh-who { display: flex; align-items: baseline; gap: 12px; min-width: 0; overflow: hidden; white-space: nowrap; }
-.oh-name { font-size: var(--fs-m); font-weight: var(--fw-strong); color: var(--sand-12); }
-.oh-num { font-size: var(--fs-s); color: var(--sand-11); font-variant-numeric: tabular-nums; }
+.oh-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-m); font-weight: var(--fw-strong); color: var(--sand-12); }
+.oh-num { flex: none; font-size: var(--fs-s); color: var(--sand-11); font-variant-numeric: tabular-nums; }
 .oh-acc { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; font-size: var(--fs-s); color: var(--sand-11); white-space: nowrap; }
 .oh-acc .sw { width: 10px; height: 10px; border-radius: var(--r-full); flex: none; }
 .oh-at { font-size: var(--fs-s); color: var(--sand-11); white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }

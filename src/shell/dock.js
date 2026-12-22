@@ -869,6 +869,10 @@ function dockField(box, getText, status) {
     if (!text) return;
     if (await window.wa.panelCopy(text)) copyFlash(copyBtn);
   } }, icon('copy', 18));
+  // 框里没有字时不显示复制（位置留着，右边的状态不跳）。程序改的字都会整块重画，重画时在这里重新算
+  const sync = () => { copyBtn.style.visibility = getText() ? '' : 'hidden'; };
+  box.addEventListener('input', sync);
+  sync();
   return h('div', { class: 'dk-card' }, box, h('div', { class: 'dk-tools' }, copyBtn, status || null));
 }
 

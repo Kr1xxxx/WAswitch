@@ -245,7 +245,7 @@
 .lc-field dd.lc-items { display: flex; flex-direction: column; gap: 2px; }
 .lc-link { color: var(--lai-primary); text-decoration: none; overflow-wrap: anywhere; }
 .lc-link:hover { text-decoration: underline; }
-.lc-tagin { width: 96px; height: var(--h-s); padding: 0 8px; font-size: var(--fs-s); }
+.lc-tagin { flex: 1 1 96px; min-width: 96px; height: var(--h-s); padding: 0 8px; font-size: var(--fs-s); }
 .lc-head .lc-switch { font-size: var(--fs-s); padding: 0 8px; }
 .lc-seg button:disabled { opacity: .45; cursor: default; }
 .lc-ce .lc-ro { overflow-wrap: anywhere; }

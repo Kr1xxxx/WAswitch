@@ -379,7 +379,8 @@ function tpUpdate() {
 // fresh：刚加了一条，新的那行淡入，列表回到最上面
 function tpHist(fresh) {
   const ui = tp.ui;
-  ui.hist.querySelector('.tp-hist-head .tp-link').style.visibility = tp.hist.length ? '' : 'hidden';
+  // 还没有记录时标题也不显示（位置留着，来了第一条上面的框不跳）
+  ui.hist.style.visibility = tp.hist.length ? '' : 'hidden';
   ui.histList.replaceChildren(...tp.hist.map((x) => h('button', { class: 'tp-hrow', type: 'button', title: x.src, onclick: (e) => {
     // 原文框里有还没翻过的字：先问一下再替换（翻过的在记录里还找得到，直接换）
     const cur = ui.input.value.trim();

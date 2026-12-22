@@ -288,6 +288,7 @@ function accountRow(acc) {
   const baseSub = AccSub.accountSub(acc, s.locked);
   const showBlindSub = blind && !acc.primaryClash && !acc.exitChange;
   const sub = showBlindSub ? blindTip : baseSub;
+  const mute = quiet ? h('span', { class: 'mute', title: acc.muted ? '不弹通知' : '所在分组整组不弹通知' }, icon('bell-off', 13)) : null;
   const row = h('button', {
     class: `row acc-row${on ? ' on' : ''}`, style: { '--acc-color': acc.color }, title: tip, 'aria-current': on ? 'true' : null,
     onclick: () => window.wa.switchTo(acc.id),
@@ -298,8 +299,8 @@ function accountRow(acc) {
     h('span', { class: 'name' },
       h('span', { class: 'name-text' }, acc.name),
       acc.mode === 'lite' ? h('span', { class: 'acc-kind' }, '轻量') : null),
-    sub ? h('span', { class: `sub${acc.problem || lost ? ' bad' : (acc.primaryClash || acc.exitChange || showBlindSub) ? ' warn' : ''}` }, sub) : null),
-  quiet ? h('span', { class: 'mute', title: acc.muted ? '不弹通知' : '所在分组整组不弹通知' }, icon('bell-off', 13)) : null,
+    sub ? h('span', { class: `sub${acc.problem || lost ? ' bad' : (acc.primaryClash || acc.exitChange || showBlindSub) ? ' warn' : ''}${mute ? ' has-mute' : ''}` }, mute ? [h('span', { class: 'sub-text' }, sub), mute] : sub) : null),
+  sub ? null : mute, // 静音图标跟在号码后面，不占名字那一行；没有第二行时才放在名字右边
   acc.unread ? h('span', { class: `pill${quiet ? ' quiet' : ''}` }, acc.unread) : null);
   draggable(row, acc.id);
   dropOn(row, acc.groupId || '', acc.id);
