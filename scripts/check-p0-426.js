@@ -245,13 +245,17 @@ const fakeSafe = {
         get team() { return team; },
         get updater() { return fakeUpdater; },
         translator: null,
-        // 识图接线（这里只看 426）：构造用的类给个空壳
+        // 识图、客户头像接线（这里只看 426）：构造用的类给个空壳
+        AvatarSync: class {},
+        safeStorage: {},
         ImageReader: class { constructor(o) { this.deps = o; } },
         ImageStore: class {},
         makeShrink: () => () => null,
         nativeImage: {},
         path,
         imageReader: null,
+        avatars: null,
+        AVATAR_SHRINK: {},
       };
       const wired = vm.runInNewContext(snippet, ctx);
       team = new TeamSync({

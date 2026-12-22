@@ -108,7 +108,8 @@ const RAW_MSG_ID = /^[0-9A-Za-z_-]{12,64}$/;
 
 // 一次读到的对话（readOpenChat 的结果，或 wa-page.js 的 takeChatSnaps 存下的一份）收进上传队列。
 // peerNumber(peer)：编号里没有号码时查这个对话的号码（主进程给 peer-clock.js 的 webPeerNumber）；
-// still()：查完号码后再问一次还要不要收（采集关了就不收）。返回 { n: 进队列的条数, got }
+// still()：查完号码后再问一次还要不要收（采集关了就不收）。返回 { n: 进队列的条数, got, images, peer }，
+// peer：这个对话是和哪个号码的单聊（只有数字；群、断定不了是单聊、查不到号码都是 ''），客户头像用（avatar.js）
 async function collectRead({ accId, r, reader, queue, now = Date.now, peerNumber = async () => '', still = () => true }) {
   const peer = { chat: r.chat, title: r.title, group: r.group, digits: '', ...(r.pair ? { pair: r.pair } : {}) };
   if (r.msgs.length && !r.group && !phoneOfChat(r.chat)) {
@@ -119,13 +120,14 @@ async function collectRead({ accId, r, reader, queue, now = Date.now, peerNumber
     const tailIds = msgIds.slice(-8);
     peer.digits = await peerNumber({ ...peer, oneToOne: r.oneToOne, ...(tailIds.length ? { msgIds: tailIds } : {}) });
   }
-  if (!still()) return { n: 0, got: null, images: [] };
+  if (!still()) return { n: 0, got: null, images: [], peer: '' };
   const got = reader.collect(accId, r.msgs, queue.since(accId), now(), r.title, peer); // 对话标题 = 对方的 WhatsApp 名字
   let n = 0;
   for (const item of got.items) if (queue.add(accId, item)) n += 1;
   if (got.nonumber) queue.skip(accId, got.nonumber);
   if (got.notime) queue.skipNoTime(accId, got.notime);
-  return { n, got, images: imageItems(r, peer, now()) };
+  const one = r.oneToOne === true && !r.group;
+  return { n, got, images: imageItems(r, peer, now()), peer: one ? phoneOfChat(r.chat) || String(peer.digits || '') : '' };
 }
 
 // 这次读到的客户图片（识图用，见 image-read.js）：认得出号码的，{ mid, peer, name, at, caption, dataId, timeKnown }。

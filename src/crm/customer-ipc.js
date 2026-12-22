@@ -44,6 +44,7 @@ function setupCustomerIpc(ctx, opts = {}) {
   const views = new Map(); // accountId -> { chat, peer, jid, chatKey, title, phase, error, notice, timer }
   const live = new Map(); // 成员|号码 -> 卡没发全（card_cut）、不进缓存的那次回答
   const inflight = new Map(); // 成员|号码 -> 正在查的 Promise
+  const quiet = new Set(); // 成员|号码：工作台没开时为客户头像查的，见 customerState
   const taken = new Map(); // 成员|号码 -> { taken, until }：新建时号码或邮箱被占用，10 分钟内记住
   const lastChats = new Map(); // accountId -> { jid, title, group, oneToOne, msgs }
   const manualBinds = new Map(); // 成员|accountId|chatKey -> { customer, at }：仅会话级手动关联，不污染来财电话
@@ -147,6 +148,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     lastChats.clear();
     live.clear();
     inflight.clear();
+    quiet.clear();
     taken.clear();
     manualBinds.clear();
     searchPool.clear();
@@ -407,6 +409,29 @@ function setupCustomerIpc(ctx, opts = {}) {
     return run;
   }
   const panelOn = () => { try { return !ctx.panelShown || ctx.panelShown(); } catch { return true; } };
+
+  // 这个号码是不是这个成员的客户（客户头像上传前问，见 avatar.js）：'yes' | 'no' | 'wait'（现在不能问，没发请求）| 'error'。
+  // 和客户卡用同一份缓存、同一个查询；工作台没开、客户卡没查过时在这里查一次。
+  // 这样查到的不让后台识别（tryWatch）跟着开始，查不成也不留出错提示：和没查过一样，等工作台打开再说
+  async function customerState(peer) {
+    sync();
+    if (!PEER.test(String(peer || '')) || !gate() || ctx.locked) return 'wait';
+    let entry = entryOf(peer);
+    if (!entry) {
+      const key = cache.key(peer);
+      if (!inflight.has(key) && limited('lookup')) return 'wait';
+      const off = !panelOn();
+      if (off && !shownOf(peer)) quiet.add(key);
+      const r = await (inflight.get(key) || fetchPeer(peer));
+      entry = r.entry;
+      if (!entry) {
+        quiet.delete(key);
+        if (off) forPeer(peer, (v) => { if (v.phase === 'error') { v.phase = 'loading'; v.error = null; } });
+        return ['rate', 'superseded', 'gone_member'].includes(r.c.kind) ? 'wait' : 'error';
+      }
+    }
+    return entry.customers.length ? 'yes' : 'no';
+  }
 
   // peer-clock 每 2 秒报一次当前账号打开的对话：{ chat, title, digits, why } 或 null（没打开对话）
   function onPeer(accId, info) {
@@ -924,6 +949,10 @@ function setupCustomerIpc(ctx, opts = {}) {
     if (v.chat !== 'peer' || !v.peer || !v.jid) return false;
     const lc = lastChats.get(accId);
     if (!chatMatchesView(v, lc)) return false;
+    if (quiet.has(cache.key(v.peer))) {
+      if (!panelOn()) return false;
+      quiet.delete(cache.key(v.peer));
+    }
     const entry = shownOf(v.peer);
     if (!entry || !entry.customers.length || !entry.can || !entry.can.save) {
       watch.reconcile({ accountId: accId, peer: v.peer, jid: v.jid, customer: null, can: entry && entry.can, notify: true });
@@ -1096,6 +1125,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     cache.clear();
     live.clear();
     inflight.clear();
+    quiet.clear();
     taken.clear();
     manualBinds.clear();
     searchPool.clear();
@@ -1205,7 +1235,7 @@ function setupCustomerIpc(ctx, opts = {}) {
   }
 
   return {
-    onPeer, onChat, onChatSwitch, onAccountChange, onLock, abortExtract, push, reset, stateFor, matchedOf, lookup, save, create, extract, searchCustomers, bindChat, unbindChat, openNewOrder, watch, cache,
+    onPeer, onChat, onChatSwitch, onAccountChange, onLock, abortExtract, push, reset, stateFor, matchedOf, lookup, customerState, save, create, extract, searchCustomers, bindChat, unbindChat, openNewOrder, watch, cache,
     settle: async () => { await Promise.all([...inflight.values()]); await watch.settle(); },
   };
 }

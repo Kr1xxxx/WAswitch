@@ -48,6 +48,7 @@ function child(dir, how) {
     const popped = mark('notify-popped');
     const unreplied = mark('unreplied');
     const unreadLast = mark('unread-last');
+    const avatars = mark('avatar-sent');
     const seen = [];
     let failed = [];
     if (how === 'early') {
@@ -62,11 +63,12 @@ function child(dir, how) {
         popped: () => { throw new ReferenceError("Cannot access 'poppedTimer' before initialization"); },
         unreplied: () => { seen.push('unreplied'); unreplied(); },
         unreadLast: () => { seen.push('unreadLast'); unreadLast(); },
+        avatars: () => { seen.push('avatars'); avatars(); },
       };
       const quiet = () => {};
       failed.push(flushAll(get, quiet), flushAll(get, quiet));
     } else if (how !== 'none') {
-      flushAll({ crmQueue: () => q, netLog: () => null, trStore: () => null, drafts: () => drafts, aiReplies: () => null, notifLog, popped, unreplied, unreadLast });
+      flushAll({ crmQueue: () => q, netLog: () => null, trStore: () => null, drafts: () => drafts, aiReplies: () => null, notifLog, popped, unreplied, unreadLast, avatars });
     }
     console.log(JSON.stringify({ queued: true, failed, seen }));
     if (how === 'kill') process.kill(process.pid, 'SIGKILL'); // 关机时进程被系统结束
@@ -85,7 +87,7 @@ function reopen(dir) {
     queued: q.stats('1').queued,
     draft: new DraftStore(path.join(dir, 'reply-drafts.json')).get('1', CHAT),
     notif: fs.existsSync(path.join(dir, 'notif-log.json')),
-    others: ['notify-popped', 'unreplied', 'unread-last'].filter((n) => fs.existsSync(path.join(dir, `${n}.json`))),
+    others: ['notify-popped', 'unreplied', 'unread-last', 'avatar-sent'].filter((n) => fs.existsSync(path.join(dir, `${n}.json`))),
   };
 }
 
@@ -114,7 +116,7 @@ function run(how) {
   assert.strictEqual(after.queued, 1, '出错退出后消息应该还在队列里');
   assert.strictEqual(after.draft && after.draft.text, 'Danke, bis morgen.', '草稿应该在');
   assert.ok(after.notif, '通知记录应该写了');
-  assert.deepStrictEqual(after.others, ['notify-popped', 'unreplied', 'unread-last'], '弹窗记录、待回复、未读数都应该写了');
+  assert.deepStrictEqual(after.others, ['notify-popped', 'unreplied', 'unread-last', 'avatar-sent'], '弹窗记录、待回复、未读数、头像记录都应该写了');
   console.log('2 ok：出错退出，消息、草稿、通知记录、弹窗记录、待回复、未读数都在');
 }
 
@@ -130,11 +132,11 @@ function run(how) {
 {
   const { c, after } = run('early');
   assert.deepStrictEqual(c.failed, [3, 3], '每次应该只有三项失败（netLog、弹窗记录没声明，AI 回复写盘出错）');
-  assert.deepStrictEqual(c.seen, ['notif', 'unreplied', 'unreadLast', 'notif', 'unreplied', 'unreadLast'], '失败项后面的几项两次都写了');
+  assert.deepStrictEqual(c.seen, ['notif', 'unreplied', 'unreadLast', 'avatars', 'notif', 'unreplied', 'unreadLast', 'avatars'], '失败项后面的几项两次都写了');
   assert.strictEqual(after.queued, 1, '消息应该在');
   assert.strictEqual(after.draft && after.draft.text, 'Danke, bis morgen.', '草稿应该在');
   assert.ok(after.notif);
-  assert.deepStrictEqual(after.others, ['unreplied', 'unread-last'], '没声明的弹窗记录跳过，后面两项写了');
+  assert.deepStrictEqual(after.others, ['unreplied', 'unread-last', 'avatar-sent'], '没声明的弹窗记录跳过，后面几项写了');
   console.log('4 ok：有的项没建好或写盘出错，其他照写；调两次没事');
 }
 

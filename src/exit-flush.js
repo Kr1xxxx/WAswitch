@@ -16,6 +16,7 @@ function flushAll(get, onError = (e) => console.warn(`退出前保存失败：${
     () => get.unreplied?.(), // 待回复
     () => get.unreadLast?.(), // 每个号最后的未读数（没存上的话，重启后旧消息会再提醒一遍）
     () => get.chatNames?.(), // 「搜索」用的对话名字表
+    () => get.avatars?.(), // 客户头像什么时候传过
   ];
   let failed = 0;
   for (const step of steps) {

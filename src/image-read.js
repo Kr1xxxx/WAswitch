@@ -244,8 +244,9 @@ function sizeOk(b) {
 }
 
 // 缩图（主进程用 Electron 的 nativeImage）：长边不超过 1024、JPEG 质量 80；还超过 500 KB 就缩到 768、质量 60；
-// 还大、解不开、文件头里的宽高太大（不解码，见 sizeOk）返回 null。传进来的图片由调用的人清零
-function makeShrink(nativeImage) {
+// 还大、解不开、文件头里的宽高太大（不解码，见 sizeOk）返回 null。传进来的图片由调用的人清零。
+// 尺寸、质量、大小上限可以另给（客户头像要小得多，见 crm/avatar.js）
+function makeShrink(nativeImage, { side: first = SIDE, quality = QUALITY, smallSide = SMALL_SIDE, smallQuality = SMALL_QUALITY, max = JPEG_MAX } = {}) {
   const fit = (img, side) => {
     const { width, height } = img.getSize();
     if (Math.max(width, height) <= side) return img;
@@ -257,9 +258,9 @@ function makeShrink(nativeImage) {
     let img;
     try { img = nativeImage.createFromBuffer(buf); } catch { return null; }
     if (!img || img.isEmpty()) return null;
-    let jpg = fit(img, SIDE).toJPEG(QUALITY);
-    if (jpg.length > JPEG_MAX) jpg = fit(img, SMALL_SIDE).toJPEG(SMALL_QUALITY);
-    if (!jpg.length || jpg.length > JPEG_MAX) return null;
+    let jpg = fit(img, first).toJPEG(quality);
+    if (jpg.length > max) jpg = fit(img, smallSide).toJPEG(smallQuality);
+    if (!jpg.length || jpg.length > max) return null;
     return jpg;
   };
 }

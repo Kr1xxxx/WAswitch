@@ -71,6 +71,7 @@ const { CrmQueue, keepQueue } = require('./crm/queue');
 const crmWeb = require('./crm/web');
 const webImage = require('./web-image');
 const { ImageStore, ImageReader, makeShrink, imgKeyOf } = require('./image-read');
+const { AvatarSync, SHRINK: AVATAR_SHRINK } = require('./crm/avatar');
 const { CrmUploader } = require('./crm/upload');
 const { canEncrypt } = require('./secure-storage');
 const { problemCode } = require('./problem-codes');
@@ -2077,6 +2078,7 @@ function setLocked(on) {
   }
   paymentNotify?.onLockChanged(on);
   crmIpc?.onLock(on);
+  if (on && typeof avatars !== 'undefined') avatars?.clear();
   popup.refresh(); // 锁上后弹窗马上遮住客户名字和内容
   notifier.refresh(); // 锁屏态托盘不泄露未读绿点
   // 先把键盘焦点从账号页面挪走，锁住后打字不会进到聊天里
@@ -2120,6 +2122,7 @@ let replyStore = null;
 let customerStore = null;
 let modeStore = null; // 翻译模式
 let translator = null;
+let avatars = null; // 客户头像（见 crm/avatar.js）：员工点开客户的单聊时存到来财
 let imageReader = null; // 识图（见 image-read.js）：客户发来的图片交给来财看一次
 // 窗口窄时工作台默认收起，用户点开才显示
 const panelWanted = () => panelOpen && (!narrowPanel() || narrowOpen.panel);
@@ -3922,6 +3925,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
   if (translator) translator.forgetAccount(id);
   if (trIpc.floatCore) trIpc.floatCore.forget(id);
   memoryManager.forget(id);
+  avatars?.clear(id);
   if (!lite) await session.fromPartition(`persist:wa-${id}`).clearStorageData();
   if (team) team.forget(acc); // 来财那边坐席还在：记下来，同步时不再建回来
   const wasPrimary = acc.primary;
@@ -4365,9 +4369,10 @@ async function crmReadWeb(id) {
     // 超时、出错时这几份没确认（done），下次再取
     const snaps = await withTimeout(waPage.takeChatSnaps(wc), CRM_READ_STEP_MS, null);
     const reads = snaps ? [...snaps.reads] : [];
-    const r = await withTimeout(waPage.readOpenChat(wc, { max: waPage.MAX_MSGS_LIMIT }), CRM_READ_STEP_MS, null); // 最后 50 条
+    const r = await withTimeout(waPage.readOpenChat(wc, { max: waPage.MAX_MSGS_LIMIT, pic: looking }), CRM_READ_STEP_MS, null); // 最后 50 条
     if (r && r.ok) reads.push(r);
     let n = 0;
+    let livePeer = ''; // 打开着的这个对话是哪个号码（切走前存下的几份不算）
     for (const x of reads) {
       if (!crmOn(acc)) return;
       // 对方是隐私编号（@lid）或新版页面的编号里没有对方：按这次读到的对话编号和标题查号码（查到的记一会儿）。
@@ -4380,8 +4385,14 @@ async function crmReadWeb(id) {
       });
       n += got.n;
       webImagesWant(acc, wc, got.images);
+      if (x === r) livePeer = got.peer;
     }
     if (snaps) snaps.done();
+    // 客户头像：读之前、读完都在看这个号才算。不等它，出错也不影响上面的采集（crm/avatar.js）
+    if (avatars) {
+      if (looking && r && r.ok && crmLookingId() === acc.id) avatars.see(acc.id, livePeer, r.pic);
+      else avatars.miss(acc.id);
+    }
     // 不在看的号读到了新消息：日志里记个数（没有名字、号码和内容），用来确认后台读得到
     if (n && !looking) console.log(`CRM 后台读到 ${acc.id}: ${n} 条进队列`);
   } finally {
@@ -4494,7 +4505,7 @@ async function checkLoginLock() {
     searchReset(); shelfClose();
     mcpModule?.closeSettings();
     paymentNotify?.reset();
-    crmIpc?.reset();
+    crmIpc?.reset(); avatars?.clear();
     urTr.clear();
     urZoneMemo.clear();
     for (const acc of accounts) parkAccount(acc);
@@ -4560,7 +4571,7 @@ function setupTeam() {
         manualFollowup.onPersonChanged();
         urTr.clear();
         urZoneMemo.clear();
-        crmQueue?.dropBad(); crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
+        crmQueue?.dropBad(); crmIpc?.reset(); avatars?.personChanged(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
         searchReset(); shelfClose();
       },
       onTokenGone: () => {
@@ -4575,7 +4586,7 @@ function setupTeam() {
         manualFollowup.onTokenGone();
         urTr.clear();
         urZoneMemo.clear();
-        crmIpc?.reset(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
+        crmIpc?.reset(); avatars?.clear(); paymentNotify?.reset(); trIpc?.clearSessionDrafts(); undoSlot.clear(); clearDownloadToast();
         searchReset(); shelfClose();
       },
       onUpgradeRequired,
@@ -4804,6 +4815,16 @@ app.whenReady().then(async () => {
     call: (body) => translator.callCloud('ai/image', body, AbortSignal.timeout(90 * 1000), { max: 64 * 1024 }),
     shrink: makeShrink(nativeImage),
     onResult: (accId) => trIpc.imageChanged(accId),
+  });
+  // 客户头像：是不是客户按客户资料卡的查询和缓存问；图片走这个号自己的会话下载，不存盘
+  avatars = new AvatarSync({
+    file: path.join(app.getPath('userData'), 'avatar-sent.json'),
+    safeStorage,
+    on: (id) => !locked && crmOn(findAcc(id)),
+    isCustomer: (peer) => (crmIpc ? crmIpc.customerState(peer) : 'wait'),
+    fetch: (id, url, o) => session.fromPartition(`persist:wa-${id}`).fetch(url, o),
+    shrink: makeShrink(nativeImage, AVATAR_SHRINK),
+    call: (body, signal) => translator.callCloud('customers/avatar', body, signal, { max: 16 * 1024 }),
   });
   trIpc.setupFloatCore();
   setInterval(checkFollowUps, 60 * 1000);
@@ -5512,6 +5533,7 @@ handleShell('team:logout', async () => {
   updater?.clearForcedUpgrade();
   const r = await team.logout();
   crmIpc?.reset(); // 客户资料卡的缓存只属于这个成员
+  avatars?.clear();
   if (crmQueue && liteHost) for (const id of crmQueue.enabledIds()) liteHost.setCrm(id, 0);
   checkLoginLock();
   if (tabChanged) pushState();
@@ -5854,6 +5876,7 @@ function flushAll() {
     unreadLast: writeUnreadLastNow,
     chatNames: () => chatNamesStore?.flush(),
     imageRead: () => imageReader?.deps.store.flush(),
+    avatars: () => avatars?.flush(),
   });
   try { if (team?.persistDirty) team.persist(); } catch {}
   return failed;
