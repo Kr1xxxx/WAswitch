@@ -4,73 +4,60 @@
 
 规则来自产品负责人 shen（2026-10-28）。CI 会查其中能自动查的部分，查不到的靠你自己对照。和这里冲突的旧代码，改到哪里顺手改对。
 
-## 0. 单套固定视觉：暖纸浅色主区 + 固定深炭左侧栏（不做深色模式切换）
+## 0. 固定一套视觉：暖纸浅色主区 + 固定深炭左侧栏
 
-软件全界面采用固定单套视觉（「固定深炭左侧栏 + 暖纸浅色主区」），不做深色模式切换，不跟随系统切换深浅主题，也不加「深色模式」开关。
+不做深色模式，不跟随系统切换，不加主题开关。设计稿、截图、harness 只维护这一套。Radix 深色色阶只许用在两处，其余主区、卡片、弹窗一律用浅色色阶（`check:agents` 会查）：
 
-- 不写 `@media (prefers-color-scheme: dark)`、`data-theme`、`nativeTheme.themeSource = 'dark'`，不加任何主题切换开关。
-- 设计稿、截图、harness 只维护这一套固定视觉。
-- **两处允许使用 Radix 深色色阶的范围**（`check:agents` 会严格校验范围，其余主区、卡片、弹窗一律只用浅色色阶）：
-  1. **固定深炭左侧栏**：主壳左侧栏 `#side` 及主窗口冷启动底色（`RADIX.SIDEBAR_BG`）使用 `src/colors/radix.css` 导出的深炭色阶变量（`--charcoal-1`、`--charcoal-12` 等，来自 Radix `sand` / `sand-a` / `red` / `amber` / `green` 深色色阶）；仅 `#side` 的滚动列表允许局部声明 `color-scheme: dark` 配合细滚动条回退。
-  2. **WhatsApp 页面内联译文块**（`src/wa-page.js` 的 `TR_CSS`）：跟着 WhatsApp 自己的主题。WhatsApp 是深色时，这一块用 `src/colors/radix.js` 里的 `dark`（Radix 深色色阶），浅色时用浅色色阶；判断看原文的字色，不看软件自己的任何设置。`RADIX.hexDark` 仍只许 `src/translate-ipc.js` 的 `inlineLook` 取。
+1. **左侧栏 `#side`** 和主窗口冷启动底色（`RADIX.SIDEBAR_BG`）：用 `src/colors/radix.css` 里的 `--charcoal-*`。只有 `#side` 的滚动列表可以局部写 `color-scheme: dark`，给细滚动条回退用。
+2. **WhatsApp 页面里的译文块**（`src/wa-page.js` 的 `TR_CSS`）：跟着 WhatsApp 自己的主题走，深色时用 `src/colors/radix.js` 里的 `dark`，浅色时用浅色色阶。判断看原文的字色，不看软件自己的任何设置。`RADIX.hexDark` 只许 `src/translate-ipc.js` 的 `inlineLook` 取。
 
 ## 1. 颜色：只用 Radix UI Colors
 
 - 色值的唯一来源是 `src/colors/radix.js`（Radix UI Colors 3.0.0）。`npm run make:colors` 生成 `src/colors/radix.css`。
-- 暖纸浅色主区优先用暖灰与暖纸色阶（`var(--gold-2)` 暖纸底、`var(--gold-4)` 细线、`var(--sand-11)` 次要字、`var(--sand-12)` 主字、`var(--sand-a3)` 悬停），配合 `var(--green-9)` 等语义色；深炭左侧栏只用 `var(--charcoal-1)` 等深炭变量；JS 写 `RADIX.hex('sand', 11)`、`RADIX.WHITE`、`RADIX.TRANSPARENT`、`RADIX.SIDEBAR_BG`；`RADIX.hexDark` 见第 0 节。
-- 界面代码里不许直接写颜色：不写 `#hex`、`rgb()`、`hsl()`、颜色名。
-- 唯一例外（shen 2026-12-04）：来财客户卡用来财的颜色，只在 `src/shell/crm-card.css` 第一段 `:root` 里定义成 `--lai-*` 变量，只许 `crm-card.css` 和 `crm-card.js` 用（`check:colors` 会查）。
+- 暖纸浅色主区优先用暖灰与暖纸色阶（`var(--gold-2)` 暖纸底、`var(--gold-4)` 细线、`var(--sand-11)` 次要字、`var(--sand-12)` 主字、`var(--sand-a3)` 悬停），配合 `var(--green-9)` 等语义色。JS 写 `RADIX.hex('sand', 11)`、`RADIX.WHITE`、`RADIX.TRANSPARENT`、`RADIX.SIDEBAR_BG`。
+- 界面代码里不直接写颜色（`#hex`、`rgb()`、`hsl()`、颜色名）。
+- 唯一例外（shen 2026-12-04）：来财客户卡用来财的颜色，只在 `src/shell/crm-card.css` 第一段 `:root` 里定义成 `--lai-*` 变量，只许 `crm-card.css` 和 `crm-card.js` 用。
 - 按 Radix 的分阶用：1–2 页面底色，3–5 控件底色（3 常态、4 悬停、5 按下或选中），6–8 边框和分割线，9–10 实心色块，11–12 文字（11 次要，12 主要）。
 - 焦点环全软件一种：`outline: 2px solid var(--focus)`（`--focus` = blue 8）。
 
 ## 2. 字号：四种，最小 12px
 
-只用 `src/fonts/fonts.css` 里的四个变量，不加第五种：
+只用 `src/fonts/fonts.css` 里的四个变量（或 `inherit`），不加第五种：
 
-| 变量 | 大小 | 用在 |
-| --- | --- | --- |
-| `--fs-s` | 12px | 次要文字、标签、角标 |
-| `--fs-m` | 14px | 正文、按钮、输入框 |
-| `--fs-l` | 16px | 小标题 |
-| `--fs-xl` | 20px | 页面标题 |
+- `--fs-s` 12px：次要文字、标签、角标
+- `--fs-m` 14px：正文、按钮、输入框
+- `--fs-l` 16px：小标题
+- `--fs-xl` 20px：页面标题
 
-`font-size` 只能写 `var(--fs-*)` 或 `inherit`。层级先靠字重、颜色和间距，能用三种就别用四种。字体用 `var(--font-ui)`。
+层级先靠字重、颜色和间距，能用三种就别用四种。字体用 `var(--font-ui)`。
 
 ### 字重：两档
 
-Windows 的微软雅黑只有常规和粗体（2026-12-13 在 windows-latest 上截图确认：中文 400、450、500 一模一样，550 到 700 一模一样），英文 Inter 却每一档都不同，写 500、650 时同一行中英文粗细对不上。所以字重只用 `src/fonts/fonts.css` 的两个变量：
+只用 `src/fonts/fonts.css` 里的两个变量（或直接写 `400`、`600`）：
 
-| 变量 | 值 | 用在 |
-| --- | --- | --- |
-| `--fw-regular` | 400 | 正文、普通按钮、字段名、列表里的次要字 |
-| `--fw-strong` | 600 | 标题、主按钮、选中的页签、列表里的名字、要强调的值 |
+- `--fw-regular` 400：正文、普通按钮、字段名、列表里的次要字
+- `--fw-strong` 600：标题、主按钮、选中的页签、列表里的名字、要强调的值
 
-`font-weight` 和 `font` 简写里的粗细只写这两个变量（或 `400`、`600`、`normal`、`inherit`）。分主次先用颜色（`--sand-12` 对 `--sand-11`）和字号，不要再加中间档。`check:font-weights` 会查。
+不加中间档，因为 Windows 的微软雅黑只有常规和粗体（2026-12-13 截图确认），英文 Inter 却每一档都不同，写 500、650 时同一行中英文粗细对不上。分主次先用颜色（`--sand-12` 对 `--sand-11`）和字号。
 
 ## 3. 圆角：四档，内外同心
 
-`src/tokens.css`：
+只用 `src/tokens.css` 里的四个变量（或 `0`、`inherit`）：
 
-| 变量 | 大小 | 用在 |
-| --- | --- | --- |
-| `--r-s` | 6px | 标签、小控件 |
-| `--r-m` | 10px | 输入框、按钮、列表行 |
-| `--r-l` | 14px | 卡片、面板 |
-| `--r-full` | 999px | 角标、开关、进度条、转圈 |
+- `--r-s` 6px：标签、小控件
+- `--r-m` 10px：输入框、按钮、列表行
+- `--r-l` 14px：卡片、面板
+- `--r-full` 999px：角标、开关、进度条、转圈
 
-圆角只能写 `0`、`inherit` 或这四个变量。套在里面、贴着外框角的圆角要同心：内圆角 = 外圆角 − 内边距（14 − 8 = 6，10 − 4 = 6）。按视觉对齐，不只按盒子对齐（图标、圆形按钮要看起来居中）。
+套在里面、贴着外框角的圆角要同心：内圆角 = 外圆角 − 内边距（14 − 8 = 6，10 − 4 = 6）。按视觉对齐，不只按盒子对齐（图标、圆形按钮要看起来居中）。
 
 ### 控件高度：三档
 
-按钮、下拉框、输入框的高只用 `src/tokens.css` 的三个变量（shen 2026-12-13）：
+按钮、下拉框、输入框的高只用 `src/tokens.css` 的三个变量（shen 2026-12-13），或拿它们算（`calc(var(--h-m) - 8px)`）。列表行、头像、角标、开关不算控件。
 
-| 变量 | 大小 | 用在 |
-| --- | --- | --- |
-| `--h-l` | 40px | 页面和面板的主按钮；和它同一排的按钮、输入框跟着 40 |
-| `--h-m` | 32px | 普通按钮、下拉框、输入框、图标按钮 |
-| `--h-s` | 26px | 行内小按钮、标签和分段按钮里的按钮 |
-
-`height`、`min-height` 写 `var(--h-*)` 或拿它算（`calc(var(--h-m) - 8px)`）。列表行、头像、角标、开关不算控件。`check:control-heights` 会查。
+- `--h-l` 40px：页面和面板的主按钮；和它同一排的按钮、输入框跟着 40
+- `--h-m` 32px：普通按钮、下拉框、输入框、图标按钮
+- `--h-s` 26px：行内小按钮、标签和分段按钮里的按钮
 
 ## 4. 线：0.5px
 
@@ -148,16 +135,16 @@ shen 2026-12-22：每个任务都要，不只改代码，不用等人提醒。�
 改了界面至少跑这些（全部列表在 `.github/workflows/ci.yml`）：
 
 ```sh
-npm run check:agents        # 本页提到的变量都存在；没有新的深色模式写法
-npm run check:middot        # 没有中点「·」
-npm run check:ime-enter     # 回车处理带输入法守卫
-npm run check:font-sizes    # 只有四种字号
-npm run check:font-weights  # 字重只有 400 / 600 两档
-npm run check:radius-motion # 圆角四档、动效 250ms ease-out
-npm run check:control-heights # 按钮、下拉框、输入框只有 40 / 32 / 26 三种高
-npm run check:colors        # 只用 Radix 颜色
-xvfb-run -a npx electron --no-sandbox scripts/check-container-layout.js   # 没有按窗口宽高写的 @media
-xvfb-run -a -s "-screen 0 1920x2000x24" npm run check:visual   # 组件总览页和基准图逐像素一致
+npm run check:agents
+npm run check:middot
+npm run check:ime-enter
+npm run check:font-sizes
+npm run check:font-weights
+npm run check:radius-motion
+npm run check:control-heights
+npm run check:colors
+xvfb-run -a npx electron --no-sandbox scripts/check-container-layout.js
+xvfb-run -a -s "-screen 0 1920x2000x24" npm run check:visual
 ```
 
 `check:visual` 把组件总览页（`scripts/visual/components.html`）按 1 倍、2 倍缩放截图，和 `scripts/visual/baseline` 里的图比，差一个像素也会红。有意改了控件的样子：在 Linux 上加 `-- --update` 重新生成，看一眼新图没问题，和改动放在同一个 PR 里提交。新加的控件或状态，放进总览页里最合适的那一块再更新基准图。Mac、Windows 上这个检查会直接跳过。
