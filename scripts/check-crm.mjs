@@ -293,6 +293,18 @@ await test('网页版：无时间的消息始终跳过，滚动加载的历史�
   assert.equal(reader.chats.size, 0);
 });
 
+await test('网页版：读过的对话最多记 200 个，最久没读到的先丢，常读的一直在', async () => {
+  const now = Date.now();
+  const reader = new WebReader();
+  const read = (i) => reader.collect('5', [{ id: `false_${i}@lid_M${i}`, text: 'x', t: null }], 0, now);
+  read('often');
+  for (let i = 0; i < 1000; i += 1) { read(i); if (i % 50 === 0) read('often'); }
+  assert.equal(reader.chats.size, 200);
+  assert.equal(read('often').notime, 0, '常读的对话还记着，不重复计数');
+  assert.equal(read(999).notime, 0, '最近的还记着');
+  assert.equal(read(0).notime, 1, '最久的已经丢了');
+});
+
 await test('第 2 步：号码只收 8～15 位；记下 WhatsApp 消息编号；文字按字符截断', async () => {
   const q = new CrmQueue({ dir: tmp(), safeStorage: safe(), now: () => T0, timers: noTimers });
   q.enable('1');
