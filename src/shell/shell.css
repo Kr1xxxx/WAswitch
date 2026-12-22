@@ -105,6 +105,8 @@ body.collapsed .row { justify-content: center; padding: 0; }
 .dot.bad { background: var(--red-9); color: var(--white); }
 .dot.warn { background: var(--amber-9); color: var(--amber-12); }
 .dot.quiet { background: var(--sand-9); color: var(--white); }
+/* 收起时角标多往外让 2px，头像上的字看得清；再往上会被滚动列表裁掉 */
+body.collapsed .avatar .dot { top: -8px; right: -9px; }
 :is(#side, .side-surface) .dot { background: var(--side-text); color: var(--tint); }
 :is(#side, .side-surface) .dot.bad { background: var(--charcoal-red-9); color: var(--white); }
 :is(#side, .side-surface) .dot.warn { background: var(--charcoal-amber-9); color: var(--charcoal-1); }
