@@ -14,7 +14,8 @@ function note(accId, why, info) {
   console.warn(`网页号图片读不到（账号 ${accId}）：W3 ${why} ${JSON.stringify(info || {})}`);
 }
 
-// 拿一张图片。opts: { accId, since?: 存储里记的消息时间早于它就不下载（页面上没有时间的图片靠这个只看最近的）, read?（自检替换 readMedia） }
+// 拿一张图片。opts: { accId, since?: 存储里记的消息时间早于它就不下载（页面上没有时间的图片靠这个只看最近的）, onTime?(at): 确认是图片、不太早时给出存储里的时间（下载成不成都给）,
+//   read?（自检替换 readMedia） }
 // 返回 { ok, data } 或 { kind: 'nomedia' | 'notimage' | 'old' | 'badfile' | 'expired' | 'network' | 'loading', code }。
 // notimage：存储里这一条不是图片（贴纸、视频、链接预览），以后也不用再试；old：太早的图片
 async function fetchImage(wc, fetch, dataId, opts = {}) {
@@ -32,6 +33,7 @@ async function fetchImage(wc, fetch, dataId, opts = {}) {
     return { kind: 'notimage', code: 'W3 not_image_type' };
   }
   if (opts.since && r.at && r.at < opts.since) { r.key.mediaKey = ''; return { kind: 'old', code: 'W3 old' }; }
+  if (opts.onTime && r.at) opts.onTime(r.at);
   const d = await download(fetch, r.key, { image: true });
   r.key.mediaKey = '';
   if (d.ok) return { ok: true, data: d.data };
