@@ -1224,7 +1224,7 @@ function problemPage(acc) {
   return h('div', { class: 'center' }, h('div', { class: 'panel' },
     h('div', { class: 'warnicon' }, icon('triangle-alert', 26)),
     h('h2', null, acc.problemTitle || '代理连不上，这个账号已暂停联网'),
-    h('p', null, acc.problem),
+    h('p', null, String(acc.problem).split(/(?<=[。；：])/).map((x) => h('span', { class: 'sent' }, x))),
     acc.connecting ? h('p', { class: 'hint' }, '正在连接…') : acc.retrying ? h('p', { class: 'hint' }, '正在自动重试…') : null,
     h('div', { class: 'btns' }, ...kids(...problemButtons(acc))),
     problemDetails(acc)));

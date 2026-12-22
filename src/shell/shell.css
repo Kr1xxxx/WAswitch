@@ -111,6 +111,8 @@ body.collapsed .row { justify-content: center; padding: 0; }
 body.collapsed .avatar .dot { top: -8px; right: -9px; }
 /* 号多时行会压矮：最上面那行不压，不然角标被列表上沿裁掉 */
 body.collapsed .list > .row:first-child { flex: none; }
+/* 别的行最矮 34：再矮，下一行的角标就盖住这一行的状态灯；放不下时列表能滚 */
+body.collapsed .list > .acc-row { min-height: 34px; }
 :is(#side, .side-surface) .dot { background: var(--side-text); color: var(--tint); }
 :is(#side, .side-surface) .dot.bad { background: var(--charcoal-red-9); color: var(--white); }
 :is(#side, .side-surface) .dot.warn { background: var(--charcoal-amber-9); color: var(--charcoal-1); }
@@ -240,6 +242,7 @@ button.chip:hover { background: var(--amber-4); border-color: var(--amber-8); }
 .panel .warnicon { width: 52px; height: 52px; border-radius: var(--r-l); background: var(--red-3); color: var(--danger); display: flex; align-items: center; justify-content: center; }
 .panel h2 { margin: 0; font-size: var(--fs-xl); }
 .panel p { margin: 0; line-height: 1.65; color: var(--muted); text-wrap: balance; }
+.panel p .sent { display: inline-block; } /* 一句话放不下就整句换行，不在下一句开头一两个字处断开 */
 .btns { display: flex; gap: 10px; }
 /* 登录页与首次启用：方案 A 双阶领航控制台（暖纸主区 + 非对称双列工作台 + 精简 2 步欢迎页） */
 .login-page { background: var(--paper); align-items: stretch; justify-content: center; overflow-y: auto; padding: 28px 36px; }

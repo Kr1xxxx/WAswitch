@@ -6,6 +6,7 @@ const assert = require('assert');
 const { app, BrowserWindow } = require('electron');
 const RADIX = require('../src/colors/radix');
 
+app.setPath('userData', fs.mkdtempSync(path.join(require('os').tmpdir(), 'wasw-warm-'))); // 每次用空的数据目录：不然上一次存下的翻译记录会带进来
 app.disableHardwareAcceleration();
 app.on('window-all-closed', () => {});
 
@@ -293,6 +294,16 @@ app.whenReady().then(async () => {
     return { text: d.textContent, down: r.bottom - a.top, top: r.top - l.top, right: l.right - r.right };
   }));
   assert(dots.some((d) => d.text === '9+') && dots.every((d) => d.down <= 10 && d.top >= 0 && d.right >= 0), `收起时头像角标少盖字、不被列表裁掉：${JSON.stringify(dots)}`);
+  // 号多、行被压矮时：每行都有角标，也不盖住上一行的状态灯（容 1px）
+  await push({ activeId: 'a1', page: 'account', collapsed: true, accounts: badgeAccs.map((a) => ({ ...a, unread: 12 })) });
+  const hidden = await js(() => {
+    const rows = [...document.querySelectorAll('#side .list > .acc-row')];
+    return { rows: rows.length, over: rows.slice(1).map((r, i) => {
+      const led = rows[i].querySelector('.acc-led').getBoundingClientRect(); const d = r.querySelector('.dot').getBoundingClientRect();
+      return led.bottom - d.top;
+    }) };
+  });
+  assert(hidden.rows > 10 && hidden.over.every((v) => v <= 2.5), `收起时下一行的角标不盖住这一行的状态灯：${JSON.stringify(hidden)}`);
   await push({ activeId: 'a1', page: 'account', accounts: badgeAccs.slice(0, 6) }); // 号少，没有滚动条占宽度
   const mutes = await js(() => Object.fromEntries([...document.querySelectorAll('#side .acc-row')].filter((r) => r.querySelector('.mute')).map((r) => {
     const n = r.querySelector('.name-text'); const m = r.querySelector('.mute'); const i = m.querySelector('svg').getBoundingClientRect(); const box = (m.closest('.sub') || r).getBoundingClientRect();
@@ -317,6 +328,19 @@ app.whenReady().then(async () => {
     return { cut: n.scrollWidth > n.clientWidth, num: num.textContent, full: num.getBoundingClientRect().right <= who.right + 0.5 && num.scrollWidth <= num.clientWidth + 1 };
   });
   assert.deepStrictEqual(oh, { cut: true, num: '+49 151 2345 6789', full: true }, `开聊历史号码显示全：${JSON.stringify(oh)}`);
+
+  // 1f) 问题页：只在一句话结束的地方换行
+  await push({ activeId: 'a3', page: 'account', accounts: accounts.map((a) => (a.id === 'a3' ? { ...a, problem: '填好代理并测试通过后才会联网扫码。代理只保存在这台电脑上，不会上传到后台。' } : a)) });
+  const sents = await js(() => {
+    const t = document.createTreeWalker(document.querySelector('.panel p'), NodeFilter.SHOW_TEXT); const out = []; let top = null;
+    for (let n = t.nextNode(); n; n = t.nextNode()) for (let i = 0; i < n.length; i += 1) {
+      const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + 1); const y = Math.round(r.getBoundingClientRect().top);
+      if (y !== top) { out.push(''); top = y; }
+      out[out.length - 1] += n.data[i];
+    }
+    return out;
+  });
+  assert.deepStrictEqual(sents, ['填好代理并测试通过后才会联网扫码。', '代理只保存在这台电脑上，不会上传到后台。'], `问题页在句子之间换行：${JSON.stringify(sents)}`);
 
   // 2) Electron user-select: none 铁律（主壳、顶栏、工作台、翻译页、设置页、关于页）
   await push({ activeId: 'a1', page: 'account', panelOpen: true, panelTab: 'translate' });
