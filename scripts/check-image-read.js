@@ -11,7 +11,8 @@
 //   5. 图片下面的说明块：放在气泡里、图片（或说明文字）下面；付款截图是绿色小卡片，列出金额、币种、方式、时间、交易号；读页面不把它当成消息文字；
 //      WhatsApp 深色时换深色色阶；拿掉时一起拿掉
 //   6. 「AI 回复」的上下文：「客户：[图片：…]」「客户：[付款截图：…]」，还没看过的是「客户：[图片]」
-//   7. 日志里没有说明文字、号码、编号；记录文件里没有图片
+//   7. 没有说明文字的图片（页面上读不出时间）：按 WhatsApp 存储里的时间补进上传队列，来财才有这一条、看得到说明；贴纸、太早的不补，只补一次
+//   8. 日志里没有说明文字、号码、编号；记录文件里没有图片
 // 运行：xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-image-read.js
 // 截图（可选）：WASWITCH_SHOT_DIR=<目录> 时把说明块（浅色、深色）的截图存进去
 const { app, BrowserWindow, nativeImage, session } = require('electron');
@@ -20,6 +21,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+const vm = require('vm');
 const wv = require('../src/web-voice');
 const { fetchImage } = require('../src/web-image');
 const waPage = require('../src/wa-page');
@@ -28,7 +30,7 @@ app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'wa-image-read-'))
 const crmWeb = require('../src/crm/web');
 const RADIX = require('../src/colors/radix');
 const { ImageStore, ImageReader, makeShrink, imgKeyOf, imageBlock, imageLine, withImageLines, cleanResult, imageSize, sizeOk, MAX_AGE_MS, JPEG_MAX, DESC_MAX, DIM_MAX, PIXELS_MAX } = require('../src/image-read');
-const { keyIdOf } = require('../src/crm/queue');
+const { keyIdOf, CrmQueue } = require('../src/crm/queue');
 const { Translator } = require('../src/translate');
 const { aiMsgs } = require('../src/floatcore');
 const { buildReplyContext } = require('../src/reply-ai');
@@ -341,6 +343,52 @@ app.whenReady().then(async () => {
   await reader3.idle('a9', [K_IMG], 20000);
   const dup = cloud.st.calls.slice(calls0);
   check(dup.length === 1 && !dup[0].image && reader3.result('a9', K_IMG) && reader3.result('a9', K_IMG).kind === 'photo', `同一张图：来财按 sha 直接给，不再发图片（${dup.length} 次）`);
+  // 没有说明文字的图片：页面上读不出时间，读对话时进不了上传队列；用 main.js 里真的 webImagesWant 跑一遍，按存储里的时间补进去
+  {
+    const main = fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8');
+    const queue = new CrmQueue({ dir: fs.mkdtempSync(path.join(tmp, 'q-')), now: () => now - 5 * 24 * 3600 * 1000, timers: { setTimeout: () => ({ unref() {} }), clearTimeout() {} },
+      safeStorage: { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'gnome_libsecret', encryptString: (x) => Buffer.from(x), decryptString: (b) => b.toString() } });
+    queue.enable('5');
+    const got = await crmWeb.collectRead({ accId: '5', r: { ...read, title: 'Emma Schneider', group: false, oneToOne: true }, reader: new crmWeb.WebReader(), queue, now: () => now, peerNumber: async () => PEER });
+    const inQueue = (k) => queue.peek('5', 50).filter((x) => x.k === k);
+    check(inQueue(K_CAP).length === 1 && !inQueue(K_IMG).length, '读对话时：带说明文字的图片进上传队列，没有说明文字的读不出时间、先不进');
+    const acc = { id: '5', teamId: 7, crm: true };
+    const appReader = makeReader(path.join(tmp, 'app.json'));
+    const want = vm.runInNewContext(`${main.slice(main.indexOf('const imageOn ='), main.indexOf('// 轻量号：后台进程下载'))}\nwebImagesWant;`, {
+      imageReader: appReader, translator: { cloud: () => true }, crmOn: (a) => a.crm, crmQueue: queue, crmWeb, imgKeyOf, webImage: { fetchImage },
+      session: { fromPartition: () => ({ fetch: okFetch }) }, Date, Promise,
+    });
+    want(acc, wc, got.images);
+    check(await appReader.idle('5', [K_IMG, K_CAP, K_PAY, K_STK, K_OLD], 20000), '补传：看完了');
+    const added = inQueue(K_IMG)[0];
+    check(added && added.at === (Math.round(now / 1000) - 3600) * 1000 && added.peer === PEER && added.out === false && added.text === '[非文字消息]' && added.name === 'Emma Schneider' && inQueue(K_PAY).length === 1,
+      `没有说明文字的图片：按存储里的时间补进上传队列（${JSON.stringify(added && { at: added.at, text: added.text })}）`);
+    check(!inQueue(K_STK).length && !inQueue(K_OLD).length && inQueue(K_CAP).length === 1, '贴纸、太早的不补；带说明文字的不重复');
+    // 重开软件后再读到（没记结果）：队列记着，不重复补
+    const total = queue.peek('5', 50).length;
+    const wantWith = (q, fetch, a, reader) => vm.runInNewContext(`${main.slice(main.indexOf('const imageOn ='), main.indexOf('// 轻量号：后台进程下载'))}\nwebImagesWant;`, {
+      imageReader: reader, translator: { cloud: () => true }, crmOn: (x) => x.crm, crmQueue: q, crmWeb, imgKeyOf, webImage: { fetchImage }, session: { fromPartition: () => ({ fetch }) }, Date, Promise,
+    })(a, wc, got.images.filter((x) => x.dataId === K_IMG));
+    const r2 = makeReader(path.join(tmp, 'app2.json'));
+    wantWith(queue, okFetch, acc, r2);
+    await r2.idle('5', [K_IMG], 10000);
+    check(r2.result('5', K_IMG) && queue.peek('5', 50).length === total, '再读到同一张：不重复补');
+    // 图片下载不成（链接过期）：聊天记录里也该有这一条
+    const newQueue = (t) => { const q = new CrmQueue({ dir: fs.mkdtempSync(path.join(tmp, 'q-')), now: () => t, safeStorage: queue.safe, timers: queue.timers }); q.enable('5'); return q; };
+    const q3 = newQueue(now - 24 * 3600 * 1000), r3 = makeReader(path.join(tmp, 'app3.json'));
+    wantWith(q3, async () => new Response(null, { status: 410 }), acc, r3);
+    await r3.idle('5', [K_IMG], 10000);
+    check(!r3.result('5', K_IMG) && q3.peek('5', 5).length === 1, '图片下载不成：消息照样补进去');
+    // 排进去以后这个号不再同步到来财：不补
+    const q4 = newQueue(now - 24 * 3600 * 1000), r4 = makeReader(path.join(tmp, 'app4.json')), acc4 = { ...acc };
+    wantWith(q4, okFetch, acc4, r4);
+    acc4.crm = false;
+    await r4.idle('5', [K_IMG], 10000);
+    check(!q4.peek('5', 5).length, '看的时候这个号已经不同步到来财：不补');
+    const it = got.images.find((x) => x.dataId === K_IMG);
+    check(!crmWeb.queueImage(newQueue(now), '5', it, now - 3600 * 1000, now), '开始同步之前的图片：不补');
+    check(!crmWeb.queueImage(newQueue(now - 1000), '5', it, now + 3600 * 1000, now), '存储里的时间在将来（不可信）：不补');
+  }
   // 自己发的、超过 31 天的、号码不对的、没有团队号的：不排
   const one = jobsOf(items.filter((x) => x.dataId === K_IMG), 'a2')[0];
   check(makeReader(path.join(tmp, 'x.json')).want([{ ...one, at: now - MAX_AGE_MS - 1000 }, { ...one, peer: '' }, { ...one, teamId: 0 }]) === 0, '超过 31 天、没有号码、没有团队号：不排');
