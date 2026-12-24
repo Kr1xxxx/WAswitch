@@ -437,7 +437,7 @@ function setupTranslateIpc(ctx) {
       light: {
         ...base,
         text: RADIX.hex('slate', 11), strong: RADIX.hex('slate', 12), line: RADIX.hex('slate', 6), bad: RADIX.hex('red', 11),
-        warn: RADIX.hex('amber', 11), warnBg: RADIX.hex('amber', 3), warnLine: RADIX.hex('amber', 7),
+        warn: RADIX.hex('amber', 12), warnBg: RADIX.hex('amber', 3), warnLine: RADIX.hex('amber', 7),
         btn: RADIX.hex('slate', 4), btnHover: RADIX.hex('slate', 5), focus: RADIX.hex('blue', 8),
         ok: RADIX.hex('green', 11), okBg: RADIX.hex('green', 3), okLine: RADIX.hex('green', 7),
       },

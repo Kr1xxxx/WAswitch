@@ -38,7 +38,7 @@
   }
   // 只读角色：没有编辑、「+」、修改；联系人收起。永久备注在上面「客户卡」那块里有，这里不放（2026-12-13 卡底下多了「新建订单」，整块要在 900px 以内）
   { const s = F.readonly(); delete s.customers[0].card.pin_note; mount(at('readonly'), s, false, null, true); }
-  // 计划日程：有日期、今天、鸽了 3 天、没有日期，和打开的选项
+  // 计划日程：有日期、今天、逾期 3 天、没有日期，和打开的选项
   for (const [name, nf] of [['s1', F.day(1)], ['s0', F.day(0)], ['s3', F.day(-3)], ['sn', '']]) {
     const s = F.state(); s.customers[0].next_follow = nf;
     mount(at(name), s, false);

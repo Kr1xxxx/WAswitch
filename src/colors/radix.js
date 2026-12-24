@@ -80,8 +80,10 @@
     const i = ACCOUNT_COLORS.indexOf(accountColor(c));
     return i < 0 ? 'slate' : ACCOUNT[i][0];
   }
+  // 账号头像显示名字首字时的底色：同色系的 11 号。9 号上的白字看不清（橙 2.97、绿 3.16、蓝 3.26，要 4.5）
+  const avatarColor = (c) => hex(accountFamily(c), 11);
 
-  const api = { light, dark, WHITE, TRANSPARENT, SIDEBAR_BG, ACCOUNT, ACCOUNT_COLORS, LEGACY, AVATAR_COLORS, hex, hexDark, accountColor, accountFamily };
+  const api = { light, dark, WHITE, TRANSPARENT, SIDEBAR_BG, ACCOUNT, ACCOUNT_COLORS, LEGACY, AVATAR_COLORS, hex, hexDark, accountColor, accountFamily, avatarColor };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.RADIX = Object.freeze(api);
 })(typeof window !== 'undefined' ? window : globalThis);

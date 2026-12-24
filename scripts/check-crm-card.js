@@ -127,7 +127,7 @@ app.whenReady().then(async () => {
     await sched(`${F}.day(0)`);
     check((await texts('.lc-late')).join() === '今天' && !(await has('.lc-late.bad')), '今天：提醒色「今天」');
     await sched(`${F}.day(-3)`);
-    check((await texts('.lc-late.bad')).join() === '鸽了 3 天', '过期：红色「鸽了 3 天」');
+    check((await texts('.lc-late.bad')).join() === '逾期 3 天', '过期：红色「逾期 3 天」');
     await sched("''");
     check((await texts('.lc-schedule h3')).join() === '计划日程（0）' && !(await has('.lc-sched')) && (await texts('.lc-sched-act')).join() === '添加', '没有日期：计划日程（0），按钮「添加」');
     await click('.lc-sched-act');
@@ -328,6 +328,7 @@ app.whenReady().then(async () => {
     await click('.lc-link-btn');
     await wait(50);
     check(await has('.lc-linking') && (await texts('.lc-match-item strong')).join() === 'Nordic Beauty Lab', '点「关联已有客户」打开轻搜索并列出已有客户');
+    check((await texts('.lc-match-item span')).join() === '+49 30 999888 / 德国 / Eva Lindholm', '号码排最前，放不下时先截后面的联系人');
     await page(`window.__replies.push({ ok: true, customer: ${F}.customer({ id: 'c-9', version: 5, name: 'Nordic Beauty Lab', additional_phones: ['+4915123456789'] }) }); 1`);
     await click('.lc-match-pick');
     await wait(50);

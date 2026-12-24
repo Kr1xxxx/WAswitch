@@ -42,11 +42,11 @@ function daysFromToday(date, now) {
   return Math.round(Date.UTC(+m[1], +m[2] - 1, +m[3]) / DAY - localDayNumber(new Date(now)));
 }
 const shortDay = (date) => { const m = DATE.exec(String(date || '')); return m ? `${m[2]}/${m[3]}` : String(date || ''); };
-// 计划日程上的小标签：今天（提醒色）、鸽了 N 天（红），其余没有
+// 计划日程上的小标签：今天（提醒色）、逾期 N 天（红），其余没有
 function scheduleTag(date, now) {
   const n = daysFromToday(date, now);
   if (n === null || n > 0) return null;
-  return n === 0 ? { text: '今天', bad: false } : { text: `鸽了 ${-n} 天`, bad: true };
+  return n === 0 ? { text: '今天', bad: false } : { text: `逾期 ${-n} 天`, bad: true };
 }
 // 从电脑今天往后数 n 天的 'YYYY-MM-DD'
 function dayAfter(now, n) {
@@ -1812,7 +1812,7 @@ function create(api) {
       return [el('div', { class: 'lc-match-empty' }, tip)];
     }
     out.push(el('div', { class: 'lc-match-list' }, ...lp.items.map((c) => {
-      const sub = [textOf(c.country), textOf(c.contact), textOf(c.phone)].filter(Boolean).join(' / ');
+      const sub = [textOf(c.phone), textOf(c.country), textOf(c.contact)].filter(Boolean).join(' / ');
       const busy = lp.busyId === c.id;
       return el('div', { class: 'lc-match-item', 'data-id': c.id },
         el('div', { class: 'lc-match-info' },
