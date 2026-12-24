@@ -60,15 +60,15 @@ test('当地时间：认不出的时区返回 null（照 text 显示）', () => 
   assert.strictEqual(C.clock(null, Date.now()), null);
 });
 
-test('计划日程小标签：今天、逾期 N 天、以后没有', () => {
+test('计划日程小标签：今天、鸽了 N 天、以后没有', () => {
   const now = tpe(2026, 12, 4, 23, 50);
   assert.deepStrictEqual(C.scheduleTag('2026-12-04', now), { text: '今天', bad: false });
-  assert.deepStrictEqual(C.scheduleTag('2026-12-03', now), { text: '逾期 1 天', bad: true });
-  assert.deepStrictEqual(C.scheduleTag('2026-11-26', now), { text: '逾期 8 天', bad: true });
+  assert.deepStrictEqual(C.scheduleTag('2026-12-03', now), { text: '鸽了 1 天', bad: true });
+  assert.deepStrictEqual(C.scheduleTag('2026-11-26', now), { text: '鸽了 8 天', bad: true });
   assert.strictEqual(C.scheduleTag('2026-12-05', now), null);
   assert.strictEqual(C.scheduleTag('', now), null);
   // 过了本地午夜就算明天
-  assert.deepStrictEqual(C.scheduleTag('2026-12-04', tpe(2026, 12, 5, 0, 1)), { text: '逾期 1 天', bad: true });
+  assert.deepStrictEqual(C.scheduleTag('2026-12-04', tpe(2026, 12, 5, 0, 1)), { text: '鸽了 1 天', bad: true });
   assert.strictEqual(C.shortDay('2026-12-05'), '12/05');
 });
 

@@ -127,7 +127,7 @@ app.whenReady().then(async () => {
     await sched(`${F}.day(0)`);
     check((await texts('.lc-late')).join() === '今天' && !(await has('.lc-late.bad')), '今天：提醒色「今天」');
     await sched(`${F}.day(-3)`);
-    check((await texts('.lc-late.bad')).join() === '逾期 3 天', '过期：红色「逾期 3 天」');
+    check((await texts('.lc-late.bad')).join() === '鸽了 3 天', '过期：红色「鸽了 3 天」');
     await sched("''");
     check((await texts('.lc-schedule h3')).join() === '计划日程（0）' && !(await has('.lc-sched')) && (await texts('.lc-sched-act')).join() === '添加', '没有日期：计划日程（0），按钮「添加」');
     await click('.lc-sched-act');
