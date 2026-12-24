@@ -1,6 +1,7 @@
 // 「AI 回复」草稿用了没有的上报自检（reply-use.js + translate.js replyUse + translate-ipc.js + ai-replies.js，假来财）：
 // 编号跟着各自的草稿、每种只报一次、请求体只有 draftId 和 event、没有编号不报、
-// 后台出错或没有这个接口（404）时什么都不冒出来、只在「刚写好就报、后台还不认识」时补一次、编号不写盘。
+// 后台出错或没有这个接口（404）时什么都不冒出来、只在「刚写好就报、后台还不认识」时补一次、编号不写盘；
+// 界面真的 preload.js 和主进程用同一个通道名、退出登录后不报也不补、后台一直不回答时 30 秒断开。
 // 界面上三个动作各在什么时候报，见 check-dock-ai.js。用法：node scripts/check-reply-use.js
 const assert = require('assert');
 const Module = require('module');
@@ -39,6 +40,32 @@ function rig(answer = async () => ({ ok: true })) {
   return t;
 }
 
+// 把全局的 setTimeout 换成假时钟，给用不了 rig 的地方（translate.js、translate-ipc.js 自己的计时）；tick 往前拨，restore 换回来
+function fakeTimers() {
+  const real = { setTimeout: global.setTimeout, clearTimeout: global.clearTimeout };
+  let now = 0;
+  let list = [];
+  global.setTimeout = (fn, ms = 0, ...args) => { const t = { at: now + ms, run: () => fn(...args), unref() { return t; }, ref() { return t; } }; list.push(t); return t; };
+  global.clearTimeout = (t) => { list = list.filter((x) => x !== t); };
+  return {
+    async tick(ms) {
+      now += ms;
+      const due = list.filter((t) => t.at <= now);
+      list = list.filter((t) => t.at > now);
+      for (const t of due) t.run();
+      await flush();
+    },
+    restore() { Object.assign(global, real); },
+  };
+}
+
+// 加载 fn 里的文件时，require("electron") 拿到的是 fake
+function withElectron(fake, fn) {
+  const load = Module._load;
+  Module._load = function (req, ...rest) { return req === 'electron' ? fake : load.call(this, req, ...rest); };
+  try { return fn(); } finally { Module._load = load; }
+}
+
 (async () => {
   // ---- 1) 每份草稿每种只报一次；没收到过的编号、认不得的动作不报 ----
   let t = rig();
@@ -54,7 +81,13 @@ function rig(answer = async () => ({ ok: true })) {
   assert.deepStrictEqual(t.sent, [], '没收到过的编号、认不得的动作不报');
   for (const bad of ['', 'x', null, 7, `${A}x`, {}]) { t.use.got(bad); await t.use.report(bad, 'insert'); }
   assert.deepStrictEqual(t.sent, [], '不是编号的不收');
-  // 新草稿用自己的编号，重新数；放进输入框或复制以后再改不算「改过再用」
+  // 复制、改、再放进输入框：三种都报，按先后，各一次
+  t = rig();
+  t.use.got(A);
+  for (const ev of ['copy', 'edit', 'edit', 'copy', 'insert', 'edit', 'insert']) await t.use.report(A, ev);
+  assert.deepStrictEqual(t.sent, ['copy', 'edit', 'insert'].map((event) => ({ draftId: A, event })), '复制以后再改也要报 edit');
+  // 新草稿用自己的编号，重新数；放进输入框以后再改不算「改过再用」
+  t.sent.length = 0;
   t.use.got(B);
   await t.use.report(B, 'insert');
   await t.use.report(B, 'edit');
@@ -120,15 +153,15 @@ function rig(answer = async () => ({ ok: true })) {
   assert.strictEqual(bells, 0, '401、403、426 不退出登录、不弹更新');
 
   // ---- 4) 从起草到上报走一遍主进程接口 ----
-  const load = Module._load;
-  Module._load = function (req, ...rest) {
-    if (req === 'electron') return { app: { getPath: () => ud }, session: {}, shell: {} };
-    return load.call(this, req, ...rest);
-  };
-  const { setupTranslateIpc } = require('../src/translate-ipc');
-  Module._load = load;
+  const { setupTranslateIpc } = withElectron({ app: { getPath: () => ud }, session: {}, shell: {} }, () => require('../src/translate-ipc'));
   const handlers = {};
   const ons = {};
+  // 界面这边用真的 preload.js：它发到哪个通道，就交给主进程在那个通道上登记的处理；没人登记就报错
+  let wa = null;
+  withElectron({
+    contextBridge: { exposeInMainWorld: (_name, api) => { wa = api; } },
+    ipcRenderer: { on() {}, invoke: async () => null, send: (ch, ...args) => { assert(ons[ch], `主进程没有「${ch}」这个通道`); return ons[ch](...args); } },
+  }, () => require('../src/shell/preload'));
   const ctx = {
     handleShell: (n, f) => { handlers[n] = f; }, onShell: (n, f) => { ons[n] = f; },
     findAcc: (id) => (id === 'a1' ? { id: 'a1' } : null), isLite: () => false, views: new Map(), problems: new Set(),
@@ -136,6 +169,7 @@ function rig(answer = async () => ({ ok: true })) {
     activeId: 'a1', aiReplyReady: () => true, aiReplyOver: () => false, aiReplyQuota() {},
     customerStore: { list: () => [] }, modeStore: { list: () => [], get: () => null }, translator: tr,
   };
+  const clock = fakeTimers();
   const api = setupTranslateIpc(ctx);
   api.setupFloatCore();
   api.floatCore.ingest('a1', { title: 'Emma', msgs: [{ id: 'false_4915112345678@c.us_M1', out: false, text: 'Price?' }] }, { auto: false, dailyCap: 500 });
@@ -151,24 +185,64 @@ function rig(answer = async () => ({ ok: true })) {
   assert.deepStrictEqual(await draft({}), { reply: 'Hi Emma', zh: '你好 Emma' }, '老的后台没有编号');
   assert.deepStrictEqual(await draft({ draftId: 'not-an-id' }), { reply: 'Hi Emma', zh: '你好 Emma' });
   assert.deepStrictEqual(await draft({ draftId: uuid(9) }, '{"say":"先告诉我数量？"}'), { say: '先告诉我数量？' }, '只回话、没有草稿：不带编号');
-  assert.strictEqual(ons['ai:use']({ draftId: B, event: 'insert' }), undefined, '不让界面等');
-  ons['ai:use']({ draftId: B, event: 'insert' });
-  ons['ai:use']({ draftId: uuid(9), event: 'copy' });
-  ons['ai:use']({});
+  assert.strictEqual(wa.aiUse(B, 'insert'), undefined, '不让界面等');
+  wa.aiUse(B, 'insert');
+  wa.aiUse(uuid(9), 'copy');
+  wa.aiUse();
   ons['ai:use']();
   await flush();
   assert.deepStrictEqual(uses(), [{ draftId: B, event: 'insert' }]);
   // 后台没有这个接口、连不上、没登录：什么都不冒出来
   cloud.reset();
   cloud.next({ status: 404, error: 'not_found' }, 'net');
-  ons['ai:use']({ draftId: A, event: 'edit' });
-  ons['ai:use']({ draftId: A, event: 'copy' });
+  wa.aiUse(A, 'edit');
+  wa.aiUse(A, 'copy');
   cloud.logout();
-  ons['ai:use']({ draftId: A, event: 'insert' });
+  wa.aiUse(A, 'insert');
   await flush();
   cloud.loginAgain();
   await flush();
   assert.deepStrictEqual([uses().map((x) => x.event), bells], [['edit', 'copy'], 0], '没登录时不发');
+
+  // 后台一直不回答：满 30 秒断开，不补、不冒出来
+  const C = uuid(4);
+  await draft({ draftId: C });
+  cloud.reset();
+  cloud.next('hang');
+  wa.aiUse(C, 'insert');
+  await flush();
+  const { signal } = cloud.calls[0].opt;
+  await clock.tick(29999);
+  assert.strictEqual(signal.aborted, false, '不满 30 秒还等着');
+  await clock.tick(1);
+  assert.strictEqual(signal.aborted, true, '满 30 秒断开');
+  await clock.tick(60000);
+  assert.deepStrictEqual([uses().length, leaks, bells], [1, [], 0], '断开以后不补，没有漏出来的错误');
+
+  // 退出登录、换人（main.js 调 clearSessionDrafts）：等着补的不补了，以前的编号也不再报
+  const D = uuid(5);
+  const E = uuid(6);
+  const early = { status: 200, body: { ok: true, known: false } };
+  await draft({ draftId: D });
+  cloud.reset();
+  cloud.next(early);
+  wa.aiUse(D, 'copy');
+  await flush();
+  await clock.tick(3000);
+  assert.deepStrictEqual(uses(), [{ draftId: D, event: 'copy' }, { draftId: D, event: 'copy' }], '没退出时 3 秒后会补');
+  await draft({ draftId: E });
+  cloud.reset();
+  cloud.next(early);
+  wa.aiUse(E, 'copy');
+  await flush();
+  api.clearSessionDrafts();
+  await clock.tick(3000);
+  assert.deepStrictEqual(uses(), [{ draftId: E, event: 'copy' }], '退出以后不补');
+  wa.aiUse(E, 'insert');
+  wa.aiUse(D, 'insert');
+  await flush();
+  assert.strictEqual(uses().length, 1, '退出以后，以前的编号不再报');
+  clock.restore();
 
   // ---- 5) 编号跟着各自的草稿：切走再切回来还在，写到硬盘上没有 ----
   const file = path.join(ud, 'store.json');

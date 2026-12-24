@@ -1,5 +1,7 @@
 // 「AI 回复」的草稿用了没有：放进输入框（insert）、复制（copy）、改过再用（edit），各告诉团队后台一次。
-// 只报草稿编号和哪一种，不带草稿和聊天的任何文字。报不上就算了：不重试、不提示、不写日志、不写硬盘，也不让界面等。
+// 复制以后再改也算「改过再用」；放进输入框以后再改稿子不算，因为放进去的已经是改之前的。
+// 只报草稿编号和哪一种，不带草稿和聊天的任何文字。报不上就算了：不提示、不写日志、不写硬盘，也不让界面等；
+// 除了下面 EARLY_MS 说的那一种情况补一次，都不重试。
 // 草稿编号是团队后台写回复时给的（draftId）；这次运行里没收到过的编号一律不报（老的后台不给编号，就什么都不报）。
 const ID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const EVENTS = ['insert', 'copy', 'edit'];
@@ -23,7 +25,7 @@ function makeReplyUse({ send, now = Date.now, later = setTimeout }) {
     async report(id, event) {
       const d = drafts.get(id);
       if (!d || !EVENTS.includes(event) || d.sent.has(event)) return;
-      if (event === 'edit' && d.sent.size) return; // 已经放进输入框或复制过了，之后再改不算
+      if (event === 'edit' && d.sent.has('insert')) return; // 已经放进输入框了，之后再改不算
       d.sent.add(event);
       const early = now() - d.at < EARLY_MS;
       const r = await post(id, event);
