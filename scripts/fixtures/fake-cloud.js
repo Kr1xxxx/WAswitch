@@ -106,6 +106,7 @@ function defaultAnswer(route, body, n) {
   if (route === 'ai/status' && body && body.check === true) return json(200, { ok: true, ready: true, over_budget: false, services: SERVICES });
   if (route === 'ai/status') return json(200, { ok: true, ready: true, over_budget: false });
   if (route === 'customers/extract') return extractMockAnswer(body);
+  if (route === 'ai/reply-use') return json(200, { ok: true });
   return json(404, { ok: false, error: 'not_found' });
 }
 
@@ -143,10 +144,10 @@ function fakeCloud({ token = TOKEN, server = SERVER } = {}) {
   };
   // plan 里的一项：'net'（连不上）| 'hang'（不回答，等取消）| { status, body?, error?, headers?, delay? } | (req) => 上面那些
   const answer = async (route, body, opt) => {
-    const max = { 'ai/chat': 64 * 1024, 'ai/transcribe': 1.5 * 1024 * 1024, 'ai/status': 4 * 1024, 'customers/extract': 64 * 1024 }[route] || 0;
+    const max = { 'ai/chat': 64 * 1024, 'ai/transcribe': 1.5 * 1024 * 1024, 'ai/status': 4 * 1024, 'customers/extract': 64 * 1024, 'ai/reply-use': 1024 }[route] || 0;
     if (opt.headers.Authorization !== `Bearer ${token}`) return json(401, { ok: false, error: 'login_required' });
     if (String(opt.body).length > max) return json(413, { ok: false, error: 'too_large' });
-    const okVer = body && (body.v === 1 || (route === 'ai/chat' && body.v === 2 && body.purpose === 'reply'));
+    const okVer = body && (body.v === 1 || (route === 'ai/reply-use' && body.v === undefined) || (route === 'ai/chat' && body.v === 2 && body.purpose === 'reply'));
     if (!okVer) return json(426, { ok: false, error: 'old_version' });
     const bad = route === 'ai/chat' ? checkChat(body) : route === 'ai/transcribe' ? checkAudio(body) : route === 'customers/extract' ? checkExtract(body) : route === 'ai/status' && body.check !== undefined && body.check !== true ? 'check' : '';
     if (bad) return json(400, { ok: false, error: 'bad_input', why: bad });
