@@ -3,7 +3,8 @@
 // 每个对话：{ turns, ask, seenIncoming?, at }。turns 从旧到新：
 // - { who: 'me', kind: 'ask', text, label? }（业务员说的话）
 // - { who: 'ai', kind: 'draft', reply, zh, say?, edited, aiText? }（一版建议回复，可附带中文说明 say；
-//   aiText = AI 上次看到的这版原文，只在业务员改过、和 reply 不一样时才有，下一轮告诉 AI 改了哪里）
+//   aiText = AI 上次看到的这版原文，只在业务员改过、和 reply 不一样时才有，下一轮告诉 AI 改了哪里；
+//   draftId = 来财给这版的编号，切走再切回来还在，只在内存里、不写盘，见 reply-use.js）
 // - { who: 'ai', kind: 'answer', text }（纯中文说明 / 先问后答 / 拒答）
 // 内部按安全上限（ROUNDS_MAX = 20 轮）裁剪防膨胀；7 天没动丢掉；最多 200 个对话，最久没动的先丢。
 // 放进输入框不再删除对话；只有点「新对话 / 清空」、7 天过期或删号时清除。
@@ -11,6 +12,7 @@
 const fs = require('fs');
 const { writeJsonAtomic } = require('./atomic');
 const { cleanReplyModelId, cleanThinking } = require('./cloud-caps');
+const { isDraftId } = require('./reply-use');
 
 const CHATS_MAX = 200;
 const ROUNDS_MAX = 20; // 内部安全保留上限（不再向用户暴露「留几轮」下拉框）
@@ -54,6 +56,7 @@ function cleanTurn(t) {
   if ((t.kind === 'draft' || !t.kind) && has(t.reply)) {
     const draft = { who: 'ai', kind: 'draft', reply: str(t.reply, TEXT_CHARS), zh: str(t.zh, TEXT_CHARS), edited: t.edited === true };
     if (has(t.say)) draft.say = str(t.say, TEXT_CHARS);
+    if (isDraftId(t.draftId)) draft.draftId = t.draftId;
     if (has(t.aiText)) {
       const aiText = str(t.aiText, TEXT_CHARS);
       if (aiText !== draft.reply) draft.aiText = aiText;
@@ -99,6 +102,9 @@ function clean(d, keep = ROUNDS_MAX) {
   if (has(d.seenIncoming)) out.seenIncoming = str(d.seenIncoming, SIG_CHARS);
   return out;
 }
+
+// 写盘的样子：草稿编号不写
+const forDisk = (d) => ({ ...d, turns: d.turns.map(({ draftId, ...t }) => t) });
 
 class AiReplyStore {
   constructor(file, now = () => Date.now()) {
@@ -203,7 +209,7 @@ class AiReplyStore {
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     if (!this.dirty || !this.data) return true;
     try {
-      writeJsonAtomic(this.file, { [PREFS_KEY]: this.opts, ...Object.fromEntries(this.data) });
+      writeJsonAtomic(this.file, { [PREFS_KEY]: this.opts, ...Object.fromEntries([...this.data].map(([k, d]) => [k, forDisk(d)])) });
       this.dirty = false;
       return true;
     } catch (err) {

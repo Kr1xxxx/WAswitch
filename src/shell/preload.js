@@ -84,6 +84,8 @@ contextBridge.exposeInMainWorld('wa', {
   trReplyCancel: () => ipcRenderer.invoke('tr:reply:cancel'),
   // 这个对话的几版 AI 回复（null = 删掉）
   aiDraft: (accountId, chatKey, data) => ipcRenderer.send('ai:draft', { accountId, chatKey, data }),
+  // 有编号的草稿用了没有：event = 'insert'（放进输入框）| 'copy'（复制）| 'edit'（改过），不等结果
+  aiUse: (draftId, event) => ipcRenderer.send('ai:use', { draftId, event }),
   // AI 回复页的两个选择：{ msgs: 10|20|40, keep: 3|5|10 }
   aiPrefs: (p) => ipcRenderer.send('ai:prefs', p),
   selTranslate: (accountId, text) => ipcRenderer.invoke('seltr:translate', { accountId, text }),

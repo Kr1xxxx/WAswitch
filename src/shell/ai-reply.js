@@ -39,7 +39,7 @@ const ar = {
   key: '', // `${号}|${chatKey}`，chatKey 为空表示尚未识别出的新对话
   emptyTitle: '', // 未识别出 chatKey 时记住当前对话标题，识别出来同人才归属
   req: null, // 最近发出的一条请求 { run, key }
-  turns: [], // 从旧到新：{ who:'me', kind:'ask', text, label? } / { who:'ai', kind:'draft', reply, zh, say?, edited, aiText? } / { who:'ai', kind:'answer', text }
+  turns: [], // 从旧到新：{ who:'me', kind:'ask', text, label? } / { who:'ai', kind:'draft', reply, zh, say?, edited, aiText?, draftId? } / { who:'ai', kind:'answer', text }
   ask: '', // 底部框里未发出的草稿
   prefs: { msgs: 20, model: 'auto', thinking: '', len: 'normal' }, // 读最近几条聊天 + 选用的模型 + 自己选的思考等级（'' = 没选过，用公司的）+ 回复长度（主进程持久化，所有对话共用）
   think: null, // 来财给的思考等级 { level（公司的）, levels（当前模型能用的）, byModel（菜单里每个模型能用的） }，null = 不显示「思考」
@@ -475,6 +475,7 @@ async function arSend(text, label = '', topic = '') {
     }
     const draft = { who: 'ai', kind: 'draft', reply: replyText, zh: (r.zh || '').trim(), edited: false };
     if (sayText) draft.say = sayText;
+    if (r.draftId) draft.draftId = r.draftId;
     ar.turns.push(draft);
   } else {
     ar.turns.push({ who: 'ai', kind: 'answer', text: sayText });
@@ -550,6 +551,11 @@ function arMirror(edit, text) {
   layer.replaceChildren(...marks);
 }
 
+// 这版草稿放进了输入框、复制了、改过：有来财给的编号才告诉主进程（每种只报一次，见 reply-use.js），不等结果
+function arUse(v, event) {
+  if (v.draftId && window.wa.aiUse) window.wa.aiUse(v.draftId, event);
+}
+
 // ---- 放进输入框（永不锁死、绝不清空对话）与新对话 ----
 async function arInsert(turnIdx) {
   const v = ar.turns[turnIdx];
@@ -562,6 +568,7 @@ async function arInsert(turnIdx) {
   const msg = pn.msg;
   const bad = pn.bad;
   pn.msg = '';
+  if (ok) arUse(v, 'insert');
   if (key !== ar.key) return;
   if (ok && hasGaps) {
     ar.msg = '已放进输入框，含待填项，发送前记得补一下';
@@ -804,6 +811,7 @@ function arDraftCard(v, idx) {
     type: 'button',
     onclick: async () => {
       if (box.value && await window.wa.panelCopy(box.value)) {
+        arUse(v, 'copy');
         copy.classList.add('ok');
         copy.textContent = '已复制';
         clearTimeout(copy._t);
@@ -828,7 +836,7 @@ function arDraftCard(v, idx) {
     arMirror(edit, v.reply);
     const g = ar.gap;
     const inGap = g && g.i === idx && v.reply.startsWith(g.before) && v.reply.endsWith(g.after) && v.reply.length >= g.before.length + g.after.length;
-    if (!inGap) v.edited = true;
+    if (!inGap && !v.edited) { v.edited = true; arUse(v, 'edit'); }
     syncGapNote();
     arSave();
   });
