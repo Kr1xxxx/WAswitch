@@ -130,6 +130,11 @@ const putOld = async () => {
   const talk = () => document.querySelector('.ar-talk');
   const btn = () => document.querySelector('.ar-card[data-turn-idx="1"] .ar-put');
   const note = () => { const n = document.querySelector('.ar-note'); return n ? n.textContent : ''; };
+  // 从旧到新每张卡的「放进输入框」是哪种颜色：主按钮的橙色、已放进的绿色，还是普通按钮
+  const bgOf = (v) => { const i = document.createElement('i'); i.style.backgroundColor = `var(${v})`; document.body.append(i); const c = getComputedStyle(i).backgroundColor; i.remove(); return c; };
+  const looks = { [bgOf('--primary')]: '主按钮', [bgOf('--green-9')]: '绿', [bgOf('--white')]: '普通' };
+  const puts = () => [...document.querySelectorAll('.ar-put')].map((b) => { const c = getComputedStyle(b).backgroundColor; return looks[c] || c; });
+  const puts0 = puts();
   const room = talk().scrollHeight - talk().clientHeight;
   talk().scrollTop = 0;
   await wait(150);
@@ -137,7 +142,7 @@ const putOld = async () => {
   gets = 0;
   btn().click();
   await wait(300);
-  const out = { room, top: talk().scrollTop, sameHost: host === document.querySelector('.ar-host'), gets, inserted: (window.__inserted || []).length, label: btn().textContent, note: /已贴进聊天框/.test(note()) };
+  const out = { room, top: talk().scrollTop, sameHost: host === document.querySelector('.ar-host'), gets, inserted: (window.__inserted || []).length, label: btn().textContent, note: /已贴进聊天框/.test(note()), puts0, putsDone: puts() };
   await wait(1200);
   window.__insertResult = 'chat_changed';
   const box = document.querySelector('.ar-card[data-turn-idx="1"] .ar-reply');
@@ -146,6 +151,14 @@ const putOld = async () => {
   await wait(300);
   out.refused = /聊天已切换/.test(note());
   out.focus = document.activeElement.dataset.k || document.activeElement.tagName;
+  out.putsAfter = puts();
+  // 最新那张稿子后面 AI 又回了一句话（没有新稿子）：主按钮还在最新的稿子上
+  const d = window.__dock;
+  window.__dock = { ...d, seq: d.seq + 1, chatKey: 'ffffffffffffffff', title: 'Oliver Brown', aiDraft: { turns: [...turns, { who: 'me', kind: 'ask', text: '这款多久到货' }, { who: 'ai', kind: 'answer', text: '一般 7 到 10 天。' }], ask: '' } };
+  window.__cbs.dock(JSON.parse(JSON.stringify(window.__dock)));
+  await wait(400);
+  out.putsTalk = puts();
+  out.lastTalk = [...document.querySelectorAll('.ar-talk *')].some((e) => e.textContent === '一般 7 到 10 天。');
   return out;
 };
 
@@ -213,6 +226,9 @@ app.whenReady().then(async () => {
   const put = await w.webContents.executeJavaScript(`(${putOld})()`);
   assert(put.room > 200, `AI 列表够长 ${JSON.stringify(put)}`);
   assert.deepStrictEqual([put.inserted, put.label, put.note], [1, '已放进', true], `放进去了，按钮和提示都在 ${JSON.stringify(put)}`);
+  // 只有最新那张卡的「放进输入框」是主按钮，旧的是普通按钮；旧的放进去了变绿，过一会变回普通按钮（shen 2026-12-22）
+  assert.deepStrictEqual([put.puts0, put.putsDone, put.putsAfter], [['普通', '普通', '普通', '普通', '主按钮'], ['绿', '普通', '普通', '普通', '主按钮'], ['普通', '普通', '普通', '普通', '主按钮']], '每张卡「放进输入框」的颜色');
+  assert.deepStrictEqual([put.lastTalk, put.putsTalk], [true, ['普通', '普通', '普通', '普通', '主按钮']], '稿子后面跟一句只回话：主按钮还在最新的稿子上');
   assert.deepStrictEqual([put.top, put.sameHost, put.gets], [0, true, 0], `列表停在原处，工作台不整块重建，不多问一次主进程 ${JSON.stringify(put)}`);
   assert.deepStrictEqual([put.refused, put.focus], [true, 'reply-1'], `没放进去：说明出来，光标留在这一版里 ${JSON.stringify(put)}`);
   assert.deepStrictEqual(errs, [], '页面没有报错');

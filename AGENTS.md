@@ -11,12 +11,13 @@
 1. **左侧栏 `#side`** 和主窗口冷启动底色（`RADIX.SIDEBAR_BG`）：用 `src/colors/radix.css` 里的 `--charcoal-*`。只有 `#side` 的滚动列表可以局部写 `color-scheme: dark`，给细滚动条回退用。
 2. **WhatsApp 页面里的译文块**（`src/wa-page.js` 的 `TR_CSS`）：跟着 WhatsApp 自己的主题走，深色时用 `src/colors/radix.js` 里的 `dark`，浅色时用浅色色阶。判断看原文的字色，不看软件自己的任何设置。`RADIX.hexDark` 只许 `src/translate-ipc.js` 的 `inlineLook` 取。
 
-## 1. 颜色：只用 Radix UI Colors
+## 1. 颜色：Radix UI Colors，主按钮、开关、链接用来财的颜色
 
-- 色值的唯一来源是 `src/colors/radix.js`（Radix UI Colors 3.0.0）。`npm run make:colors` 生成 `src/colors/radix.css`。
+- 除来财的颜色外，色值的唯一来源是 `src/colors/radix.js`（Radix UI Colors 3.0.0）。`npm run make:colors` 生成 `src/colors/radix.css`。
 - 暖纸浅色主区优先用暖灰与暖纸色阶（`var(--gold-2)` 暖纸底、`var(--gold-4)` 细线、`var(--sand-11)` 次要字、`var(--sand-12)` 主字、`var(--sand-a3)` 悬停），配合 `var(--green-9)` 等语义色。JS 写 `RADIX.hex('sand', 11)`、`RADIX.WHITE`、`RADIX.TRANSPARENT`、`RADIX.SIDEBAR_BG`。
 - 界面代码里不直接写颜色（`#hex`、`rgb()`、`hsl()`、颜色名）。
-- 唯一例外（shen 2026-12-04）：来财客户卡用来财的颜色，只在 `src/shell/crm-card.css` 第一段 `:root` 里定义成 `--lai-*` 变量，只许 `crm-card.css` 和 `crm-card.js` 用。
+- 来财的颜色只写在 `src/colors/lai.css` 第一段 `:root`（`--lai-*`），第二段配成用途变量；`--lai-*` 只许这个文件和 `crm-card.css`、`crm-card.js` 用，别处用用途变量：`var(--primary)` 主按钮底、`var(--on-primary)` 主按钮上的字、`var(--control-on)` 开着的开关和勾上的勾选框、`var(--link)` 链接。
+- 橙色只做主按钮的底，一个页面一个，字用墨色不用白字；底色本身有颜色的地方（黄色提示条、绿色更新卡）主按钮用墨色（shen 2026-12-22）。绿色只表示在线、成功、完成、进度和真的会发出消息的「发送」；红色只表示出问题和删除。
 - 按 Radix 的分阶用：1–2 页面底色，3–5 控件底色（3 常态、4 悬停、5 按下或选中），6–8 边框和分割线，9–10 实心色块，11–12 文字（11 次要，12 主要）。
 - 焦点环全软件一种：`outline: 2px solid var(--focus)`（`--focus` = blue 8）。
 

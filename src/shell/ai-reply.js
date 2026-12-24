@@ -763,6 +763,9 @@ function arZhStale(v) {
 }
 const arShowZh = (v) => { const zh = String(v.zh || '').trim(); return !!zh && zh !== String(v.reply || '').trim() && !arMostlyZh(v.reply); };
 
+// 最新那张白卡在 ar.turns 里的位置：只有它的「放进输入框」是主按钮，往上的旧卡是普通按钮（shen 2026-12-22）
+const arNewestDraft = () => ar.turns.findLastIndex((t) => t.who === 'ai' && t.kind === 'draft');
+
 // 建议回复白卡：外文回复（支持微调与复制，待填项标黄）+ 中文意思 + 独立「放进输入框」「换一版」「简洁点」与「复制」
 function arDraftCard(v, idx) {
   const box = h('textarea', { class: 'ar-reply', 'data-k': `reply-${idx}`, maxlength: '4000', readonly: ar.busy, 'aria-label': '回复' }, v.reply);
@@ -775,7 +778,7 @@ function arDraftCard(v, idx) {
 
   const done = ar.putDoneIdx === idx;
   const put = h('button', {
-    class: `btn primary ar-put${done ? ' done' : ''}`,
+    class: `btn${idx === arNewestDraft() ? ' primary' : ''} ar-put${done ? ' done' : ''}`,
     type: 'button',
     disabled: ar.busy,
     title: '放进当前聊天框，不会发送',

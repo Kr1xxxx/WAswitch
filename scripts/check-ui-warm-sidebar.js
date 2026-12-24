@@ -405,7 +405,13 @@ app.whenReady().then(async () => {
     const u = (sel) => { const el = document.querySelector(sel); return el ? getComputedStyle(el).userSelect : 'MISSING'; };
     const card = document.querySelector('.set-card');
     const swOn = document.querySelector('.set-card .switch[aria-checked="true"]');
+    const probe = document.createElement('i');
+    probe.style.color = 'var(--control-on)';
+    document.body.append(probe);
+    const ink = getComputedStyle(probe).color;
+    probe.remove();
     return {
+      ink,
       content: u('#content'),
       h1: u('#content h1'),
       qkTile: u('.qk-tile'),
@@ -425,9 +431,9 @@ app.whenReady().then(async () => {
   }
   assert.strictEqual(setSel.cardBg, 'rgb(255, 255, 255)', `设置页分组白卡应为纯白底，实际 ${setSel.cardBg}`);
   assert.strictEqual(setSel.cardRadius, '14px', `设置页分组白卡应为 14px 圆角，实际 ${setSel.cardRadius}`);
-  // 第二轮第 14 条：开着时整条变绿（底色和边框都是 green 9），不再画槽里的 4px 小点
-  assert.strictEqual(setSel.swBg, hexToRgb(RADIX.hex('green', 9)), `开关开着时整条应为绿色，实际 ${setSel.swBg}`);
-  assert.strictEqual(setSel.swBorder, hexToRgb(RADIX.hex('green', 9)), `开关开着时边框应和底色同为绿色，实际 ${setSel.swBorder}`);
+  // 开着时整条墨色（底色和边框都是 --control-on），不画槽里的 4px 小点
+  assert.strictEqual(setSel.swBg, setSel.ink, `开关开着时整条应为墨色，实际 ${setSel.swBg}`);
+  assert.strictEqual(setSel.swBorder, setSel.ink, `开关开着时边框应和底色同为墨色，实际 ${setSel.swBorder}`);
   assert.strictEqual(setSel.swDot, 'none', `开关槽里不再画小点，实际 ::before content ${setSel.swDot}`);
 
   // 设置页 › 关于：标签 none，版本号与 KV 右列值 text

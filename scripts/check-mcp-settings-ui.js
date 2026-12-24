@@ -1,6 +1,6 @@
 // AI 接口设置窗（src/mcp/settings.html）自检：
 //   1. 7 个开关逐个点：每次只调对应的那个接口、参数是点之后的状态，别的开关不跟着变
-//   2. 开着时底色和边框是 --green-9、没有 ::before 小点；关着时不是绿色
+//   2. 开着时底色和边框是 --control-on（墨色）、没有 ::before 小点；关着时不是
 //   3. 每项权限一行开关名、最多一句后果（不用 <br>、只有一个句号）
 //   4. 默认大小 620×680 和窄窗口下不横向溢出，没有文字被挤成一字一行
 //   5. 页面里没有「第二层」；发给 AI 的说明（server.js 的 instructions）用的是窗口里现在的开关名
@@ -76,18 +76,18 @@ app.whenReady().then(async () => {
     await wait(500); // 等开关变色的过渡（--fx 250ms）走完
     const look = await js(() => {
       const probe = document.createElement('i');
-      probe.style.color = 'var(--green-9)';
+      probe.style.color = 'var(--control-on)';
       document.body.append(probe);
-      const green = getComputedStyle(probe).color;
+      const ink = getComputedStyle(probe).color;
       probe.remove();
-      return { green, items: [...document.querySelectorAll('.switch input')].map((i) => { const cs = getComputedStyle(i); return { id: i.id, on: i.checked, bg: cs.backgroundColor, border: cs.borderTopColor, before: getComputedStyle(i, '::before').content }; }) };
+      return { ink, items: [...document.querySelectorAll('.switch input')].map((i) => { const cs = getComputedStyle(i); return { id: i.id, on: i.checked, bg: cs.backgroundColor, border: cs.borderTopColor, before: getComputedStyle(i, '::before').content }; }) };
     });
     assert.strictEqual(look.items.length, 7, `有 7 个开关：${JSON.stringify(look.items.map((x) => x.id))}`);
     assert(look.items.some((x) => x.on) && look.items.some((x) => !x.on), '开着和关着的都有');
     for (const x of look.items) {
       assert(x.before === 'none' || x.before === 'normal', `「${x.id}」没有 ::before 小点：${x.before}`);
-      if (x.on) assert(x.bg === look.green && x.border === look.green, `「${x.id}」开着整条绿：${JSON.stringify(x)}，绿是 ${look.green}`);
-      else assert(x.bg !== look.green && x.border !== look.green, `「${x.id}」关着不是绿色：${JSON.stringify(x)}`);
+      if (x.on) assert(x.bg === look.ink && x.border === look.ink, `「${x.id}」开着整条墨色：${JSON.stringify(x)}，墨色是 ${look.ink}`);
+      else assert(x.bg !== look.ink && x.border !== look.ink, `「${x.id}」关着不是墨色：${JSON.stringify(x)}`);
     }
 
     // ---- 3. 每项权限一行开关名、最多一句后果 ----

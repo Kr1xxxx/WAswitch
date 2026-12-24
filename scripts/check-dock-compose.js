@@ -3,7 +3,7 @@
 // 2) 自动翻译开关和收到用的模式在「回复」那一行右边：点了照样开关，主进程推来状态跟着变，重画后焦点还在开关上；
 //    正在写回复时来了新消息，回复框的焦点也不掉；
 // 3) 两个文本框只有一层白框（细线、14 圆角），没有「回车翻译 / Shift + 回车换行」；
-// 4) 任何时候只有一个黑色主按钮：没有译文时是「翻译」（翻译中是「翻译中… 取消」），有译文以后是「放进输入框」；
+// 4) 任何时候只有一个主按钮：没有译文时是「翻译」（翻译中是「翻译中… 取消」），有译文以后是「放进输入框」；
 //    没有译文时「放进输入框」真的不能点、提示还在；空输入、翻译中、翻好、重新翻译中、出错、纠错建议（采用、不用）、把译文删空都看一遍；
 //    纠错建议等着选时主按钮是「采用」；两位数的重试倒数不折行；底部按钮高 40；
 // 5) 复制按钮只在框里有字时出现（打字、删空、翻译、纠错、对调、翻历史、换对话、放进输入框都跟着变），藏着时 Tab 到不了。
@@ -63,8 +63,12 @@ const run = async () => {
   document.body.append(probe);
   const well = getComputedStyle(probe).backgroundColor;
   const white = getComputedStyle(probe).color;
+  probe.style.cssText = 'background: var(--primary)';
+  const primary = getComputedStyle(probe).backgroundColor;
+  probe.style.cssText = 'background: var(--primary-off)';
+  const primaryOff = getComputedStyle(probe).backgroundColor;
   probe.style.cssText = 'background: var(--text)';
-  const black = getComputedStyle(probe).backgroundColor;
+  const ink = getComputedStyle(probe).backgroundColor;
   probe.remove();
   out.tabs = {
     onlyTabs: [...tabs.children].every((el) => el.classList.contains('tb-tab')),
@@ -117,8 +121,8 @@ const run = async () => {
   out.keyHint = !!q('.dk-keyhint') || q('.dk-compose').textContent.includes('回车翻译');
 
   // ---- 主按钮 ----
-  // 这一块里背景是黑色的按钮（看颜色，不只看 class）
-  const prim = () => [...document.querySelectorAll('.dk-compose button')].filter((b) => getComputedStyle(b).backgroundColor === black).map((b) => b.textContent.trim());
+  // 这一块里背景是主按钮颜色的按钮（看颜色，不只看 class）；不能点的主按钮是灰底，黄底的纠错建议里是墨底
+  const prim = () => [...document.querySelectorAll('.dk-compose button')].filter((b) => (b.disabled ? [primaryOff] : [primary, ink]).includes(getComputedStyle(b).backgroundColor)).map((b) => b.textContent.trim());
   const ins = () => q('.dk-compose .dk-insert');
   const state = () => ({ prim: prim(), insDisabled: ins().disabled, insTitle: !!ins().title, insH: Math.round(ins().getBoundingClientRect().height) });
   const btn = (t) => [...document.querySelectorAll('.dk-compose button')].find((b) => b.textContent.trim() === t);
@@ -148,7 +152,7 @@ const run = async () => {
   dockWait(0);
   done({ text: 'Hallo Emma', warn: [] });
   await wait(80);
-  out.translated = { ...state(), normal: ['纠错', '重新翻译'].every((t) => btn(t) && getComputedStyle(btn(t)).backgroundColor !== black) };
+  out.translated = { ...state(), normal: ['纠错', '重新翻译'].every((t) => btn(t) && ![primary, ink].includes(getComputedStyle(btn(t)).backgroundColor)) };
   // 重新翻译中（已经有译文）
   btn('重新翻译').click();
   await wait(50);
@@ -251,7 +255,7 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.keyHint, false, '没有「回车翻译 / Shift + 回车换行」');
 
   const one = (s, want, insDisabled, name) => {
-    assert.deepStrictEqual(s.prim, [want], `${name}：只有一个黑色主按钮「${want}」，实际 ${JSON.stringify(s.prim)}`);
+    assert.deepStrictEqual(s.prim, [want], `${name}：只有一个主按钮「${want}」，实际 ${JSON.stringify(s.prim)}`);
     assert.strictEqual(s.insDisabled, insDisabled, `${name}：「放进输入框」${insDisabled ? '不能点' : '能点'}`);
     assert.strictEqual(s.insTitle, true, `${name}：「放进输入框」的提示还在`);
     assert.strictEqual(s.insH, 40, `${name}：底部按钮高 40（${s.insH}）`);
@@ -283,6 +287,6 @@ app.whenReady().then(async () => {
   }, `复制按钮跟着框里有没有字走：${JSON.stringify(r.copySteps, null, 1)}`);
   assert.deepStrictEqual(r.copied, ['有货'], '有字时点复制，复制的是框里的字');
   assert.strictEqual(r.copyRowH[0], r.copyRowH[1], `复制按钮藏起来时位置留着，框不变高：${r.copyRowH}`);
-  console.log('翻译页写回复自检通过（页签只放页签、开关在「回复」那一行、一层白框、任何时候一个黑色主按钮、底部按钮高 40、框里没有字时没有复制按钮）');
+  console.log('翻译页写回复自检通过（页签只放页签、开关在「回复」那一行、一层白框、任何时候一个主按钮、底部按钮高 40、框里没有字时没有复制按钮）');
   app.exit(0);
 }).catch((e) => { console.error(e); app.exit(1); });

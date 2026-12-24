@@ -1,0 +1,57 @@
+/* 来财的颜色（AGENTS.md 第 1 节）。手写，不由 make:colors 生成；排在 radix.css 后面加载。
+   第一段是色值（--lai-*），只给 crm-card.css、crm-card.js 直接用；第二段是用途变量，界面别处只用这些，不写色值。 */
+
+/* 来财 palette, owner 2026-12-04 */
+:root {
+  --lai-page: #faf9f5;          /* 暖纸主区底 */
+  --lai-text: #141413;          /* --sp-text */
+  --lai-text-2: #5e5d59;        /* --sp-text-2：小标题、图标、次要字 */
+  --lai-dt: #66655f;            /* 资料项名称 dt */
+  --lai-surface: #ffffff;       /* --sp-surface：卡片底 */
+  --lai-border: #e8e6dc;        /* --sp-border：卡片边、分隔线 */
+  --lai-border-soft: #eeece3;   /* 联系人之间的分隔线 */
+  --lai-field: #d9d7cd;         /* 输入框边 */
+  --lai-field-hover: #b0aea5;   /* 次按钮悬停边 */
+  --lai-chip: #e8e6dc;          /* 标签底 */
+  --lai-hover: #f5f4ee;         /* 悬停、分段选择底 */
+  --lai-primary: #2f6396;       /* --primary：「展开更多资料」 */
+  --lai-accent: #d97757;        /* 主按钮「保存」「新建客户」 */
+  --lai-accent-hover: #d27050;  /* 主按钮悬停 */
+  --lai-accent-active: #c96a4b; /* 主按钮按下 */
+  --lai-ink-hover: #30302e;     /* 墨色按钮、墨色开关悬停 */
+  --lai-danger: #c5280c;        /* --danger */
+  --lai-warn: #7a5a12;          /* --warning：永久备注标题 */
+  --lai-warn-line: rgba(168, 123, 18, .26);
+  --lai-warn-bg: #faf2da;       /* --warning-bg */
+  --lai-day: #29a046;           /* 当地时间白天的点 */
+  --lai-level-a: #4c1d95;       /* 客户等级 A 的圆 */
+  --lai-pay-ali: #e67e22;       /* 付款方式胶囊的点（--oc-pay-*） */
+  --lai-pay-paypal: #2563eb;
+  --lai-pay-tt: #475569;
+  --lai-pay-stripe: #6366f1;
+  --lai-pay-cash: #16a34a;
+  --lai-level-ink: #ffffff;     /* 客户等级圆标：A、B 白字 */
+  --lai-level-b: #7c3aed;
+  --lai-level-c: #c4b5fd;
+  --lai-level-c-ink: #4c1d95;
+  --lai-level-d: #ede9fe;
+  --lai-level-d-line: #c4b5fd;
+  --lai-level-d-ink: #5b21b6;
+  --lai-level-e-line: #a78bfa;
+  --lai-level-e-ink: #6d28d9;
+  --lai-level-f-line: #d1cfc5;  /* F 和自定义等级 */
+  --lai-level-f-ink: #5e5d59;
+}
+
+/* 用途变量（shen 2026-12-22）：主按钮橙底墨字，开着的开关和勾上的勾选框墨色，链接蓝色 */
+:root {
+  --link: var(--lai-primary);
+  --primary: var(--lai-accent);
+  --primary-hover: var(--lai-accent-hover);
+  --primary-active: var(--lai-accent-active);
+  --on-primary: var(--lai-text);
+  --primary-off: var(--lai-chip); /* 主按钮不能点 */
+  --on-primary-off: var(--lai-text-2);
+  --control-on: var(--lai-text);
+  --control-on-hover: var(--lai-ink-hover);
+}

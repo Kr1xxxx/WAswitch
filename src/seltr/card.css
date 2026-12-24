@@ -60,9 +60,11 @@
   font: var(--fw-regular) var(--fs-m)/1 var(--font-ui); white-space: nowrap; cursor: pointer; transition: background-color var(--fx) var(--fx-ease);
 }
 .tc-btn:hover:not(:disabled) { background: var(--gold-3); }
-.tc-btn.primary { background: var(--sand-12); color: var(--white); font-weight: var(--fw-strong); }
-.tc-btn.primary:hover:not(:disabled) { background: var(--sand-11); }
+.tc-btn.primary { background: var(--primary); color: var(--on-primary); font-weight: var(--fw-strong); }
+.tc-btn.primary:hover:not(:disabled) { background: var(--primary-hover); }
+.tc-btn.primary:active:not(:disabled) { background: var(--primary-active); }
 .tc-btn:disabled { opacity: .5; cursor: default; }
+.tc-btn.primary:disabled { opacity: 1; background: var(--primary-off); color: var(--on-primary-off); }
 .tc-btn:focus-visible { outline: 2px solid var(--blue-8); outline-offset: 1px; }
 
 /* 极细透明轨滚动条 */

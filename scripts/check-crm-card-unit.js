@@ -89,8 +89,8 @@ test('等级圆标：A 到 F 的颜色和来财一样，自定义等级按 F', (
   };
   for (const [g, [fill, line, ink]] of Object.entries(want)) assert.deepStrictEqual(C.levelStyle(g), { fill, line, ink }, g);
   assert.deepStrictEqual(C.levelStyle(''), C.levelStyle('F'));
-  // CSS 里这些变量的值照来财的表
-  const css = require('fs').readFileSync(require('path').join(__dirname, '..', 'src', 'shell', 'crm-card.css'), 'utf8');
+  // lai.css 里这些变量的值照来财的表
+  const css = require('fs').readFileSync(require('path').join(__dirname, '..', 'src', 'colors', 'lai.css'), 'utf8');
   const v = (n) => (css.match(new RegExp(`--lai-${n}:\\s*([^;]+);`)) || [])[1];
   assert.deepStrictEqual(['level-a', 'level-b', 'level-c', 'level-c-ink', 'level-d', 'level-d-line', 'level-d-ink', 'level-e-line', 'level-e-ink', 'level-f-line', 'level-f-ink', 'level-ink'].map(v),
     ['#4c1d95', '#7c3aed', '#c4b5fd', '#4c1d95', '#ede9fe', '#c4b5fd', '#5b21b6', '#a78bfa', '#6d28d9', '#d1cfc5', '#5e5d59', '#ffffff']);

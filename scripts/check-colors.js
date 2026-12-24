@@ -1,4 +1,4 @@
-// 颜色规则检查：全 app 只用 Radix UI Colors。
+// 颜色规则检查：全 app 用 Radix UI Colors，主按钮、开关、链接用来财的颜色（src/colors/lai.css）。
 // 1. src/colors/radix.js 里的每个值都和 @radix-ui/colors 包里的一样（不许自己调色）；
 // 2. radix.css 和团队后台那份是从 radix.js 生成的最新版（npm run make:colors）；
 // 3. 除了 src/colors/ 和后台的 radix.*，界面代码里不许直接写颜色：#十六进制、rgb()/hsl() 这类、CSS 里的颜色名。
@@ -109,10 +109,10 @@ const SAMPLES_OK = {
 for (const [kind, list] of Object.entries(SAMPLES_BAD)) for (const t of list) if (!checkText(t, kind).length) bad.push(`脚本自检：没抓到违规写法 ${t}`);
 for (const [kind, list] of Object.entries(SAMPLES_OK)) for (const t of list) { const f = checkText(t, kind); if (f.length) bad.push(`脚本自检：误报了合规写法 ${t}（${f[0].what}）`); }
 
-// 例外（shen 2026-12-04）：来财客户卡用来财的颜色。只放过 src/shell/crm-card.css 的第一段 :root{}，而且这一段里
-// 每条声明都得是 --lai-…: 的变量；别的文件不许定义 --lai-*，var(--lai-…) 只许 crm-card.css 和 crm-card.js 用。
-const LAI_FILE = 'src/shell/crm-card.css';
-const LAI_USERS = new Set([LAI_FILE, 'src/shell/crm-card.js']);
+// 来财的颜色（shen 2026-12-04、2026-12-22）：只放过 src/colors/lai.css 的第一段 :root{}，而且这一段里每条声明都得是 --lai-…: 的变量；
+// 别的文件不许定义 --lai-*，var(--lai-…) 只许 lai.css（第二段 :root 配成用途变量）、crm-card.css 和 crm-card.js 用。
+const LAI_FILE = 'src/colors/lai.css';
+const LAI_USERS = new Set([LAI_FILE, 'src/shell/crm-card.css', 'src/shell/crm-card.js']);
 const LAI_DEF = /--lai-[a-z0-9-]+\s*:/g;
 // 返回 { text: 去掉例外那段后的文字, bad: [{ line, what }] }
 function laiCheck(rel, text, kind) {
@@ -130,19 +130,22 @@ function laiCheck(rel, text, kind) {
     }
   }
   for (const d of src.matchAll(LAI_DEF)) bad.push({ line: lineAt(d.index), what: `--lai-* 只能定义在 ${LAI_FILE} 的第一段 :root 里：${d[0]}` });
-  if (!LAI_USERS.has(rel)) for (const u of src.matchAll(/var\(\s*--lai-/g)) bad.push({ line: lineAt(u.index), what: `--lai-* 只给来财客户卡用（${[...LAI_USERS].join('、')}）` });
+  if (!LAI_USERS.has(rel)) for (const u of src.matchAll(/var\(\s*--lai-/g)) bad.push({ line: lineAt(u.index), what: `--lai-* 只许 ${[...LAI_USERS].join('、')} 用，别处用 var(--primary) 这类用途变量` });
   return { text, bad };
 }
 const LAI_BAD = [
   [LAI_FILE, ':root { --lai-text: #141413; color: #fff; }', 'css'],
   [LAI_FILE, ':root { --lai-text: #141413; }\n.a { --lai-x: #fff; }', 'css'],
   [LAI_FILE, ':root { --lai-text: #141413; }\n:root { --lai-more: #fff; }', 'css'],
+  [LAI_FILE, ':root { --lai-text: #141413; }\n:root { --primary: #d97757; }', 'css'],
+  ['src/shell/crm-card.css', ':root { --lai-text: #141413; }', 'css'],
   ['src/shell/shell.css', ':root { --lai-text: #141413; }', 'css'],
   ['src/shell/shell.css', '.a { color: var(--lai-text); }', 'css'],
   ['src/shell/shell.js', "el.style.color = 'var(--lai-text)';", 'js'],
 ];
 const LAI_OK = [
-  [LAI_FILE, ':root {\n  --lai-text: #141413; /* 字 */\n  --lai-line: rgba(168, 123, 18, .26);\n}\n.a { color: var(--lai-text); }', 'css'],
+  [LAI_FILE, ':root {\n  --lai-text: #141413; /* 字 */\n  --lai-line: rgba(168, 123, 18, .26);\n}\n:root { --primary: var(--lai-text); }', 'css'],
+  ['src/shell/crm-card.css', '.a { color: var(--lai-text); }', 'css'],
   ['src/shell/crm-card.js', "c.style.fill = 'var(--lai-level-a)';", 'js'],
 ];
 for (const [rel, t, kind] of LAI_BAD) { const r = laiCheck(rel, t, kind); if (!r.bad.length && !checkText(r.text, kind).length) bad.push(`脚本自检：没抓到 --lai-* 违规写法 ${rel}: ${t}`); }
@@ -194,7 +197,7 @@ for (const file of files) {
 
 if (bad.length) {
   console.error('颜色检查没通过：\n' + bad.map((b) => '  ' + b).join('\n'));
-  console.error('颜色只能用 src/colors/radix.css 里的 Radix 变量（CSS: var(--slate-11)），JS 里用 RADIX.hex(\'slate\', 11)。');
+  console.error('颜色只能用 src/colors/radix.css 里的 Radix 变量（CSS: var(--slate-11)）和 src/colors/lai.css 的用途变量（var(--primary)），JS 里用 RADIX.hex(\'slate\', 11)。');
   process.exit(1);
 }
 console.log(`颜色检查通过：${Object.keys(R.light).length} 组 Radix 色阶，扫了 ${scanned} 个文件`);

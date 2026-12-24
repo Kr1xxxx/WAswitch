@@ -2,7 +2,7 @@
 // 下次跟进（计划日程）、编辑表单、新建表单是 WAswitch 自己的。查询、保存、新建都在主进程做（src/crm/），
 // 这里只画和收输入：window.CrmCard.create(api) → { mount(host), update(state), busy(), tick(now) }。
 // api: { save(req), create(req), refresh(force), openLink(url), copy(text), now?() }，都可以返回 Promise。
-// 颜色用来财的 --lai-* 变量（crm-card.css 第一段 :root，shen 12-04 定的例外）。纯函数在下面单独导出给 node 测。
+// 颜色用来财的 --lai-* 变量（src/colors/lai.css 第一段 :root，shen 12-04 定的例外）。纯函数在下面单独导出给 node 测。
 (function (root) {
 'use strict';
 
@@ -801,7 +801,7 @@ function create(api) {
         open ? '收起更多资料' : `展开更多资料（${more.length}）`, caret());
       box.append(el('div', { class: 'lc-more-wrap' }, btn, open ? facts(more, true) : null));
     }
-    // 「新建订单」：卡的最下面一整行普通按钮（不是黑色主按钮，这张卡不抢工作台的主次）；显示条件和原来标题行上的一样
+    // 「新建订单」：卡的最下面一整行普通按钮（不是主按钮，这张卡不抢工作台的主次）；显示条件和原来标题行上的一样
     if (openOrderFn() && (!state || state.canOrder !== false)) {
       const hasId = !!(c && typeof c.id === 'string' && c.id.trim());
       box.append(el('button', {
