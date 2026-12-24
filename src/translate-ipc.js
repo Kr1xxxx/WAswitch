@@ -20,6 +20,7 @@ const ReplyLang = require('./shell/reply-lang');
 const { friendly } = require('./errtext');
 const { buildReplyContext, parseReply, replyChat, lastTexts } = require('./reply-ai');
 const { hasReplyModelPicker, resolveReplyModel, thinkingLevelsFor, fitThinking } = require('./cloud-caps');
+const { makeReplyUse, isDraftId } = require('./reply-use');
 const { imgKeyOf, imageBlock, withImageLines } = require('./image-read');
 
 function setupTranslateIpc(ctx) {
@@ -104,8 +105,11 @@ function setupTranslateIpc(ctx) {
   // ---- 工作台的「AI 回复」页（见 reply-ai.js、shell/ai-reply.js）：组装 v: 2 结构化上下文发给云端，解析单行 JSON 响应交回工作台，不发送 ----
   // 只认当前号、当前对话（chatKey 对得上）。同一时间只写一条，不占翻译的通道。
   let replyRun = null; // { ac }
+  // 草稿放进输入框、复制、改过：告诉来财一声（见 reply-use.js），界面不等结果
+  const replyUse = makeReplyUse({ send: (b) => ctx.translator.replyUse(b) });
+  onShell('ai:use', ({ draftId, event } = {}) => { replyUse.report(draftId, event); });
   // 「AI 回复」一轮（v2 折叠真对话版）：turns 是此前对话轮次，ask 是本轮业务员输入（第一轮可空）。
-  // 回 { say } | { reply, zh } | { say, reply, zh }，出错回 { error, kind }
+  // 回 { say } | { reply, zh } | { say, reply, zh }（有草稿、来财给了编号时带 draftId），出错回 { error, kind }
   handleShell('tr:reply', async ({ accountId, chatKey, target, turns, ask, model, topic } = {}) => {
     if (typeof target !== 'string' || target.length > 20) target = '';
     if (!ctx.aiReplyReady()) return { error: '来财还没开通 AI 回复', kind: 'config' };
@@ -173,15 +177,15 @@ function setupTranslateIpc(ctx) {
       const th = prefs.thinking && typeof ctx.aiReplyThinking === 'function' ? ctx.aiReplyThinking() : null;
       const thinking = th ? fitThinking(prefs.thinking, thinkingLevelsFor(th, effectiveModel)) : null;
       if (thinking) opts.thinking = thinking;
-      const raw = Object.keys(opts).length
-        ? await ctx.translator.reply(replyCtx, run.ac.signal, opts)
-        : await ctx.translator.reply(replyCtx, run.ac.signal);
+      let draftId = '';
+      const raw = await ctx.translator.reply(replyCtx, run.ac.signal, Object.keys(opts).length ? opts : undefined, (id) => { draftId = id; });
       if (run.ac.signal.aborted) return { error: '已取消', kind: 'cancel' };
       const finalView = floatCore.viewOf(acc.id);
       if (accountId !== ctx.activeId || (finalView.chatKey || '') !== reqChatKey) {
         return { error: '对话变了，请重新点', kind: 'input' };
       }
       const r = parseReply(raw);
+      if (r && r.reply && isDraftId(draftId)) { replyUse.got(draftId); r.draftId = draftId; }
       return r || { error: '没写出来，再试一次', kind: 'other' };
     } catch (e) {
       // 这个月额度用完（不是某家服务余额不足）：记下，AI 回复页马上变黄；再问一次服务器，补上额度后会自己恢复
@@ -980,6 +984,7 @@ function setupTranslateIpc(ctx) {
       if (replyRun) replyRun.ac.abort();
       draftStore().clearAll();
       aiStore().clearAll();
+      replyUse.clear();
       trDrafts.clear();
       const wc = ctx.shellView && ctx.shellView.webContents;
       if (wc && !wc.isDestroyed()) wc.send('dock:clear-session');

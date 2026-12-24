@@ -726,7 +726,8 @@ class Translator {
 
   // 发给来财的一个接口（ai/chat、ai/transcribe、ai/status、customers/*）。没登录团队抛出 NO_LOGIN
   // max：回答最多读多少字节（客户资料的查询最多约 1 MB，见 crm/customer-ipc.js），默认 256 KB
-  async callCloud(route, body, signal, { max, silentUpgrade } = {}) {
+  // silentUpgrade、silentAuth：426、401 / 403 只当这次没成，不弹更新、不退出登录
+  async callCloud(route, body, signal, { max, silentUpgrade, silentAuth } = {}) {
     if (!this.cloud()) throw { ...NO_LOGIN };
     // 刚更新完：等这次运行的第一次同步把新版本号报给来财（最多等 10 秒，见 main.js），不然来财按旧版本号回「版本太旧」。
     // 等的时候取消或超时了：马上结束，不发
@@ -739,7 +740,7 @@ class Translator {
     const reqV = body && body.v !== undefined ? body.v : PROTOCOL;
     const res = await this.post(`${c.server.replace(/\/+$/, '')}/api/device/${route}`,
       { 'Content-Type': 'application/json', Authorization: `Bearer ${c.token}` }, { v: PROTOCOL, ...body }, signal, Number.isFinite(max) && max > 0 ? max : MAX_BODY);
-    if ((res.status === 401 || res.status === 403) && typeof this.deps.onAuthFailure === 'function') {
+    if (!silentAuth && (res.status === 401 || res.status === 403) && typeof this.deps.onAuthFailure === 'function') {
       try { this.deps.onAuthFailure(res.status, res.json, c.token); } catch {}
     }
     const serverNoV2 = reqV > PROTOCOL && res.status === 426 && !(res.json && typeof res.json.min_version === 'string' && res.json.min_version);
@@ -814,7 +815,8 @@ class Translator {
 
   // 工作台的「AI 回复」（reply-ai.js 组装的 v2 结构化上下文 replyCtx）：v: 2、purpose: 'reply'、temperature: 0.4、max_tokens: 900，不重试，最多等 45 秒。
   // 返回模型的原话（由 reply-ai.js 解析）；失败抛出 { kind, text }。不占翻译的通道（this.busy）。signal：用户点了取消
-  async reply(replyCtx, signal, opts = {}) {
+  // onDraftId(id)：来财给了这份草稿的编号就告诉它（老服务端没有）
+  async reply(replyCtx, signal, opts = {}, onDraftId = null) {
     if (!this.cloud()) throw { kind: 'auth', text: '先登录团队才能使用 AI 回复' };
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort('timeout'), REPLY_TIMEOUT_MS);
@@ -830,10 +832,24 @@ class Translator {
       }
       const j = res.json;
       if (!res.ok) throw replyCloudError(res.status, j, res.retryAfter);
+      if (j && typeof j.draftId === 'string' && typeof onDraftId === 'function') onDraftId(j.draftId);
       return j && j.ok === true && typeof j.text === 'string' ? j.text.slice(0, 20000) : '';
     } finally {
       clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', stop);
+    }
+  }
+
+  // 告诉来财「AI 回复」的草稿放进输入框、复制还是改过（见 reply-use.js）。请求体只有这两样，不带 v（undefined 不会发出去）。
+  // 没成返回 null 或抛出，由 reply-use.js 吞掉
+  async replyUse({ draftId, event }) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort('timeout'), TIMEOUT_MS);
+    try {
+      const res = await this.callCloud('ai/reply-use', { v: undefined, draftId, event }, ac.signal, { silentUpgrade: true, silentAuth: true });
+      return res.ok ? res.json : null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

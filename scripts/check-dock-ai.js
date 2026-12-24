@@ -9,7 +9,8 @@
 // 6) 客户新消息感知：已有对话时左侧新消息到达，底部单行纯轻提示条（无重复按钮），点底部「帮我回」起草后清掉绿条并读取最新聊天记录；
 // 7) 复制粘贴友好：活跃选区重绘保护（选区期间 2 秒轮询不冲掉选区，选区清除后自动补画）与 user-select 纪律；
 // 8) 900x600 最小窗口 + 350px 右侧工作台排版不折成一字一行、不裁切；新对话可撤销；额度用完/报错/切对话恢复正常；
-// 9) 建议回复卡：按钮行放进输入框、换一版、简洁点、复制，350 宽一行放得下；改过的稿子带 aiText（AI 原文）发给 AI，AI 写出新稿后去掉。
+// 9) 建议回复卡：按钮行放进输入框、换一版、简洁点、复制，350 宽一行放得下；改过的稿子带 aiText（AI 原文）发给 AI，AI 写出新稿后去掉；
+// 10) 草稿用了没有（来财给了编号才报，见 reply-use.js）：放进输入框、复制成功才报，改字只报一次，填待填项不算改，老草稿用自己的编号，界面样子不变。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-dock-ai.js
 const path = require('path');
 const assert = require('assert');
@@ -1625,6 +1626,60 @@ const run = async () => {
     sayCall, savedAfterSay, failCall, cancelCall, regenCall, savedAfterNew, afterNewCall, revertSaved, revertCall,
   };
 
+  // 25) 草稿用了没有：每一步之后看报了什么（[编号, 哪一种]）
+  const usesOf = async (fn) => { window.__aiUses = []; await fn(); await window.__wait(80); return window.__aiUses; };
+  const cardOf = (i) => document.querySelectorAll('.ar-card')[i];
+  const typeIn = (box, str) => { box.focus(); for (const c of str) { box.value += c; box.dispatchEvent(new Event('input', { bubbles: true })); } box.blur(); };
+  const draftWith = async (extra) => {
+    window.__trReply = async () => ({ reply: 'Hi Emma, 5 USD each.', zh: '每盒 5 美金。', ...extra });
+    window.__btn('帮我回').click();
+    await window.__wait(120);
+    window.__trReply = null;
+  };
+  window.__push({ title: 'Emma Use', chatKey: '9999999999999999', aiDraft: null, aiCtx: { last: ['Price?'], incomingSig: 'sig-use' } });
+  await window.__wait(150);
+  const use = {};
+  // 没有编号的草稿（老的后台）：点什么都不报；顺便记下卡片的样子
+  await draftWith({});
+  const look = (c) => c.outerHTML.replace(/data-turn-idx="\d+"|data-k="[^"]*"/g, '');
+  const plain = look(cardOf(0));
+  use.noId = await usesOf(async () => {
+    window.__insertResult = 'ok'; window.__copyOk = true;
+    typeIn(cardOf(0).querySelector('.ar-reply'), ' x');
+    cardOf(0).querySelector('.ar-copy').click(); await window.__wait(40);
+    cardOf(0).querySelector('.ar-put').click();
+  });
+  // 有编号：刚写出来什么都不报，卡片和没编号的一模一样
+  use.arrive = await usesOf(() => draftWith({ draftId: 'ID-1' }));
+  use.sameLook = look(cardOf(1)) === plain;
+  // 没放进去、没复制上：不报
+  use.failed = await usesOf(async () => {
+    window.__insertResult = 'chat_changed'; window.__copyOk = false;
+    cardOf(1).querySelector('.ar-put').click(); await window.__wait(60);
+    cardOf(1).querySelector('.ar-copy').click();
+  });
+  window.__insertResult = 'ok'; window.__copyOk = true;
+  use.edit = await usesOf(async () => { typeIn(cardOf(1).querySelector('.ar-reply'), ' Thanks'); typeIn(cardOf(1).querySelector('.ar-reply'), ' a lot'); });
+  use.copy = await usesOf(() => cardOf(1).querySelector('.ar-copy').click());
+  use.insert = await usesOf(() => cardOf(1).querySelector('.ar-put').click());
+  // 新的一版用新编号；往上的旧卡还是报自己的；在稿子里按 Ctrl+回车也是放进输入框
+  await draftWith({ draftId: 'ID-2', reply: 'Hi Emma, 【价格】 each.' });
+  use.ctrlEnter = await usesOf(() => cardOf(2).querySelector('.ar-reply').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })));
+  use.oldCard = await usesOf(() => cardOf(1).querySelector('.ar-put').click());
+  // 只填待填项：不算改过
+  use.gapFill = await usesOf(async () => {
+    const b = cardOf(2).querySelector('.ar-reply');
+    b.focus();
+    b.setSelectionRange(11, 11);
+    b.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    b.value = 'Hi Emma, 5 USD each.';
+    b.dispatchEvent(new Event('input', { bubbles: true }));
+    b.blur();
+  });
+  await window.__wait(400);
+  use.saved = window.__last().d.turns.filter((t) => t.kind === 'draft').map((t) => t.draftId || '');
+  out.use = use;
+
   return out;
 };
 
@@ -2052,6 +2107,19 @@ app.whenReady().then(async () => {
   assert.deepStrictEqual(['aiText' in C.revertSaved, C.revertSaved.reply], [false, A0], '改回原样就没有 aiText');
   assert.deepStrictEqual(C.revertCall.map((t) => 'aiText' in t), [false], '改回原样的请求不带 aiText');
   assert.deepStrictEqual(r.emptyAndGapSync.savedDraft, { aiText: R1, edited: false }, `填待填项：有 aiText，不算改过：${JSON.stringify(r.emptyAndGapSync.savedDraft)}`);
+
+  // 25) 草稿用了没有
+  const U = r.use;
+  assert.deepStrictEqual(U.noId, [], '没有编号：什么都不报');
+  assert.deepStrictEqual([U.arrive, U.sameLook], [[], true], '刚写出来不报，卡片样子不变');
+  assert.deepStrictEqual(U.failed, [], '没放进去、没复制上：不报');
+  assert.deepStrictEqual(U.edit, [['ID-1', 'edit']], '改多少个字都只报一次');
+  assert.deepStrictEqual(U.copy, [['ID-1', 'copy']]);
+  assert.deepStrictEqual(U.insert, [['ID-1', 'insert']]);
+  assert.deepStrictEqual(U.ctrlEnter, [['ID-2', 'insert']], '新的一版用新编号，Ctrl+回车也报');
+  assert.deepStrictEqual(U.oldCard, [['ID-1', 'insert']], '旧卡报自己的编号');
+  assert.deepStrictEqual(U.gapFill, [], '只填待填项不算改过');
+  assert.deepStrictEqual(U.saved, ['', 'ID-1', 'ID-2'], '编号跟着各自的草稿交给主进程');
 
   console.log('AI 回复自然滚动对话流版 Electron 自检：全部通过');
   app.exit(0);
