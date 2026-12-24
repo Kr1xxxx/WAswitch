@@ -264,7 +264,7 @@ window.wa = new Proxy({}, { get: (_t, k) => {
       const rows = [...document.querySelectorAll('.ur-row')].map((r) => ({ h: r.getBoundingClientRect().height, two: r.querySelector('.ur-bub') ? 'said' : r.querySelector('.ur-what') ? 'owe' : '', done: r.classList.contains('done') }));
       // 第二行（客户的话在气泡里，我们欠的不加气泡）：一行，14px，放不下截掉（省略号），不换行
       const what = [...document.querySelectorAll('.ur-bub, .ur-what')].map((el) => ({ text: el.textContent, h: el.getBoundingClientRect().height, ellipsis: getComputedStyle(el).textOverflow, size: getComputedStyle(el).fontSize, bg: getComputedStyle(el).backgroundColor, right: el.getBoundingClientRect().right <= el.closest('.ur-open').getBoundingClientRect().right }));
-      const waits = [...document.querySelectorAll('.ur-row:not(.done) .ur-wait')].map((el) => ({ late: el.classList.contains('late'), color: getComputedStyle(el).color, sameLine: ((r, l) => Math.abs((r.top + r.bottom) / 2 - (l.top + l.bottom) / 2) <= 1)(el.getBoundingClientRect(), el.closest('.ur-l1').getBoundingClientRect()) }));
+      const waits = [...document.querySelectorAll('.ur-row:not(.done) .ur-wait')].map((el) => ({ late: el.classList.contains('late'), color: getComputedStyle(el).color, dot: ((b) => (b.content === 'none' ? '' : b.backgroundColor))(getComputedStyle(el, '::before')), sameLine: ((r, l) => Math.abs((r.top + r.bottom) / 2 - (l.top + l.bottom) / 2) <= 1)(el.getBoundingClientRect(), el.closest('.ur-l1').getBoundingClientRect()) }));
       return { bad, rows, what, waits };
     });
     const heads = () => js(() => [...document.querySelectorAll('.ur-sh')].map((x) => x.textContent));
@@ -294,7 +294,8 @@ window.wa = new Proxy({}, { get: (_t, k) => {
       assert.strictEqual(c.what[2].text, '发样品照片和批发价目表');
       assert.deepStrictEqual(c.waits.map((x) => x.late), [true, false, false, false], '只有等了一天以上的变色');
       assert(c.waits.every((x) => x.sameLine), '时间和名字在同一行');
-      assert.strictEqual(c.waits[0].color, 'rgb(171, 100, 0)', `一天以上是琥珀色 ${c.waits[0].color}`);
+      assert.strictEqual(c.waits[0].color, 'rgb(79, 52, 34)', `一天以上的字是琥珀 12 号 ${c.waits[0].color}`);
+      assert.deepStrictEqual(c.waits.map((x) => x.dot), ['rgb(255, 197, 61)', '', '', ''], '一天以上前面有琥珀色的点，别的没有');
       await shot(`unreplied-${label}`);
       // 点「已完成」展开：矮一些、一行、绿勾、钟点
       await js(() => document.querySelector('.ur-fold').click());

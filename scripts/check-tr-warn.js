@@ -576,7 +576,7 @@ function makeDock(trRun) {
     const xssWarn = '译文里有原文没有的内容：<img src=x onerror=alert(1)>';
     const code = waPage.PAINT_CODE(
       [{ id: 'false_4915111111111@c.us_M1', h: '0123456789abcdef', k: 'done', t: `详情见 ${URL_X}`, b: '', c: 0, o: 0, w: xssWarn }],
-      { light: { fsS: '12px', fsM: '14px', rS: '6px', text: '#60646c', strong: '#1c2024', line: '#d9d9e0', bad: '#ce2c31', warn: '#ab6400', warnBg: '#fff7c2', warnLine: '#e9c162', btn: '#e8e8ec', btnHover: '#e0e1e6', focus: '#5eb1ef' }, dark: {} }
+      { light: { fsS: '12px', fsM: '14px', rS: '6px', text: '#60646c', strong: '#1c2024', line: '#d9d9e0', bad: '#ce2c31', warn: '#4f3422', warnBg: '#fff7c2', warnLine: '#e9c162', btn: '#e8e8ec', btnHover: '#e0e1e6', focus: '#5eb1ef' }, dark: {} }
     );
     const paintCtx = {
       window: { addEventListener() {} },
