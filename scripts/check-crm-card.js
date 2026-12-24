@@ -328,6 +328,7 @@ app.whenReady().then(async () => {
     await click('.lc-link-btn');
     await wait(50);
     check(await has('.lc-linking') && (await texts('.lc-match-item strong')).join() === 'Nordic Beauty Lab', '点「关联已有客户」打开轻搜索并列出已有客户');
+    check((await texts('.lc-match-item span')).join() === '+49 30 999888 / 德国 / Eva Lindholm', '号码排最前，放不下时先截后面的联系人');
     await page(`window.__replies.push({ ok: true, customer: ${F}.customer({ id: 'c-9', version: 5, name: 'Nordic Beauty Lab', additional_phones: ['+4915123456789'] }) }); 1`);
     await click('.lc-match-pick');
     await wait(50);

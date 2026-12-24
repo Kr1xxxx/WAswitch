@@ -47,12 +47,12 @@
 }
 .tc-field.ro textarea { color: var(--sand-11); }
 .tc-sg { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: var(--hair) solid var(--amber-7); border-radius: var(--r-s); background: var(--amber-2); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.tc-sg small { font-size: var(--fs-s); line-height: 16px; color: var(--amber-11); }
+.tc-sg small { font-size: var(--fs-s); line-height: 16px; color: var(--amber-12); }
 .tc-err { padding: 0 6px; font-size: var(--fs-s); line-height: 16px; color: var(--red-11); }
 .tc-info { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; padding: 0 6px; font-size: var(--fs-s); line-height: 16px; color: var(--sand-11); }
 .tc-row { white-space: nowrap; }
 .tc-row b { margin-left: 4px; font-weight: var(--fw-regular); color: var(--sand-12); font-variant-numeric: tabular-nums; }
-.tc-tag { padding: 0 6px; border-radius: var(--r-s); background: var(--amber-3); color: var(--amber-11); white-space: nowrap; }
+.tc-tag { padding: 0 6px; border-radius: var(--r-s); background: var(--amber-3); color: var(--amber-12); white-space: nowrap; }
 .tc-foot { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 .tc-wait { margin-right: auto; padding-left: 6px; font-size: var(--fs-s); color: var(--sand-11); white-space: nowrap; }
 .tc-btn {

@@ -1812,7 +1812,7 @@ function create(api) {
       return [el('div', { class: 'lc-match-empty' }, tip)];
     }
     out.push(el('div', { class: 'lc-match-list' }, ...lp.items.map((c) => {
-      const sub = [textOf(c.country), textOf(c.contact), textOf(c.phone)].filter(Boolean).join(' / ');
+      const sub = [textOf(c.phone), textOf(c.country), textOf(c.contact)].filter(Boolean).join(' / ');
       const busy = lp.busyId === c.id;
       return el('div', { class: 'lc-match-item', 'data-id': c.id },
         el('div', { class: 'lc-match-info' },

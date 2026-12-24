@@ -3,7 +3,8 @@
 // 2) 底色本身有颜色的地方（黄色提示条和纠错建议、绿色更新卡）主按钮是墨底白字；会真的发出去的「发送」和「已放进」是绿色；
 // 3) 鼠标移上去、按下时底色跟着深一点，字色不变（绿色按钮的白字不会变黑）；不能点的不变；
 // 4) 橙色、灰色、墨色按钮的字和底对比度都不低于 4.5；橙底上没有白字（按钮里的图标、转圈也算）；
-// 5) 开着的开关、勾上的勾选框是墨色（--control-on）。
+// 5) 开着的开关、勾上的勾选框是墨色（--control-on）；
+// 6) 琥珀色的提示字、头像上的首字和底对比度都不低于 4.5。
 // 看的是组件总览页（scripts/visual/components.html）、通知弹窗和网页号上的悬浮小窗，算出来的颜色和用途变量比，不写死色值。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-primary.js
 const path = require('path');
@@ -38,6 +39,25 @@ function read(MAIN_BTN) {
     .flatMap((e) => [e, ...e.querySelectorAll('*')]).filter((e) => seen(e) && [getComputedStyle(e).color, getComputedStyle(e).stroke].includes(want.white)).map((e) => look(e).name);
   const on = [...document.querySelectorAll('.switch[aria-checked="true"], .dk-switch:checked, input[type="checkbox"]:not([role="switch"]):checked:enabled')].filter(seen).map(look);
   return { want, buttons, whites, on };
+}
+
+// 页面里跑：琥珀色的提示字、头像上的首字，和它真正的底色（半透明的一层层叠起来算）
+function readTips() {
+  const nums = (c) => { const n = c.match(/[\d.]+/g).map(Number); return n.length < 4 ? [...n, 1] : n; };
+  const css = (n) => { const i = document.createElement('i'); i.style.cssText = `transition: none; color: var(--${n})`; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
+  const amber = [css('amber-11'), css('amber-12')];
+  const under = (e) => {
+    const layers = [];
+    for (let n = e; n; n = n.parentElement) { const c = nums(getComputedStyle(n).backgroundColor); if (c[3] > 0) layers.push(c); if (c[3] === 1) break; }
+    return `rgb(${layers.reverse().reduce((b, c) => b.map((v, i) => v * (1 - c[3]) + c[i] * c[3]), [255, 255, 255]).join(', ')})`;
+  };
+  return [...document.querySelectorAll('body *')].flatMap((e) => {
+    const text = [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data.trim()).join('');
+    const cs = getComputedStyle(e);
+    if (!text || !e.getBoundingClientRect().width || cs.visibility !== 'visible') return [];
+    const kind = e.matches('.avatar') ? 'avatar' : amber.includes(cs.color) ? 'amber' : '';
+    return kind ? [{ kind, name: `${e.getAttribute('class') || e.tagName}「${text}」`, ink: cs.color, bg: under(e) }] : [];
+  });
 }
 
 const lum = (c) => {
@@ -98,6 +118,15 @@ app.whenReady().then(async () => {
     assert(on.length >= 3, `总览页里有开着的开关和勾上的勾选框：${on.length}`);
     for (const s of on) assert(s.bg === want['control-on'] && s.line === want['control-on'], `开着是墨色：${s.name} 底 ${s.bg}、边 ${s.line}，应为 ${want['control-on']}`);
 
+    // ---- 6. 黄色提示和头像上的字 ----
+    // 总览页里没放的几种提示，补在页面底色上一起看
+    await js(`(() => { for (const c of ['note warn', 'mark warn', 'dk-edited', 'ur-tag', 'ur-clock night', 'ur-manual-note', 'ar-note warn']) { const e = document.createElement('div'); e.className = c; e.textContent = c; document.body.append(e); } })()`);
+    const tips = await js(`(${readTips})()`);
+    const ambers = tips.filter((t) => t.kind === 'amber');
+    const avatars = tips.filter((t) => t.kind === 'avatar');
+    assert(ambers.length >= 20 && avatars.length >= 5, `总览页里有黄色提示和首字头像：${ambers.length}、${avatars.length}`);
+    for (const t of tips) assert(contrast(t.ink, t.bg) >= 4.5, `${t.name} 字 ${t.ink} 在底 ${t.bg} 上对比度 ${contrast(t.ink, t.bg).toFixed(2)}，要 4.5`);
+
     // ---- 通知弹窗的「打开」（自己的样式表，总览页里放不下） ----
     await w.loadFile(path.join(__dirname, '..', 'src', 'popup', 'index.html'));
     const pop = await js(`(() => { const b = document.createElement('button'); b.className = 'btn pri'; b.textContent = '打开'; document.body.append(b); return (${read})(${JSON.stringify(MAIN_BTN)}); })()`);
@@ -108,7 +137,7 @@ app.whenReady().then(async () => {
     const sel = await js(`(() => { const t = document.createElement('div'); t.className = 'tc'; t.innerHTML = '<div class="tc-foot"><button class="tc-btn primary" type="button">采用</button></div>'; document.body.append(t); return (${read})(${JSON.stringify(MAIN_BTN)}); })()`);
     assert.deepStrictEqual(sel.buttons.main.map((b) => [b.bg, b.ink]), [[want.primary, want['on-primary']]], '悬浮小窗的「采用」橙底墨字');
 
-    process.stderr.write(`主按钮颜色自检通过（${buttons.main.length} 个橙色、${buttons.off.length} 个不能点、${buttons.ink.length} 个墨色、${buttons.green.length} 个绿色，${on.length} 个开着的开关和勾选框，都看过平常、移上去、按下；通知弹窗、悬浮小窗）\n`);
+    process.stderr.write(`主按钮颜色自检通过（${buttons.main.length} 个橙色、${buttons.off.length} 个不能点、${buttons.ink.length} 个墨色、${buttons.green.length} 个绿色，${on.length} 个开着的开关和勾选框，${ambers.length} 处黄色提示、${avatars.length} 个首字头像，都看过平常、移上去、按下；通知弹窗、悬浮小窗）\n`);
     app.exit(0);
   } catch (e) {
     process.stderr.write(`主按钮颜色自检没通过：${e.stack || e}\n`);

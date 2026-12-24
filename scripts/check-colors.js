@@ -35,6 +35,9 @@ else {
 }
 // 旧账号颜色（0.5.12 以前存在配置和团队后台里）都要换成同位置的新颜色
 Object.entries(R.LEGACY).forEach(([old, i]) => { if (R.accountColor(old.toUpperCase()) !== R.ACCOUNT_COLORS[i]) bad.push(`旧颜色 ${old} 没换成 ${R.ACCOUNT_COLORS[i]}`); });
+// 首字头像：账号的 6 种颜色和认不出来的颜色，底色都是同色系 11 号
+for (const [i, [f]] of R.ACCOUNT.entries()) if (R.avatarColor(R.ACCOUNT_COLORS[i]) !== R.hex(f, 11)) bad.push(`${f} 账号的头像底色不是 11 号`);
+if (R.avatarColor('') !== R.hex('slate', 11)) bad.push('没有颜色的账号，头像底色不是 slate 11 号');
 if (R.accountColor('#123456') !== '' || R.accountFamily('') !== 'slate' || R.accountFamily(R.ACCOUNT_COLORS[0]) !== 'green') bad.push('accountColor / accountFamily 不对');
 for (const c of [...R.ACCOUNT_COLORS, ...R.AVATAR_COLORS]) if (!Object.values(R.light).some((s) => s.includes(c))) bad.push(`颜色 ${c} 不在色阶里`);
 

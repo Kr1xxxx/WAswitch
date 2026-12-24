@@ -225,7 +225,7 @@ function emojiImg(a, size) {
 }
 function avatarOf(a, extra = '') {
   const img = emojiImg(a, 24);
-  return h('span', { class: `avatar${img ? ' emoji' : ''}${extra}`, style: img ? null : { background: a.color } }, img || a.name.trim().charAt(0) || '?');
+  return h('span', { class: `avatar${img ? ' emoji' : ''}${extra}`, style: img ? null : { background: RADIX.avatarColor(a.color) } }, img || a.name.trim().charAt(0) || '?');
 }
 // 列表里名字前面的小图标（以前是颜色小方块）
 const mini = (a) => emojiImg(a, 16) || h('span', { class: 'sw', style: { background: a ? a.color : 'var(--sand-7)' } });
@@ -2624,7 +2624,7 @@ function editorPage(id) {
     const names = (list) => (list || []).map((n) => `「${n}」`).join('、');
     const webOthers = names(d.otherDirect);
     const liteOthers = names(d.otherLiteDirect);
-    const liteDirectHint = h('span', { class: 'hint', style: { color: 'var(--amber-11)' } });
+    const liteDirectHint = h('span', { class: 'hint', style: { color: 'var(--amber-12)' } });
     const drawLiteDirect = () => {
       const direct = !proxyInput.value.trim();
       const lite = mode === 'lite';
