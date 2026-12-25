@@ -1,5 +1,5 @@
 /* ---------- 顶栏「常用资料」（shelf-ui.js）：顶栏下面一条，文件有几行就多高，最多三行（main.js 的 shelfHeight），WhatsApp 页面往下让 ---------- */
-.shelf { flex: none; height: calc(18px + 38px * var(--shelf-rows, 3)); box-sizing: border-box; display: flex; gap: 12px; padding: 10px 10px 10px 14px; border-top: var(--hair) solid var(--line); border-bottom: var(--hair) solid var(--line); background: var(--paper); }
+.shelf { flex: none; height: calc(18px + 38px * var(--shelf-rows, 1)); box-sizing: border-box; display: flex; gap: 12px; padding: 10px 10px 10px 14px; border-top: var(--hair) solid var(--line); border-bottom: var(--hair) solid var(--line); background: var(--paper); }
 #shelf[hidden] { display: none; }
 /* 上下各一条细线；顶栏自己的底线这时不画（不叠两条）。下面盖着 WhatsApp 页面时下线也不画，页面四周的留白就是分隔（和顶栏一样） */
 body.shelf-on #topbar { border-bottom-color: transparent; }

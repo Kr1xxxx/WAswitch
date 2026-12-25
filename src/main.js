@@ -2181,8 +2181,7 @@ const viewVisible = (id) => winShown() && viewShown(id);
 let lastViewBounds = null;
 let laidFor = ''; // 上次排版时显示着的网页号
 // 卡片里顶栏下面、工作台左边那块（#body 减去 #panel），四边再各收 VIEW_INSET
-function accountBounds() {
-  const { width, height } = win.getContentBounds();
+function accountBounds(width, height) {
   const side = sideWidth();
   const top = TOPBAR + (aiRequest ? AIBAR : 0) + (shelfShown() ? shelfHeight(shelfRows) : 0);
   return {
@@ -2200,7 +2199,7 @@ function shellFirst() {
   const [w, h] = win.getContentSize();
   const sb = shellView.getBounds();
   if (sb.width !== w || sb.height !== h) return false; // 窗口自己变了大小：马上排
-  const [a, b] = [lastViewBounds, accountBounds()];
+  const [a, b] = [lastViewBounds, accountBounds(w, h)];
   if (a.x !== b.x) return b.x < a.x;
   return a.y !== b.y || b.width < a.width;
 }
@@ -2219,7 +2218,7 @@ function layout() {
   shellView.setBounds({ x: 0, y: 0, width, height });
   const onAccount = page === 'account';
   // 不在账号页（设置、内存页等）时账号页面都藏着，保持原来的尺寸，回来时 WhatsApp 不用重新排版
-  const bounds = onAccount || !lastViewBounds ? accountBounds() : lastViewBounds;
+  const bounds = onAccount || !lastViewBounds ? accountBounds(width, height) : lastViewBounds;
   if (onAccount) lastViewBounds = bounds;
   laidFor = onAccount && viewVisible(activeId) ? activeId : '';
   const winHidden = !winShown();
@@ -2411,7 +2410,6 @@ function pushState() {
     panelOpen: panelShown(),
     panelTab,
     shelfOpen: shelfShown(), // 只有开没开；文件名由界面自己 shelf:list 取，不放进状态
-    shelfRows,
     lockChoices: memory.LOCK_CHOICES,
     popupChoices: memory.POPUP_SECONDS,
     // 分组：每组带上未读总数，折叠后组头上也能看到

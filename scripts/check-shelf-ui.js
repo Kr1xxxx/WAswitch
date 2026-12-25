@@ -40,11 +40,7 @@ app.whenReady().then(async () => {
   await w.loadFile(path.join(__dirname, '..', 'src', 'shell', 'index.html'));
   const js = (f, ...a) => w.webContents.executeJavaScript(`(${f})(${a.map((x) => JSON.stringify(x)).join(',')})`);
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  // 和主进程一样：界面报了行数就带着它再推一次状态
-  const state = async (x) => {
-    await js((st) => window.__cbs.state({ ...st, shelfRows: window.__rows || 1 }), x); await wait(200);
-    await js((st) => window.__cbs.state({ ...st, shelfRows: window.__rows || 1 }), x); await wait(100);
-  };
+  const state = async (x) => { await js((st) => window.__cbs.state(st), x); await wait(200); };
   const lineCount = (v) => Math.min(3, new Set(v.rows.map((r) => Math.round(r.box.t))).size || 1);
   const sizeTo = async (width, height) => { w.setContentSize(width, height); await wait(400); };
   const shot = async (name) => { if (process.env.SHOT_DIR) fs.writeFileSync(path.join(process.env.SHOT_DIR, `${name}.png`), (await w.webContents.capturePage()).toPNG()); };

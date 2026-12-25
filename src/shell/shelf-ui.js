@@ -14,14 +14,16 @@ const sh = {
 const $shelf = document.getElementById('shelf');
 const shFn = (k) => (window.wa && typeof window.wa[k] === 'function' ? window.wa[k] : null);
 
-// 文件排成几行（最多三行，再多在里面滚）：告诉主进程，资料条和 WhatsApp 页面一起按这个高
+// 文件排成几行（最多三行，再多在里面滚）：资料条按这个高，也告诉主进程，WhatsApp 页面让开一样多
 function shCountRows() {
   const list = sh.open && shFn('shelfRows') ? $shelf.querySelector('.sf-list') : null;
   if (!list || (!sh.files && !sh.err)) return;
   const tops = new Set([...list.children].map((x) => x.offsetTop));
-  window.wa.shelfRows(Math.max(1, Math.min(3, tops.size)));
+  const rows = Math.max(1, Math.min(3, tops.size));
+  $shelf.style.setProperty('--shelf-rows', String(rows));
+  window.wa.shelfRows(rows);
 }
-new ResizeObserver(shCountRows).observe($shelf);
+new ResizeObserver(() => requestAnimationFrame(shCountRows)).observe($shelf); // 等一帧再改高度，不在量尺寸的回调里改
 
 async function shLoad(create) {
   if (!sh.open || !shFn('shelfList')) return;
@@ -104,7 +106,6 @@ function renderShelf() {
   const want = !!(s && s.shelfOpen && s.page === 'account' && acc && acc.mode !== 'lite' && !s.locked && !s.loginLocked && !isUpgradePage());
   $shelf.hidden = !want;
   document.body.classList.toggle('shelf-on', want);
-  if (s && s.shelfRows) $shelf.style.setProperty('--shelf-rows', String(s.shelfRows));
   if (want && !sh.open) {
     sh.open = true;
     sh.files = null;
