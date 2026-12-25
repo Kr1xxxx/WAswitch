@@ -81,6 +81,10 @@ app.whenReady().then(async () => {
       const on = rows.find((r) => r.classList.contains('on'));
       const btns = document.querySelector('.sticky-btns');
       const save = [...btns.querySelectorAll('button')];
+      // 底栏贴着卡片底边：滚在中间、滚到头都一样，下面不露出一条内容
+      const box = document.getElementById('content');
+      const flush = [0, box.scrollHeight].map((y) => { box.scrollTop = y; return Math.round(btns.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom); });
+      box.scrollTop = 0;
       const emoji = document.querySelector('.emoji-btn');
       const proxyHint = [...document.querySelectorAll('.ed-proxy-body > .hint')].map((h) => h.textContent);
       return {
@@ -101,6 +105,8 @@ app.whenReady().then(async () => {
         proxyPh: document.querySelector('[aria-label="代理地址"]').getAttribute('placeholder'),
         btnsRight: getComputedStyle(btns).justifyContent === 'flex-end' && save[0].textContent === '取消' && save[1].classList.contains('primary'),
         proxyHint,
+        scrolls: box.scrollHeight > box.clientHeight + 1,
+        flush,
       };
     })()`);
     const webNew = { id: null, isNew: true, name: '', note: '', phone: '', color: '#30a46c', emoji: '', mode: 'web', primary: false, primaryName: 'Berlin Salon',
@@ -125,6 +131,7 @@ app.whenReady().then(async () => {
       assert.equal(l.onLook.bg, rgb(RADIX.hex('gold', 4)), `${tag}: selected row background is --well-hover`);
       assert.equal(l.notePh, null, 'note input has no placeholder');
       assert.ok(/socks5:\/\/127\.0\.0\.1:7891/.test(l.proxyPh), 'proxy placeholder keeps the format example');
+      if (l.scrolls) assert.deepStrictEqual(l.flush, [0, 0], `${tag}: footer flush with the card bottom ${l.flush}`);
       assert.ok(l.btnsRight, `${tag}: 取消 / 保存 right-aligned, cancel first`);
       assert.ok(!l.proxyHint.some((t) => /重新扫码/.test(t)), 'new account has no reload hint');
     }

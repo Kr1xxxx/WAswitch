@@ -24,6 +24,10 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
     // 轻量号：常用资料只给网页号，切到这个号时拖动要被拒（fixtures/view-inset-main.js 最后一段）
     id: '2', name: '轻量号', color: '#2563EB', proxy: `socks5://127.0.0.1:${dead}`, mode: 'lite', primary: false,
     fingerprint: { version: 2, os: process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux', region: 'SG', seed: 2 },
+  }, {
+    // 不走代理的网页号：页面由 fixtures/view-inset-main.js 自己给，能真的显示出来，拿来查收侧栏、开关工作台时谁先谁后
+    id: '3', name: '能打开的号', color: '#EA580C', proxy: '', mode: 'web', primary: false,
+    fingerprint: { version: 2, os: process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux', region: 'SG', seed: 3 },
   }]));
   const child = spawn(electron, ['--no-sandbox', path.join(__dirname, 'fixtures', 'view-inset-main.js')],
     { env: { ...process.env, WASWITCH_TEST_PROFILE: profile }, stdio: ['ignore', 'ignore', 'pipe'] });

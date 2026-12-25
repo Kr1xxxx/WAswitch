@@ -8,10 +8,20 @@ const sh = {
   files: null, // null：还没列出来；[] 空文件夹
   err: false,
   seq: 0, // 每次列、每次关加一：晚到的旧结果丢掉
+  ready: null, // 打开后第一次列文件的 promise（shell.js 的 shellPainted 等它）
   sig: '',
 };
 const $shelf = document.getElementById('shelf');
 const shFn = (k) => (window.wa && typeof window.wa[k] === 'function' ? window.wa[k] : null);
+
+// 文件排成几行（最多三行，再多在里面滚）：告诉主进程，资料条和 WhatsApp 页面一起按这个高
+function shCountRows() {
+  const list = sh.open && shFn('shelfRows') ? $shelf.querySelector('.sf-list') : null;
+  if (!list || (!sh.files && !sh.err)) return;
+  const tops = new Set([...list.children].map((x) => x.offsetTop));
+  window.wa.shelfRows(Math.max(1, Math.min(3, tops.size)));
+}
+new ResizeObserver(shCountRows).observe($shelf);
 
 async function shLoad(create) {
   if (!sh.open || !shFn('shelfList')) return;
@@ -85,6 +95,7 @@ function shDraw() {
     h('div', { class: 'sf-list', role: 'list', 'aria-label': '常用资料' }, ...list),
     h('div', { class: 'sf-side' }, h('button', { class: 'btn sm sf-open', type: 'button', onclick: shOpenDir }, '打开资料文件夹')));
   if (keep) for (const r of $shelf.querySelectorAll('.sf-row')) if (r.dataset.name === keep) { r.focus(); break; }
+  shCountRows();
 }
 
 // 每次主进程推状态都调；只在开、关、列表变了时重画（推状态很频繁，拖到一半不能重画）
@@ -93,12 +104,13 @@ function renderShelf() {
   const want = !!(s && s.shelfOpen && s.page === 'account' && acc && acc.mode !== 'lite' && !s.locked && !s.loginLocked && !isUpgradePage());
   $shelf.hidden = !want;
   document.body.classList.toggle('shelf-on', want);
+  if (s && s.shelfRows) $shelf.style.setProperty('--shelf-rows', String(s.shelfRows));
   if (want && !sh.open) {
     sh.open = true;
     sh.files = null;
     sh.err = false;
     shDraw();
-    shLoad(true); // 第一次打开时把文件夹建出来
+    sh.ready = shLoad(true); // 第一次打开时把文件夹建出来
   } else if (!want && sh.open) {
     sh.open = false;
     sh.seq += 1;

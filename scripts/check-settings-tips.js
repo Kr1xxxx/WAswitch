@@ -75,7 +75,7 @@ app.whenReady().then(async () => {
     const look = seen[0];
     for (const hd of seen) {
       assert.strictEqual(hd.cls, 'sec-h', `小标题用同一个类：${JSON.stringify(hd)}`);
-      assert.deepStrictEqual([hd.size, hd.weight, hd.color, hd.indent], ['12px', '600', look.color, 4], `小标题一个样子：${JSON.stringify(hd)}`);
+      assert.deepStrictEqual([hd.size, hd.weight, hd.color, hd.indent], ['12px', '600', look.color, 16], `小标题一个样子：${JSON.stringify(hd)}`);
     }
     for (const t of ['消息提醒', '接收通知的账号', '翻译服务', '行业词汇', '别让号掉线']) assert(seen.some((x) => x.text === t), `有小标题「${t}」`);
     await go('translate');
@@ -83,7 +83,7 @@ app.whenReady().then(async () => {
 
     // ---- 5. 快捷键、时间、关于页 ----
     await go('general', { canLoginItem: true });
-    const keys = await js(() => [...document.querySelectorAll('.setrow')].filter((r) => r.querySelector('.chip')).map((r) => [r.querySelector('.title').textContent, r.querySelector('.chip').textContent, !!r.querySelector('.desc')]));
+    const keys = await js(() => [...document.querySelectorAll('.setrow')].filter((r) => r.querySelector('kbd')).map((r) => [r.querySelector('.title').textContent, r.querySelector('kbd').textContent, !!r.querySelector('.desc')]));
     assert.deepStrictEqual(keys, [['切换到第几个账号', 'Ctrl + 1 … 9', false], ['立即锁定聊天', 'Ctrl + L', false]], `快捷键两行：${JSON.stringify(keys)}`);
     const times = await js(() => {
       const now = new Date();

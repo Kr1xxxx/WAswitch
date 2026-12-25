@@ -1,6 +1,6 @@
 // 顶栏「常用资料」（src/shell/shelf-ui.js）：真的 shell 页面 + 假的主进程（fixtures/shelf-fake-preload.js），窗口 900×600 和 1440×900。
 //   1. 顶栏按钮在「刷新」和「工作台」之间，aria-pressed 跟着开没开；轻量号没有这个按钮，资料条也不显示
-//   2. 资料条的高度和 main.js 的 SHELF 一样（WhatsApp 页面往下让的就是这么多）；打开时列一次（建文件夹）
+//   2. 资料条文件有几行就多高（最多三行），和 main.js 的 shelfHeight 一样（WhatsApp 页面往下让的就是这么多）；打开时列一次（建文件夹）
 //   3. 每一行都在资料条里，不被裁，文件名一行、放不下省略、悬停看全名；「打开资料文件夹」不折行
 //   4. 文件名按文字放，不当 HTML，显示时去掉方向控制字符；空文件夹、打不开的提示
 //   5. dragstart 不让网页自己拖，把这一行的名字交给主进程；行上按回车在文件夹中显示（选字时的回车不算）；Esc 关
@@ -15,7 +15,8 @@ const { app, BrowserWindow } = require('electron');
 app.disableHardwareAcceleration();
 app.on('window-all-closed', () => {});
 
-const SHELF = Number(/const SHELF = (\d+);/.exec(fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8'))[1]);
+const [, H0, H1] = /const shelfHeight = \(rows\) => (\d+) \+ (\d+) \* rows;/.exec(fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8'));
+const shelfHeight = (rows) => Number(H0) + Number(H1) * rows;
 const accounts = [
   { id: 'a1', name: '德国客户号', color: '#3b82f6', emoji: '', mode: 'web' },
   { id: 'l1', name: '法国轻量号', color: '#f59e0b', emoji: '', mode: 'lite' },
@@ -39,7 +40,12 @@ app.whenReady().then(async () => {
   await w.loadFile(path.join(__dirname, '..', 'src', 'shell', 'index.html'));
   const js = (f, ...a) => w.webContents.executeJavaScript(`(${f})(${a.map((x) => JSON.stringify(x)).join(',')})`);
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const state = async (x) => { await js((st) => window.__cbs.state(st), x); await wait(200); };
+  // 和主进程一样：界面报了行数就带着它再推一次状态
+  const state = async (x) => {
+    await js((st) => window.__cbs.state({ ...st, shelfRows: window.__rows || 1 }), x); await wait(200);
+    await js((st) => window.__cbs.state({ ...st, shelfRows: window.__rows || 1 }), x); await wait(100);
+  };
+  const lineCount = (v) => Math.min(3, new Set(v.rows.map((r) => Math.round(r.box.t))).size || 1);
   const sizeTo = async (width, height) => { w.setContentSize(width, height); await wait(400); };
   const shot = async (name) => { if (process.env.SHOT_DIR) fs.writeFileSync(path.join(process.env.SHOT_DIR, `${name}.png`), (await w.webContents.capturePage()).toPNG()); };
   const calls = () => js(() => window.__calls.slice());
@@ -87,17 +93,19 @@ app.whenReady().then(async () => {
     assert.deepStrictEqual(v.acts, ['刷新', '常用资料', '工作台', '账号菜单'], `顶栏按钮顺序 ${v.acts}`);
     assert.strictEqual(v.pressed, 'true');
     assert.ok(v.shown, '资料条该显示');
-    assert.strictEqual(v.height, SHELF, `资料条高 ${v.height}，main.js 的 SHELF 是 ${SHELF}`);
+    assert.strictEqual(v.height, shelfHeight(lineCount(v)), `资料条高 ${v.height}，${lineCount(v)} 行该是 ${shelfHeight(lineCount(v))}`);
     assert.ok(Math.abs(v.bar.t - v.top.b) < 0.5 && Math.abs(v.body.t - v.bar.b) < 0.5, `资料条夹在顶栏和 #body 中间 ${JSON.stringify([v.top, v.bar, v.body])}`);
     assert.deepStrictEqual(await calls(), [['shelfList', true]], '打开时列一次，要建文件夹');
 
     // 2) 两种大小下都不被裁
+    const seenRows = new Set();
     for (const [W, H] of [[900, 600], [1440, 900]]) {
       for (const panelOpen of [false, true]) {
         await sizeTo(W, H);
         await state({ ...base, panelOpen });
         v = await view();
-        assert.strictEqual(v.height, SHELF, `${W}×${H} 资料条高 ${v.height}`);
+        assert.strictEqual(v.height, shelfHeight(lineCount(v)), `${W}×${H} 资料条高 ${v.height}，${lineCount(v)} 行`);
+        seenRows.add(lineCount(v));
         assert.strictEqual(v.rows.length, FILES.length, `${W}×${H} 行数 ${v.rows.length}`);
         assert.ok(v.list.sw <= v.list.cw, `${W}×${H} 资料条横向溢出 ${JSON.stringify(v.list)}`);
         for (const r of v.rows) {
@@ -122,6 +130,7 @@ app.whenReady().then(async () => {
         if (!panelOpen) await shot(`shelf-${W}x${H}`);
       }
     }
+    assert.ok(seenRows.size > 1, `窄窗口行数多、宽窗口行数少，高度跟着变 ${[...seenRows]}`);
     assert.strictEqual(v.bold, 0, '文件名里的 <b> 是文字，不是元素');
     await sizeTo(900, 600);
     await state(base);
@@ -162,6 +171,7 @@ app.whenReady().then(async () => {
     assert.deepStrictEqual([v.rows.length, v.msg], [0, [{ text: '资料文件夹是空的。', bad: false }]]);
     assert.ok(v.open && !v.open.wrap, '空的时候也有「打开资料文件夹」');
     await shot('shelf-empty-900x600');
+    assert.strictEqual(await js(() => window.__rows), 1, '空文件夹只占一行');
     await setList({ ok: false, reason: 'unusable' });
     await js(() => window.__cbs.shelfRefresh());
     await wait(100);

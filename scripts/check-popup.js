@@ -80,6 +80,9 @@ app.whenReady().then(async () => {
   assert.match(await page('document.querySelector(".nt .cnt").textContent'), /2 条/, '同一客户 2 条');
   assert.match(await page('document.querySelector(".nt .acc").textContent'), /销售 DE/, '写哪个号收到的');
   assert.match(await page('document.querySelector(".nt .txt").textContent'), /Liefertermin/, '写最后一条消息');
+  // 一叠里只有最上面那张的「打开」是橙的（一个页面一个橙色主按钮）
+  const openBg = await page('[...document.querySelectorAll(".nt .btn.pri")].map((b) => getComputedStyle(b).backgroundColor)');
+  assert(openBg[0] === 'rgb(217, 119, 87)' && openBg[1] !== openBg[0] && openBg[2] === openBg[1], `只有最新那张的「打开」是橙的 ${openBg}`);
   await shot('popup-stack.png');
 
   // 时间文字：一小时内写“现在”“N 分钟前”，更早的按日历日写（隔夜还在的卡片不能只写钟点）。

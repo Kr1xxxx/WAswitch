@@ -108,7 +108,7 @@ const helpers = () => {
       wrapped: labels.filter((el) => !one(el)).map((el) => el.textContent.trim()),
       clipped: clipped.map((el) => el.textContent.trim()),
       barOverlap,
-      pinned: bar ? Math.abs(bar.getBoundingClientRect().bottom + 12 - panel.bottom) <= 1 : null,
+      pinned: bar ? Math.abs(bar.getBoundingClientRect().bottom + 16 - panel.bottom) <= 1 : null,
       noXScroll: document.querySelector('.ar-talk') ? document.querySelector('.ar-talk').scrollWidth <= document.querySelector('.ar-talk').clientWidth + 1 : true,
     };
   };
@@ -460,7 +460,7 @@ const run = async () => {
       const tabs = document.querySelector('.wb-tabs').getBoundingClientRect();
       const talk = document.querySelector('.ar-talk').getBoundingClientRect();
       const card = document.querySelector('.ar-composer').getBoundingClientRect();
-      return { belowTabs: b.top >= tabs.bottom, aboveTalk: b.bottom <= talk.top + 0.5, right: Math.abs(b.right - card.right) <= 1, inBox: !!window.__btn('新对话').closest('.ar-composer') };
+      return { belowTabs: b.top >= tabs.bottom, aboveTalk: b.bottom <= talk.top + 0.5, right: Math.abs((b.right - parseFloat(getComputedStyle(window.__btn('新对话')).paddingRight)) - (card.right - 12)) <= 1, inBox: !!window.__btn('新对话').closest('.ar-composer') };
     })(),
   };
 
@@ -554,6 +554,26 @@ const run = async () => {
     insertedFromEarlier: window.__inserted.slice(),
     lay: window.__layout(),
   };
+
+  // 滚动区变矮（打开常用资料、窗口变小）：原来在最底下的还在最底下；往上翻着看旧稿时不动
+  {
+    const t = document.querySelector('.ar-talk');
+    const ar1 = document.querySelector('.ar');
+    const atEnd = () => t.scrollTop + t.clientHeight >= t.scrollHeight - 2;
+    t.scrollTop = t.scrollHeight;
+    await window.__wait(60);
+    const h0 = t.clientHeight;
+    ar1.style.flex = `0 0 ${ar1.clientHeight - 90}px`;
+    await window.__wait(60);
+    out.talkStick = { shorter: t.clientHeight < h0, end: atEnd() };
+    t.scrollTop = 0;
+    await window.__wait(60);
+    ar1.style.flex = '';
+    await window.__wait(60);
+    out.talkStick.up = t.scrollTop;
+    t.scrollTop = t.scrollHeight;
+    await window.__wait(60);
+  }
 
   // 6) 复制按钮与 user-select 纪律检查
   window.__copies = [];
@@ -652,6 +672,11 @@ const run = async () => {
     isEmpty: !!document.querySelector('.ar-empty'),
     emptyQuotes: [...document.querySelectorAll('.ar-empty .ar-q')].map((x) => x.textContent),
     undoText: document.querySelector('.undo-text') ? document.querySelector('.undo-text').textContent : '',
+    // 撤销条放在对话区里，不盖住下面的「帮我回」和输入框
+    undoClear: (() => {
+      const u = document.querySelector('.undo').getBoundingClientRect();
+      return u.top >= document.querySelector('.ar-talk').getBoundingClientRect().top && u.bottom <= document.querySelector('.ar-composer').getBoundingClientRect().top;
+    })(),
   };
   document.querySelector('.undo-btn').click();
   await window.__wait(150);
@@ -1871,6 +1896,7 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.multiRoundFlow.cardCount, 2, '第 2/3 轮两张建议白卡同时直接可见');
   assert.strictEqual(r.multiRoundFlow.firstCardHasZh, true);
   assert.strictEqual(r.multiRoundFlow.scrolledToBottom, true, '新回复生成后自动滚到底部');
+  assert.deepStrictEqual(r.talkStick, { shorter: true, end: true, up: 0 }, `对话区变矮后还停在最底下，往上翻着时不动：${JSON.stringify(r.talkStick)}`);
   assert.deepStrictEqual(r.multiRoundFlow.insertedFromEarlier, [R1]);
   assert.deepStrictEqual([r.multiRoundFlow.lay.wrapped, r.multiRoundFlow.lay.clipped], [[], []], JSON.stringify(r.multiRoundFlow.lay));
 
@@ -1905,6 +1931,7 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.clearUndo.afterClear.isEmpty, true);
   assert.deepStrictEqual(r.clearUndo.afterClear.emptyQuotes, ['Can we do 60 pcs in 18" and 40 pcs in 20"?'], '清空回 0 轮空态后展示客户最新原话预览');
   assert.strictEqual(r.clearUndo.afterClear.undoText, '已开启新对话');
+  assert.strictEqual(r.clearUndo.afterClear.undoClear, true, '撤销条在对话区里，不盖住「帮我回」和输入框');
   assert.strictEqual(r.clearUndo.afterClear.newBtnHidden, true, '清空后「新对话」藏起来');
   assert.strictEqual(r.clearUndo.afterClear.topGone, true, '没有对话时最上面那一行不占地方');
   assert.strictEqual(r.clearUndo.afterClear.focusOnAsk, true, '点了「新对话」焦点落到输入框，不掉到页面上');

@@ -490,6 +490,7 @@ async function arSend(text, label = '', topic = '') {
   arSyncIncoming(dk.st);
   arSave();
   arRender(true);
+  fxPlay($panel.querySelector('.ar-latest > .ar-ai'));
 }
 
 // ---- 待填项柔和标黄与就地编辑同步（绝不阻断放进输入框） ----
@@ -910,7 +911,7 @@ function arTalk(st) {
     const last = st.aiCtx && Array.isArray(st.aiCtx.last) ? st.aiCtx.last.slice(-3) : [];
     const emptyKids = [];
     if (last.length) {
-      emptyKids.push(h('div', { class: 'ar-ctx-head' }, h('span', null, `客户刚发来（最近 ${last.length} 句）`)));
+      emptyKids.push(h('div', { class: 'ar-ctx-head' }, h('span', null, '客户刚发来')));
       emptyKids.push(h('div', { class: 'ar-quotes' }, ...last.map((t) => h('div', { class: 'ar-q' }, h('div', { class: 'ar-q-t' }, t)))));
     }
     const note = arNote();
@@ -1271,6 +1272,15 @@ document.addEventListener('focusout', (e) => {
   setTimeout(() => arRender(false), 0);
 });
 
+// 对话滚在最底下时，滚动区变矮、变高（打开常用资料、解锁、改窗口大小）以后还在最底下，最新那版草稿不会被切掉
+const arTalkSize = new ResizeObserver((list) => { for (const { target: t } of list) if (t._end) t.scrollTop = t.scrollHeight; });
+function arStick(talk, end) {
+  talk._end = end;
+  talk.addEventListener('scroll', () => { talk._end = talk.scrollTop + talk.clientHeight >= talk.scrollHeight - 2; });
+  arTalkSize.disconnect();
+  arTalkSize.observe(talk);
+}
+
 function arRender(force = false) {
   if (!arVisible()) return;
   const host = $panel.querySelector('.ar-host');
@@ -1335,6 +1345,7 @@ function arRender(force = false) {
   } else {
     talk.scrollTop = keepScroll;
   }
+  arStick(talk, ar.bottom || atEnd);
   ar.bottom = false;
   if (focusK) {
     const el = host.querySelector(`[data-k="${focusK}"]`);
