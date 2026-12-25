@@ -145,7 +145,7 @@
         <button class="row tool-row on"><span class="avatar tool"><i data-ico="message-circle-more" data-size="18"></i></span><span class="name">待回复</span><span class="pill">4</span></button>
         <button class="row tool-row" data-force="hover"><span class="avatar tool"><i data-ico="message-circle-plus" data-size="18"></i></span><span class="name">开聊</span></button>
       </div>
-      <div class="foot"><button class="icon-btn" aria-label="设置"><i data-ico="settings" data-size="18"></i></button><button class="icon-btn bell on" aria-label="未读总览"><i data-ico="bell" data-size="18"></i><span class="dot">15</span></button></div>
+      <div class="foot"><button class="icon-btn" aria-label="设置"><i data-ico="settings" data-size="18"></i></button><button class="icon-btn bell on" aria-label="未读总览"><i data-ico="bell" data-size="18"></i><span class="pill quiet">15</span></button></div>
       <div class="membox"><div class="top"><span>内存</span><b>1.2 GB</b></div><div class="bars"><span style="width: 60%; background: var(--green-9)"></span><span style="width: 40%; background: var(--violet-9)"></span></div></div>
       <div class="membox warn"><div class="top"><span>内存</span><b>3.4 GB</b></div><div class="bars"><span style="width: 100%; background: var(--amber-9)"></span></div></div>
       <div class="membox bad"><div class="top"><span>内存</span><b>4.1 GB</b></div><div class="bars"><span style="width: 100%; background: var(--red-9)"></span></div></div>
@@ -153,6 +153,7 @@
     <div class="side-col">
       <button class="back"><i data-ico="chevron-left" data-size="16"></i>返回</button>
       <button class="tab on">快捷设置</button>
+      <div class="tab-group">分项设置</div>
       <button class="tab">翻译</button>
       <button class="tab">通知</button>
     </div>
@@ -210,12 +211,16 @@
 
   <section data-shot="workbench-compose">
     <h2>工作台：写回复</h2>
-    <!-- 翻译页写回复：「回复」那一行右边是自动翻译开关；没有译文时「翻译」是主按钮、「放进输入框」不能点 -->
+    <!-- 翻译页写回复：「回复」那一行右边是自动翻译开关；写了字、还没有译文时「翻译」是主按钮、「放进输入框」不能点 -->
     <div class="dk-compose" style="width: 350px; border-top: 0; padding-bottom: 0">
       <div class="dk-head"><span class="dk-label">回复</span><span class="wb-tools"><select class="dk-mini" aria-label="收到用的模式"><option>收到</option></select><label class="dk-auto">自动翻译<input type="checkbox" class="dk-switch" role="switch" aria-label="自动翻译收到的消息" checked></label></span></div>
-      <div class="dk-card"><textarea class="dk-in" rows="3" aria-label="要回的话"></textarea><div class="dk-tools"><button class="dk-tool" aria-label="复制" style="visibility: hidden"><i data-ico="copy" data-size="18"></i></button></div></div>
+      <div class="dk-card"><textarea class="dk-in" rows="3" aria-label="要回的话">0.07 D 卷有现货，今天能发。</textarea><div class="dk-tools"><button class="dk-tool" aria-label="复制" style="visibility: hidden"><i data-ico="copy" data-size="18"></i></button></div></div>
       <div class="dk-outhead"><div class="dk-bar"><select class="dk-lang dk-bar-sel" aria-label="原文是哪种语言"><option>自动检测</option></select><button class="dk-swap" aria-label="对调语言"><i data-ico="arrow-right-left" data-size="18"></i></button><select class="dk-lang dk-bar-sel" aria-label="翻成哪种语言"><option>自动选择</option></select></div><span class="dk-row"><button class="dk-btn dk-go primary">翻译</button></span></div>
       <div class="dk-acts"><button class="btn dk-insert" disabled title="放进当前聊天框">放进输入框</button></div>
+    </div>
+    <!-- 框空着：「翻译」是灰的 -->
+    <div class="dk-compose" style="width: 350px; border-top: 0; padding-bottom: 0">
+      <div class="dk-outhead"><div class="dk-bar"><select class="dk-lang dk-bar-sel" aria-label="原文是哪种语言"><option>自动检测</option></select><button class="dk-swap" aria-label="对调语言"><i data-ico="arrow-right-left" data-size="18"></i></button><select class="dk-lang dk-bar-sel" aria-label="翻成哪种语言"><option>自动选择</option></select></div><span class="dk-row"><button class="dk-btn dk-go primary" disabled>翻译</button></span></div>
     </div>
     <!-- 有译文以后：「放进输入框」是主按钮，「纠错」「重新翻译」是普通按钮 -->
     <div class="dk-compose" style="width: 350px; border-top: 0; padding-bottom: 0">
@@ -391,6 +396,14 @@
       <span class="spinner" aria-label="加载中"></span>
     </div>
   </section>
+  <section data-shot="settings-rows">
+    <h2>设置：快捷键和关着的开关</h2>
+    <div class="set-card">
+      <div class="setrow solo"><div class="meta"><span class="title">立即锁定聊天</span></div><kbd>Ctrl + L</kbd></div>
+      <div class="setrow solo"><div class="meta"><span class="title">显示检查更新按钮</span></div><button class="switch" role="switch" aria-checked="false" aria-label="关"></button></div>
+    </div>
+  </section>
+
   <section data-shot="bubble-info">
     <h2>译文时间详情</h2>
     <div class="dk-listbox" style="flex: none; height: 160px; min-height: 0; background: var(--white)">

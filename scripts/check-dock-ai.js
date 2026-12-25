@@ -563,6 +563,8 @@ const run = async () => {
     t.scrollTop = t.scrollHeight;
     await window.__wait(60);
     const h0 = t.clientHeight;
+    // 变矮的同一帧里先来一次 scroll（解锁后重画就是这样），也要停在最底下
+    t.scrollTop -= 1;
     ar1.style.flex = `0 0 ${ar1.clientHeight - 90}px`;
     await window.__wait(60);
     out.talkStick = { shorter: t.clientHeight < h0, end: atEnd() };
@@ -571,7 +573,16 @@ const run = async () => {
     ar1.style.flex = '';
     await window.__wait(60);
     out.talkStick.up = t.scrollTop;
+    // 解锁：先画一次，客户条插进来把对话区压矮，马上又重画一次，也停在最底下
     t.scrollTop = t.scrollHeight;
+    await window.__wait(60);
+    const hostEl = document.querySelector('.ar-host');
+    hostEl.style.paddingBottom = '32px';
+    window.arRender(true);
+    await window.__wait(60);
+    const t2 = document.querySelector('.ar-talk');
+    out.talkStick.again = t2 !== t && t2.clientHeight < h0 && t2.scrollTop + t2.clientHeight >= t2.scrollHeight - 2;
+    hostEl.style.paddingBottom = '';
     await window.__wait(60);
   }
 
@@ -1896,7 +1907,7 @@ app.whenReady().then(async () => {
   assert.strictEqual(r.multiRoundFlow.cardCount, 2, '第 2/3 轮两张建议白卡同时直接可见');
   assert.strictEqual(r.multiRoundFlow.firstCardHasZh, true);
   assert.strictEqual(r.multiRoundFlow.scrolledToBottom, true, '新回复生成后自动滚到底部');
-  assert.deepStrictEqual(r.talkStick, { shorter: true, end: true, up: 0 }, `对话区变矮后还停在最底下，往上翻着时不动：${JSON.stringify(r.talkStick)}`);
+  assert.deepStrictEqual(r.talkStick, { shorter: true, end: true, up: 0, again: true }, `对话区变矮后还停在最底下，往上翻着时不动：${JSON.stringify(r.talkStick)}`);
   assert.deepStrictEqual(r.multiRoundFlow.insertedFromEarlier, [R1]);
   assert.deepStrictEqual([r.multiRoundFlow.lay.wrapped, r.multiRoundFlow.lay.clipped], [[], []], JSON.stringify(r.multiRoundFlow.lay));
 

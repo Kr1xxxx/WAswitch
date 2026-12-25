@@ -1273,10 +1273,18 @@ document.addEventListener('focusout', (e) => {
 });
 
 // 对话滚在最底下时，滚动区变矮、变高（打开常用资料、解锁、改窗口大小）以后还在最底下，最新那版草稿不会被切掉
-const arTalkSize = new ResizeObserver((list) => { for (const { target: t } of list) if (t._end) t.scrollTop = t.scrollHeight; });
+const arTalkSize = new ResizeObserver((list) => {
+  for (const { target: t } of list) {
+    t._h = t.clientHeight;
+    if (t._end) t.scrollTop = t.scrollHeight;
+  }
+});
+// 滚在最底下没有。高度刚变、ResizeObserver 还没来得及贴底的那一刻，用变之前的答案：不是人滚上去的
+const arAtEnd = (talk) => (talk.clientHeight === talk._h ? talk.scrollTop + talk.clientHeight >= talk.scrollHeight - 2 : talk._end);
 function arStick(talk, end) {
   talk._end = end;
-  talk.addEventListener('scroll', () => { talk._end = talk.scrollTop + talk.clientHeight >= talk.scrollHeight - 2; });
+  talk._h = talk.clientHeight;
+  talk.addEventListener('scroll', () => { talk._end = arAtEnd(talk); });
   arTalkSize.disconnect();
   arTalkSize.observe(talk);
 }
@@ -1330,7 +1338,7 @@ function arRender(force = false) {
   const sel = focusK && 'selectionStart' in ae ? [ae.selectionStart, ae.selectionEnd] : null;
   const oldTalk = host.querySelector('.ar-talk');
   const keepScroll = oldTalk ? oldTalk.scrollTop : 0;
-  const atEnd = !oldTalk || oldTalk.scrollTop + oldTalk.clientHeight >= oldTalk.scrollHeight - 2;
+  const atEnd = !oldTalk || arAtEnd(oldTalk);
   if (hint) {
     ar.menuOpen = false;
     host.replaceChildren(h('p', { class: `hint dk-hint${hint[1] ? ' bad' : ''}` }, hint[0]));

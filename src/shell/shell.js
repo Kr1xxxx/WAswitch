@@ -1684,7 +1684,7 @@ function openNumPage(entering) {
 
 // ---------- 右侧工作台 ----------
 // panelInsert 给翻译页、AI 回复页的「放进输入框」用：等于帮你按一次 Ctrl+V 贴进当前聊天框（会覆盖剪贴板），不会自动发送
-const pn = { tab: 'translate', msg: '', bad: false, accountId: null, sig: '' };
+const pn = { tab: 'translate', msg: '', bad: false, accountId: null, sig: '', off: false };
 // ---------- 来财客户卡（crm-card.js 画，主进程 crm/customer-ipc.js 查和存） ----------
 // 卡只建一次，放在 crm.host 里；renderPanel 每次把 crm.host 挪进新的 .cc-scroll，表单里填的字不丢。
 // 状态带 seq：invoke 的回复可能比后面的推送晚到，只留编号最大的（testing-pitfalls）。window.wa.crm* 都先判断有没有（替身 preload 没有）
@@ -2009,10 +2009,12 @@ function renderPanel(force = false) {
   if (!show) { dk.info = null; if (typeof dockHistRestore === 'function') dockHistRestore(); if (typeof arCloseModelMenu === 'function') arCloseModelMenu(false); return; }
   const tab = s.panelTab || 'translate';
   const now = s.accounts.find((a) => a.id === s.activeId);
-  // 当前号连不上、又连上了：马上重画，不等下一次轮询才换成「账号连上后可用。」
-  const sig = `${s.activeId}|${tab}|${now && now.problem ? 'p' : ''}|${s.accounts.map((a) => a.id + a.name).join(',')}`;
+  const sig = `${s.activeId}|${tab}|${s.accounts.map((a) => a.id + a.name).join(',')}`;
+  // 翻译、AI 回复页：当前号连不上、又连上了马上重画，不等下一次轮询才换成「账号连上后可用。」。
+  // 客户资料页不受连接影响，重画会让正在看、正在填的卡跳回最上面，所以不算
+  const off = tab !== 'customers' && !!(now && now.problem);
   if (wasHidden || sig !== pn.sig) crmFetch(); // 工作台刚显示、换了页或号：要一次来财客户卡
-  if (!force && !wasHidden && sig === pn.sig && $panel.firstChild) return;
+  if (!force && !wasHidden && sig === pn.sig && off === pn.off && $panel.firstChild) return;
   // 正在面板里打字：不重画。换了号例外（翻译、AI 回复页）：要跟着换到新号，不然「放进输入框」第一下会被当成换了号挡掉；
   // 打到一半的字已经在 dk、ar 里，换号时存成原来那个号的草稿
   const at = document.activeElement;
@@ -2021,6 +2023,7 @@ function renderPanel(force = false) {
   const back = !typing || !document.hasFocus() ? '' : at.dataset.k ? `[data-k="${at.dataset.k}"]` : at.classList.contains('dk-in') ? '.dk-in' : '';
   const refocus = () => { const el = back && $panel.querySelector(back); if (el) el.focus({ preventScroll: true }); };
   pn.sig = sig;
+  pn.off = off;
   const tabChanged = fxChanged('wb-tab', tab, false);
   // 来财客户卡的表单（crmBusy）不在这里清：卡只建一次，换页时整块挪走、回来原样放回
   if (pn.tab !== tab) { pn.msg = ''; dk.info = null; if (typeof dockHistRestore === 'function') dockHistRestore(); if (typeof arCloseModelMenu === 'function') arCloseModelMenu(false); }

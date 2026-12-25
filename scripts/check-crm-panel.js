@@ -145,6 +145,14 @@ app.whenReady().then(async () => {
     await sleep(50);
     cbar = await barAt('#panel .lc-creating');
     check(!!cbar && cbar.atEnd && cbar.btnIn && cbar.lastAbove, `新建表单滚到底：按钮可见，不盖住最后一个字段（${JSON.stringify(cbar)}）`);
+    // 账号断线、恢复：客户资料页不重画，滚到哪还在哪；正在填的时候，也不会每推一次状态就多查一次客户卡
+    const acc = (problem) => JSON.stringify([{ id: 'a1', name: 'Shop', color: '#3b82f6', problem }]);
+    await page('document.activeElement.blur(); __q("#panel .cc-scroll").scrollTop = 60; 1');
+    await sleep(50);
+    const kept = await page(`(() => { const el = __q('#panel .cc-scroll'); __app({ panelTab: 'customers', accounts: ${acc('代理断开')} }); const a = __q('#panel .cc-scroll'); __app({ panelTab: 'customers', accounts: ${acc(null)} }); const b = __q('#panel .cc-scroll'); return { same: el === a && el === b, top: b.scrollTop }; })()`);
+    check(kept.same && kept.top === 60, `账号断线再恢复：客户资料页不跳回最上面（${JSON.stringify(kept)}）`);
+    const gets = await page(`(async () => { __q('.lc-creating .lc-in').focus(); const n = window.__crmGets; for (let i = 0; i < 10; i++) __app({ panelTab: 'customers', accounts: ${acc('代理断开')} }); await __wait(50); const typing = document.activeElement.className; __app({ panelTab: 'customers' }); return { more: window.__crmGets - n, typing }; })()`);
+    check(gets.more === 0 && /lc-in/.test(gets.typing), `正在填客户资料时账号断线：不多查客户卡，光标不丢（${JSON.stringify(gets)}）`);
     await page('__q("#panel .cc-scroll").scrollTop = 0; 1');
     await page('__q(".lc-creating .lc-cancel").click(); 1');
     await sleep(50);

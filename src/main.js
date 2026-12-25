@@ -2204,13 +2204,18 @@ function shellFirst() {
   return a.y !== b.y || b.width < a.width;
 }
 // 等界面画完两帧再挪；120ms 没画完（卡住）也挪。已经在等的就不重新等，免得一直刷新时老挪不动
-let waitingPaint = false;
+let paintWait = null; // 这一轮的计时器；上一轮晚到的回调对不上，不会让这一轮提前挪
 function layoutAfterPaint() {
-  if (waitingPaint) return;
-  waitingPaint = true;
-  const go = () => { if (!waitingPaint) return; waitingPaint = false; if (!quitting) layout(); };
+  if (paintWait) return;
+  const go = () => {
+    if (paintWait !== timer) return;
+    clearTimeout(timer);
+    paintWait = null;
+    if (!quitting) layout();
+  };
+  const timer = setTimeout(go, 120);
+  paintWait = timer;
   shellView.webContents.executeJavaScript('shellPainted()').then(go, go);
-  setTimeout(go, 120);
 }
 function layout() {
   if (!winAlive() || !shellView) return;

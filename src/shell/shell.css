@@ -87,7 +87,7 @@ body.collapsed .head { justify-content: center; padding: 0; }
 :is(#side, .side-surface) .icon-btn { color: var(--side-muted); }
 :is(#side, .side-surface) .icon-btn:hover { background: var(--side-hover); color: var(--side-text); }
 :is(#side, .side-surface) .icon-btn.on { background: var(--side-active); color: var(--side-text); }
-.label { font-size: var(--fs-s); font-weight: var(--fw-strong); color: var(--charcoal-10); letter-spacing: .04em; padding: 2px 8px; }
+.label { font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--side-muted); letter-spacing: .04em; padding: 2px 8px; }
 .list { display: flex; flex-direction: column; gap: 3px; min-height: 0; overflow-y: auto; }
 /* 这些行贴着会裁切的外框：焦点环画在里面，四边都看得见 */
 #side .list :is(.row, .tab, .group-head):focus-visible, .presets .preset:focus-visible { outline-offset: -2px; }
@@ -138,7 +138,7 @@ body.collapsed .list > .acc-row { min-height: 34px; }
 body.collapsed :is(#side, .side-surface) .mute { display: none; }
 /* 几段并排的短文字用间距隔开，不用中点（segs()，shen 2026-10-28） */
 .seg + .seg { margin-left: 8px; }
-.count { color: var(--charcoal-10); font-variant-numeric: tabular-nums; }
+.count { color: var(--side-muted); font-variant-numeric: tabular-nums; }
 .pill { min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--r-full); background: var(--text); color: var(--white); font-size: var(--fs-s); font-weight: var(--fw-strong); display: flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums; }
 .pill.quiet { background: var(--sand-4); color: var(--sand-11); }
 :is(#side, .side-surface) .pill { background: var(--side-text); color: var(--tint); }
@@ -668,7 +668,7 @@ kbd { flex: none; display: inline-flex; align-items: center; height: 24px; paddi
 .icon-btn { position: relative; }
 .dot.new { top: 3px; right: 3px; min-width: 0; width: 10px; height: 10px; padding: 0; border-color: var(--tint); }
 #side .tab { display: flex; align-items: center; justify-content: space-between; }
-#side .tab-group { margin-top: 8px; padding: 10px 8px 4px; font-size: var(--fs-s); font-weight: var(--fw-strong); color: var(--charcoal-10); letter-spacing: .04em; }
+:is(#side, .side-surface) .tab-group { margin-top: 8px; padding: 10px 8px 4px; font-size: var(--fs-s); font-weight: var(--fw-regular); color: var(--side-muted); letter-spacing: .04em; }
 .tab-dot { width: 8px; height: 8px; border-radius: var(--r-full); background: var(--side-text); }
 
 /* 编辑页：标题旁的帮助链接、底部固定的按钮栏（窗口不高时也看得到“保存”） */
