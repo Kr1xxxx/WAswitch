@@ -18,6 +18,9 @@ WebContentsView.prototype.setBounds = function (b) { note(this).bounds = { ...b 
 const setBorderRadius = WebContentsView.prototype.setBorderRadius;
 WebContentsView.prototype.setBorderRadius = function (r) { note(this).radius = r; return setBorderRadius.call(this, r); };
 
+// 「能打开的号」不联网：https 一律给一张白页（别的号走关着的代理，照样打不开）
+app.on('session-created', (ses) => { ses.protocol.handle('https', (req) => (req.url.startsWith('https://web.whatsapp.com') ? new Response('<!doctype html><title>WhatsApp</title><body>ok', { headers: { 'content-type': 'text/html' } }) : new Response('', { status: 404 }))); });
+
 require('../../src/main');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -34,7 +37,7 @@ app.whenReady().then(async () => {
     const win = await waitFor(() => BaseWindow.getAllWindows().find((w) => w.contentView && w.contentView.children.length));
     const shell = await waitFor(() => win.contentView.children[0]);
     const js = (code) => shell.webContents.executeJavaScript(code);
-    await waitFor(async () => { try { return await js("typeof s === 'object' && !!s && s.page === 'account' && s.accounts.length === 2 && s.activeId === '1'"); } catch { return false; } });
+    await waitFor(async () => { try { return await js("typeof s === 'object' && !!s && s.page === 'account' && s.accounts.length === 3 && s.activeId === '1'"); } catch { return false; } });
     const accView = await waitFor(() => win.contentView.children.slice(1).find((v) => rec.get(v) && rec.get(v).bounds));
     check(rec.get(accView).radius === 10, `WhatsApp 页面圆角 10（卡片 14 − 4），实际 ${rec.get(accView).radius}`);
     const state = () => js("({ collapsed: !!s.collapsed, panel: !!s.panelOpen })");
@@ -79,7 +82,7 @@ app.whenReady().then(async () => {
           check(!!r, `${w}×${h} 侧栏${collapsed ? '收起' : '展开'} 工作台${panel ? '开' : '关'}：页面四边各收 4px（${r ? `页面 ${JSON.stringify(rec.get(accView).bounds)}，卡片内容区 ${JSON.stringify(r)}` : `没对上：${await diag()}`}）`);
         }
       }
-      // 顶栏「常用资料」开着：WhatsApp 页面让出资料条（main.js 的 SHELF），还是贴着 #body 四边各收 4px；关上后回到原位
+      // 顶栏「常用资料」开着：WhatsApp 页面让出资料条（main.js 的 shelfHeight），还是贴着 #body 四边各收 4px；关上后回到原位
       for (const panel of [true, false]) {
         await js(`window.wa.panelToggle(${panel})`);
         await js('window.wa.shelfToggle(true)');
@@ -92,6 +95,36 @@ app.whenReady().then(async () => {
         check(!!back, `${w}×${h} 常用资料关上：页面回到顶栏下面（${back ? JSON.stringify(rec.get(accView).bounds) : await diag()}）`);
       }
     }
+    // 页面正显示着时谁先动（main.js 的 shellFirst）：收侧栏、关常用资料、开工作台、开常用资料先画界面再挪页面；展开侧栏、关工作台先挪页面
+    await js('window.wa.panelToggle(false)');
+    if ((await state()).collapsed) { await js('window.wa.toggleCollapse()'); await settle(async () => !(await state()).collapsed, 15000); }
+    await js("window.wa.switchTo('3')");
+    const live = await settle(() => win.contentView.children.slice(1).find((v) => v !== accView && v.getVisible() && rec.get(v) && rec.get(v).bounds), 20000);
+    check(!!live, '能打开的号：页面显示出来了');
+    if (live) {
+      const calm = () => settle(async () => fits(rec.get(live).bounds, await dom()), 15000);
+      await calm();
+      const order = [];
+      const send = shell.webContents.send;
+      shell.webContents.send = function (ch, ...rest) { if (ch === 'state') order.push('界面'); return send.call(this, ch, ...rest); };
+      live.setBounds = function (b) { const w = rec.get(live).bounds; if (b.x !== w.x || b.y !== w.y || b.width !== w.width) order.push('页面'); return WebContentsView.prototype.setBounds.call(this, b); };
+      for (const [name, code, first] of [
+        ['收侧栏', 'window.wa.toggleCollapse()', '界面'], ['展开侧栏', 'window.wa.toggleCollapse()', '页面'],
+        ['开工作台', 'window.wa.panelToggle(true)', '界面'], ['关工作台', 'window.wa.panelToggle(false)', '页面'],
+        ['开常用资料', 'window.wa.shelfToggle(true)', '界面'], ['关常用资料', 'window.wa.shelfToggle(false)', '界面'],
+      ]) {
+        order.length = 0;
+        await js(code);
+        const both = await settle(() => order.includes('页面') && order.includes('界面'), 15000);
+        check(!!both && order[0] === first, `${name}：先动${first}（${order.join('、')}）`);
+        check(!!(await calm()), `${name}：页面最后和卡片内容区对上`);
+      }
+      shell.webContents.send = send;
+      delete live.setBounds;
+    }
+    await js("window.wa.switchTo('1')");
+    await settle(() => js("s.activeId === '1'"), 15000);
+
     // 打开过常用资料：文件夹建在临时的「文档」里
     check(fs.existsSync(require('path').join(profile, 'Documents', 'WAswitch 资料')), '常用资料的文件夹建在临时的「文档」里');
 

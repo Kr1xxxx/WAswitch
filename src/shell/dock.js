@@ -920,14 +920,17 @@ function dockActsSync(root) {
   const ins = root.querySelector('.dk-insert');
   if (ins) { ins.disabled = dk.busy || !has; ins.classList.toggle('primary', has && !dk.suggest); }
   const go = root.querySelector('.dk-go');
-  if (go) go.classList.toggle('primary', !has);
+  if (!go) return;
+  go.classList.toggle('primary', !has);
+  // 原文是空的，点「翻译」没有东西可翻：灰着，写了字就亮；翻译中它是「取消」，一直能点
+  if (!go.classList.contains('dk-cancel')) go.disabled = !dk.text.trim();
 }
 
 function dockCompose() {
   const st = dk.st;
   const input = h('textarea', { class: 'dk-in', maxlength: '4000', rows: '3', 'aria-label': '要回的话（中文翻成客户的语言，英文翻成中文）', 'aria-description': '回车翻译，Shift + 回车换行' }, dk.text);
   const dockHistLeaveForEdit = () => { dockTyped(); dockHistExit(); };
-  input.addEventListener('input', () => { dockHistLeaveForEdit(); dk.text = input.value; dockDraftQueue(); });
+  input.addEventListener('input', () => { dockHistLeaveForEdit(); dk.text = input.value; dockActsSync(compose); dockDraftQueue(); });
   input.addEventListener('paste', dockHistLeaveForEdit);
   input.addEventListener('cut', dockHistLeaveForEdit);
   input.addEventListener('focus', dockFocused);

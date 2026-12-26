@@ -7,6 +7,8 @@ window.wa = new Proxy({}, { get: (_t, k) => {
   if (k === 'onState') return (cb) => { window.__cbs.state = cb; };
   if (k === 'onShelfRefresh') return (cb) => { window.__cbs.shelfRefresh = cb; };
   if (k === 'shelfList') return async (create) => { window.__calls.push(['shelfList', create]); return JSON.parse(JSON.stringify(window.__list)); };
+  // 告诉主进程的行数（main.js 的 shelf:rows）：这里只记下来
+  if (k === 'shelfRows') return (n) => { window.__rows = n; };
   if (k === 'shelfToggle' || k === 'shelfDrag') return (...a) => { window.__calls.push([k, ...a]); };
   if (k === 'shelfReveal') return async (name) => { window.__calls.push(['shelfReveal', name]); return { ok: true }; };
   if (k === 'shelfOpenDir') return async () => { window.__calls.push(['shelfOpenDir']); return { ok: true }; };

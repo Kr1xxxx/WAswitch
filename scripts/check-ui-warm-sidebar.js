@@ -283,8 +283,9 @@ app.whenReady().then(async () => {
   for (const collapsed of [false, true]) {
     await push({ activeId: 'a1', page: 'account', collapsed, accounts: badgeAccs });
     const bell = await js(() => {
-      const b = document.querySelector('#side .bell'); const d = b.querySelector('.dot').getBoundingClientRect(); const i = b.querySelector('svg').getBoundingClientRect();
-      return { text: b.querySelector('.dot').textContent, over: d.bottom - i.top, right: document.querySelector('#side').getBoundingClientRect().right - d.right };
+      const b = document.querySelector('#side .bell'); const n = b.querySelector('.dot, .pill'); const d = n.getBoundingClientRect(); const i = b.querySelector('svg').getBoundingClientRect();
+      // 展开时数字在铃铛右边（.pill），收起时压在右上角（.dot）：都不盖住铃铛
+      return { text: n.textContent, over: n.matches('.pill') ? i.right - d.left : d.bottom - i.top, right: document.querySelector('#side').getBoundingClientRect().right - d.right };
     });
     assert(bell.text === '99+' && bell.over <= 2 && bell.right >= 0, `${collapsed ? '收起' : '展开'}时铃铛角标不盖住铃铛、不出侧栏：${JSON.stringify(bell)}`);
   }

@@ -1008,6 +1008,7 @@ function writeSizedFile(filePath, sizeBytes) {
         this.webContents = wc;
       }
       setBorderRadius() {}
+      setBackgroundColor() {}
       setVisible() {}
     }
 
@@ -1018,6 +1019,7 @@ function writeSizedFile(filePath, sizeBytes) {
       clearTimeout: () => {},
       WebContentsView: FakeWebContentsView,
       VIEW_RADIUS: 10,
+      RADIX: require('../src/colors/radix'),
       WA_URL: 'https://web.whatsapp.com/',
       RELOAD_QUIET_MAX_MS: 120000,
       RELOAD_QUIET_MS: 5000,
@@ -1326,6 +1328,7 @@ function writeSizedFile(filePath, sizeBytes) {
         this.webContents = wc;
       }
       setBorderRadius() {}
+      setBackgroundColor() {}
       setVisible() {}
     }
 
@@ -1336,6 +1339,7 @@ function writeSizedFile(filePath, sizeBytes) {
       clearTimeout: clock.clearTimeoutFn,
       WebContentsView: FakeView,
       VIEW_RADIUS: 10,
+      RADIX: require('../src/colors/radix'),
       WA_URL: 'https://web.whatsapp.com/',
       RELOAD_QUIET_MAX_MS: 120000,
       RELOAD_QUIET_MS: 5000,
@@ -1515,6 +1519,7 @@ function writeSizedFile(filePath, sizeBytes) {
         this.webContents = wc;
       }
       setBorderRadius() {}
+      setBackgroundColor() {}
       setVisible() {}
     }
 
@@ -1524,6 +1529,7 @@ function writeSizedFile(filePath, sizeBytes) {
       clearTimeout: () => {},
       WebContentsView: FakeView,
       VIEW_RADIUS: 10,
+      RADIX: require('../src/colors/radix'),
       WA_URL: 'https://web.whatsapp.com/',
       RELOAD_QUIET_MAX_MS: 120000,
       RELOAD_QUIET_MS: 5000,

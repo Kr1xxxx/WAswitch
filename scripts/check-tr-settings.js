@@ -43,8 +43,10 @@ app.whenReady().then(async () => {
       if (cs.overflow !== 'visible' && el.tagName !== 'SELECT' && el.scrollWidth > el.clientWidth + 1 && cs.textOverflow !== 'ellipsis') out.push(`${text} 被裁 ${el.scrollWidth - el.clientWidth}px`);
       if (['BUTTON', 'H1', 'H2', 'LABEL', 'B'].includes(el.tagName) || el.classList.contains('tab') || el.classList.contains('tr-warn') || el.className.startsWith('tr-svc')) {
         // 文字实际排成了几行（看每段文字的位置，不看框的高度）
-        const rg = document.createRange(); rg.selectNodeContents(el);
-        const lines = new Set([...rg.getClientRects()].filter((x) => x.width > 0).map((x) => Math.round(x.top / 4))).size;
+        const tops = [];
+        const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); // 只看字，不算旁边的图标
+        while (tw.nextNode()) { const rg = document.createRange(); rg.selectNodeContents(tw.currentNode); tops.push(...[...rg.getClientRects()].filter((x) => x.width > 0).map((x) => Math.round(x.top / 4))); }
+        const lines = new Set(tops).size;
         if (el.tagName !== 'LABEL' && lines > 1 && text.length <= 16) out.push(`${text} 换成了 ${lines} 行`);
       }
     }

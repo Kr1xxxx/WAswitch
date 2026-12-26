@@ -87,7 +87,7 @@ const run = async () => {
     inHead: !!head.querySelector('.wb-tools .dk-switch') && !!head.querySelector('.wb-tools .dk-mini'),
     inTabs: !!q('.wb-tabs .wb-tools, .wb-tabs .dk-switch'),
     label: head.querySelector('.dk-label').textContent,
-    rightSide: head.querySelector('.wb-tools').getBoundingClientRect().right > head.getBoundingClientRect().right - 4,
+    rightSide: head.querySelector('.wb-tools').getBoundingClientRect().right > head.getBoundingClientRect().right - parseFloat(getComputedStyle(head).paddingRight) - 4,
     checked: head.querySelector('.dk-switch').checked,
   };
   // 点开关：调了主进程；主进程推来关了以后开关是关的，焦点还在开关上
@@ -128,8 +128,14 @@ const run = async () => {
   const btn = (t) => [...document.querySelectorAll('.dk-compose button')].find((b) => b.textContent.trim() === t);
   const type = (sel, str) => { const el = q(sel); el.focus(); for (const c of str) { el.value += c; el.dispatchEvent(new Event('input', { bubbles: true })); } el.blur(); };
   out.empty = state();
-  // 空输入点「翻译」：提示先写，主按钮还是「翻译」
-  btn('翻译').click();
+  // 空的时候「翻译」是灰的，不能点；按回车还是提示先写。写了字（不等重画）就能点
+  out.goOff = [btn('翻译').disabled];
+  type('.dk-in', 'H');
+  out.goOff.push(btn('翻译').disabled);
+  q('.dk-in').value = '';
+  q('.dk-in').dispatchEvent(new Event('input', { bubbles: true }));
+  out.goOff.push(btn('翻译').disabled);
+  q('.dk-in').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   await wait(50);
   out.emptyClick = { ...state(), msg: q('.dk-msg') ? q('.dk-msg').textContent : '' };
   // 翻译出错（还没有译文）
@@ -261,7 +267,8 @@ app.whenReady().then(async () => {
     assert.strictEqual(s.insH, 40, `${name}：底部按钮高 40（${s.insH}）`);
   };
   one(r.empty, '翻译', true, '还没写');
-  one(r.emptyClick, '翻译', true, '空输入点翻译');
+  assert.deepStrictEqual(r.goOff, [true, false, true], `「翻译」：没写字不能点，写了就能点，删空又不能点 ${JSON.stringify(r.goOff)}`);
+  one(r.emptyClick, '翻译', true, '空输入按回车');
   assert.strictEqual(r.emptyClick.msg, '先写要发的话');
   one(r.errorNoOut, '翻译', true, '翻译出错（还没有译文）');
   assert(r.errorNoOut.msg.includes('翻译失败'), r.errorNoOut.msg);

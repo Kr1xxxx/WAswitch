@@ -288,7 +288,7 @@ const SIDE_COLLAPSED = 64;
 const GAP = 8; // 右侧卡片和窗口边缘的间距
 const TOPBAR = 44; // 卡片顶栏高度
 const AIBAR = 44; // “AI 想切换账号”横幅的高度
-const SHELF = 132; // 顶栏下面「常用资料」那一条的高度（shell/shelf.css 的 #shelf 一样高）
+const shelfHeight = (rows) => 18 + 38 * rows; // 顶栏下面「常用资料」那一条的高度：文件有几行就多高，最多三行（shell/shelf.css 的 .shelf 同一个算法）
 const PANEL_W = 350; // 右侧工作台（客户资料 / 翻译 / AI 回复）的宽度；要和 shell.css 的 #panel 一致
 // WhatsApp 页面在卡片里四边各收 4px，露出卡片的暖纸底；圆角 10 = 卡片圆角 --r-l（14）− 4，和卡片左下角同心。
 // Electron 只能四个角一起设圆角，所以四周都留边（顶栏底线、工作台左线在有 WhatsApp 页面时去掉，见 shell.css 的 body.wa-view）
@@ -1609,6 +1609,7 @@ function learnChatName(id, info) {
 // 文件名不进日志、不进 pushState、不进诊断信息。开没开不存盘：重开软件是关着的。
 // 只在网页号的账号页显示；锁了、退出登录、换了人、离开账号页就关上；网页号之间切换保持开着，切到轻量号时藏起来（切回网页号再显示）
 let shelfOpen = false;
+let shelfRows = 1; // 文件排成几行（1–3）：界面列完文件、窗口变宽变窄时告诉主进程（shelf:rows）
 let shelfInst = null;
 function shelfOffered() {
   if (page !== 'account' || uiPrivacyLocked()) return false;
@@ -2178,22 +2179,53 @@ function checkFollowUps() {
 const throttled = new WeakMap(); // 账号页面 -> 现在是否允许后台节流（页面重建后重新设）
 const viewVisible = (id) => winShown() && viewShown(id);
 let lastViewBounds = null;
-function layout() {
-  if (!winAlive() || !shellView) return;
-  const { width, height } = win.getContentBounds();
-  shellView.setBounds({ x: 0, y: 0, width, height });
+let laidFor = ''; // 上次排版时显示着的网页号
+// 卡片里顶栏下面、工作台左边那块（#body 减去 #panel），四边再各收 VIEW_INSET
+function accountBounds(width, height) {
   const side = sideWidth();
-  const top = TOPBAR + (aiRequest ? AIBAR : 0) + (shelfShown() ? SHELF : 0);
-  const onAccount = page === 'account';
-  // 不在账号页（设置、内存页等）时账号页面都藏着，保持原来的尺寸，回来时 WhatsApp 不用重新排版
-  // 卡片里顶栏下面、工作台左边那块（#body 减去 #panel），四边再各收 VIEW_INSET
-  const bounds = onAccount || !lastViewBounds ? {
+  const top = TOPBAR + (aiRequest ? AIBAR : 0) + (shelfShown() ? shelfHeight(shelfRows) : 0);
+  return {
     x: side + VIEW_INSET,
     y: GAP + top + VIEW_INSET,
     width: Math.max(0, width - side - GAP - (panelShown() ? PANEL_W : 0) - VIEW_INSET * 2),
     height: Math.max(0, height - GAP * 2 - top - VIEW_INSET * 2),
-  } : lastViewBounds;
+  };
+}
+// 正看着的页面要挪地方时谁先动。软件界面和 WhatsApp 页面是两个进程，做不到同一帧变，只能让多出来的那一两帧看着像没事：
+//   先画界面再挪页面：收侧栏、关常用资料（不然页面压在还没收起的侧栏、资料条上）；开工作台、开常用资料（界面在页面底下画好，页面一让开就是完整的）
+//   先挪页面再画界面：展开侧栏（页面先让开）；关工作台（页面直接盖住它，不露一块空的）
+function shellFirst() {
+  if (!winAlive() || !shellView || page !== 'account' || !lastViewBounds || !viewVisible(activeId) || laidFor !== activeId) return false;
+  const [w, h] = win.getContentSize();
+  const sb = shellView.getBounds();
+  if (sb.width !== w || sb.height !== h) return false; // 窗口自己变了大小：马上排
+  const [a, b] = [lastViewBounds, accountBounds(w, h)];
+  if (a.x !== b.x) return b.x < a.x;
+  return a.y !== b.y || b.width < a.width;
+}
+// 等界面画完两帧再挪；120ms 没画完（卡住）也挪。已经在等的就不重新等，免得一直刷新时老挪不动
+let paintWait = null; // 这一轮的计时器；上一轮晚到的回调对不上，不会让这一轮提前挪
+function layoutAfterPaint() {
+  if (paintWait) return;
+  const go = () => {
+    if (paintWait !== timer) return;
+    clearTimeout(timer);
+    paintWait = null;
+    if (!quitting) layout();
+  };
+  const timer = setTimeout(go, 120);
+  paintWait = timer;
+  shellView.webContents.executeJavaScript('shellPainted()').then(go, go);
+}
+function layout() {
+  if (!winAlive() || !shellView) return;
+  const { width, height } = win.getContentBounds();
+  shellView.setBounds({ x: 0, y: 0, width, height });
+  const onAccount = page === 'account';
+  // 不在账号页（设置、内存页等）时账号页面都藏着，保持原来的尺寸，回来时 WhatsApp 不用重新排版
+  const bounds = onAccount || !lastViewBounds ? accountBounds(width, height) : lastViewBounds;
   if (onAccount) lastViewBounds = bounds;
+  laidFor = onAccount && viewVisible(activeId) ? activeId : '';
   const winHidden = !winShown();
   for (const [id, view] of views) {
     const current = onAccount && id === activeId;
@@ -2489,8 +2521,13 @@ function builtDateTaipei() {
 function refresh() {
   const upgNow = upgradeLocked();
   shelfSync();
-  layout();
-  pushState();
+  if (shellFirst()) {
+    pushState();
+    layoutAfterPaint();
+  } else {
+    layout();
+    pushState();
+  }
   if (upgNow && !upgradeWasLocked) {
     abortConfirm();
     closeContextMenu();
@@ -3252,6 +3289,7 @@ async function createView(acc, loadDelay = 0) {
     webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: true },
   });
   if (typeof view.setBorderRadius === 'function') view.setBorderRadius(VIEW_RADIUS);
+  view.setBackgroundColor(RADIX.hex('gold', 2)); // 页面变宽后 WhatsApp 重新排版要一会儿，多出来的地方先是暖纸色，不闪白条
   const wc = view.webContents;
   wcAccount.set(wc, acc.id);
   wc.on('unresponsive', () => hangGuard.onUnresponsive(acc.id, wc));
@@ -5102,6 +5140,12 @@ onShell('shelf:toggle', (on) => {
   shelfOpen = want;
   refresh();
   if (!want) focusActive();
+});
+onShell('shelf:rows', (n) => {
+  const rows = Math.max(1, Math.min(3, Math.round(Number(n)) || 1));
+  if (rows === shelfRows) return;
+  shelfRows = rows;
+  if (shelfShown()) refresh();
 });
 // 要用 IPC 事件的 sender（shelf.js 再查一遍是不是主壳）；fromShell 不对的直接不理
 const shelfSender = (e) => (fromShell(e) ? e.sender : null);

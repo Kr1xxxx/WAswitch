@@ -490,6 +490,7 @@ async function arSend(text, label = '', topic = '') {
   arSyncIncoming(dk.st);
   arSave();
   arRender(true);
+  fxPlay($panel.querySelector('.ar-latest > .ar-ai'));
 }
 
 // ---- 待填项柔和标黄与就地编辑同步（绝不阻断放进输入框） ----
@@ -910,7 +911,7 @@ function arTalk(st) {
     const last = st.aiCtx && Array.isArray(st.aiCtx.last) ? st.aiCtx.last.slice(-3) : [];
     const emptyKids = [];
     if (last.length) {
-      emptyKids.push(h('div', { class: 'ar-ctx-head' }, h('span', null, `客户刚发来（最近 ${last.length} 句）`)));
+      emptyKids.push(h('div', { class: 'ar-ctx-head' }, h('span', null, '客户刚发来')));
       emptyKids.push(h('div', { class: 'ar-quotes' }, ...last.map((t) => h('div', { class: 'ar-q' }, h('div', { class: 'ar-q-t' }, t)))));
     }
     const note = arNote();
@@ -1271,6 +1272,23 @@ document.addEventListener('focusout', (e) => {
   setTimeout(() => arRender(false), 0);
 });
 
+// 对话滚在最底下时，滚动区变矮、变高（打开常用资料、解锁、改窗口大小）以后还在最底下，最新那版草稿不会被切掉
+const arTalkSize = new ResizeObserver((list) => {
+  for (const { target: t } of list) {
+    t._h = t.clientHeight;
+    if (t._end) t.scrollTop = t.scrollHeight;
+  }
+});
+// 滚在最底下没有。高度刚变、ResizeObserver 还没来得及贴底的那一刻，用变之前的答案：不是人滚上去的
+const arAtEnd = (talk) => (talk.clientHeight === talk._h ? talk.scrollTop + talk.clientHeight >= talk.scrollHeight - 2 : talk._end);
+function arStick(talk, end) {
+  talk._end = end;
+  talk._h = talk.clientHeight;
+  talk.addEventListener('scroll', () => { talk._end = arAtEnd(talk); });
+  arTalkSize.disconnect();
+  arTalkSize.observe(talk);
+}
+
 function arRender(force = false) {
   if (!arVisible()) return;
   const host = $panel.querySelector('.ar-host');
@@ -1320,7 +1338,7 @@ function arRender(force = false) {
   const sel = focusK && 'selectionStart' in ae ? [ae.selectionStart, ae.selectionEnd] : null;
   const oldTalk = host.querySelector('.ar-talk');
   const keepScroll = oldTalk ? oldTalk.scrollTop : 0;
-  const atEnd = !oldTalk || oldTalk.scrollTop + oldTalk.clientHeight >= oldTalk.scrollHeight - 2;
+  const atEnd = !oldTalk || arAtEnd(oldTalk);
   if (hint) {
     ar.menuOpen = false;
     host.replaceChildren(h('p', { class: `hint dk-hint${hint[1] ? ' bad' : ''}` }, hint[0]));
@@ -1335,6 +1353,7 @@ function arRender(force = false) {
   } else {
     talk.scrollTop = keepScroll;
   }
+  arStick(talk, ar.bottom || atEnd);
   ar.bottom = false;
   if (focusK) {
     const el = host.querySelector(`[data-k="${focusK}"]`);

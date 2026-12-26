@@ -37,7 +37,7 @@ app.whenReady().then(async () => {
     const col = document.querySelector('#content .page .col');
     if (!col) return null;
     const b = col.getBoundingClientRect();
-    return { w: Math.round(b.width), left: b.left - r.left, right: r.left + c.clientWidth - b.right, side: !!document.querySelector('.side-panel'), narrow: col.parentElement.classList.contains('narrow') };
+    return { w: Math.round(b.width), left: b.left - r.left, right: r.right - b.right, side: !!document.querySelector('.side-panel'), narrow: col.parentElement.classList.contains('narrow') };
   });
   for (const [width, collapsed] of [[1440, false], [1061, false], [1060, false], [924, true], [900, false]]) {
     await state({ ...base, page: 'editor', editorId: null, editorNonce: 1, collapsed });
@@ -59,10 +59,11 @@ app.whenReady().then(async () => {
   // 3b) 翻译页是居中的一栏（2026-12-13）：和其他页面同一套算法（居中、左右内边 32），只是最宽 1080。
   //     标题左缘、两栏的左右边都在这一栏里；卡片窄时左右各 32。输入框不放提示字，靠 aria-label 告诉读屏是什么框
   const tpBox = () => js(() => {
-    // 和 .page 一样按 #content 的内容宽算（#content 给滚动条留了位置）
+    // 和 .page 一样按 #content 的内容宽算（#content 左右两边给滚动条留了一样宽的位置，内容正好在卡片正中）
     const c = document.querySelector('#content');
     const r = c.getBoundingClientRect();
-    const card = { left: r.left, right: r.left + c.clientWidth, width: c.clientWidth };
+    const gutter = (c.offsetWidth - c.clientWidth) / 2;
+    const card = { left: r.left + gutter, right: r.right - gutter, width: c.clientWidth };
     const h1 = document.querySelector('.tp-head h1').getBoundingClientRect();
     const grid = document.querySelector('.tp-grid').getBoundingClientRect();
     const input = document.querySelector('.tp-in .tp-text');
