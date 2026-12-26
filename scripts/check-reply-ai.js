@@ -103,23 +103,27 @@ assert.strictEqual(longSide, `「x」改成「${'y'.repeat(39)}…」`, '每边�
   const words = Array.from({ length: 2000 }, (_, i) => `w${i}`);
   const before = words.join(' ').slice(0, 4000);
   const after = words.map((x, i) => (i % 3 ? x : 'zz')).join(' ').slice(0, 4000);
-  const t0 = process.hrtime.bigint();
-  assert.strictEqual(E(before, after), '多处');
-  const cjkA = '价格每箱五美元交期十五天'.repeat(334).slice(0, 4000);
-  const cjkB = cjkA.slice(0, 2000) + '七' + cjkA.slice(2001);
-  E(cjkA, cjkB);
-  const noSpace = 'x'.repeat(4000);
-  E(noSpace, `${noSpace.slice(0, 3999)}y`);
-  const mid = Array.from({ length: 700 }, (_, i) => `w${i}`).join(' ');
-  assert.strictEqual(E(mid, mid.replace(' w350 ', ' w351x ')), '「w350」改成「w351x」', '1400 个词内照样精确');
-  // 1499×1499 个词、头尾都不同：整张 LCS 表都要算
-  const big = (tag) => Array.from({ length: 750 }, (_, i) => (i === 0 || i === 749 ? `${tag}${i}` : `w${i}`)).join(' ');
-  const bigA = big('a');
-  const bigB = big('b');
-  const seg = new Intl.Segmenter(undefined, { granularity: 'word' });
-  assert.strictEqual([...seg.segment(bigA)].length, 1499);
-  assert.strictEqual(E(bigA, bigB), '「a0」改成「b0」；「a749」改成「b749」');
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  const run = () => {
+    const t0 = process.hrtime.bigint();
+    assert.strictEqual(E(before, after), '多处');
+    const cjkA = '价格每箱五美元交期十五天'.repeat(334).slice(0, 4000);
+    const cjkB = cjkA.slice(0, 2000) + '七' + cjkA.slice(2001);
+    E(cjkA, cjkB);
+    const noSpace = 'x'.repeat(4000);
+    E(noSpace, `${noSpace.slice(0, 3999)}y`);
+    const mid = Array.from({ length: 700 }, (_, i) => `w${i}`).join(' ');
+    assert.strictEqual(E(mid, mid.replace(' w350 ', ' w351x ')), '「w350」改成「w351x」', '1400 个词内照样精确');
+    // 1499×1499 个词、头尾都不同：整张 LCS 表都要算
+    const big = (tag) => Array.from({ length: 750 }, (_, i) => (i === 0 || i === 749 ? `${tag}${i}` : `w${i}`)).join(' ');
+    const bigA = big('a');
+    const bigB = big('b');
+    const seg = new Intl.Segmenter(undefined, { granularity: 'word' });
+    assert.strictEqual([...seg.segment(bigA)].length, 1499);
+    assert.strictEqual(E(bigA, bigB), '「a0」改成「b0」；「a749」改成「b749」');
+    return Number(process.hrtime.bigint() - t0) / 1e6;
+  };
+  // 跑 5 次取最快的：机器忙时单次会慢好几倍（CI 上量到过 333ms），算法真变慢了每次都慢
+  const ms = Math.min(...Array.from({ length: 5 }, run));
   assert(ms < 200, `4000×4000 字要在 200ms 内：${ms.toFixed(1)}ms`);
 }
 // 只差空白不算改；半个 emoji 不出现；截到 40 字后两边一样时标多处

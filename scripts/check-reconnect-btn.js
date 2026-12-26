@@ -75,6 +75,7 @@ const PAGE = '<!doctype html><html><head><meta charset="utf-8"><title>WhatsApp</
     `--host-resolver-rules=MAP web.whatsapp.com:443 127.0.0.1:${waPort}`, root], { env, stdio: ['ignore', 'ignore', 'pipe'] });
   let log = '';
   child.stderr.on('data', (d) => { log += d; });
+  const fails = () => log.split('页面加载失败').length - 1;
   let failures = 0;
   const check = (ok, text) => { console.log(`${ok ? '通过' : '失败'}：${text}`); if (!ok) failures += 1; };
   const waitFor = async (fn, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await fn()) return Date.now() - t0; await sleep(100); } return -1; };
@@ -131,13 +132,17 @@ const PAGE = '<!doctype html><html><head><meta charset="utf-8"><title>WhatsApp</
     check(ms5 >= 0, '重连失败：提示回到「正在自动重试…」');
     const t5 = Date.now();
     const n5 = st.conns.length;
+    const f5 = fails();
     const ms6 = await waitFor(() => st.conns.length > n5, 16000);
     const after = Date.now() - t5;
     check(ms6 >= 0 && after > 8000 && after < 14000, `下一次自动重试在约 10 秒后（${after} 毫秒），自动重试从头算了`);
 
-    // 4：网络好了，点「重新连接」，提示页收起
+    // 4：网络好了，点「重新连接」，提示页收起。先等第 3 步最后那次重试失败完：提示的字前后一样，看日志里失败的次数；
+    // 失败页还没停下来时就点，这一下的结果会算到上一次头上
+    const settled = await waitFor(() => fails() > f5, 5000);
+    check(settled >= 0, `那次自动重试也失败了（${settled} 毫秒后）`);
+    await sleep(1000);
     st.mode = 'ok';
-    await waitFor(async () => (await text()).includes('正在自动重试…') && await hasBtn(), 5000);
     await click();
     const ms7 = await waitFor(async () => !(await text()), 10000);
     check(ms7 >= 0, `网络好了点「重新连接」：提示页收起（${ms7} 毫秒）`);
