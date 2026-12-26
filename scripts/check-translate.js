@@ -213,10 +213,10 @@ const chats=()=>cloud.calls.filter((c)=>c.route==='ai/chat');
   cloud.reset(); r=await tr.translate({text:'你好',mode,providerId:'gone'}); assert.equal(r.text,'Hola');
   // 收到的消息：登录着就在自己的通道上翻（raceSet 只有来财），可以同时几条
   assert.deepEqual(tr.raceSet().map((x)=>x.id),['cloud']);
-  cloud.reset(); cloud.next({delay:40,ok:true},{delay:40,ok:true});
+  cloud.reset(); cloud.next({delay:200,ok:true},{delay:200,ok:true});
   t0=Date.now();
   const both=await Promise.all([tr.raceFree({text:'a',mode,target:'中文'}),tr.raceFree({text:'b',mode,target:'中文'})]);
-  assert(both.every((x)=>x.text==='Hola') && Date.now()-t0<75, `两条同时翻 ${Date.now()-t0}ms`);
+  assert(both.every((x)=>x.text==='Hola') && Date.now()-t0<380, `两条同时翻 ${Date.now()-t0}ms`);
   assert(!tr.busy,'并行通道不占本体');
   const ac=new AbortController(); cloud.reset(); cloud.next('hang');
   const pr=tr.raceFree({text:'a',mode},{signal:ac.signal}); setTimeout(()=>ac.abort(),20);

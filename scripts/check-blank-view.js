@@ -123,9 +123,11 @@ const PROGRESS = 'document.getElementById("app").innerHTML = \'<progress style="
     if (!shellT || !pageT) throw new Error('页面没打开');
     const shellC = await cdp(shellT.webSocketDebuggerUrl);
     const pageC = await cdp(pageT.webSocketDebuggerUrl);
-    const shown = async () => { try { return !!(await pageC.evaluate("!!document.querySelector('#pane-side')")); } catch { return false; } };
+    // 重新加载前先在旧页面上做个记号：location.reload() 返回时旧页面还在，不排除它会把旧的对话列表当成新画出来的
+    const has = (sel) => pageC.evaluate(`!window.__old && !!document.querySelector('${sel}')`).catch(() => false);
+    const shown = () => has('#pane-side');
     const problemShown = async () => { try { return !!(await shellC.evaluate("document.body.innerText.includes('WhatsApp 页面打不开')")); } catch { return false; } };
-    const reload = async () => { await pageC.evaluate('location.reload(), 0').catch(() => {}); };
+    const reload = async () => { await pageC.evaluate('window.__old = 1, location.reload(), 0').catch(() => {}); };
 
     // 1. 开机：外壳到了、主脚本在下，网络变了
     await waitFor(() => st.scripts >= 1, 15000);
@@ -182,7 +184,7 @@ const PROGRESS = 'document.getElementById("app").innerHTML = \'<progress style="
 
     // 5. 页面有字、认不出登录状态
     st.mode = 'unknown';
-    const textShown = async () => { try { return !!(await pageC.evaluate("!!document.querySelector('.landing')")); } catch { return false; } };
+    const textShown = () => has('.landing');
     await reload();
     await waitFor(textShown, 10000);
     await sleep(1000);

@@ -546,7 +546,7 @@ function extractDiagCopyHandler(src) {
   });
 
   await test('8. [R1 B-1] 100KB 极端恶意输入 ReDoS 压测（无 O(N^2) 回溯，全员线性耗时）', async () => {
-    const limitMs = process.env.CI ? 20 : 5;
+    const limitMs = 20; // 100KB 要是平方级回溯，得好几秒；一般 1 到 9ms
     // 预热 V8 JIT（含全角与多符号路径）
     stripPii('warmup １２３４ 13812345678 alice@example.com /Users/a b/c.txt ::ffff:192.0.2.1 a:a:');
     const payloads = [
@@ -572,9 +572,13 @@ function extractDiagCopyHandler(src) {
       ['100KB R2 file:///Users/ 空格段', `file:///Users/${'a '.repeat(50000)}`],
     ];
     for (const [label, input] of payloads) {
-      const t0 = process.hrtime.bigint();
-      const out = stripPii(input);
-      const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+      let out;
+      // 跑 3 次取最快的：机器忙时单次会慢好几倍
+      const ms = Math.min(...[1, 2, 3].map(() => {
+        const t0 = process.hrtime.bigint();
+        out = stripPii(input);
+        return Number(process.hrtime.bigint() - t0) / 1e6;
+      }));
       console.log(`  [ReDoS 100KB] ${label}: ${ms.toFixed(2)}ms (outLen=${out.length})`);
       assert.ok(ms < limitMs, `${label} 耗时 ${ms.toFixed(2)}ms 超过上限 ${limitMs}ms`);
       assert.ok(!out.includes('@'), `${label} 输出不得残留 @`);

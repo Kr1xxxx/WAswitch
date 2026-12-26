@@ -2,11 +2,11 @@
 
 在一个窗口里同时登录多个 WhatsApp 账号的桌面软件（Windows / macOS，Mac 只支持 Apple 芯片）。
 
-维护文档：[问题记录与回归检查](docs/ISSUES.md)（已发现问题、修复依据和防止复发的检查要求）。
+维护文档：[问题记录与回归检查](docs/ISSUES.md)（已发现问题、修复依据和防止复发的检查要求）、[产品说明](docs/PRODUCT.md)（给谁用、定过不做的）、[安全边界](docs/SECURITY.md)（最怕什么、已经接受的风险）。
 
 ## 仓库
 
-源码和安装包都在公开仓库 `Kr1xxxx/WAswitch`（2026-11-03 定下不拆仓库；2026-11-02 到 11-12 是私有的）。已装的软件（1.0.7 起）从来财（laicrm.com）检查更新、下载 MCP 文件，GitHub Releases 只留历史。
+源码和安装包都在公开仓库 `Kr1xxxx/WAswitch`（2026-11-03 定下不拆仓库；2026-11-02 到 11-12 是私有的）。已装的软件（1.0.7 起）从来财（laicrm.com）检查更新、下载 MCP 文件，GitHub Releases 给第一次安装的人下载。
 
 发版：在 Actions 里对 main 手动运行 `.github/workflows/release.yml`（推 tag 不会发版）。打包后发到本仓库自己的 Releases（用本仓库的 `GITHUB_TOKEN`），再由 `scripts/upload-cloud-release.mjs` 用 GitHub Actions 的 OIDC 令牌（不用密钥）把安装包、Mac 的 zip、MCP 文件和 `latest*.yml` 传到来财，让来财换成新版本（只留新旧两个版本）。release.yml 里拆仓库时用的步骤（密钥 `RELEASES_TOKEN`、同步下载说明、不登录下载检查）在本仓库不运行。
 
@@ -267,7 +267,6 @@ npm run dist
 
 ## 后续计划
 
-- 账号拖动排序
 - 轻量模式：图片和语音、发图片（第二步）
 
 ## 注意
