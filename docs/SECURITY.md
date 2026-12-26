@@ -11,7 +11,7 @@
 | 最怕 | 靠什么挡 | 代码 | 自检 |
 | --- | --- | --- | --- |
 | 号和号串在一起，或者走代理的号露出真实 IP | 每个号一份独立的登录和数据。代理连不上就断网，不改直连；WebRTC 只走代理。走代理的轻量号所在的后台进程只许连代理 | `src/proxy.js`、`src/lite/guard.mjs` | `scripts/check-isolation.js`、`check:lite` |
-| 没经过人，消息就发出去了 | 翻译、AI 回复、话术和 AI 接口的草稿都只放进输入框，发送由人按；AI 接口没有发送工具 | `src/compose-insert.js`、`src/draft-place.js` | `check:draft`、`check:insert-chat` |
+| 没经过人，消息就发出去了 | 翻译、AI 回复和 AI 接口的草稿都只放进输入框，发送由人按；AI 接口没有发送工具 | `src/compose-insert.js`、`src/draft-place.js` | `check:draft`、`check:insert-chat` |
 | 密钥、令牌、聊天内容漏出去 | AI 密钥只在来财，这台电脑上没有。代理密码、登录令牌、待传的聊天、轻量号的凭据用系统钥匙串加密，系统不能加密就不存。日志不写聊天内容，上传前再遮一遍号码、邮箱和密钥 | `src/secure-storage.js`、`src/crm/queue.js`、`src/log-upload.js` | `check:team`、`check:review`、`check:log-upload` |
 | 没登录的人用来财的接口 | 翻译、AI、客户资料、更新都要带登录令牌；没登录、被停用，或连续 7 天连不上来财，软件锁成登录页 | `src/team/index.js` | `check:team`、`check:login-lock` |
 | 客户发来的链接和文字使坏 | WhatsApp 页面关在沙箱里，碰不到软件自己的接口；链接只认 http、https、mailto、tel，用系统程序打开；页面不能跳到 WhatsApp 以外 | `src/main.js` 的 `setupNavigationGuards`、`src/links.js` | `check:lite` 管轻量号的链接；网页号的跳转没有自检，改了要在软件里试 |
@@ -19,9 +19,18 @@
 
 ## 聊天内容会去哪
 
-- 来财：登录团队后，一对一聊天的文字自动上传；要翻译、要写回复的文字和要转文字的语音，用到时才发。
-- 用户自己接的 AI 客户端：AI 接口默认关；打开后，读聊天要在软件里点允许。
-- 不去别的地方。`ipinfo.io` 只用来查出口 IP，不带聊天内容。
+登录团队以后，下面这些不用人点，自动发到来财：
+
+- 一对一聊天的文字，只限在同步到来财的号（`src/crm/upload.js`）。来财开了完整同步时，网页号以前的聊天也会补传（`src/full-sync.js`）。
+- 打开的对话里收到的外文，带上最近几条作参考，用来翻译，每个号可以单独关掉；客户发来的语音，5 分钟以内的先转成文字（`src/floatcore.js`）。「待回复」里每行客户最后说的话也会翻译（`src/unreplied-tr.js`）。
+- 打开的私聊最近 10 条，用来找待跟进的事，来财支持时才发（`src/followup.js`）。
+- 客户发来的图片，用来识图，只限在同步到来财的号、最近 31 天的（`src/image-read.js`）。
+- 客户的头像，只限网页号、自己名下的客户，点开对话时才存（`src/crm/avatar.js`）。
+- 打开的单聊对方的号码，用来查客户资料（`src/crm/customer-ipc.js`）。
+
+点了才发到来财的：「AI 回复」、自己写的要翻译的字、手动翻译、超过 5 分钟的语音。要翻译、识图、转文字和写回复的内容，来财会转给管理员选的 AI 服务。
+
+除了来财，只有用户自己接的 AI 客户端能读到聊天：AI 接口默认关，打开后读聊天要在软件里点允许。`ipinfo.io` 只用来查出口 IP，不带聊天内容。
 
 ## 已经接受的风险
 

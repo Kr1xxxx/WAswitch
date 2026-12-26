@@ -4,7 +4,7 @@
 
 - 时间都是 2026 年的台北时间，取 git 标签（`v<版本号>`，由 `release.yml` 打在当时的 `main` 上）的创建时间；GitHub Release 页面上的发布时间一般晚 3 分钟左右。
 - 版本号以 `package.json` 的 `version` 为准，标签和 Release 都叫 `v<版本号>`。
-- 已装的软件只从来财更新（见 AGENTS.md 第 10 节），GitHub Releases 只留历史。
+- 已装的软件只从来财更新（见 AGENTS.md 第 10 节），GitHub Releases 给第一次安装的人下载。
 - 1.0.1 之前（含 0.5.20）的老版本没有逐条整理。
 
 ## 下一版

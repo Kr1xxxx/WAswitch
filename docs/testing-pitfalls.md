@@ -7,7 +7,7 @@
 - 沙箱里 `npm ci` 装不上 Electron（postinstall 下载会崩）：用 curl 把 GitHub Release 的 zip 下到 `node_modules/electron/dist` 解开，再 `printf electron > node_modules/electron/path.txt`。path.txt 只写 `electron`，写成 `dist/electron` 时 `npx electron` 会说没装好并重新下载。
 - xvfb-run 默认屏幕 640×480，会卡住窗口宽度：截图、量布局时加 `-s "-screen 0 3000x2000x24"`。
 - 一条 xvfb-run 里关掉软件马上再开一次，会报「Missing X server or $DISPLAY」：Xvfb 默认在最后一个程序断开时重置，新开的正好撞上。CI 的 Xvfb 由 `scripts/ci-xvfb.sh` 包了一层，加了 `-noreset`；本机这样跑就在 `-s` 里加上 `-noreset`。
-- `TMPDIR` 路径太长（一百个字符上下）时软件起不来，报「Socket path too long」：换成 `/tmp/x` 这样的短路径。
+- `TMPDIR` 路径超过 74 个字符时软件起不来，报「Socket path too long」：换成 `/tmp/x` 这样的短路径。
 - 量耗时的检查跑几次取最快的一次，上限留到真变慢才会碰到：机器忙时单次能慢好几倍。
 - 自检要端口就 listen(0) 拿（`check-qr-watch.js` 的 `freePort`），不要在 40000–60000 里随机挑：会撞上 Linux 临时端口，TIME_WAIT 里的连接让 listen() 报 EADDRINUSE 约 60 秒。
 - 后台还在跑 Electron 自检时不要切分支、不要改源码：自检会加载到旧文件，看起来像 PR 的 bug。要比几种情况，在一条命令里按顺序跑。
