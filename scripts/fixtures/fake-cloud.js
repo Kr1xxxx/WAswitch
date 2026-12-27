@@ -164,6 +164,8 @@ function fakeCloud({ token = TOKEN, server = SERVER } = {}) {
   };
   const session = {
     async fetch(url, opt) {
+      // 和真的 fetch 一样：信号已经取消了就马上报错，请求不发出去
+      if (opt.signal && opt.signal.aborted) throw new Error('aborted');
       const u = new URL(url);
       const route = u.pathname.replace(/^\/api\/device\//, '');
       if (route === 'payments/recent') {

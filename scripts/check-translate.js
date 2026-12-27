@@ -24,6 +24,9 @@ const mk=(d,extra={})=>new T.Translator({dir:d,fetch:(u,o)=>cloud.session.fetch(
 const tr=mk(dir);
 tr.setLashTerms(false); tr.setWigTerms(false); // 睫毛、假发词汇都默认开；下面这些检查只看模式提示词，先关掉（词汇单独在后面查）
 const chats=()=>cloud.calls.filter((c)=>c.route==='ai/chat');
+// 等不到的 promise 会让 Node 没跑完就以 0 退出：没走到最后一行就算失败
+let finished=false;
+process.on('exit',(code)=>{ if(!finished&&!code){ console.error('翻译自检没跑完就退出了'); process.exitCode=1; } });
 (async()=>{
   // 只有一个通道：来财（用哪家事先不知道，只写「来财」）；配置里没有任何密钥
   const pub=tr.publicConfig();
@@ -286,7 +289,7 @@ const chats=()=>cloud.calls.filter((c)=>c.route==='ai/chat');
   cloud.next({status:429,error:'busy'}); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='overload');
   assert.equal(cloud.calls.length,14,'AI 回复失败不重试');
   { const ac2=new AbortController(); cloud.next('hang'); const pr2=tr.reply(replyCtx,ac2.signal); setTimeout(()=>ac2.abort(),20); await assert.rejects(pr2,(e)=>e.kind==='cancel'); }
-  { const ac3=new AbortController(); ac3.abort(); cloud.next('hang'); await assert.rejects(tr.reply(replyCtx,ac3.signal),(e)=>e.kind==='cancel'); }
+  { const ac3=new AbortController(); ac3.abort(); await assert.rejects(tr.reply(replyCtx,ac3.signal),(e)=>e.kind==='cancel'); }
   cloud.logout(); await assert.rejects(tr.reply(replyCtx),(e)=>e.kind==='auth'); cloud.loginAgain();
   // 待跟进分析：只带 messages、purpose todo、temperature 0、max_tokens 100，回答原样交回去；不占翻译的通道
   cloud.reset(); cloud.next({status:200,body:{ok:true,text:'{"todo": true, "what": "发报价单", "when": "soon"}'}});
@@ -626,5 +629,6 @@ const chats=()=>cloud.calls.filter((c)=>c.route==='ai/chat');
     fs.rmSync(dRf,{recursive:true,force:true});
   }
   fs.rmSync(dir,{recursive:true,force:true});
+  finished=true;
   console.log('翻译自检通过');
 })().catch(e=>{console.error(e);process.exit(1)});
