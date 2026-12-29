@@ -30,8 +30,8 @@ const DEFAULTS = {
   recycleLastMB: 800, // 关掉自动回收后再打开时，用上次选的值
   lastAccountId: '', // 上次在看的账号，启动时打开它
   capMB: 2048, // 所有账号加起来的总上限，超过就回收后台账号，0 表示不限
-  memDefaults: 5, // 第几版默认值（第 5 版：Windows 默认开机自启）；老设置里这个数比现在小时，把还停在旧默认值的项改成新默认值（每版只改一次）
-  lockMinutes: 15, // 聊天锁：电脑这么多分钟没有键盘鼠标操作就遮住聊天区，0 表示关闭
+  memDefaults: 6, // 第几版默认值（第 6 版：聊天锁默认关）；老设置里这个数比现在小时，把还停在旧默认值的项改成新默认值（每版只改一次）
+  lockMinutes: 0, // 聊天锁：这么多分钟没用 WAswitch 就遮住聊天区，通知也不带内容；0 表示关闭（默认，shen 2026-12-29）
   popupSeconds: 6, // 通知弹窗多少秒后自动收走，0 表示不自动收
   popupSound: true, // 弹窗时放提示音
   popupDnd: false, // 勿扰：不弹窗，只记进通知记录
@@ -180,8 +180,9 @@ function loadSettings(platform = process.platform) {
     }
     // 老版本没有总开关：两条线都关着的，就当总开关是关的
     const autoRecycle = typeof raw.autoRecycle === 'boolean' ? raw.autoRecycle : !(raw.recycleMB === 0 && raw.capMB === 0);
-    // 第 3 版：聊天锁默认从 5 分钟改成 15 分钟（5 分钟太短，回个电话就锁了），还停在 5 分钟的改成 15
-    if (ver < 3 && raw.lockMinutes === 5) raw.lockMinutes = DEFAULTS.lockMinutes;
+    // 第 6 版：聊天锁默认关，通知才带消息内容（shen 2026-12-29）。还停在旧默认值的关掉：第 3 版以前是 5 分钟，之后是 15 分钟；
+    // 选过别的分钟数的不动，之后自己打开的也不动
+    if ((ver < 3 && raw.lockMinutes === 5) || (ver < 6 && raw.lockMinutes === 15)) raw.lockMinutes = DEFAULTS.lockMinutes;
     // 第 4 版：收紧后台自动回收默认线（1024 -> 800 MB、4096 -> 2048 MB），只迁移仍停在旧默认值的项，用户自选值不动
     if (ver < 4) {
       if (raw.recycleMB === 1024) raw.recycleMB = DEFAULTS.recycleMB;

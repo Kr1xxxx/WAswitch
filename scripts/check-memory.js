@@ -1,5 +1,5 @@
 // 内存回收与辅助窗口生命周期自检（纯 Node，不需要 Electron）：node scripts/check-memory.js
-// 覆盖：设置迁移（memDefaults 3 -> 4 -> 5，第 5 版 Windows 默认开机自启）、新默认线与防误刷护栏、启动参数合并、
+// 覆盖：设置迁移（memDefaults 3 -> 4 -> 5 -> 6，第 5 版 Windows 默认开机自启，第 6 版聊天锁默认关）、新默认线与防误刷护栏、启动参数合并、
 // 多网页号后台降级、通知弹窗与划词翻译视图的懒创建/闲置销毁/护栏/竞态安全。
 const Module = require('module');
 const assert = require('assert');
@@ -216,11 +216,11 @@ const { createSelTranslate, IDLE_CLOSE_MS: SEL_IDLE_MS } = require('../src/sel-t
 const settingsPath = path.join(userData, 'settings.json');
 const writeRawSettings = (obj) => fs.writeFileSync(settingsPath, JSON.stringify(obj));
 
-// 0. 工作台每次打开都在“翻译”，不记上次的页；新默认值为 800 / 2048 / 200 / memDefaults=5
+// 0. 工作台每次打开都在“翻译”，不记上次的页；新默认值为 800 / 2048 / 200 / memDefaults=6
 assert.strictEqual(DEFAULTS.recycleMB, 800, '默认单个账号刷新线应为 800 MB');
 assert.strictEqual(DEFAULTS.recycleLastMB, 800, '默认 recycleLastMB 应为 800 MB');
 assert.strictEqual(DEFAULTS.capMB, 2048, '默认总上限应为 2048 MB');
-assert.strictEqual(DEFAULTS.memDefaults, 5, 'memDefaults 版本应升级为 5');
+assert.strictEqual(DEFAULTS.memDefaults, 6, 'memDefaults 版本应升级为 6');
 assert.strictEqual(DEFAULTS.popupGroups, true, '默认开启群组消息提醒（popupGroups=true）');
 writeRawSettings({ popupGroups: false });
 assert.strictEqual(loadSettings().popupGroups, false, 'loadSettings 正确解析 popupGroups=false');
@@ -241,31 +241,31 @@ console.log('✓ 默认线升级为 800 / 2048 / 200，且设置里不再记工�
 
 // 0a. 平滑迁移 memDefaults < 4 -> 4：仅迁移仍停留在旧默认值的项，绝不覆盖用户自选值（含 0 不限）
 {
-  // v3 旧默认值 -> 自动迁到 800 / 800 / 2048，memDefaults 升到 5
+  // v3 旧默认值 -> 自动迁到 800 / 800 / 2048，memDefaults 升到 6
   writeRawSettings({ memDefaults: 3, recycleMB: 1024, recycleLastMB: 1024, capMB: 4096, lockMinutes: 15 });
   let st = loadSettings();
   assert.strictEqual(st.recycleMB, 800);
   assert.strictEqual(st.recycleLastMB, 800);
   assert.strictEqual(st.capMB, 2048);
-  assert.strictEqual(st.memDefaults, 5);
+  assert.strictEqual(st.memDefaults, 6);
 
-  // 更老版本（ver=0/1，v1 默认 800/2048 + lockMinutes=5）链式迁移后落到 800 / 800 / 2048 + lockMinutes=15
+  // 更老版本（ver=0/1，v1 默认 800/2048 + lockMinutes=5）链式迁移后落到 800 / 800 / 2048 + 聊天锁关
   writeRawSettings({ recycleMB: 800, recycleLastMB: 800, capMB: 2048, lockMinutes: 5 });
   st = loadSettings();
   assert.strictEqual(st.recycleMB, 800);
   assert.strictEqual(st.recycleLastMB, 800);
   assert.strictEqual(st.capMB, 2048);
-  assert.strictEqual(st.lockMinutes, 15);
-  assert.strictEqual(st.memDefaults, 5);
+  assert.strictEqual(st.lockMinutes, 0);
+  assert.strictEqual(st.memDefaults, 6);
 
-  // v2 旧默认值（1024 / 4096，lockMinutes=5）链式迁移 -> 800 / 2048 + lockMinutes=15
+  // v2 旧默认值（1024 / 4096，lockMinutes=5）链式迁移 -> 800 / 2048 + 聊天锁关
   writeRawSettings({ memDefaults: 2, recycleMB: 1024, recycleLastMB: 1024, capMB: 4096, lockMinutes: 5 });
   st = loadSettings();
   assert.strictEqual(st.recycleMB, 800);
   assert.strictEqual(st.recycleLastMB, 800);
   assert.strictEqual(st.capMB, 2048);
-  assert.strictEqual(st.lockMinutes, 15);
-  assert.strictEqual(st.memDefaults, 5);
+  assert.strictEqual(st.lockMinutes, 0);
+  assert.strictEqual(st.memDefaults, 6);
 
   // 用户在 v3 手选了 0（不限）和自定义档位：绝不覆盖
   writeRawSettings({ memDefaults: 3, autoRecycle: false, recycleMB: 0, recycleLastMB: 1500, capMB: 0 });
@@ -274,7 +274,7 @@ console.log('✓ 默认线升级为 800 / 2048 / 200，且设置里不再记工�
   assert.strictEqual(st.recycleMB, 0);
   assert.strictEqual(st.recycleLastMB, 1500);
   assert.strictEqual(st.capMB, 0);
-  assert.strictEqual(st.memDefaults, 5);
+  assert.strictEqual(st.memDefaults, 6);
 
   // 用户在 v3 手选了自定义高档位（1500 / 6144）或低档位（600 / 3072）：绝不覆盖
   writeRawSettings({ memDefaults: 3, recycleMB: 1500, recycleLastMB: 1500, capMB: 6144 });
@@ -318,7 +318,7 @@ console.log('✓ 默认线升级为 800 / 2048 / 200，且设置里不再记工�
 
   writeRawSettings({});
   assert.strictEqual(login('win32'), true, '空设置文件：Windows 开机自启');
-  assert.strictEqual(loadSettings('win32').memDefaults, 5);
+  assert.strictEqual(loadSettings('win32').memDefaults, 6);
 
   writeRawSettings({ memDefaults: 4, openAtLogin: false });
   assert.strictEqual(login('win32'), true, '第 4 版的 false 是旧默认值：Windows 打开一次');
@@ -337,7 +337,7 @@ console.log('✓ 默认线升级为 800 / 2048 / 200，且设置里不再记工�
     assert.strictEqual(login('darwin'), false, `${JSON.stringify(raw)}：Mac 回退默认关`);
   }
 
-  // 来回一趟：第 4 版文件在 Windows 上读出来是开，用户关掉保存，再读仍是关，文件里记成第 5 版
+  // 来回一趟：第 4 版文件在 Windows 上读出来是开，用户关掉保存，再读仍是关，文件里记成第 6 版
   writeRawSettings({ memDefaults: 4, openAtLogin: false, lockMinutes: 15 });
   const st = loadSettings('win32');
   assert.strictEqual(st.openAtLogin, true);
@@ -345,7 +345,7 @@ console.log('✓ 默认线升级为 800 / 2048 / 200，且设置里不再记工�
   saveSettings(st);
   assert.strictEqual(login('win32'), false, '升级后用户关掉，重启后仍是关');
   const disk = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-  assert.strictEqual(disk.memDefaults, 5, '保存后文件里是第 5 版');
+  assert.strictEqual(disk.memDefaults, 6, '保存后文件里是第 6 版');
   assert.strictEqual(disk.openAtLogin, false);
 
   // 第 3 版文件在 Windows 上：原有的 800 / 2048 迁移照旧，开机自启也打开
@@ -355,8 +355,34 @@ console.log('✓ 默认线升级为 800 / 2048 / 200，且设置里不再记工�
   assert.strictEqual(v3.recycleLastMB, 800);
   assert.strictEqual(v3.capMB, 2048);
   assert.strictEqual(v3.openAtLogin, true);
-  assert.strictEqual(v3.memDefaults, 5);
+  assert.strictEqual(v3.memDefaults, 6);
   console.log('✓ 开机自启：Windows 默认开、老设置打开一次、之后关掉保持关；Mac、Linux 默认关');
+}
+
+// 0a2b. 聊天锁：默认关（通知带消息内容）；第 6 版以前还停在旧默认值的关掉一次，自己选过的、之后自己打开的都不动
+{
+  const lock = (raw) => { writeRawSettings(raw); return loadSettings().lockMinutes; };
+  fs.rmSync(settingsPath, { force: true });
+  assert.strictEqual(loadSettings().lockMinutes, 0, '没有设置文件：聊天锁默认关');
+  fs.writeFileSync(settingsPath, '{ broken');
+  assert.strictEqual(loadSettings().lockMinutes, 0, '设置文件写坏了：聊天锁默认关');
+  assert.strictEqual(lock({}), 0, '空设置文件：聊天锁关');
+  for (const memDefaults of [3, 4, 5]) {
+    assert.strictEqual(lock({ memDefaults, lockMinutes: 15 }), 0, `第 ${memDefaults} 版还停在 15 分钟：关掉`);
+    for (const m of [0, 1, 3, 5, 10, 30]) assert.strictEqual(lock({ memDefaults, lockMinutes: m }), m, `第 ${memDefaults} 版自己选的 ${m} 不动`);
+  }
+  assert.strictEqual(lock({ memDefaults: 2, lockMinutes: 15 }), 0, '第 3 版以前的 15 分钟：关掉');
+  assert.strictEqual(lock({ memDefaults: 2, lockMinutes: 10 }), 10, '第 3 版以前自己选的 10 分钟不动');
+  assert.strictEqual(lock({ memDefaults: 6, lockMinutes: 'x' }), 0, '写坏的值回退成关');
+
+  // 来回一趟：升级后关了，用户再选回 15 分钟保存，重启后仍是 15
+  writeRawSettings({ memDefaults: 5, lockMinutes: 15 });
+  const st = loadSettings();
+  assert.strictEqual(st.lockMinutes, 0);
+  st.lockMinutes = 15;
+  saveSettings(st);
+  assert.strictEqual(loadSettings().lockMinutes, 15, '升级后自己选 15 分钟，重启后不再被关掉');
+  console.log('✓ 聊天锁：默认关、停在旧默认值的关掉一次、自己选的不动');
 }
 
 // 0a3. 带 --hidden 启动：平常缩在托盘；一打开就要登录或还没有账号时照样弹出窗口
