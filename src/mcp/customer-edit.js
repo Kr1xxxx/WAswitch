@@ -6,7 +6,9 @@
 // 撤销按字段来：只把“现在还是 AI 改成的那个值”的字段改回去；之后被人（或别的 AI 操作）改过的字段不动，
 // 免得撤销把用户后来手动改的内容冲掉。撤销新建 = 删除这个客户，但它被改过就不删，请用户自己去客户名单删。
 //
-// 记录存在本机 <userData>/mcp-ai-log.json（和 customers.json 一样是明文，不上传），最多 500 条。
+// 「AI 操作记录」里还有不能撤销的几样：读了哪些对话、放了什么草稿、改了哪个账号的名字（note）。
+//
+// 记录存在本机 <userData>/mcp-ai-log.json（和 customers.json 一样是明文，不上传），最多 500 条，读聊天的另算、最多 200 条。
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -14,6 +16,8 @@ const { writeJsonAtomic } = require('../atomic');
 
 const LOG_FILE = 'mcp-ai-log.json';
 const LOG_MAX = 500;
+const READS_MAX = 200;
+const SAME_MS = 10 * 60 * 1000; // 同一个 AI 十分钟内反复读同样的，只记一条
 const FIELDS = ['name', 'phone', 'tags', 'note', 'followUpAt'];
 const CREATE_FIELDS = [...FIELDS, 'lang', 'accountId', 'reminded', 'updatedAt'];
 const LABEL = { name: '名字', phone: '电话', tags: '标签', note: '备注', followUpAt: '下次跟进' };
@@ -37,7 +41,7 @@ class AiLog {
   read() {
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      return Array.isArray(raw) ? raw.filter((e) => e && typeof e.id === 'string' && typeof e.customerId === 'string').slice(0, LOG_MAX) : [];
+      return Array.isArray(raw) ? raw.filter((e) => e && typeof e.id === 'string' && (typeof e.customerId === 'string' || typeof e.text === 'string')).slice(0, LOG_MAX + READS_MAX) : [];
     } catch {
       return [];
     }
@@ -56,16 +60,34 @@ class AiLog {
 
   add({ op, client, accountName, customerId, before, after, changed }) {
     const entry = { id: crypto.randomUUID(), at: this.now(), op, client, account: accountName, customerId, before, after, changed, undone: false, undoNote: '' };
+    this.put(entry);
+    return entry;
+  }
+
+  // 不能撤销的：一句话写清做了什么
+  note({ op, client, text }) {
+    if (!text) return;
+    const last = this.entries.find((e) => e.op === op && e.client === client);
+    if (op === 'read' && last && last.text === text && this.now() - last.at < SAME_MS) {
+      this.entries.splice(this.entries.indexOf(last), 1);
+      this.put({ ...last, at: this.now() });
+      return;
+    }
+    this.put({ id: crypto.randomUUID(), at: this.now(), op, client, text });
+  }
+
+  put(entry) {
     this.entries.unshift(entry);
-    this.entries.length = Math.min(this.entries.length, LOG_MAX);
+    let reads = 0;
+    let rest = 0;
+    this.entries = this.entries.filter((e) => { if (e.op === 'read') { reads += 1; return reads <= READS_MAX; } rest += 1; return rest <= LOG_MAX; });
     this.save();
     this.onChange();
-    return entry;
   }
 
   // 给设置页看的：每条改了什么（之前 → 之后）
   view() {
-    return this.entries.map((e) => ({
+    return this.entries.map((e) => (e.text !== undefined ? { id: e.id, at: e.at, client: e.client, text: e.text } : {
       id: e.id,
       at: e.at,
       op: e.op,
@@ -81,7 +103,7 @@ class AiLog {
   // 撤销一条。返回 { ok, message }（message 给设置页显示）
   undo(id) {
     const e = this.entries.find((x) => x.id === id);
-    if (!e) return { ok: false, message: '找不到这条记录' };
+    if (!e || e.text !== undefined) return { ok: false, message: '找不到这条记录' };
     if (e.undone) return { ok: false, message: '这条已经撤销过了' };
     const cur = this.hooks.customerGet(e.customerId);
     const done = (message, ok = true) => {

@@ -41,11 +41,11 @@ let j = JSON.parse(read(aFile));
 check(r.ok && j.mcpServers.waswitch.command === server().command && j.mcpServers.waswitch.args[2] === server().args[2] && j.mcpServers.waswitch.env.WASWITCH_CLIENT === 'agy', 'AGY 没有配置文件：建一份，写进命令、参数和编号');
 check(j.mcpServers.waswitch.tools.look.eager === true && !JSON.stringify(j).includes('pprov'), '工具一开始就给模型；不写任何「总是允许」');
 check(c.stateOf(agy, server().command) === 'on' && c.stateOf(agy, '/别的位置/WAswitch') === 'stale', '认得出已连接；软件换了位置算没连好');
-fs.writeFileSync(aFile, JSON.stringify({ theme: 'x', mcpServers: { github: { command: 'npx', args: ['-y', 'gh'] }, waswitch: { command: 'old', disabled: true, timeoutSeconds: 60, tools: { act: { eager: false } } } } }));
+fs.writeFileSync(aFile, JSON.stringify({ theme: 'x', mcpServers: { github: { command: 'npx', args: ['-y', 'gh'] }, waswitch: { command: 'old', serverUrl: 'http://127.0.0.1:39393/mcp', headers: { a: 'b' }, disabled: true, timeoutSeconds: 60, tools: { act: { eager: false } } } } }));
 c.connect('agy', server('agy'));
 j = JSON.parse(read(aFile));
 check(j.theme === 'x' && j.mcpServers.github.args[1] === 'gh', 'AGY 配置里别的内容不动');
-check(j.mcpServers.waswitch.timeoutSeconds === 60 && j.mcpServers.waswitch.tools.act.eager === false && !('disabled' in j.mcpServers.waswitch), '用户在这一项里自己加的设置留着，停用过的重新启用');
+check(j.mcpServers.waswitch.timeoutSeconds === 60 && j.mcpServers.waswitch.tools.act.eager === false && !['disabled', 'serverUrl', 'headers'].some((k) => k in j.mcpServers.waswitch), '用户在这一项里自己加的设置留着，停用过的重新启用，以前按网址配的换成新的');
 check(JSON.parse(read(`${aFile}.waswitch-bak`)).mcpServers.waswitch.command === 'old', '改之前的文件留了一份');
 c.disconnect('agy');
 j = JSON.parse(read(aFile));
@@ -99,7 +99,7 @@ if (hasToml) {
   check(w.default_tools_approval_mode === 'writes' && w.tools.act.approval_mode === 'approve', '用户自己定的「用工具前要不要问」留着');
   check(t.notes.includes('in a string') && t.mcp_servers.github.args[1] === '[not a table]', '多行文字里像表头的内容不会被误删');
 } else console.log('跳过：没有 Python 3.11，不查 TOML 是否合法');
-check(read(`${cFile}.waswitch-bak`) === once, '改之前的文件留了一份');
+check(read(`${cFile}.waswitch-bak`) === mine, '最早的原文件留了一份，没被后来的盖掉');
 c.disconnect('codex');
 const left = read(cFile);
 check(!/^\[mcp_servers\.waswitch/m.test(left.replace(/"""[\s\S]*?"""/, '')) && left.includes('# github server\n[mcp_servers.github]') && left.includes('in a string'), '断开：自己的几张表都拿掉，别的留着');
@@ -107,11 +107,29 @@ if (hasToml) check(!toml(left).mcp_servers.waswitch, '断开后还是合法的 T
 fs.writeFileSync(cFile, 'model = "x"\r\n\r\n[a]\r\nb = 1\r\n');
 c.connect('codex', server('codex'));
 check(!/[^\r]\n/.test(read(cFile)), 'Windows 换行的文件还是 Windows 换行');
-for (const odd of ['mcp_servers = { github = { command = "npx" } }\n', 'mcp_servers.waswitch.command = "x"\n', 'x = """ no end\n']) {
+for (const odd of ['mcp_servers = { github = { command = "npx" } }\n', 'mcp_servers.waswitch.command = "x"\n', 'x = """ no end\n', '[mcp_servers]\nwaswitch = { command = "x" }\n', '[mcp_servers]\n"waswitch".command = "x"\n', '[mcp_servers]\nwaswitch.env.A = "1"\n', 'x = [\n  1,\n', '[broken\ny = 1\n']) {
   fs.writeFileSync(cFile, odd);
   r = c.connect('codex', server('codex'));
   check(!r.ok && read(cFile) === odd, `混不到一起的写法不改：${odd.trim()}`);
 }
+
+// 表名里带 ]、多行数组里单独一行的 ["x"]：不会当成我们那一段的一部分删掉
+const tricky = [
+  '[mcp_servers]', 'github = { command = "npx", args = ["a"] }', '',
+  '[mcp_servers.waswitch]', "command = 'C:\\old\\WAswitch.exe'", 'args = [', '  "[mcp_servers.other]",', ']', '',
+  '[projects."/Users/anna/[2024] client"]', 'trust_level = "trusted"', '',
+  "[projects.'C:\\Users\\anna\\[x] y']", 'trust_level = "trusted"', '',
+  '[tui]', 'groups = [', '  ["a", "b"],', '  ["mcp_servers"]', ']', 'theme = "dark"', '',
+].join('\n');
+fs.writeFileSync(cFile, tricky);
+fs.rmSync(`${cFile}.waswitch-bak`);
+c.connect('codex', server('codex'));
+const kept = (x) => ['/Users/anna/[2024] client', "'C:\\Users\\anna\\[x] y'", '  ["mcp_servers"]\n]\ntheme = "dark"', 'github = {'].every((y) => x.includes(y)) && !x.includes('C:\\old');
+check(kept(read(cFile)), '表名里带 ] 的、多行数组里的内容都还在');
+if (hasToml) check(toml(read(cFile)).mcp_servers.waswitch.command === server().command && Object.keys(toml(read(cFile)).projects).length === 2 && toml(read(cFile)).tui.groups.length === 2, '还是合法的 TOML，读回来的内容对');
+c.disconnect('codex');
+check(kept(read(cFile)) && read(`${cFile}.waswitch-bak`) === tricky, '断开后也都在；最早的原文件一直留着');
+if (hasToml) check(!toml(read(cFile)).mcp_servers.waswitch, '断开后还是合法的 TOML');
 
 // ---------- 配置文件是链接（用同步盘管配置） ----------
 if (process.platform !== 'win32') {

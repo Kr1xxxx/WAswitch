@@ -26,7 +26,7 @@ function fakeHooks() {
   const t = Date.now();
   const chat = (name, number, ago, me, words, extra = {}) => ({ key: `${number}@c.us`, name, number, group: false, unread: me ? 0 : 1, at: t - ago * MIN, me, text: words, since: me ? 0 : t - ago * MIN, archived: false, muted: false, recent: me ? undefined : [{ me: true, at: t - (ago + 5) * MIN, text: 'Our price is EUR 120.' }, { me: false, at: t - ago * MIN, text: words }], ...extra });
   const state = {
-    answers: [], asked: [], reads: 0, locked: false, slow: 0,
+    answers: [], asked: [], reads: 0, shown: 0, locked: false, slow: 0,
     chats: {
       a1: [chat('Anna Müller', '491512345678', 90, false, 'Can you ship to Berlin?'), chat('Pierre Dubois', '33612345678', 30, true, 'Thanks!')],
       a2: [chat('Lucía Gómez', '34612345678', 200, false, '¿Cuál es el precio?')],
@@ -40,7 +40,8 @@ function fakeHooks() {
     readChats: async (id) => { guard(); state.reads += 1; if (state.slow) await wait(state.slow); return { ok: true, source: 'all', chats: state.chats[id] }; },
     readMessages: async (_id, c) => ({ ok: true, more: false, messages: c.recent || [] }),
     listCustomers: () => [{ id: 'c1', accountId: 'a1', accountName: 'Sales DE', name: 'Anna Müller', phone: '+49 151 2345678', tags: ['VIP'], note: 'Wants samples', followUpAt: 0 }],
-    activate: (id) => { state.active = id; return 'done'; },
+    activate: (id) => { state.active = id; state.shown += 1; return 'done'; },
+    openChat: async (a) => { state.signals.push(a.signal); return { result: 'opened' }; },
     placeDraft: async (a) => { state.draft = a; return { result: 'placed' }; },
     confirmClient: async (o) => { state.asked.push(o); return state.answers.shift() || 'deny'; },
   };
@@ -172,17 +173,51 @@ async function main() {
   check(JSON.stringify(saved.clients.map((c) => c.id)) === '["name:check-mcp","codex"]' && !('layer2' in saved), '允许过哪些存在 mcp.json，旧的小开关不再保留');
   const c4 = await http1('check‮-mcp');
   check(!(await look(c4)).isError, '名字里的隐藏字符去掉后再认');
+  // 脚本跑到一半收回：只停这个 AI 的，马上回话，后面的动作不再做
+  st.shown = 0;
+  const loop = "for (let i = 0; i < 100; i += 1) { await wa.show('Sales ES'); await wa.waiting(); await new Promise((r) => { r(); }); } return 'done'";
+  st.slow = 30;
+  const theirs = act(c3, loop);
+  const others = look(c1, { script: "for (let i = 0; i < 8; i += 1) await wa.waiting(); return 'done'" });
+  await wait(150);
+  let t0 = Date.now();
   ctl.revoke('codex');
+  r = await theirs;
+  const quick = Date.now() - t0;
+  const shown = st.shown;
+  await wait(200);
+  check(r.isError && /用户收回了允许/.test(text(r)) && !/Anna/.test(text(r)) && quick < 200 && shown > 0 && st.shown === shown, `脚本跑到一半收回：${quick} 毫秒就停，后面的不再做，读到的不给`);
+  check(!(await others).isError, '别的 AI 软件不受影响');
+  st.slow = 0;
   st.answers.push('deny');
   r = await look(c3);
   check(r.isError && st.asked.length === 4, '收回以后要重新问');
-  for (const c of [c1, c2, c3, c4]) await c.close();
+  const log = ctl.status().aiLog.map((e) => `${e.client} ${e.text}`);
+  check(log.includes('check-mcp 看了没回的客户') && log.some((x) => /check-mcp 读了「Anna Müller」（Sales DE）/.test(x)) && log.includes('check-mcp 给「Anna Müller」放了草稿（Sales DE）'), `读了什么、放了什么草稿都有记录（${log.length} 条）`);
+
+  // 脚本结束了，它排着队的动作不再做
+  st.signals = [];
+  await act(c1, "wa.open('Sales DE', '+49 151 2345678'); await wa.accounts(); return 1");
+  check(st.signals.length === 1 && st.signals[0].aborted, '脚本结束以后，还在排队的打开对话不再做');
+
+  // 跑到一半关掉总开关：先回话再断开，AI 不用干等
+  st.slow = 300;
+  const half = look(c1);
+  await wait(80);
+  t0 = Date.now();
+  await ctl.setEnabled(false);
+  r = await half;
+  check(r.isError && /用户关掉了 AI 接口/.test(text(r)) && Date.now() - t0 < 600, `跑到一半关掉总开关：马上告诉 AI（${Date.now() - t0} 毫秒）`);
+  st.slow = 0;
+  await ctl.setEnabled(true);
+  const token1 = ctl.status().token;
+  for (const c of [c1, c2, c3, c4]) await c.close().catch(() => {});
   await ctl.close();
 
   // ---------- 重启后还有效；换人登录后清掉 ----------
   const ctl2 = make();
   await ctl2.init();
-  check(ctl2.status().running && ctl2.status().token === s.token && ctl2.allowed('name:check-mcp'), '重启后接着开着，允许过的还有效，token 不变');
+  check(ctl2.status().running && ctl2.status().token === token1 && ctl2.allowed('name:check-mcp'), '重启后接着开着，允许过的还有效，token 不变');
 
   // ---------- 桥接：AI 软件启动它，它连 WAswitch ----------
   const bridge = async (name, env) => {
@@ -211,7 +246,7 @@ async function main() {
   const b3 = await bridge('Antigravity', { WASWITCH_CLIENT: 'agy' });
   check((await b3.listTools()).tools.length === 3 && !(await b3.callTool({ name: 'guide', arguments: {} })).isError, 'WAswitch 没开着时，AI 软件照样能启动、列得出工具');
   await ctl2.setEnabled(true);
-  check(ctl2.status().token !== s.token && !(await look(b3)).isError, '重新开启换了新 token，桥接自动用新的，不用改 AI 软件的配置');
+  check(ctl2.status().token !== token1 && !(await look(b3)).isError, '重新开启换了新 token，桥接自动用新的，不用改 AI 软件的配置');
   await b1.close(); await b3.close();
   await ctl2.setEnabled(false);
   fs.rmSync(dir, { recursive: true, force: true });

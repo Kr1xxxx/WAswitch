@@ -103,7 +103,16 @@ async function main() {
   check(/更早的 WhatsApp 还没载入/.test(notes.join()), '没读全时说明更早的要打开对话');
   check(/有 2 个对话对得上「Anna Weber」/.test(await err(wa.messages('a1', 'Anna Weber'))) && /请写全名，重名的填手机号/.test(await err(wa.messages('a1', 'anna'))), '重名时列出号码，不猜');
   await wa.messages('a1', 'archived');
-  check(last()[2] === '491533333333@c.us', '归档的对话也读得到');
+  check(last()[2] === '491533333333@c.us' && !/没有名字正好是/.test(notes.join()), '归档的对话也读得到');
+  chats.a1.push(chat('Hannah Schmidt', '491588888888', { me: true, since: 0 }));
+  await wa.messages('a1', 'Hannah');
+  check(last()[2] === '491588888888@c.us' && /没有名字正好是「Hannah」的对话，用的是「Hannah Schmidt」/.test(notes.join()), '只写了名字的一部分：说明实际用的是谁');
+  const anna0 = chats.a1.filter((c) => c.name === 'Anna Weber');
+  chats.a1 = chats.a1.filter((c) => c.name !== 'Anna Weber');
+  const calls0 = st.calls.length;
+  check(/没找到「Anna」/.test(await err(wa.messages('a1', 'Anna'))) && /没找到「Anna」/.test(await err(wa.open('a1', 'Anna'))) && st.calls.length === calls0, '找 Anna 不会拿 Hannah 顶替，也不会打开 Hannah 的对话');
+  chats.a1.pop();
+  chats.a1.splice(1, 0, ...anna0);
   st.source = 'visible';
   check(/只读到列表最上面看得见的对话/.test(await err(wa.messages('a1', 'Nobody'))), '只读到一部分时说清楚');
   st.source = 'all';
@@ -139,6 +148,16 @@ async function main() {
   check(st.trMax === 1 && st.tr.length === 6, '几段一起来时排队，一段一段翻');
   const n = st.tr.length;
   check(/不认识目标语言/.test(await err(wa.translate('x', 'Klingon'))) && /商务正式/.test(await err(wa.translate({ text: 'x', to: 'de', mode: 'no' }))) && /是空的/.test(await err(wa.translate(' ', 'de'))) && st.tr.length === n, '语言、模式不对或没有文字：直接说明，不去翻译');
+  {
+    const ac = new AbortController();
+    const one = new Api({ hooks, log, client: 'AGY', signal: ac.signal });
+    const all = ['a', 'b', 'c'].map((x) => one.translate({ text: x, to: 'de' }).catch((e) => e.message));
+    await new Promise((x) => setImmediate(x));
+    ac.abort();
+    const got = await Promise.all(all);
+    check(eq(got, ['[德语] a', '已停止', '已停止']) && st.tr.length === n + 1, '脚本停了以后，还在排队的不再翻译');
+    st.tr.pop();
+  }
   st.trAnswer = { error: '先登录团队才能翻译', kind: 'auth' };
   check(/请用户在 WAswitch 里登录团队/.test(await err(wa.translate('x', 'de'))), '没登录团队时请用户登录');
   st.trAnswer = { text: 'Rufen Sie +49 30 1234567 an', warn: ['+49 30 1234567'] };
@@ -146,8 +165,8 @@ async function main() {
   check(/原文没有的联系方式/.test(notes.join()), '译文多出联系方式时提醒');
 
   // ---------- 动手 ----------
-  await wa.open('a1', 'Jürgen Müller');
-  check(eq(last(), ['openChat', 'a1', '491701234567']), '按名字打开对话，换成号码');
+  const did = await wa.open('a1', 'Jürgen');
+  check(eq(last(), ['openChat', 'a1', '491701234567']) && /已在「Sales DE」打开「Jürgen Müller」（\+491701234567）的对话/.test(did), `按名字打开对话，换成号码，返回里写明打开的是谁（${did}）`);
   await wa.open('a1', '+49 (0)151 999 88 77'.replace('(0)', ''));
   check(eq(last(), ['openChat', 'a1', '491519998877']), '按号码打开，还没聊过的也行');
   check(/看不到手机号/.test(await err(wa.open('a1', 'Hidden number'))) && /群暂时打不开/.test(await err(wa.open('a1', 'Messe Berlin Team'))), '没有号码的、群：说明请用户自己点开');
@@ -186,7 +205,7 @@ async function main() {
   await wa.saveCustomer({ id: anna.id, tags: 'Customer', followUpAt: '2026-12-01' });
   a = store.get(anna.id);
   check(eq(a.tags, ['Customer']) && a.followUpAt === new Date(2026, 11, 1, 9, 0).getTime(), '标签整体替换；只写日期按当天 9 点');
-  check(eq((await wa.saveCustomer({ id: anna.id, tags: ['Customer'] })).changed, []) && log.view().length === 3, '内容一样时不改、不记录');
+  check(eq((await wa.saveCustomer({ id: anna.id, tags: ['Customer'] })).changed, []) && log.view().filter((e) => e.changes).length === 3, '内容一样时不改、不记录');
   const errs = [
     [{ id: anna.id, tags: ['a'], addTags: ['b'] }, /不能和 addTags/],
     [{ id: anna.id, note: 'x', appendNote: 'y' }, /不能和 appendNote/],
@@ -204,6 +223,27 @@ async function main() {
   const wrong = [];
   for (const [args, re] of errs) { const m = await err(wa.saveCustomer(args)); if (!re.test(m)) wrong.push(`${JSON.stringify(args)} → ${m}`); }
   check(!wrong.length && JSON.stringify(store.list()) === before, `${errs.length} 种错误写法都说明原因，客户名单没变 ${wrong.join('；')}`);
+
+  // ---------- 记录：读了什么、放了什么草稿、改了什么账号 ----------
+  const words = log.view().filter((e) => e.text).map((e) => e.text);
+  check(eq(words.slice().sort(), ['给「Jürgen Müller」放了草稿（Sales DE）', '账号「Sales FR」改名为「France」', '删除了账号「France」'].sort()), `放草稿、改账号名、删账号都有记录（${words.join('；')}）`);
+  {
+    const one = new Api({ hooks, log, client: 'AGY', now: () => NOW });
+    for (const c of ['Jürgen Müller', 'Archived', 'Muted', 'Done', 'Done']) await one.messages({ account: 'a1', chat: c });
+    await one.chats({});
+    check(one.readText() === '读了「Jürgen Müller」（Sales DE）、「Archived」（Sales DE）、「Muted」（Sales DE）等 4 个对话，看了对话列表', `读了哪些写成一句话（${one.readText()}）`);
+    let t = 1000;
+    const l2 = new AiLog({ dir: fs.mkdtempSync(path.join(dir, 'log-')), hooks, now: () => t });
+    l2.note({ op: 'read', client: 'AGY', text: '看了对话列表' });
+    t += 60000;
+    l2.note({ op: 'read', client: 'AGY', text: '看了对话列表' });
+    l2.note({ op: 'read', client: 'Codex', text: '看了对话列表' });
+    l2.note({ op: 'read', client: 'AGY', text: '' });
+    check(l2.view().length === 2 && l2.view().every((e) => e.at === 61000), '同一个 AI 反复读同样的只记一条，什么都没读不记');
+    for (let i = 0; i < 260; i += 1) l2.note({ op: 'read', client: 'AGY', text: `读了 ${i}` });
+    l2.note({ op: 'draft', client: 'AGY', text: 'x' });
+    check(l2.view().length === 201 && !l2.undo(l2.view()[0].id).ok, '读聊天的最多留 200 条，不会把别的挤掉');
+  }
 
   // ---------- 撤销 ----------
   const v = log.view()[1];

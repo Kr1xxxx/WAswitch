@@ -17,6 +17,7 @@ const { parsePhone } = require('./phone-parse');
 const OPEN_ASK_MS = 60 * 1000; // 顶部横幅 1 分钟没人点就消失
 const WEB_WAIT_MS = 40 * 1000; // 网页版跳转后最多等 40 秒对话出现
 const WEB_STEP_MS = 500;
+const AI_GAP_MS = 4000; // AI 在同一个网页号里连着打开对话：上一个打开以后隔这么久再开下一个，和人手差不多
 const LITE_WAIT_MS = 1500; // 轻量模式切过去后等对话列表推过来
 
 const sendUrl = (digits) => `https://web.whatsapp.com/send?phone=${digits}`;
@@ -71,6 +72,8 @@ function isOtherPhoneTitle(title, digits) {
 function createChatOpener(deps) {
   let inFlight = false;
   let nonce = 0;
+  let line = Promise.resolve(); // AI 的打开一个一个来
+  const lastAi = new Map(); // 网页号 id -> AI 上次在这个号里打开完的时间
   const now = deps.now || Date.now;
   const isLocked = () => (typeof deps.locked === 'function' ? !!deps.locked() : false);
 
@@ -147,7 +150,23 @@ function createChatOpener(deps) {
 
   // phone：只有数字的国际号码（不带 +），MCP 那边已经整理好。
   // 返回 { result: 'opened' | 'already' | 'pending' | 'busy' | 'gone' | 'failed', why?, reason?, unconfirmed?, found?, title? }
-  async function open({ accountId, phone, client }) {
+  // signal：AI 那边停了，还在排队的不再开
+  function open(args) {
+    const turn = line.then(async () => {
+      const stopped = () => !!(args.signal && args.signal.aborted);
+      const from = (lastAi.get(args.accountId) || 0) + AI_GAP_MS;
+      while (!stopped() && now() < from) await deps.wait(Math.min(200, from - now()));
+      if (stopped()) return { result: 'failed', reason: 'stopped' };
+      const r = await openOne(args);
+      const acc = deps.findAcc(args.accountId);
+      if (['opened', 'failed'].includes(r.result) && acc && !deps.isLite(acc)) lastAi.set(args.accountId, now());
+      return r;
+    });
+    line = turn.catch(() => {});
+    return turn;
+  }
+
+  async function openOne({ accountId, phone, client }) {
     if (isLocked()) return { result: 'failed', reason: 'locked' };
     const cur = deps.request();
     if (inFlight || (cur && (cur.kind === 'open' || cur.kind === 'draft'))) return { result: 'busy' };
@@ -216,4 +235,4 @@ function createChatOpener(deps) {
   return { open, answer, openForUser };
 }
 
-module.exports = { createChatOpener, normalizePhone, sendUrl, OPEN_ASK_MS, WEB_WAIT_MS };
+module.exports = { createChatOpener, normalizePhone, sendUrl, OPEN_ASK_MS, WEB_WAIT_MS, AI_GAP_MS };

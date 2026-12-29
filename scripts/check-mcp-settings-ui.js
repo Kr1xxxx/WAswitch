@@ -143,6 +143,8 @@ app.whenReady().then(async () => {
     let y = await layout();
     assert.deepStrictEqual([y.bad, y.wide, y.scroll], [[], [], 0], `默认大小（内容宽 ${y.width}）：${JSON.stringify(y)}`);
     await shot('mcp-connect-on');
+    await load({ ...full, aiLog: [{ id: 'r1', at: Date.now(), client: 'AGY', text: '读了「Anna Müller」（Sales DE）、「Lukas Weber」（Sales DE）、「Camille Laurent」（Sales FR）等 12 个对话，看了没回的客户' }, ...AI_LOG] });
+    assert.deepStrictEqual(await js(() => { const li = document.querySelector('#aiLog li'); return [/^读了「Anna Müller」/.test(li.innerText), li.querySelectorAll('button').length, /AGY/.test(li.innerText)]; }), [true, 0, true], '读聊天的记录：写明读了谁、哪个 AI，没有撤销按钮');
     await js(() => document.getElementById('aiLogBox').scrollIntoView());
     await shot('mcp-connect-log');
     // 窗口没设最小宽度，拿 480 当窄窗口看

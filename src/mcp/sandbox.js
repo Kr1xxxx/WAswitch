@@ -1,7 +1,7 @@
 // 跑 AI 写的脚本：每次开一个看不见的网页，跑完就关。
-//   里面只有 wa.xxx() 和 console.log()：没有 Node、没有文件、没有网络（页面策略不许，会话也拦掉），也碰不到 WhatsApp 的页面。
+//   里面只有 wa.xxx() 和 console.log()：没有 Node、没有文件、没有网络（页面策略不许，会话拦掉请求，代理指向不存在的地址），也碰不到 WhatsApp 的页面。
 //   wa.xxx() 由主进程做（server.js 传进来的 call），能做什么由那边决定。
-//   脚本写成死循环时只卡住它自己的进程，到时间就结束掉，软件不受影响。
+//   脚本写成死循环时只卡住它自己的进程，到时间就结束掉；打印和调用的上限在 script-preload.js 里，消息堆不到主进程来。
 const path = require('path');
 const { compile } = require('./script');
 
@@ -11,10 +11,12 @@ const PAGE = `data:text/html,${encodeURIComponent("<!doctype html><meta http-equ
 let ready = null;
 function box(session) {
   if (ready) return ready;
-  ready = session.fromPartition(PARTITION);
-  ready.webRequest.onBeforeRequest((d, cb) => cb({ cancel: d.url !== PAGE }));
-  ready.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
-  ready.setPermissionCheckHandler(() => false);
+  const ses = session.fromPartition(PARTITION);
+  ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: d.url !== PAGE }));
+  ses.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
+  ses.setPermissionCheckHandler(() => false);
+  // 不经过网页请求的连接（WebRTC）也要走代理，这里给一个连不上的：连 127.0.0.1 也不例外
+  ready = ses.setProxy({ proxyRules: 'http://127.0.0.1:1', proxyBypassRules: '<-loopback>' }).then(() => ses, (e) => { ready = null; throw e; });
   return ready;
 }
 
@@ -25,9 +27,10 @@ function createSandbox({ uiDir }) {
   async function run(source, { call, log, signal, timeoutMs }) {
     const { WebContentsView, session } = require('electron');
     const code = compile(source);
+    const ses = await box(session);
     if (signal && signal.aborted) throw new Error('已停止');
     const view = new WebContentsView({
-      webPreferences: { session: box(session), preload: path.join(uiDir, 'script-preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, disableDialogs: true, spellcheck: false },
+      webPreferences: { session: ses, preload: path.join(uiDir, 'script-preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, disableDialogs: true, spellcheck: false },
     });
     const wc = view.webContents;
     live.add(wc);
@@ -36,7 +39,7 @@ function createSandbox({ uiDir }) {
     wc.on('will-navigate', (e) => e.preventDefault());
     // 只有这个网页自己能调
     wc.ipc.handle('wa:call', async (_e, name, args) => {
-      try { return { ok: true, value: await call(String(name), args) }; } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+      try { return { ok: true, value: await call(String(name), JSON.parse(args)) }; } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
     });
     wc.ipc.on('wa:log', (_e, text) => log(String(text)));
     let timer = null;

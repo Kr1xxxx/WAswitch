@@ -4,14 +4,14 @@
 //   AI 打开（open）：用户在打字时只在顶部问、不切号不跳转；网页版已经开着不刷新；
 //            输入框里有没发的字先问；正常时切号 + 跳到 /send?phone=号码（网址里没有文字）并确认对话出现；
 //            看不出号码时算“没确认”；等不到对话时报失败；轻量模式选中已有对话、没有时开空对话、不选群；
-//            横幅里点“打开”/“忽略”；起草草稿在等时不覆盖；页面有问题时不开；代码里没有注入、按键、发送。
+//            连着打开几个时排队，同一个号隔几秒；横幅里点“打开”/“忽略”；起草草稿在等时不覆盖；页面有问题时不开；代码里没有注入、按键、发送。
 //   客户资料页的「开聊」（openForUser + normalizePhone）：用户在打字也直接开、输入框有字先停下、force 才跳、
 //            轻量号不开、号码整理认 wa.me 链接和 (0)。
 // 运行：node scripts/check-open-chat.js（npm run check:mcp 会一起跑）
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createChatOpener, sendUrl, WEB_WAIT_MS, normalizePhone: userPhone } = require('../src/chat-open');
+const { createChatOpener, sendUrl, WEB_WAIT_MS, AI_GAP_MS, normalizePhone: userPhone } = require('../src/chat-open');
 const { parsePhone, ccOf } = require('../src/phone-parse');
 const { createOpenHistory, shownOpens, KEEP: OPEN_KEEP } = require('../src/open-history');
 
@@ -195,6 +195,28 @@ async function checkOpener() {
   check(/isWhatsAppUrl\(url\)/.test(nav) && /loadURL\(url\)/.test(nav), 'main.js 只让页面跳到 WhatsApp 的网址');
 }
 
+// ---------- AI 连着打开几个：排队，同一个网页号隔几秒 ----------
+async function checkLine() {
+  const { st, opener } = fakeDeps({ peerAfterNav: null });
+  st.accounts.w2 = { id: 'w2', mode: 'web' };
+  const at = [];
+  const nav = st.navigated;
+  const push = nav.push.bind(nav);
+  nav.push = (x) => { at.push([x.id, st.clock]); st.peerAfterNav = { title: '', chat: `${x.url.split('=')[1]}@c.us` }; return push(x); };
+  const nums = ['4915100000001', '4915100000002', '4915100000003'];
+  const res = await Promise.all(nums.map((phone) => opener.open({ accountId: 'w1', phone })));
+  const gaps = at.slice(1).map((x, i) => x[1] - at[i][1]);
+  check(res.every((r) => r.result === 'opened') && at.length === 3 && gaps.every((g) => g >= AI_GAP_MS), `同时叫开 3 个：一个一个开，都打得开，中间隔 ${gaps.join('、')} 毫秒`);
+  const t = st.clock;
+  check((await opener.open({ accountId: 'w1', phone: nums[2] })).result === 'already' && (await opener.open({ accountId: 'w2', phone: nums[0] })).result === 'opened', '已经开着的、别的号');
+  check(at[3][0] === 'w2' && at[3][1] - t < 2 * AI_GAP_MS, '换一个号不用再等一轮');
+  const ac = new AbortController();
+  const n = at.length;
+  const two = [opener.open({ accountId: 'w1', phone: nums[0], signal: ac.signal }), opener.open({ accountId: 'w1', phone: nums[1], signal: ac.signal })];
+  ac.abort();
+  check((await Promise.all(two)).every((r) => r.reason === 'stopped') && at.length === n, 'AI 那边停了，还在排队的不再打开');
+}
+
 // ---------- 客户资料页的「开聊」：chat-open.js 的 openForUser 和 normalizePhone ----------
 async function checkUserOpen() {
   const cases = [
@@ -294,6 +316,7 @@ async function checkUserOpen() {
 
 (async () => {
   await checkOpener();
+  await checkLine();
   await checkUserOpen();
   console.log(failures ? `\n${failures} 项失败` : '\n全部通过');
   process.exit(failures ? 1 : 0);

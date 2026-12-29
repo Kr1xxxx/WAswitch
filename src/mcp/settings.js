@@ -56,16 +56,16 @@ function renderAiLog(list) {
     const what = document.createElement('div');
     what.className = 'what';
     const head = document.createElement('div');
-    head.textContent = e.op === 'create'
+    head.textContent = e.text ? e.text : e.op === 'create'
       ? `新建客户「${e.customer}」${e.account ? `（${e.account}）` : ''}`
       : `改了「${e.customer}」${e.account ? `（${e.account}）` : ''}`;
     what.appendChild(head);
     const body = document.createElement('div');
     body.className = 'meta';
-    body.textContent = e.changes.map((c) => (e.op === 'create'
+    body.textContent = (e.changes || []).map((c) => (e.op === 'create'
       ? `${c.label}：${showValue(c.field, c.after)}`
       : `${c.label}：${showValue(c.field, c.before)} → ${showValue(c.field, c.after)}`)).join('；');
-    what.appendChild(body);
+    if (e.changes) what.appendChild(body);
     const meta = document.createElement('div');
     meta.className = 'meta';
     // 几段用间距隔开，不用中点
@@ -78,7 +78,9 @@ function renderAiLog(list) {
     }
     what.appendChild(meta);
     li.appendChild(what);
-    if (e.undone) {
+    if (e.text) {
+      // 读聊天、放草稿、改账号名：没有可撤销的
+    } else if (e.undone) {
       const done = document.createElement('span');
       done.className = 'done';
       done.textContent = '已撤销';

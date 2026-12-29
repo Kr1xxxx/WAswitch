@@ -2,14 +2,15 @@
 const vm = require('vm');
 const { compile } = require('../../src/mcp/script');
 
-module.exports = async function runScript(source, { call, log }) {
+module.exports = async function runScript(source, { call, log, signal }) {
   const window = {
     __wa: {
-      call: async (name, args) => { try { return { ok: true, value: await call(name, args) }; } catch (e) { return { ok: false, error: e.message }; } },
+      call: async (name, args) => { try { return { ok: true, value: await call(name, JSON.parse(args)) }; } catch (e) { return { ok: false, error: e.message }; } },
       log,
     },
   };
-  const r = await vm.runInNewContext(compile(source), { window });
+  const stop = new Promise((_r, reject) => { signal?.addEventListener('abort', () => reject(new Error('已停止')), { once: true }); });
+  const r = await Promise.race([vm.runInNewContext(compile(source), { window }), stop]);
   if (!r.ok) throw new Error(r.error);
   return r.value;
 };

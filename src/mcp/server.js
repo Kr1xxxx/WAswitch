@@ -22,6 +22,8 @@ const CONFIRM_TIMEOUT_MS = 2 * 60 * 1000;
 const SCRIPT_TIMEOUT_MS = 50 * 1000; // 多数 AI 软件一次调用最多等 60 秒
 const MAX_OUTPUT = 40000; // 一次最多给这么多字，太长 AI 读得慢还费钱
 const HALTED = 'WAswitch 锁定了或退出了登录，已停止。';
+const CLOSED = '用户关掉了 AI 接口，已停止。';
+const REPLY_MS = 100; // 断开之前等一下，让停下的调用把话回给 AI，不然它要干等到自己超时
 const MAX_BODY = 1024 * 1024;
 const MAX_SESSIONS = 8;
 const SESSION_IDLE_MS = 30 * 60 * 1000;
@@ -90,7 +92,7 @@ class McpController {
     this._op = Promise.resolve(); // 启停/换 token/换人清理严格异步串行化
     // AI 操作记录（改客户资料），存在本机，可撤销
     this.aiLog = new AiLog({ dir: dataDir, hooks, onChange: () => this.onChange() });
-    this.stopper = new AbortController(); // 锁屏、退出登录时停掉正在跑的
+    this.running = new Set(); // 正在跑的调用 { client, stop: AbortController }
   }
 
   status() {
@@ -133,6 +135,7 @@ class McpController {
   revoke(id) {
     this.settings.clients = this.settings.clients.filter((c) => c.id !== id);
     cfg.saveSettings(this.dataDir, this.settings);
+    this.halt('用户收回了允许，已停止。', id);
     this.onChange();
   }
 
@@ -156,10 +159,18 @@ class McpController {
     return '用户还没在 WAswitch 里点「允许」。请用户点一下再试。';
   }
 
-  // 锁屏、退出登录、要先更新时：正在跑的脚本停掉，已经读到的也不给。允许过的 AI 软件不变，解锁后接着能用
-  halt() {
-    this.stopper.abort();
-    this.stopper = new AbortController();
+  // 停掉正在跑的调用，已经读到的也不给，AI 只收到 why。clientId 不填就停全部
+  // 锁屏、退出登录、要先更新时用：允许过的 AI 软件不变，解锁后接着能用
+  halt(why = HALTED, clientId = '') {
+    for (const { client, stop } of this.running) if (!clientId || client === clientId) stop.abort(why);
+  }
+
+  async dropAll(why) {
+    if (this.running.size) {
+      this.halt(why);
+      await new Promise((r) => { setTimeout(r, REPLY_MS); });
+    }
+    for (const id of [...this.sessions.keys()]) await this.dropSession(id);
   }
 
   // ---- 三个工具 ----
@@ -170,16 +181,27 @@ class McpController {
     const no = await this.ensureAllowed(entry);
     if (no) return fail(no);
     if (signal && signal.aborted) return fail('已停止');
-    const stop = this.stopper.signal;
-    const api = new Api({ hooks: this.hooks, log: this.aiLog, client: entry.client.name });
     const source = typeof args.script === 'string' ? args.script.trim() : '';
-    if (!source) {
-      if (act) return fail('act 要填 script。能用的函数见 act 的说明，或调用 guide。');
-      const text = await overview(api, { account: args.account });
-      return stop.aborted ? fail(HALTED) : ok(`${text}\n\n${DATA}`);
+    if (!source && act) return fail('act 要填 script。能用的函数见 act 的说明，或调用 guide。');
+
+    const stop = new AbortController();
+    const both = AbortSignal.any([stop.signal, signal].filter(Boolean));
+    const api = new Api({ hooks: this.hooks, log: this.aiLog, client: entry.client.name, signal: both });
+    const work = source
+      ? this.runTool(api, source, act, both)
+      : overview(api, { account: args.account }).then((text) => ok(`${text}\n\n${DATA}`));
+    const mine = { client: entry.client.id, stop };
+    this.running.add(mine);
+    try {
+      const stopped = new Promise((r) => { stop.signal.addEventListener('abort', r, { once: true }); });
+      const r = await Promise.race([work, stopped]);
+      if (stop.signal.aborted) return fail(String(stop.signal.reason));
+      if (!both.aborted) this.aiLog.note({ op: 'read', client: entry.client.name, text: api.readText() });
+      return r;
+    } finally {
+      this.running.delete(mine);
+      stop.abort(); // 到时间停掉、没等就返回的：还在排队的（打开对话、翻译）不再做
     }
-    const r = await this.runTool(api, source, act, AbortSignal.any([stop, signal].filter(Boolean)));
-    return stop.aborted ? fail(HALTED) : r;
   }
 
   // signal：AI 软件那边按了停止，脚本跟着停
@@ -194,6 +216,7 @@ class McpController {
     api.warn = (m) => { if (!notes.includes(m) && notes.length < 20) notes.push(m); };
     const log = (text) => { size += text.length; if (size <= MAX_OUTPUT * 2) lines.push(text); };
     const call = async (name, args) => {
+      if (signal && signal.aborted) throw new Error('已停止');
       calls += 1;
       const step = `wa.${name}(${(args || []).map((a) => JSON.stringify(a)).join(', ')})`.slice(0, 160);
       const acting = isAct(name);
@@ -233,10 +256,10 @@ class McpController {
   // 换人登录：断开所有 AI 软件，收回允许，清掉磁盘上的 AI 操作记录
   clearForPersonChange() {
     return this._serialize(async () => {
-      for (const id of [...this.sessions.keys()]) await this.dropSession(id);
       this.settings.clients = [];
       this.denied.clear();
       cfg.saveSettings(this.dataDir, this.settings);
+      await this.dropAll(HALTED);
       this.aiLog.clearAll();
       this.onChange();
     });
@@ -310,7 +333,7 @@ class McpController {
   async _close() {
     clearInterval(this.sweeper);
     this.sweeper = null;
-    for (const id of [...this.sessions.keys()]) await this.dropSession(id);
+    await this.dropAll(CLOSED);
     if (this.httpServer) {
       const s = this.httpServer;
       this.httpServer = null;

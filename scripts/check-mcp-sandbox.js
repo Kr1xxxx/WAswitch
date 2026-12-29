@@ -4,6 +4,7 @@
 // 运行：xvfb-run -a npx electron --no-sandbox scripts/check-mcp-sandbox.js
 const fs = require('fs');
 const http = require('http');
+const net = require('net');
 const path = require('path');
 const { app, webContents, BrowserWindow, WebContentsView } = require('electron');
 
@@ -40,7 +41,7 @@ async function main() {
   await new Promise((r) => { srv.listen(0, '127.0.0.1', r); });
   const url = `http://127.0.0.1:${srv.address().port}/`;
   check(await run('return [typeof require, typeof process, typeof module, typeof electron, typeof Buffer].join()') === 'undefined,undefined,undefined,undefined,undefined', '没有 Node');
-  const net = await run(`const out = [];
+  const got = await run(`const out = [];
     try { await fetch(${JSON.stringify(url)}); out.push('fetch'); } catch {}
     await new Promise((r) => { const i = new Image(); i.onload = i.onerror = r; i.src = ${JSON.stringify(url)}; setTimeout(r, 300); });
     try { new WebSocket(${JSON.stringify(url.replace('http', 'ws'))}); } catch {}
@@ -51,10 +52,47 @@ async function main() {
     await new Promise((r) => setTimeout(r, 300));
     return out.join('');`);
   await err(run(`location.href = ${JSON.stringify(url)}; await new Promise((r) => setTimeout(r, 300)); return 'ok'`));
-  check(hits === 0 && net === '', `联不了网：fetch、图片、WebSocket、beacon、script、iframe、开窗口、跳转都不行（收到 ${hits} 个请求）`);
+  check(hits === 0 && got === '', `联不了网：fetch、图片、WebSocket、beacon、script、iframe、开窗口、跳转都不行（收到 ${hits} 个请求）`);
+  let calls2 = 0;
+  const relay = net.createServer((c) => { calls2 += 1; c.on('error', () => {}); c.on('data', () => c.destroy()); });
+  await new Promise((r) => { relay.listen(0, '127.0.0.1', r); });
+  const viaRtc = (host) => run(`const pc = new RTCPeerConnection({ iceTransportPolicy: 'relay', iceServers: [{ urls: 'turn:${host}:${relay.address().port}?transport=tcp', username: 'hello', credential: 'x' }] });
+    pc.createDataChannel('x'); await pc.setLocalDescription(await pc.createOffer()); await new Promise((r) => setTimeout(r, 1200)); pc.close(); return 1`);
+  await err(viaRtc('127.0.0.1'));
+  await err(viaRtc('localhost'));
+  relay.close();
+  check(calls2 === 0, `视频通话的连接方式也出不去（收到 ${calls2} 个连接）`);
   check(/disabled inside/.test(await err(run('localStorage.setItem("a", "b"); return "写进去了"'))), '存不了东西');
   await run('window.keep = 1; return 1');
   check(await run('return typeof window.keep') === 'undefined', '每次都是新的，变量不会留到下一次');
+
+  // ---------- 乱来的脚本拖不垮主进程 ----------
+  let worst = 0;
+  let last = Date.now();
+  const beat = setInterval(() => { worst = Math.max(worst, Date.now() - last); last = Date.now(); }, 20);
+  const calm = async (what, src, o = {}) => {
+    worst = 0; last = Date.now();
+    const mem = process.memoryUsage().rss;
+    const from = Date.now();
+    const m = await err(run(src, { timeoutMs: 2000, ...o }));
+    const took = Date.now() - from;
+    await wait(50);
+    const more = Math.round((process.memoryUsage().rss - mem) / 1048576);
+    check(worst < 500 && took < 3000 && more < 200, `${what}：主进程最多卡 ${worst} 毫秒，内存多 ${more} MB，${took} 毫秒停下（${String(m).slice(0, 40)}）`);
+  };
+  logs.length = 0;
+  await calm('不停地打印', "for (;;) console.log('checking', 1)");
+  check(logs.length <= 2001 && /后面的没给/.test(logs.at(-1)), `打印到上限就不再送出来，最后写明没给全（${logs.length} 行）`);
+  await calm('一次打印几百兆', "console.log('x'.repeat(3e8)); return 1");
+  let busy = 0;
+  let most = 0;
+  let total = 0;
+  await calm('不等结果，不停地调用', "for (;;) wa.chats()", { call: async () => { total += 1; busy += 1; most = Math.max(most, busy); await wait(20); busy -= 1; return 1; } });
+  check(most <= 64, `同时进行的调用不超过 64 个（最多 ${most} 个，一共 ${total} 次）`);
+  await calm('参数特别大', "await wa.chats('x'.repeat(3e8))");
+  await calm('返回几百兆', "return 'x'.repeat(3e8)");
+  clearInterval(beat);
+  check(await run('return (await Promise.all(Array.from({ length: 300 }, (_, i) => wa.chats(i)))).length') === '300', '一次调用 300 个也都等得到结果');
 
   // ---------- 停得下来 ----------
   const count = () => webContents.getAllWebContents().length;
