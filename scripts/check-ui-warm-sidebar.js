@@ -560,7 +560,7 @@ app.whenReady().then(async () => {
   assert.strictEqual(auth.hasSideUpdCard, false, '426 锁屏左栏不叠加全宽更新卡');
   assert(auth.sideTeleOk && auth.sideTeleBg === hexToRgb(RADIX.hexDark('sand', 2)), `深炭侧栏 426 遥测卡底色应为 charcoal-2 且含琥珀微灯需更新：${JSON.stringify(auth)}`);
 
-  // 5) MCP 独立设置窗：body user-select: none，pre user-select: text，暖纸底
+  // 5) MCP 独立设置窗：body user-select: none，状态和出错的字 user-select: text，暖纸底
   const mcpWin = new BrowserWindow({
     show: true, width: 620, height: 680,
     webPreferences: { sandbox: true, contextIsolation: true },
@@ -572,14 +572,14 @@ app.whenReady().then(async () => {
     bodySel: getComputedStyle(document.body).userSelect,
     h1Sel: getComputedStyle(document.querySelector('h1')).userSelect,
     swSel: getComputedStyle(document.querySelector('.switch')).userSelect,
-    preSel: getComputedStyle(document.querySelector('pre')).userSelect,
+    descSel: getComputedStyle(document.querySelector('.row .desc')).userSelect,
     bodySb: getComputedStyle(document.body).scrollbarWidth,
   }))()`);
   assert.strictEqual(mcp.bodyBg, wantPaperBg, `MCP 设置窗应为暖纸底 ${wantPaperBg}，实际 ${mcp.bodyBg}`);
   assert.strictEqual(mcp.bodySel, 'none', `MCP 设置窗 body 应为 user-select: none，实际 ${mcp.bodySel}`);
   assert.strictEqual(mcp.h1Sel, 'none', `MCP 设置窗标题应为 none，实际 ${mcp.h1Sel}`);
   assert.strictEqual(mcp.swSel, 'none', `MCP 设置窗开关标签应为 none，实际 ${mcp.swSel}`);
-  assert.strictEqual(mcp.preSel, 'text', `MCP 设置窗 pre 代码块应为 text，实际 ${mcp.preSel}`);
+  assert.strictEqual(mcp.descSel, 'text', `MCP 设置窗状态和出错的字应为 text，实际 ${mcp.descSel}`);
   assert.strictEqual(mcp.bodySb, 'auto', `MCP 设置窗 scrollbar-width 应为 auto，实际 ${mcp.bodySb}`);
 
   done(0, 'check-ui-warm-sidebar: ok');
