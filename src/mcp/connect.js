@@ -34,7 +34,7 @@ const agy = {
     for (const k of ['disabled', 'serverUrl', 'url', 'httpUrl', 'headers']) delete old[k]; // 以前按网址配过的：两种写法不能同时在
     // eager：一开始就把工具给模型，不用先找一遍；用户在这一项里自己加的别的设置留着
     const tools = { ...old.tools };
-    for (const t of ['look', 'act', 'guide']) tools[t] = { eager: true, ...(isObj(tools[t]) ? tools[t] : {}) };
+    for (const t of ['look', 'act', 'operate', 'send', 'guide']) tools[t] = { eager: true, ...(isObj(tools[t]) ? tools[t] : {}) };
     j.mcpServers = { ...j.mcpServers, [NAME]: { ...old, command, args, env, tools } };
     return `${JSON.stringify(j, null, 2)}\n`;
   },

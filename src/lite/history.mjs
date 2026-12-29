@@ -5,7 +5,7 @@ export const MAX_LIMIT = 200;
 const MAX_TOTAL = 40000; // 一次最多返回这么多字，超了丢掉更早的
 
 const isGroup = (jid) => String(jid).endsWith('@g.us');
-// 名称和号码的比较和 draft-place.js 的 chatMatches 一样（起草回复和读消息认对话的方式一致）
+// 名称和号码的比较和 chat-match.js 的 chatMatches 一样（AI 接口和读消息认对话的方式一致）
 const normName = (v) => String(v || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 const digits = (v) => String(v || '').replace(/\D/g, '');
 const looksLikePhone = (v) => /^[+\d\s().-]+$/.test(String(v || '').trim()) && digits(v).length >= 6;

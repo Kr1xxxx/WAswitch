@@ -22,7 +22,7 @@ const LABELS = {
   vcard: '名片', multi_vcard: '名片', location: '位置', live_location: '位置', product: '商品', order: '订单', poll_creation: '投票',
 };
 
-// 在 WhatsApp 页面里跑的只读函数，转成文字送进去，返回 JSON 字符串。cfg.mode：'chats' 全部对话 | 'messages' 一个对话的消息
+// 在 WhatsApp 页面里跑的只读函数，转成文字送进去，返回 JSON 字符串。cfg.mode：'chats' 全部对话 | 'messages' 一个对话的消息 | 'active' 现在开着哪个对话
 /* eslint-disable no-undef */
 function pageRead(cfg) {
   const own = (o, k) => {
@@ -91,6 +91,8 @@ function pageRead(cfg) {
     const me = rd(rd(m, 'id'), 'fromMe') === true;
     const item = { me, at: t * 1000, text: textOf(m, type, max) };
     if (type === 'chat' && !item.text) return null;
+    // 自己发的走到哪一步：-1 没发出去 | 0 还在排队 | 1 已发出 | 2 已送达 | 3、4 已读
+    if (me && Number.isFinite(rd(m, 'ack'))) item.ack = rd(m, 'ack');
     if (!me && jidOf(rd(m, 'author'))) item.sender = line(rd(m, 'notifyName'), 60) || (phoneOf(rd(m, 'author')) ? `+${phoneOf(rd(m, 'author'))}` : '');
     return item;
   };
@@ -125,6 +127,12 @@ function pageRead(cfg) {
   };
   for (const c of models(pick('Contact', 'WAWebContactCollection')) || []) noteLid(c);
   for (const c of chatModels) noteLid(c);
+
+  if (cfg.mode === 'active') {
+    const c = chatModels.find((x) => rd(x, 'active') === true);
+    const key = c ? jidOf(rd(c, 'id')) : '';
+    return JSON.stringify({ ok: true, key, number: phoneOf(key) || lids.get(key) || '' });
+  }
 
   const byChat = new Map();
   for (const m of msgModels) { const j = chatOf(m); if (j) { const a = byChat.get(j); if (a) a.push(m); else byChat.set(j, [m]); } }
@@ -268,7 +276,14 @@ function createAiReader(deps) {
     return r.ok ? { ...fromOld(r), more: true } : { ok: false, reason: 'not_open' };
   }
 
-  return { chats, messages, forget: (id) => cache.delete(id) };
+  // WhatsApp 自己记着的、现在开着的对话 { key, number }。读不到或没开着返回 null（网页号用，见 ai-page.js）
+  async function active(id) {
+    const wc = deps.webContents(id);
+    const r = wc ? await page(wc, { mode: 'active' }) : null;
+    return r && r.ok && r.key ? { key: r.key, number: r.number } : null;
+  }
+
+  return { chats, messages, active, forget: (id) => cache.delete(id) };
 }
 
 module.exports = { createAiReader, pageCode, SKIP_TYPES, MAX_MESSAGES };

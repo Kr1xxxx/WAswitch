@@ -1065,6 +1065,7 @@ function writeSizedFile(filePath, sizeBytes) {
       setupPageMenu: () => {},
       selTr: { watch: () => {} },
       focusGuard: { watch: () => {} },
+      aiPages: { watch: () => {} },
       viewShown: () => true,
       viewVisible: () => true,
       throttled: () => false,
@@ -1271,6 +1272,8 @@ function writeSizedFile(filePath, sizeBytes) {
       page: 'account',
       lastTypedAt: 0,
       TYPING_MS: 30000,
+      aiDoing: '',
+      aiBusy: () => false,
     });
     vm.runInContext(`${workSrc}\n${busySrc}\nthis.__fns = { updateWorkReason, updateBusyReason };`, ctx);
 
@@ -1384,6 +1387,7 @@ function writeSizedFile(filePath, sizeBytes) {
       setupPageMenu: (_wc, _ses, id) => { _wc.__accId = id; },
       selTr: { watch: () => {} },
       focusGuard: { watch: () => {} },
+      aiPages: { watch: () => {} },
       viewShown: () => true,
       viewVisible: () => true,
       throttled: () => false,
@@ -1585,6 +1589,7 @@ function writeSizedFile(filePath, sizeBytes) {
       setupPageMenu: () => {},
       selTr: { watch: () => {} },
       focusGuard: { watch: () => {} },
+      aiPages: { watch: () => {} },
       viewShown: () => true,
       viewVisible: () => true,
       throttled: () => false,

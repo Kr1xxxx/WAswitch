@@ -7,7 +7,7 @@
 // 小号可以用“轻量模式”（src/lite）：不开网页，在一个共用的后台进程里直接连 WhatsApp，省内存。
 // 主号只能用网页版。轻量小号可以走代理，也可以直连（用户自己选，有风险提示）。
 // 走代理的轻量号在带网络护栏的后台进程里，任何直连都会被拦下；直连的轻量号在另一个单独的进程里。
-const { app, BaseWindow, WebContentsView, webContents, ipcMain, session, shell, Menu, Notification, dialog, powerMonitor, safeStorage, clipboard, ClipboardItem, screen, nativeImage, utilityProcess, net: electronNet } = require('electron');
+const { app, BaseWindow, WebContentsView, webContents, ipcMain, session, shell, Menu, Notification, dialog, powerMonitor, safeStorage, clipboard, screen, nativeImage, utilityProcess, net: electronNet } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -51,7 +51,7 @@ const { Translator, DEFAULT_MODES, retireModes, updateModes } = require('./trans
 const { CAPS_MS, NO_CAPS, capsAfterPoll, capsOnQuota, capsSig, capsCustomers, nextPanelTabOnCaps } = require('./cloud-caps');
 const memory = require('./memory');
 const waPage = require('./wa-page');
-const { createDraftPlacer } = require('./draft-place');
+const { createAiPages } = require('./ai-page');
 const { makeInsert } = require('./compose-insert');
 const { fromLite } = require('./floatcore');
 const { createChatOpener } = require('./chat-open');
@@ -786,7 +786,14 @@ let editorColor = null;
 let editorEmoji = null; // 新建账号时编辑页先随机给的 emoji，重新渲染编辑页时不变
 let quitting = false;
 // MCP 想切号或打开添加页、但用户正在打字时，先挂起，在窗口顶部问用户
-let aiRequest = null; // { kind: 'switch' | 'add' | 'draft' | 'open', id?, name? }（draft 见 draft-place.js，open 见 chat-open.js）
+let aiRequest = null; // { kind: 'switch' | 'add', id?, name? }：AI 想切号、打开添加页，但用户正在打字
+let boxText = ''; // 正弹着的系统窗口上的话：AI 点不到，要告诉它在等用户
+async function waitUser(text, box) {
+  boxText = text;
+  try { return await box; } finally { boxText = ''; }
+}
+const askBox = (parent, opts) => waitUser(opts.message, dialog.showMessageBox(parent, opts));
+let aiDoing = ''; // 正在操作的 AI 软件的名字，窗口顶部写着，用户能点「停止」
 let lastTypedAt = 0;
 
 // 轻量模式（在 app ready 之后创建）
@@ -1321,7 +1328,7 @@ const mcpHooks = guardMcp({
     const from = parent && !parent.isDestroyed() ? parent : null;
     if (!from) notifier.showWindow();
     try {
-      const { response } = await dialog.showMessageBox(from || win, {
+      const { response } = await askBox(from || win, {
         signal: abort.signal,
         type: 'question',
         buttons: ['拒绝', '允许'],
@@ -1331,7 +1338,8 @@ const mcpHooks = guardMcp({
         title: '允许 AI 使用 WAswitch',
         message: `允许「${name}」使用 WAswitch 吗？`,
         detail: [
-          '它能读所有账号的聊天和客户资料，也能打开对话、写草稿、改客户资料。',
+          '它能读所有账号的聊天和客户资料，能操作 WAswitch 和 WhatsApp 的页面，也能发消息。',
+          `发消息之前要不要先问你，在 ${name} 自己的设置里定。`,
           '读到的内容会发给它用的 AI 服务商。',
           ...(known ? [] : ['这个名字是它自己报的。不是你在用的软件就点「拒绝」。']),
           '只问这一次，在 设置 › AI 接口 里可以收回。',
@@ -1345,10 +1353,16 @@ const mcpHooks = guardMcp({
     }
   },
 
-  // ---- 起草回复：放进输入框，不发送（见 draft-place.js） ----
-  placeDraft: (args) => draftPlacer.place(args),
-  // ---- 打开对话：网页版跳到 /send?phone=，轻量模式直接选中（见 chat-open.js） ----
-  openChat: (args) => chatOpener.open(args),
+  // ---- 打开对话、放草稿、发消息、看页面、点页面（见 ai-page.js） ----
+  openChat: (id, chat, o) => aiPages.open(id, chat, o),
+  placeDraft: (id, chat, text, o) => aiPages.draft(id, chat, text, o),
+  sendMessage: (id, chat, text, o) => aiPages.send(id, chat, text, o),
+  pageSee: (id) => aiPages.page(id),
+  pageWaitFor: (id, text, seconds, o) => aiPages.waitFor(id, text, seconds, o),
+  pageClick: (id, target, o) => aiPages.click(id, target, o),
+  pageFill: (id, target, text, o) => aiPages.fill(id, target, text, o),
+  pagePress: (id, key, o) => aiPages.press(id, key, o),
+  pageScroll: (id, dir, target, o) => aiPages.scroll(id, dir, target, o),
 
   // ---- 客户资料：搜索本机客户名单（见 mcp/customers.js），只读 ----
   // 和面板一样不含停着的号名下的客户；账号名只给看得见的号
@@ -1359,6 +1373,19 @@ const mcpHooks = guardMcp({
   // 和面板里点“翻译”走同一条队列（自动翻译正在跑时等它这一条），不带对话上下文
   translate: ({ text, mode, target, source }) => trIpc.userTranslate({ text, mode, target, source }),
 });
+// 谁在动手（空的是做完了）：顶部的提示做完以后再留几秒，看得清是谁做的。锁屏时也要能收到，所以不经过 guardMcp
+const AI_LINGER_MS = 4000;
+const AI_QUIET_MS = 2 * 60 * 1000;
+let aiDoingTimer = null;
+let aiAt = 0;
+// AI 正在操作，或者两分钟内操作过：它在想下一步，也可能等超时、把刚发过的再叫一次，这时重启会忘了发过什么
+const aiBusy = () => !!aiDoing || Date.now() - aiAt < AI_QUIET_MS;
+mcpHooks.aiActing = (name) => {
+  aiAt = Date.now();
+  clearTimeout(aiDoingTimer);
+  const show = (v) => { if (v !== aiDoing) { aiDoing = v; pushState(); } };
+  if (name) show(name); else aiDoingTimer = setTimeout(() => show(''), AI_LINGER_MS);
+};
 
 // 轻量模式的输入框在软件界面里：请界面填进去，界面回 'ok' | 'not_empty' | 'chat' | 'none'
 const liteFillWaits = new Map();
@@ -1374,44 +1401,6 @@ function liteFill(id, jid, text, { force = false, focus = false } = {}) {
   });
 }
 
-// 这个号正显示着、没锁、页面正常：读页面期间这些变了就不放
-const draftShown = (id) => !!findAcc(id) && id === activeId && page === 'account' && !locked && !problems.has(id);
-const draftPlacer = createDraftPlacer({
-  findAcc: (id) => findAcc(id),
-  isLite,
-  autoBlock: (id) => {
-    if (!winShown()) return 'hidden';
-    if (locked) return 'locked';
-    if (id !== activeId || page !== 'account') return 'not_shown';
-    if (problems.has(id)) return 'problem';
-    if (userBusy()) return 'busy';
-    return '';
-  },
-  stillShown: draftShown,
-  webContents: (id) => {
-    const view = views.get(id);
-    return view && !view.webContents.isDestroyed() && !pendingLoad.has(id) ? view.webContents : null;
-  },
-  waPage,
-  clipboard,
-  ClipboardItem,
-  copyText,
-  liteOpenChat: (id) => {
-    const jid = liteOpen.get(id);
-    if (!jid) return null;
-    const v = liteViews.get(id);
-    const title = (v && v.jid === jid && v.title) || ((v && v.chats) || []).find((c) => c.jid === jid)?.name || '';
-    return { jid, title };
-  },
-  liteChats: (id) => (liteViews.get(id)?.chats || []).filter((c) => c && typeof c.jid === 'string'),
-  liteOpen: (id, jid) => { liteOpen.set(id, jid); syncLiteWatch(); pushState(); },
-  liteFill,
-  request: () => aiRequest,
-  setRequest: (req, ms) => setAiRequest(req, ms),
-  clearRequest: () => setAiRequest(null),
-  activateForUser: async (id) => { notifier.showWindow(); await userActivate(id); },
-  wait: (ms) => new Promise((r) => setTimeout(r, ms)),
-});
 const messageReader = createMessageReader({
   findAcc: (id) => findAcc(id),
   isLite,
@@ -1429,29 +1418,29 @@ const messageReader = createMessageReader({
     return { jid, title };
   },
 });
+// 网页号的 WhatsApp 页面，能读能操作时才给
+const aiWebContents = (id) => {
+  const view = views.get(id);
+  return view && !view.webContents.isDestroyed() && !pendingLoad.has(id) && !problems.has(id) ? view.webContents : null;
+};
 // AI 接口读聊天：网页号读 WhatsApp 已经载入内存的那份，读不到时用上面的 messageReader 读正开着的对话
 const aiReader = createAiReader({
   findAcc: (id) => findAcc(id),
   isLite,
-  webContents: (id) => {
-    const view = views.get(id);
-    return view && !view.webContents.isDestroyed() && !pendingLoad.has(id) && !problems.has(id) ? view.webContents : null;
-  },
+  webContents: aiWebContents,
   waPage,
   lite: () => liteHost,
   openReader: messageReader,
   log: (msg) => console.log(msg),
 });
 
-// MCP 打开对话（wa.open）。网页版只让页面跳到 WhatsApp 自己的网址，不注入脚本
+// 按号码打开对话：让页面跳到 WhatsApp 自己的网址，不注入脚本
 const chatOpener = createChatOpener({
   findAcc: (id) => findAcc(id),
   isLite,
   locked: () => uiPrivacyLocked(),
-  userBusy: () => userBusy(),
   problem: (id) => problems.has(id),
   activate: (id) => { page = 'account'; activate(id, { focus: false }); },
-  activateForUser: async (id) => { notifier.showWindow(); await userActivate(id); },
   webContents: (id) => {
     const view = views.get(id);
     return view && !view.webContents.isDestroyed() && !pendingLoad.has(id) ? view.webContents : null;
@@ -1463,12 +1452,37 @@ const chatOpener = createChatOpener({
     view.webContents.loadURL(url).catch(() => {}); // 失败由 did-fail-load 处理
     return true;
   },
-  liteChats: (id) => (liteViews.get(id)?.chats || []).filter((c) => c && typeof c.jid === 'string'),
-  liteOpen: (id, jid) => { liteOpen.set(id, jid); syncLiteWatch(); pushState(); },
-  request: () => aiRequest,
-  setRequest: (req, ms) => setAiRequest(req, ms),
-  clearRequest: () => setAiRequest(null),
   wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+});
+// AI 接口看页面、点页面、放草稿、发消息
+const aiPages = createAiPages({
+  findAcc: (id) => findAcc(id),
+  isLite,
+  locked: () => uiPrivacyLocked(),
+  problem: (id) => problems.has(id),
+  webContents: aiWebContents,
+  shell: () => (shellView && !shellView.webContents.isDestroyed() ? shellView.webContents : null),
+  pages: () => [...views.values()].map((v) => v.webContents).filter((wc) => !wc.isDestroyed()),
+  // 用户现在看得到这个页面
+  showing: (wc) => winShown() && (wc === shellView?.webContents || (viewShown(activeId) && views.get(activeId)?.webContents === wc)),
+  waPage,
+  reader: aiReader,
+  navigate: async (id, phone) => ['opened', 'already'].includes((await chatOpener.openForUser({ accountId: id, phone, quiet: true })).result),
+  show: (id) => aiAsk({ kind: 'switch', id }),
+  dialog: () => boxText,
+  // 藏着建的页面，要显示过一下才有大小（只设 setBounds 没用）。马上又藏起来，屏幕上看不到
+  giveSize: (wc) => {
+    const id = wcAccount.get(wc);
+    const v = views.get(id);
+    if (v?.webContents === wc && !viewShown(id)) { v.setVisible(true); v.setVisible(false); }
+  },
+  liteOpen: (id, jid) => { liteOpen.set(id, jid); syncLiteWatch(); pushState(); },
+  liteFill,
+  liteSend: async (id, jid, text) => {
+    const r = await liteSend(id, jid, text);
+    if (r.ok && shellView && !shellView.webContents.isDestroyed()) shellView.webContents.send('draft:lite-fill', { id, jid, text, drop: true });
+    return r;
+  },
 });
 
 // ---- 待回复：客户说了话、我们 30 分钟以上没回的对话（见 unreplied.js） ----
@@ -2328,6 +2342,7 @@ function pushState() {
     editorNonce,
     editorColor,
     aiRequest: aiRequestForShell(),
+    aiDoing: locked ? '' : aiDoing,
     update: updater ? updater.snapshot() : null,
     mcp: mcpModule ? mcpModule.view() : null,
     collapsed: sideCollapsed(),
@@ -3055,6 +3070,7 @@ function setSpellcheck(id, on) {
 function setupPageMenu(wc, ses, id) {
   const edit = editActions(wc);
   wc.on('context-menu', (_e, p) => {
+    if (aiPages.byAiNow(wc)) return; // AI 右键：不弹系统菜单
     const items = pageMenuTemplate(p, {
       ...edit,
       replaceMisspelling: (word) => wc.replaceMisspelling(word),
@@ -3068,6 +3084,7 @@ function setupPageMenu(wc, ses, id) {
 function setupEditMenu(wc, getWin) {
   const edit = editActions(wc);
   wc.on('context-menu', (_e, p) => {
+    if (aiPages.byAiNow(wc)) return; // AI 右键：不弹系统菜单
     const items = editMenuTemplate(p, edit);
     const w = getWin();
     if (items.length && w && !w.isDestroyed()) Menu.buildFromTemplate(items).popup({ window: w });
@@ -3117,7 +3134,7 @@ const downloadSaveActions = createDownloadSaveActions({
     } catch { /* 兜底源文件所在目录 */ }
     return path.dirname(realSrc);
   },
-  showSaveDialog: (w, opts) => dialog.showSaveDialog(w, opts),
+  showSaveDialog: (w, opts) => waitUser('选保存到哪里', dialog.showSaveDialog(w, opts)),
   showItemInFolder: (p) => shell.showItemInFolder(p),
   onSaved: ({ accountId, fileName, savedToken }) => {
     sendDownloadToast({ kind: 'saved', accountId, fileName, savedToken });
@@ -3220,6 +3237,7 @@ async function createView(acc, loadDelay = 0) {
   setupPageMenu(wc, ses, acc.id);
   selTr.watch(acc.id, wc);
   focusGuard.watch(wc);
+  aiPages.watch(wc);
   view.setVisible(viewShown(acc.id));
   if (views.has(acc.id)) {
     const prevStart = typeof viewStarting !== 'undefined' ? viewStarting.get(acc.id) : undefined;
@@ -3738,11 +3756,10 @@ function userBusy() {
 // 横幅 30 秒没人点就自动消失，算忽略。MCP 工具不等用户回答，立刻返回“已询问”
 const AI_ASK_MS = 30 * 1000;
 let aiTimer = null;
-// ms：起草回复的横幅留得久一点（见 draft-place.js）
-function setAiRequest(req, ms = AI_ASK_MS) {
+function setAiRequest(req) {
   clearTimeout(aiTimer);
   aiRequest = req;
-  if (req) aiTimer = setTimeout(() => { aiRequest = null; refresh(); }, ms);
+  if (req) aiTimer = setTimeout(() => { aiRequest = null; refresh(); }, AI_ASK_MS);
   refresh();
 }
 
@@ -3774,19 +3791,6 @@ function runAiRequest(req, byUser) {
 function aiRequestForShell() {
   if (!aiRequest) return null;
   if (aiRequest.kind === 'add') return { kind: 'add', name: aiRequest.name || '' };
-  if (aiRequest.kind === 'draft') {
-    const acc = findAcc(aiRequest.id);
-    if (!acc) return null;
-    // 锁着时不显示客户名字和草稿内容
-    if (locked) return { kind: 'draft', locked: true };
-    return { kind: 'draft', name: acc.name, chat: aiRequest.chat, preview: aiRequest.text.replace(/\s+/g, ' ').slice(0, 120), note: aiRequest.note || '' };
-  }
-  if (aiRequest.kind === 'open') {
-    const acc = findAcc(aiRequest.id);
-    if (!acc) return null;
-    // 锁着时不显示号码
-    return { kind: 'open', name: acc.name, phone: locked ? '' : `+${aiRequest.phone}`, warn: !!aiRequest.warn };
-  }
   const acc = findAcc(aiRequest.id);
   return acc ? { kind: 'switch', name: acc.name } : null;
 }
@@ -3839,7 +3843,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
   let response;
   try {
     if (!winAlive()) return 'cancelled';
-    ({ response } = await dialog.showMessageBox(win, {
+    ({ response } = await askBox(win, {
       signal: abort.signal,
       type: 'warning',
       buttons: ['取消', '删除'],
@@ -4037,7 +4041,7 @@ let editorDirty = false; // 编辑页有没有改过（界面告诉主进程）
 async function confirmLeaveEditor() {
   if (page !== 'editor' || !editorDirty) return true;
   if (!winAlive()) return false;
-  const { response } = await dialog.showMessageBox(win, {
+  const { response } = await askBox(win, {
     type: 'question',
     buttons: ['继续编辑', '放弃修改'],
     defaultId: 0,
@@ -4065,6 +4069,7 @@ app.on('web-contents-created', (_e, wc) => {
     // 只管主窗口（软件界面和各账号页面）；MCP 设置窗口里按 Ctrl+数字不切号
     const inMain = (shellView && wc === shellView.webContents) || [...views.values()].some((v) => v.webContents === wc);
     if (!inMain) return;
+    if (aiPages.byAi(wc)) return; // AI 按的键：不算用户在打字，也不触发快捷键
     if (input.type === 'keyDown') lastTypedAt = Date.now();
     if (input.type !== 'keyDown' || input.alt) return;
     const mod = process.platform === 'darwin' ? input.meta : input.control;
@@ -4141,6 +4146,7 @@ function updateWorkReason() {
   if (rebuilding.size) return '有页面在重建';
   if (liteHost && liteHost.busy()) return '有消息在发';
   if (clearingCache || Boolean(activeConfirm)) return '正在操作';
+  if (aiBusy()) return 'AI 正在操作';
   return null;
 }
 
@@ -4177,6 +4183,7 @@ function updateBusyReason() {
   if (pendingLoad.size || bootQueued.size || [...views.values()].some((v) => !v.webContents.isDestroyed() && v.webContents.isLoading())) return '有页面在加载';
   if (rebuilding.size) return '有页面在重建';
   if (Boolean(activeConfirm) || clearingCache) return '正在操作';
+  if (aiDoing) return 'AI 正在操作';
   if (!winShown()) return null;
   if (page === 'editor') return '正在编辑账号';
   if (Date.now() - lastTypedAt < TYPING_MS) return '正在打字';
@@ -4708,6 +4715,7 @@ app.whenReady().then(async () => {
   lockLocalPage(shellView.webContents);
   setupEditMenu(shellView.webContents, () => win);
   focusGuard.watch(shellView.webContents);
+  aiPages.watch(shellView.webContents);
   // 界面还没加载出来时主进程卡住十几秒以上（Mac 换了 Electron 版本的更新后，系统会弹「访问钥匙串」，
   // 没回答之前主进程一直等着），Chromium 的网络进程会被收掉，这次加载就永远停在空白页，也不报错：
   // 整个窗口只剩一块底色。卡过之后界面还没加载出来就重新加载，直到加载出来（每次多等一倍，加载得慢也总能等到）。
@@ -5009,11 +5017,11 @@ onShell('mcp:open', () => { if (!locked && !loginLocked() && !upgradeLocked()) m
 // 用户在顶部横幅里回答 AI 的切换请求
 onShell('ai:answer', (yes) => {
   const req = aiRequest;
-  if (req && req.kind === 'draft') { draftPlacer.answer(yes === true); return; }
-  if (req && req.kind === 'open') { chatOpener.answer(yes === true); return; }
   setAiRequest(null);
   if (yes === true && req) runAiRequest(req, true);
 });
+// 用户在顶部点了「停止」
+onShell('ai:stop', () => { mcp?.controller.stopActing(); mcpHooks.aiActing(''); });
 onShell('add', async () => { if (await confirmLeaveEditor()) openEditor(null); });
 onShell('edit', async (id) => { if (findAcc(id) && await confirmLeaveEditor()) openEditor(id); });
 // 编辑页的“取消”是明确放弃，不再问（discard 为 true）
@@ -5336,11 +5344,11 @@ handleShell('panel:export', async ({ kind, format } = {}) => {
   const csvFilter = { name: 'CSV（Excel 可以打开）', extensions: ['csv'] };
   const jsonFilter = { name: 'JSON', extensions: ['json'] };
   if (!winAlive()) return null;
-  const r = await dialog.showSaveDialog(win, {
+  const r = await waitUser(STORE_LABEL[kind][1], dialog.showSaveDialog(win, {
     title: STORE_LABEL[kind][1],
     defaultPath: path.join(app.getPath('documents'), `${STORE_LABEL[kind][0]}-${stamp}.${format === 'json' ? 'json' : 'csv'}`),
     filters: format === 'json' ? [jsonFilter, csvFilter] : [csvFilter, jsonFilter],
-  });
+  }));
   if (r.canceled || !r.filePath) return null;
   const json = path.extname(r.filePath).toLowerCase() === '.json';
   const out = json
@@ -5351,11 +5359,11 @@ handleShell('panel:export', async ({ kind, format } = {}) => {
 });
 handleShell('panel:import', async ({ kind } = {}) => {
   if (!STORE_LABEL[kind] || !winAlive()) return null;
-  const r = await dialog.showOpenDialog(win, {
+  const r = await waitUser(STORE_LABEL[kind][2], dialog.showOpenDialog(win, {
     title: STORE_LABEL[kind][2],
     properties: ['openFile'],
     filters: [{ name: 'CSV、文本或 JSON', extensions: ['csv', 'txt', 'tsv', 'json'] }],
-  });
+  }));
   if (r.canceled || !r.filePaths[0]) return null;
   const res = records.readImport(kind, r.filePaths[0]);
   if (res.error) return { error: res.error };
@@ -5563,7 +5571,8 @@ onShell('lite:open', ({ id, jid } = {}) => {
   if (!crmIpc?.onChatSwitch(id, { chat: jid, chatKey: jid })) peerClock?.poke(id);
   pushState();
 });
-handleShell('lite:send', async ({ id, jid, text } = {}) => {
+// 返回 { ok } | { error, detail?, maybe? }。maybe：可能已经发出去了
+async function liteSend(id, jid, text) {
   const acc = findAcc(id);
   if (!isLite(acc) || typeof jid !== 'string' || typeof text !== 'string') return { error: '参数不对' };
   try {
@@ -5571,7 +5580,7 @@ handleShell('lite:send', async ({ id, jid, text } = {}) => {
     return { ok: true };
   } catch (e) {
     // 等了很久没有回音：消息可能已经发出（回复晚到会被忽略），让用户先看聊天记录，免得重发成两条
-    if (e && e.code === 'TIMEOUT') return { error: '可能已经发出，先看一下聊天记录再重发（文字还在输入框里）' };
+    if (e && e.code === 'TIMEOUT') return { error: '可能已经发出，先看一下聊天记录再重发（文字还在输入框里）', maybe: true };
     // 自己写的提示是中文，原样给；底层库（Baileys）的英文换成人话，原话放“详细信息”
     const raw = errtext.rawOf(e);
     if (errtext.hasChinese(raw)) return { error: raw };
@@ -5582,7 +5591,8 @@ handleShell('lite:send', async ({ id, jid, text } = {}) => {
       : '没发出去，稍后再发一次（文字还在输入框里）';
     return { error: why, detail: raw };
   }
-});
+}
+handleShell('lite:send', ({ id, jid, text } = {}) => liteSend(id, jid, text));
 // ---------- 一键清理缓存 ----------
 // 只清网页版账号可以重新下载的缓存（见 cache.js），不清登录状态和本地聊天记录。
 // 分区只从账号列表里枚举，不接受外部传入；不开放给 MCP。轻量模式账号没有网页缓存，不动。
@@ -5642,6 +5652,10 @@ function closeContextMenu() {
   activeContextMenu = null;
   if (!m) return;
   try { m.closePopup(winAlive() ? win : undefined); } catch {}
+}
+// 软件自己的菜单：用户点的弹系统菜单；AI 点出来的交给它看（见 ai-page.js 的 takeMenu）
+function popMenu(menu, opts = {}) {
+  if (!aiPages.takeMenu(menu) && winAlive()) menu.popup({ window: win, ...opts });
 }
 onShell('context', async (id, from) => {
   try {
@@ -5713,7 +5727,7 @@ onShell('context', async (id, from) => {
     ]);
     if (!winAlive()) return;
     activeContextMenu = menu;
-    menu.popup({ window: win, callback: () => { if (activeContextMenu === menu) activeContextMenu = null; } });
+    popMenu(menu, { callback: () => { if (activeContextMenu === menu) activeContextMenu = null; } });
   } catch (err) {
     console.error(`界面操作 context 出错：${err && err.stack ? err.stack : err}`);
   }
@@ -5768,11 +5782,11 @@ onShell('acc:move', ({ id, groupId, beforeId } = {}) => {
 onShell('add:menu', ({ x, y } = {}) => {
   const at = Number.isFinite(x) && Number.isFinite(y) ? { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)) } : {};
   if (!winAlive()) return;
-  Menu.buildFromTemplate(addMenuTemplate({
+  popMenu(Menu.buildFromTemplate(addMenuTemplate({
     canGroup: groups.length < GROUP_MAX,
     addAccount: async () => { if (await confirmLeaveEditor()) openEditor(null); },
     addGroup: () => createGroup(null),
-  })).popup({ window: win, ...at });
+  })), at);
 });
 onShell('group:rename', ({ id, name } = {}) => {
   if (editGroupId === id) editGroupId = '';
@@ -5784,7 +5798,7 @@ onShell('group:toggle', (id) => { const g = findGroup(id); if (g) setGroup(id, {
 onShell('group:context', (id) => {
   const g = findGroup(id);
   if (!g || !winAlive()) return;
-  Menu.buildFromTemplate([
+  popMenu(Menu.buildFromTemplate([
     { label: '改名', click: () => { editGroupId = id; refresh(); } },
     { label: g.collapsed ? '展开' : '折叠', click: () => setGroup(id, { collapsed: !g.collapsed }) },
     {
@@ -5794,7 +5808,7 @@ onShell('group:context', (id) => {
     },
     { type: 'separator' },
     { label: `解散「${g.name}」（号不会删）`, click: () => deleteGroup(id) },
-  ]).popup({ window: win });
+  ]));
 });
 
 // ---------- 编辑账号，新建和修改共用（在 editor-ipc.js） ----------

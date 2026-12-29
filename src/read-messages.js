@@ -3,7 +3,7 @@
 // 网页版：只读“当前打开的那个对话”，在隔离环境里读（wa-page.js 的 readChatPeer / readOpenChat），不点开别的对话、不滚动、不改页面。
 //         确认框弹出之前读对话编号；确认之后与消息一起读取编号再核对，重名也不能串对话。
 // 轻量版：从本机聊天缓存读任意已有对话（lite/history.mjs，在后台进程里跑），不标已读、不发回执。
-const { chatMatches, jidNumber } = require('./draft-place');
+const { chatMatches, jidNumber } = require('./chat-match');
 
 const pad = (n) => String(n).padStart(2, '0');
 // 网页上解析出的时间（本机时间）→ "2026-10-27 14:05"；认不出就是 null

@@ -1,0 +1,526 @@
+// AI 接口看页面、点页面、发消息（主进程这一侧，MCP 只通过 main.js 的 mcpHooks 调这里）。
+// 出错时抛出的话直接给 AI 看：写清为什么、下一步怎么办。
+//
+// 能操作的页面：WAswitch 自己的窗口（id 填 ''）、每个网页号的 WhatsApp 页面（id 填账号 id）。轻量号的聊天在软件自己的窗口里。
+// 怎么点：和人一样，用浏览器自己的鼠标、键盘输入（sendInputEvent），打字用浏览器自己的「插入文字」，不改 WhatsApp 的代码、不替它发事件。
+//   藏在后台的号也能操作，不切过去、不抢键盘焦点、不碰剪贴板（2026-12-29 用真的 Lexical 输入框试过，WhatsApp 用的就是它）。
+//   后台的页面平时不画，列表翻不动：操作这一会儿用调试协议让它当自己在前台（模拟焦点 + 极小的截屏流），停手 1.5 秒后还原。
+// 封号风险（shen 2026-12-29「正常在可接受范围内的点击就行了」）：同一个号一次一下，两下之间像人一样隔零点几秒，
+//   连着发几条中间停一两秒；不做群发功能。
+// 和用户抢：用户在这个页面上点了、按了键，AI 马上停手；用户刚打过字的页面先不动。
+// 发消息：打开对话后核对就是这个人，字放进输入框后核对一字不差，发之前再核对一次；发完看到消息真的出现才算发了。
+//   哪一步对不上就不发，不自动重发。
+const pageLib = require('./ai-page-lib');
+const { jidNumber, looksLikePhone } = require('./chat-match');
+
+const MENU_MS = 2000; // AI 点了以后，这么久以内弹出来的菜单算它点出来的
+const REST_MS = 1500; // 停手多久以后把页面还原成后台
+const GAP_MS = [300, 700]; // WhatsApp 页面上两下之间
+const BEFORE_SEND_MS = [500, 1000]; // 字放好到按发送
+const BETWEEN_SENDS_MS = [1200, 2500]; // 同一个号连着发
+const SWITCH_MS = [2000, 3500]; // 同一个号从一个对话换到另一个对话
+const TYPED_MS = 15 * 1000; // 用户正看着这个页面，而且刚打过字：等这么久没再打才动
+const TOUCHED_MS = 3000; // 点过、滚过
+const WAIT_USER_MS = 18 * 1000;
+const OPEN_MS = 5000; // 点了对话那一行，最多等这么久打开
+const CONFIRM_MS = 8000; // 按了发送，最多等这么久看到它发出去
+const CALL_MS = 4000;
+const KEYS = { enter: 'Enter', escape: 'Escape', esc: 'Escape', tab: 'Tab', arrowup: 'Up', arrowdown: 'Down', arrowleft: 'Left', arrowright: 'Right', up: 'Up', down: 'Down', left: 'Left', right: 'Right', pageup: 'PageUp', pagedown: 'PageDown', home: 'Home', end: 'End', backspace: 'Backspace', delete: 'Delete', space: 'Space' };
+
+const squash = (s) => String(s || '').replace(/[\u200b-\u200f\ufe0f]/g, '').replace(/\s+/g, ' ').trim();
+// 比名字：表情在页面上是图片，两边读出来可能不一样，去掉再比；全是表情的名字才按原样比
+const bare = (s) => squash(s).normalize('NFKC').replace(/[^\p{L}\p{M}\p{N}]+/gu, '').toLowerCase();
+const sameName = (a, b) => (bare(a) || bare(b) ? bare(a) === bare(b) : squash(a) === squash(b));
+const digits = (s) => (looksLikePhone(s) ? String(s).replace(/\D/g, '') : '');
+const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+
+// deps（main.js 提供）：
+//   findAcc(id)、isLite(acc)、locked()、problem(id)、webContents(id) -> 已加载完的 webContents 或 null、shell() -> 软件界面的 webContents
+//   waPage、reader（ai-read.js）、navigate(id, 号码) -> Promise<bool>  网页号打开没在列表里的号码
+//   liteOpen(id, jid)、liteFill(id, jid, text)、liteSend(id, jid, text) -> { ok } | { error }、show(id) 切到这个号，不抢焦点
+//   giveSize(wc)：从来没显示过的页面大小是 0，什么都不画：先让它有大小
+//   dialog() -> 软件正弹着的系统窗口（确认、选文件）上的话，没有是 ''
+//   pace：自检里换成 0，不等
+function createAiPages(deps) {
+  const random = ([a, b]) => (deps.pace === 0 ? 0 : a + Math.random() * (b - a));
+  const states = new WeakMap(); // webContents -> 见 stateOf
+  const sentAt = new Map(); // 账号 id -> 上次发出去的时间
+  const counts = new Map(); // 账号 id -> 编号编到几了
+
+  function stateOf(wc) {
+    let s = states.get(wc);
+    if (!s) { s = { queue: Promise.resolve(), mine: false, typedAt: 0, touchedAt: 0, awake: false, users: 0, rest: null, lastAt: 0, menu: null, sized: false }; states.set(wc, s); }
+    return s;
+  }
+  // 建页面时调用：记下用户自己的鼠标、键盘。AI 发的输入在同一次调用里就触发这些事件，用 mine 分开
+  function watch(wc) {
+    const s = stateOf(wc);
+    wc.on('before-input-event', (_e, i) => { if (!s.mine && i.type === 'keyDown') { s.typedAt = Date.now(); s.touchedAt = s.typedAt; s.menu = null; } });
+    wc.on('before-mouse-event', (_e, i) => { if (!s.mine && (i.type === 'mouseDown' || i.type === 'mouseWheel')) { s.touchedAt = Date.now(); s.menu = null; } });
+  }
+  const byAi = (wc) => !!states.get(wc)?.mine;
+  function input(wc, ev) {
+    const s = stateOf(wc);
+    s.mine = true;
+    try { wc.sendInputEvent(ev); } finally { s.mine = false; }
+  }
+
+  // ---- 系统菜单（账号菜单、「添加」这类）----
+  // AI 点出来的不弹：弹出来它点不了，还挡着用户。记下来，当成页面的一部分给它看、给它点
+  const byAiNow = (wc) => { const s = states.get(wc); return !!s && s.lastAt > s.touchedAt && Date.now() - s.lastAt < MENU_MS; };
+  // menu：Electron 的 Menu。返回 true 表示已经收下，不用弹
+  function takeMenu(menu) {
+    const wc = deps.shell();
+    if (!wc || !byAiNow(wc)) return false;
+    const list = [];
+    const add = (m, pre) => { for (const it of m.items) { if (it.type === 'separator' || !it.visible) continue; if (it.submenu) add(it.submenu, `${pre}${it.label} › `); else list.push({ label: pre + it.label, it }); } };
+    add(menu, '');
+    stateOf(wc).menu = list;
+    return true;
+  }
+  const menuText = (list) => ['', '[菜单]', ...list.map(({ label, it }, i) => `@m${i + 1} menuitem ${label}${[it.enabled ? '' : '不能点', it.type === 'checkbox' || it.type === 'radio' ? (it.checked ? '开' : '关') : ''].filter(Boolean).map((x) => `（${x}）`).join('')}`)].join('\n');
+  // 点菜单里的一项。target 不是菜单里的返回 null；点了别的，菜单就收起
+  function menuItem(wc, target) {
+    const s = stateOf(wc);
+    const list = s.menu;
+    s.menu = null;
+    if (!list) return null;
+    const t = squash(target);
+    const n = /^@m(\d+)$/.exec(t);
+    return n ? list[n[1] - 1] || null : list.find((x) => squash(x.label) === t) || list.find((x) => squash(x.label).endsWith(` › ${t}`)) || null;
+  }
+
+  // ---- 让后台的页面照常画 ----
+  const cdp = (wc, method, params) => Promise.race([wc.debugger.sendCommand(method, params), wait(1500)]).catch(() => {});
+  // 每次 wake 配一次 sleepSoon：几件事同时在做时，最后一件做完才还原
+  async function wake(wc) {
+    const s = stateOf(wc);
+    clearTimeout(s.rest);
+    s.users += 1;
+    if (s.awake) return;
+    s.awake = true;
+    if (!s.sized) { s.sized = true; deps.giveSize(wc); }
+    try {
+      if (!wc.debugger.isAttached()) { wc.debugger.attach('1.3'); s.detach = true; }
+      if (!s.ack) {
+        s.ack = true;
+        wc.debugger.on('message', (_e, method, p) => { if (method === 'Page.screencastFrame' && !wc.isDestroyed()) wc.debugger.sendCommand('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => {}); });
+        wc.debugger.on('detach', () => { s.awake = false; }); // 用户打开了开发者工具：下次再接
+      }
+    } catch { return; } // 开着开发者工具时接不上：在前台照样能用
+    await cdp(wc, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+    await cdp(wc, 'Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 16, maxHeight: 16, everyNthFrame: 1 });
+  }
+  function sleepSoon(wc) {
+    const s = stateOf(wc);
+    s.users -= 1;
+    if (s.users > 0) return;
+    clearTimeout(s.rest);
+    s.rest = setTimeout(async () => {
+      if (wc.isDestroyed() || !s.awake) return;
+      s.awake = false;
+      await cdp(wc, 'Page.stopScreencast');
+      if (s.awake) return; // 这一会儿又开始操作了
+      await cdp(wc, 'Emulation.setFocusEmulationEnabled', { enabled: false });
+      if (!s.awake && s.detach && !wc.isDestroyed()) { s.detach = false; try { wc.debugger.detach(); } catch { /* 已经断开 */ } }
+    }, deps.pace === 0 ? 50 : REST_MS);
+    s.rest.unref?.();
+  }
+
+  // ---- 找页面 ----
+  const nameOf = (id) => (id ? `「${deps.findAcc(id)?.name || id}」的 WhatsApp 页面` : 'WAswitch 的窗口');
+  function pageOf(id) {
+    if (!id) {
+      const wc = deps.shell();
+      if (!wc || wc.isDestroyed()) throw new Error('WAswitch 的窗口还没打开，过几秒再试。');
+      return wc;
+    }
+    const acc = deps.findAcc(id);
+    if (!acc) throw new Error('这个账号刚被删除或停用。');
+    if (deps.isLite(acc)) throw new Error(`「${acc.name}」是轻量号，聊天在 WAswitch 自己的窗口里：先 wa.show 切过去，再用不填账号的 wa.page() 看。`);
+    const wc = deps.webContents(id);
+    if (!wc) throw new Error(deps.problem(id) ? `「${acc.name}」的页面有问题（例如代理连不上），请用户先处理好。` : `「${acc.name}」的页面还没加载好，过几秒再试。`);
+    return wc;
+  }
+  const cfg = (id) => ({ wa: !!id, from: counts.get(id) || 0, composeBox: deps.waPage.SELECTORS.composeBox, chatMain: deps.waPage.SELECTORS.chatMain });
+  async function call(id, wc, fn, ...args) {
+    const code = `(() => { const A = globalThis.__waswAi || (globalThis.__waswAi = (${pageLib})(${JSON.stringify(cfg(id))})); const v = A.${fn}(${args.map((a) => JSON.stringify(a ?? null)).join(',')}); return { v, n: A.count() }; })()`;
+    const r = await deps.waPage.runIsolated(wc, code, { timeout: CALL_MS, caller: 'aiPage', observe: false });
+    if (r.ok) { counts.set(id, Math.max(counts.get(id) || 0, r.value.n)); return r.value.v; }
+    throw new Error(r.timeout ? `${nameOf(id)}没有响应，过几秒再试。` : `${nameOf(id)}读不到，可能正在重新加载，过几秒再试。`);
+  }
+
+  // 用户上次碰这个页面是什么时候。动软件自己的窗口会换掉用户正在看的，所以别的页面上刚打过字、点过也算
+  const near = (id, wc) => (id ? [wc] : [...deps.pages(), wc]).filter((x) => deps.showing(x)).map(stateOf);
+  // 用户在用就等他停手，等不到就让开
+  async function free(id, wc, check) {
+    const until = Date.now() + (deps.pace === 0 ? 0 : WAIT_USER_MS);
+    for (;;) {
+      check();
+      const now = Date.now();
+      const left = Math.max(0, ...near(id, wc).map((s) => Math.max(s.typedAt + TYPED_MS, s.touchedAt + TOUCHED_MS))) - now;
+      if (left <= 0) return;
+      if (now + left > until) throw new Error(`用户正在用${nameOf(id)}，先没动。过半分钟再试，或请用户停一下。`);
+      await wait(Math.min(left, 200));
+    }
+  }
+
+  // 一个页面一次只做一件事。fn 拿到 step：每一步之前调用，锁屏、点了停止、用户接手、页面没了就停
+  function hold(id, signal, fn) {
+    const wc = pageOf(id);
+    const s = stateOf(wc);
+    const run = async () => {
+      const check = () => {
+        if (signal && signal.aborted) throw new Error('已停止。');
+        if (deps.locked()) throw new Error('WAswitch 聊天已锁定。');
+        if (wc.isDestroyed() || (id && deps.webContents(id) !== wc)) throw new Error(`${nameOf(id)}刚重新加载，过几秒再试。`);
+      };
+      await free(id, wc, check);
+      const from = Date.now();
+      const step = async (gap = null) => {
+        if (gap) await wait(Math.max(0, s.lastAt + random(gap) - Date.now()));
+        check();
+        if (near(id, wc).some((x) => x.touchedAt >= from)) throw new Error(`用户开始用${nameOf(id)}了，已停手。先看一眼页面到哪了再决定。`);
+      };
+      await wake(wc);
+      try { return await fn({ wc, step }); } finally { sleepSoon(wc); }
+    };
+    const next = s.queue.then(run, run);
+    s.queue = next.catch(() => {});
+    return next;
+  }
+
+  // ---- 点、按键、打字 ----
+  async function tap(id, wc, at, button = 'left') {
+    const zoom = id ? wc.getZoomFactor() : 1;
+    const x = Math.round(at.x * zoom);
+    const y = Math.round(at.y * zoom);
+    input(wc, { type: 'mouseMove', x, y });
+    input(wc, { type: 'mouseDown', x, y, button, clickCount: 1 });
+    try { await wait(deps.pace === 0 ? 0 : 40 + Math.random() * 50); } finally { if (!wc.isDestroyed()) input(wc, { type: 'mouseUp', x, y, button, clickCount: 1 }); }
+    stateOf(wc).lastAt = Date.now();
+  }
+  function key(wc, name, modifiers = []) {
+    input(wc, { type: 'keyDown', keyCode: name, modifiers });
+    if (name === 'Enter') input(wc, { type: 'char', keyCode: '\r', modifiers });
+    if (name === 'Space') input(wc, { type: 'char', keyCode: ' ', modifiers });
+    input(wc, { type: 'keyUp', keyCode: name, modifiers });
+    stateOf(wc).lastAt = Date.now();
+  }
+  async function type(wc, text) {
+    if (wc.debugger.isAttached()) await cdp(wc, 'Input.insertText', { text });
+    else await wc.insertText(text);
+    stateOf(wc).lastAt = Date.now();
+  }
+  async function clear(wc) {
+    wc.selectAll();
+    await wait(30);
+    wc.delete();
+    await wait(30);
+  }
+
+  // 做完一下，等页面不再变（最多 ms），再给出新的样子。软件自己的窗口画得快，不用等那么久
+  async function settle(id, wc, ms = 1500) {
+    await call(id, wc, 'quiet');
+    const until = Date.now() + ms;
+    const [first, still, again] = id ? [80, 120, 40] : [40, 60, 15];
+    await wait(first);
+    while (Date.now() < until && !wc.isDestroyed()) {
+      if (await call(id, wc, 'quiet') >= still) break;
+      await wait(again);
+    }
+    if (!wc.isDestroyed()) await call(id, wc, 'quiet', true).catch(() => {});
+  }
+  async function seen(id, wc) {
+    const text = await call(id, wc, 'snapshot');
+    if (!id) {
+      const box = deps.dialog();
+      const { menu } = stateOf(wc);
+      return `页面：WAswitch 的窗口${box ? `\n[WAswitch 弹着一个系统窗口，只有用户能点：「${box}」。请用户处理]` : ''}\n${text}${menu ? menuText(menu) : ''}`;
+    }
+    const at = await current(id, wc);
+    return `页面：${nameOf(id)}${at ? `，开着「${at.title || `+${at.number}`}」的对话` : '，没打开对话'}\n${text}`;
+  }
+
+  // 没找到、或者有几个对得上：把页面现在的样子一起给它，省得它再来看一次
+  const notFound = async (id, wc, at) => new Error(at.look ? `${at.error}。现在是这样：\n${await seen(id, wc)}` : `${at.error}。`);
+
+  async function page(id) {
+    const wc = pageOf(id);
+    // 藏着的号从来没显示过时，左侧列表还没画：让它画一次。没开着对话，不会有哪个变成已读
+    if (id && await call(id, wc, 'blank')) {
+      await wake(wc);
+      try { await settle(id, wc); } finally { sleepSoon(wc); }
+    }
+    return seen(id, wc);
+  }
+
+  // send：发送按钮要用 send 工具点，这样 AI 软件才能只在发送时问用户
+  const click = (id, target, { signal, send = false, right = false } = {}) => hold(id, signal, async ({ wc, step }) => {
+    await step(id ? GAP_MS : null);
+    const item = !id && menuItem(wc, target);
+    if (item) {
+      if (!item.it.enabled) throw new Error(`菜单里的「${item.label}」现在不能点。`);
+      stateOf(wc).lastAt = Date.now();
+      item.it.click();
+      await settle(id, wc);
+      return { name: item.label, text: await seen(id, wc) };
+    }
+    const at = await call(id, wc, 'aim', String(target));
+    if (at.error) throw await notFound(id, wc, at);
+    if (at.send && !send) throw new Error(`「${at.name || target}」是发送按钮。发消息用 send 工具：文字写明 account、chat、text；转发、图片这类已经准备好的，写 account 和 target: '${at.ref}'。`);
+    if (send && !at.send) throw new Error(`「${at.name || target}」不是发送按钮。点别的用 operate。`);
+    const open = send && id ? (await current(id, wc))?.title : ''; // 记到操作记录里
+    await step();
+    await tap(id, wc, at, right ? 'right' : 'left');
+    await settle(id, wc);
+    return { name: at.name, open, text: await seen(id, wc) };
+  });
+
+  const fill = (id, target, text, { signal } = {}) => hold(id, signal, async ({ wc, step }) => {
+    await step(id ? GAP_MS : null);
+    stateOf(wc).menu = null;
+    const at = await call(id, wc, 'aim', String(target));
+    if (at.error) throw await notFound(id, wc, at);
+    if (at.select) {
+      const r = await call(id, wc, 'choose', at.ref, String(text));
+      if (r.error) throw new Error(`${r.error}。`);
+    } else {
+      const no = () => new Error(`「${at.name || target}」不是能打字的地方。`);
+      if (!at.edit) throw no(); // 先认再点：不然会点到发送这类按钮上
+      await step();
+      await tap(id, wc, at);
+      await wait(60);
+      if (!await call(id, wc, 'focused', at.ref)) throw no();
+      await clear(wc);
+      await step();
+      if (text) await type(wc, String(text));
+      await wait(30);
+      const got = await call(id, wc, 'value', at.ref);
+      if (got === null || squash(got) !== squash(text)) throw new Error(`「${at.name || target}」里现在是「${String(got || '').slice(0, 60)}」，和要填的不一样。先看一眼页面。`);
+    }
+    await settle(id, wc);
+    return { name: at.name, text: await seen(id, wc) };
+  });
+
+  const press = (id, name, { signal } = {}) => {
+    const parts = String(name || '').split('+').map((x) => x.trim());
+    const k = KEYS[parts.pop().toLowerCase()];
+    if (!k || parts.some((m) => !/^shift$/i.test(m))) return Promise.reject(new Error(`不认识「${name}」这个键。能按：Enter、Escape、Tab、ArrowUp、ArrowDown、ArrowLeft、ArrowRight、PageUp、PageDown、Home、End、Backspace、Delete、Space，前面可以加 Shift+。打字用 wa.fill。`));
+    return hold(id, signal, async ({ wc, step }) => {
+      await step(id ? GAP_MS : null);
+      stateOf(wc).menu = null;
+      if (await call(id, wc, 'keySends', k, parts.length > 0)) throw new Error(`现在按 ${name} 会把消息发出去。发消息用 send 工具：写明 account、chat、text。`);
+      key(wc, k, parts.length ? ['shift'] : []);
+      await settle(id, wc);
+      return seen(id, wc);
+    });
+  };
+
+  const scroll = (id, dir, target, { signal } = {}) => hold(id, signal, async ({ wc, step }) => {
+    await step(id ? GAP_MS : null);
+    const r = await call(id, wc, 'scroll', dir === 'up' ? 'up' : 'down', target ? String(target) : null);
+    if (r.error) throw new Error(`${r.error}。`);
+    stateOf(wc).lastAt = Date.now();
+    if (!r.moved) return `已经到${dir === 'up' ? '最上面' : '最下面'}了。\n${await seen(id, wc)}`;
+    await settle(id, wc);
+    return seen(id, wc);
+  });
+
+  async function waitFor(id, text, seconds, { signal } = {}) {
+    const wc = pageOf(id);
+    const s = Math.min(30, Number(seconds) > 0 ? Number(seconds) : 10);
+    const until = Date.now() + s * 1000;
+    for (;;) {
+      if (signal && signal.aborted) throw new Error('已停止。');
+      if (await call(id, wc, 'has', String(text)).catch(() => false)) return seen(id, wc);
+      if (Date.now() > until) throw new Error(`等了 ${s} 秒，${nameOf(id)}上没出现「${String(text).slice(0, 40)}」。`);
+      await wait(100);
+    }
+  }
+
+  // ---- 对话 ----
+  // 现在开着哪个对话：页面顶栏，加上 WhatsApp 内存里记的那个（读得到时）
+  async function current(id, wc) {
+    const [peer, active] = await Promise.all([deps.waPage.readChatPeer(wc), deps.reader.active(id).catch(() => null)]);
+    if (!peer || (!peer.title && !peer.chat)) return null;
+    return { title: peer.title, number: jidNumber(peer.chat) || (active && active.number) || '', key: active ? active.key : '' };
+  }
+  // 是不是开着这个对话。内存里记的读得到就按它（重名也分得开），再看顶栏换过来没有；读不到时按顶栏上的名字、号码
+  //   chat.was：点开之前顶栏上的名字，还是它就说明页面还没换过来
+  async function isOpen(id, wc, chat) {
+    const at = await current(id, wc);
+    if (!at) return false;
+    const same = sameName(at.title, chat.name);
+    if (chat.key && at.key) return chat.key === at.key && (same || chat.was === undefined || at.title !== chat.was);
+    // 号码要整个一样：末尾相同的不算，国家不同的两个人可能刚好末尾一样
+    const number = at.number || digits(at.title);
+    if (chat.number && number) return chat.number === number;
+    return same && !await twins(id, chat.name);
+  }
+  // 只剩名字能对的时候：列表里还有同名的，就分不清是哪一个
+  async function twins(id, name) {
+    const r = await deps.reader.chats(id).catch(() => null);
+    return !!r && r.ok && r.chats.filter((c) => sameName(c.name, name)).length > 1;
+  }
+  async function waitOpen(id, wc, chat, step, ms = OPEN_MS) {
+    const until = Date.now() + ms;
+    for (;;) {
+      await step();
+      if (await isOpen(id, wc, chat) && await call(id, wc, 'box')) {
+        await wait(120); // 刚切过去的那一下，下面可能还是上一个对话的输入框：隔一会儿再对一次
+        if (await isOpen(id, wc, chat)) return true;
+      }
+      if (Date.now() > until) return false;
+      await wait(60);
+    }
+  }
+  // 在左侧列表里点那一行；不在这一屏就从头往下翻
+  async function clickRow(id, wc, chat, step) {
+    let at = await call(id, wc, 'row', chat.name);
+    let home = null;
+    if (at.n !== 1) {
+      home = (await call(id, wc, 'list', 'top')).at;
+      const until = Date.now() + 10 * 1000;
+      for (let i = 0; i < 40 && Date.now() < until; i += 1) {
+        await step();
+        await wait(deps.pace === 0 ? 40 : 120);
+        at = await call(id, wc, 'row', chat.name);
+        if (at.n === 1 || !(await call(id, wc, 'list', 'next')).moved) break;
+      }
+    }
+    if (at.n === 1) {
+      await step(GAP_MS);
+      const now = await call(id, wc, 'row', chat.name); // 等的这一会儿来了新消息，那一行可能换了位置
+      if (now.n !== 1) return false;
+      await step();
+      await tap(id, wc, now);
+    }
+    const ok = at.n === 1 && await waitOpen(id, wc, chat, step);
+    if (home !== null) await call(id, wc, 'list', home);
+    return ok;
+  }
+  // 返回之后核对要用的 chat（多了 key 和 was）
+  async function goto(id, wc, chat0, step) {
+    if (await isOpen(id, wc, chat0) && await call(id, wc, 'box')) return withKey(id, wc, chat0);
+    const s = stateOf(wc);
+    const until = (s.switchedAt || 0) + random(SWITCH_MS);
+    while (Date.now() < until) { await step(); await wait(Math.max(0, Math.min(200, until - Date.now()))); }
+    s.switchedAt = Date.now();
+    const chat = { ...chat0, was: (await current(id, wc))?.title };
+    try {
+      if (!(chat.name && await clickRow(id, wc, chat, step))) await byNumber(id, wc, chat, step);
+    } finally { s.switchedAt = Date.now(); }
+    return withKey(id, wc, chat);
+  }
+  // 只给了号码的：打开以后从内存里补上是哪个对话，后面核对、数消息用
+  const withKey = async (id, wc, chat) => (chat.key ? chat : { ...chat, key: (await current(id, wc))?.key || '' });
+  async function byNumber(id, wc, chat, step) {
+    await step();
+    if (!chat.number) throw new Error(`没能打开「${chat.name}」。左侧列表里没找到它，或者有重名的，请用户自己点开。`);
+    const b = await call(id, wc, 'box');
+    if (b && squash(b.text)) throw new Error(`「${deps.findAcc(id)?.name}」现在开着的对话里有没发的字。打开 +${chat.number} 要重新加载页面，会丢掉，请用户先处理。`);
+    if (!await deps.navigate(id, chat.number)) throw new Error(`没能打开 +${chat.number} 的对话。这个号码可能没有注册 WhatsApp，或者网络慢，请用户看一眼。`);
+    if (!await waitOpen(id, wc, chat, step)) throw new Error(`打开了一个对话，但认不出是不是 +${chat.number}，先没往下做。请用户看一眼。`);
+  }
+
+  // 把字放进这个对话的输入框，并核对一字不差
+  async function put(id, wc, chat0, text, step) {
+    const chat = await goto(id, wc, chat0, step);
+    const who = chat.name || `+${chat.number}`;
+    let b = await call(id, wc, 'box');
+    if (squash(b.text) === squash(text)) return chat; // 之前放好的草稿
+    if (squash(b.text)) throw new Error(`「${who}」的输入框里已经有没发的字：「${squash(b.text).slice(0, 40)}」。没有动它，请用户先处理。`);
+    await step(GAP_MS);
+    if (await deps.waPage.focusCompose(wc) !== 'compose') throw new Error(`光标放不进「${who}」的输入框，可能有弹窗挡着。先看一眼 wa.page。`);
+    if (!await isOpen(id, wc, chat)) throw new Error('对话刚被切走了，没有放。');
+    await step();
+    await type(wc, text);
+    for (let i = 0; i < 20; i += 1) {
+      await wait(50);
+      b = await call(id, wc, 'box');
+      if (b && squash(b.text) === squash(text)) return chat;
+    }
+    await step();
+    const mine = b && b.focus && await isOpen(id, wc, chat);
+    if (mine) await clear(wc);
+    throw new Error(mine ? `放进「${who}」输入框的字和要写的对不上，已清掉，没有发。` : `往「${who}」的输入框里放字时，对话被切走了，没有发。先看一眼 wa.page。`);
+  }
+
+  // 轻量号
+  async function lite(id, chat, text, check) {
+    check();
+    if (!chat.key) throw new Error(`「${chat.name}」在这个轻量号里没有聊天记录，轻量号不能先找没聊过的人。`);
+    if (text === null) { deps.liteOpen(id, chat.key); return; }
+    if (deps.show(id) === 'pending') throw new Error('用户正在打字，轻量号的草稿要切过去才放得进，先没动。');
+    deps.liteOpen(id, chat.key);
+    const r = await deps.liteFill(id, chat.key, text);
+    if (r === 'not_empty') throw new Error(`「${chat.name}」的输入框里已经有没发的字，没有动它。`);
+    if (r !== 'ok') throw new Error(`没能放进「${chat.name}」的输入框，过几秒再试。`);
+  }
+  const checker = (signal) => () => { if (signal && signal.aborted) throw new Error('已停止。'); if (deps.locked()) throw new Error('WAswitch 聊天已锁定。'); };
+
+  // chat：{ key, name, number }（ai-read.js 的 chats() 里的一项，或者只有号码）
+  async function open(id, chat, { signal } = {}) {
+    if (deps.isLite(deps.findAcc(id))) { await lite(id, chat, null, checker(signal)); return; }
+    await hold(id, signal, async ({ wc, step }) => goto(id, wc, chat, step));
+  }
+  async function draft(id, chat, text, { signal } = {}) {
+    if (deps.isLite(deps.findAcc(id))) { await lite(id, chat, text, checker(signal)); return; }
+    await hold(id, signal, async ({ wc, step }) => put(id, wc, chat, text, step));
+  }
+
+  // 自己发过的、和这段一样的有几条，最新一条发出去没有
+  async function mine(id, chat, text) {
+    const r = await deps.reader.messages(id, chat, 30).catch(() => null);
+    if (!r || !r.ok) return null;
+    const list = r.messages.filter((m) => m.me && squash(m.text) === squash(text));
+    const last = list[list.length - 1];
+    return { n: list.length, at: last ? last.at : 0, ack: last ? last.ack : undefined };
+  }
+  // 返回 'sent' | 'queued'（在 WhatsApp 里排着，网络好了自己会发）| 'unknown'（按了发送，没看到它出现）
+  async function send(id, chat0, text, { signal } = {}) {
+    const gap = async () => { const left = (sentAt.get(id) || 0) + random(BETWEEN_SENDS_MS) - Date.now(); if (left > 0) await wait(left); };
+    if (deps.isLite(deps.findAcc(id))) {
+      const check = checker(signal);
+      if (!chat0.key) await lite(id, chat0, null, check);
+      await gap();
+      check();
+      const r = await deps.liteSend(id, chat0.key, text);
+      sentAt.set(id, Date.now());
+      if (r.ok) return 'sent';
+      if (r.maybe) return 'unknown';
+      throw new Error(r.error || '没发出去。');
+    }
+    return hold(id, signal, async ({ wc, step }) => {
+      await gap();
+      const chat = await put(id, wc, chat0, text, step);
+      const before = await mine(id, chat, text);
+      await step(BEFORE_SEND_MS);
+      const b = await call(id, wc, 'box');
+      const btn = await call(id, wc, 'sendButton');
+      if (!b || squash(b.text) !== squash(text) || !await isOpen(id, wc, chat)) throw new Error('发之前核对，对话或输入框里的字变了，没有发。');
+      if (!btn && !b.focus && await deps.waPage.focusCompose(wc) !== 'compose') throw new Error('找不到发送按钮，没有发。');
+      await step();
+      if (btn) await tap(id, wc, btn); else key(wc, 'Enter');
+      sentAt.set(id, Date.now());
+      const until = Date.now() + CONFIRM_MS;
+      let seenIt = false;
+      while (Date.now() < until && !wc.isDestroyed()) {
+        await wait(80);
+        const now = await mine(id, chat, text);
+        seenIt = !!now && !!before && (now.n > before.n || now.at > before.at);
+        if (seenIt && (now.ack === undefined || now.ack >= 1)) return 'sent';
+        if (seenIt && now.ack < 0) throw new Error('WhatsApp 说这条没发出去（消息上有红色感叹号），请用户看一眼。');
+      }
+      if (seenIt) return 'queued';
+      const left = wc.isDestroyed() ? null : await call(id, wc, 'box').catch(() => null);
+      if (left && squash(left.text) === squash(text)) throw new Error('按了发送，但字还在输入框里，没有发出去。请用户看一眼。');
+      return 'unknown';
+    });
+  }
+
+  return { watch, byAi, byAiNow, takeMenu, page, click, fill, press, scroll, waitFor, open, draft, send };
+}
+
+module.exports = { createAiPages };

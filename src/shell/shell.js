@@ -182,6 +182,7 @@ const kids = (...xs) => xs.flat().filter((x) => x !== null && x !== undefined &&
 const $side = document.getElementById('side');
 const $top = document.getElementById('topbar');
 const $ai = document.getElementById('aibar');
+const $aiDoing = document.getElementById('aidoing');
 const $content = document.getElementById('content');
 const $lock = document.getElementById('lock');
 const $panel = document.getElementById('panel');
@@ -771,6 +772,7 @@ function renderTop() {
     emojiImg(acc, 16), h('span', { class: 'who', title: acc.note || null }, acc.name),
     acc.note ? h('span', { class: 'who-note', 'data-fit': 1 }, acc.note) : null,
     h('span', { class: 'grow' }),
+    s.aiDoing ? aiDoing() : null,
     exit,
     clock,
     // 右边的按钮放成一组：刷新、常用资料（只有网页号）、工作台、账号菜单（shen 2026-10-27 把刷新挪到最前）
@@ -818,31 +820,20 @@ function refreshPanelHead() {
   if (old) old.replaceWith(panelHead());
 }
 
+// AI 正在操作：写明是哪个软件，点「停止」马上停。账号页在顶栏里（WhatsApp 页面盖不到，也不用挪它的位置），别的页面浮在右上角
+const aiDoing = () => h('span', { class: 'ai-doing', role: 'status', 'data-ai-skip': '' }, h('span', { class: 'ai-doing-who', title: s.aiDoing }, s.aiDoing), h('span', null, '正在操作'),
+  h('button', { class: 'btn', onclick: () => window.wa.aiStop() }, '停止'));
+function renderAiDoing() {
+  const float = !!s.aiDoing && $top.hidden;
+  $aiDoing.hidden = !float;
+  keepFocus($aiDoing, () => $aiDoing.replaceChildren(...(float ? [aiDoing()] : [])));
+}
+
 // AI（MCP 客户端）想切换账号或打开添加页，但用户正在打字：问一下，不直接切
 function renderAi() {
   const r = s.aiRequest;
   $ai.hidden = !r;
   if (!r) return;
-  if (r.kind === 'draft') {
-    // AI 起草了一条回复：给用户看开头，点“放进输入框”才放，发送永远自己按
-    const what = r.locked ? 'AI 起草了一条回复（解锁后查看）'
-      : r.note ? r.note
-      : `AI 给「${r.name}」的「${r.chat}」起草了回复：${r.preview}`;
-    $ai.replaceChildren(
-      h('span', { class: `grow${r.note ? ' bad' : ''}`, title: r.locked ? null : `${r.chat}：${r.preview}` }, what),
-      h('button', { class: 'btn', onclick: () => window.wa.aiAnswer(false) }, '忽略'),
-      r.locked ? null : h('button', { class: 'btn primary', title: '放进输入框，不会发送，发送自己按', onclick: () => window.wa.aiAnswer(true) }, '放进输入框'));
-    return;
-  }
-  if (r.kind === 'open') {
-    // AI 想打开和某个号码的对话。网页版输入框里有没发的字时提醒会刷新页面
-    const who = r.phone ? `和 ${r.phone} 的对话` : '一个对话（解锁后查看号码）';
-    $ai.replaceChildren(
-      h('span', { class: `grow${r.warn ? ' bad' : ''}` }, `AI 想在「${r.name}」里打开${who}${r.warn ? '。要刷新这个号的页面，输入框里没发的字可能会丢' : ''}`),
-      h('button', { class: 'btn', onclick: () => window.wa.aiAnswer(false) }, '忽略'),
-      h('button', { class: 'btn primary', onclick: () => window.wa.aiAnswer(true) }, '打开'));
-    return;
-  }
   const what = r.kind === 'add'
     ? (r.name ? `AI 想打开「添加账号」（预填「${r.name}」）` : 'AI 想打开「添加账号」')
     : `AI 想切到「${r.name}」`;
@@ -3472,6 +3463,7 @@ function render(forceContent = false) {
   renderSide();
   renderAi();
   renderTop();
+  renderAiDoing();
   renderShelf();
   renderLock();
   renderPanel();

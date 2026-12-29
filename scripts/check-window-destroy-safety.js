@@ -204,6 +204,8 @@ async function test(name, fn) {
       liteStates: new Map(),
       notifier: { total: () => 0, lastNewAt: 0 },
       powerMonitor: { getSystemIdleTime: () => idleTime },
+      aiDoing: '',
+      aiBusy: () => false,
       Date,
       Boolean,
     };

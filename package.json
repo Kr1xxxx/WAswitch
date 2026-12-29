@@ -23,6 +23,7 @@
     "check:avatar": "node scripts/check-avatar.js && electron scripts/check-avatar-page.js",
     "check:draft": "electron scripts/check-draft.js",
     "check:ai-read": "electron scripts/check-ai-read.js",
+    "check:ai-page": "electron scripts/check-ai-page.js",
     "check:mcp-sandbox": "electron scripts/check-mcp-sandbox.js",
     "check:mcp-app": "node scripts/check-mcp-app.js",
     "check:view-race": "node scripts/check-view-race.js",

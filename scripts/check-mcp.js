@@ -1,6 +1,6 @@
 // MCP 接口自检：不需要 Electron、不需要 WhatsApp 账号，用假的账号数据走一遍真的服务和真的桥接程序。
-// 检查：token 文件权限、安全校验（token / Host / Origin / 路径）、三个工具和说明、每个 AI 软件只问一次（允许、拒绝、收回、重启、换人）、
-// 「谁没回」一次答完、脚本的结果和报错、锁屏和停止、桥接（WAswitch 没开时也列得出工具、认得出是哪个 AI 软件）、关闭后清理。
+// 检查：token 文件权限、安全校验（token / Host / Origin / 路径）、五个工具和说明、每个 AI 软件只问一次（允许、拒绝、收回、重启、换人）、
+// 「谁没回」一次答完、脚本的结果和报错、发消息、窗口顶部的「正在操作」和「停止」、锁屏、桥接（WAswitch 没开时也列得出工具、认得出是哪个 AI 软件）、关闭后清理。
 // 运行：npm run check:mcp
 const fs = require('fs');
 const os = require('os');
@@ -26,7 +26,7 @@ function fakeHooks() {
   const t = Date.now();
   const chat = (name, number, ago, me, words, extra = {}) => ({ key: `${number}@c.us`, name, number, group: false, unread: me ? 0 : 1, at: t - ago * MIN, me, text: words, since: me ? 0 : t - ago * MIN, archived: false, muted: false, recent: me ? undefined : [{ me: true, at: t - (ago + 5) * MIN, text: 'Our price is EUR 120.' }, { me: false, at: t - ago * MIN, text: words }], ...extra });
   const state = {
-    answers: [], asked: [], reads: 0, shown: 0, locked: false, slow: 0,
+    answers: [], asked: [], reads: 0, shown: 0, locked: false, slow: 0, signals: [], sent: [], sending: 0, clicks: [], acting: [],
     chats: {
       a1: [chat('Anna Müller', '491512345678', 90, false, 'Can you ship to Berlin?'), chat('Pierre Dubois', '33612345678', 30, true, 'Thanks!')],
       a2: [chat('Lucía Gómez', '34612345678', 200, false, '¿Cuál es el precio?')],
@@ -41,8 +41,12 @@ function fakeHooks() {
     readMessages: async (_id, c) => ({ ok: true, more: false, messages: c.recent || [] }),
     listCustomers: () => [{ id: 'c1', accountId: 'a1', accountName: 'Sales DE', name: 'Anna Müller', phone: '+49 151 2345678', tags: ['VIP'], note: 'Wants samples', followUpAt: 0 }],
     activate: (id) => { state.active = id; state.shown += 1; return 'done'; },
-    openChat: async (a) => { state.signals.push(a.signal); return { result: 'opened' }; },
-    placeDraft: async (a) => { state.draft = a; return { result: 'placed' }; },
+    openChat: async (_id, _c, o) => { state.signals.push(o.signal); },
+    placeDraft: async (id, c, words) => { state.draft = { id, chat: c.name, text: words }; },
+    sendMessage: async (id, c, words, { signal }) => { state.sending += 1; await wait(state.slow); state.sending -= 1; if (signal.aborted) throw new Error('已停止。'); state.sent.push([id, c.name || c.number, words]); return 'sent'; },
+    pageSee: async (id) => `页面：${id || 'WAswitch 的窗口'}`,
+    pageClick: async (id, target, o) => { await wait(state.slow); if (o.signal.aborted) throw new Error('已停止。'); state.clicks.push([id, target, !!o.send]); return { name: `按钮 ${target}`, text: '点完的样子' }; },
+    aiActing: (name) => { state.acting.push(name); },
     confirmClient: async (o) => { state.asked.push(o); return state.answers.shift() || 'deny'; },
   };
 }
@@ -61,8 +65,8 @@ function rawRequest(port, { host, origin, token, path: p = '/mcp' } = {}) {
 async function main() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waswitch-mcp-'));
   const port = await freePort();
-  // 旧版本留下的设置（一排小开关）：读得进，不当成允许过
-  fs.writeFileSync(path.join(dir, 'mcp.json'), JSON.stringify({ enabled: false, port, layer2: true, drafts: true, customers: true }));
+  // 旧版本留下的设置（一排小开关、确认框里还没写能发消息时的允许）：读得进，不当成允许过
+  fs.writeFileSync(path.join(dir, 'mcp.json'), JSON.stringify({ enabled: false, port, layer2: true, drafts: true, customers: true, clients: [{ id: 'agy', name: 'AGY', at: 1 }] }));
   const hooks = fakeHooks();
   const st = hooks.state;
   const make = () => new McpController({ dataDir: dir, version: '0.0.0-test', hooks, runScript });
@@ -91,16 +95,20 @@ async function main() {
   };
   const look = (c, args = {}) => c.callTool({ name: 'look', arguments: args });
   const act = (c, script) => c.callTool({ name: 'act', arguments: { script } });
+  const operate = (c, script) => c.callTool({ name: 'operate', arguments: { script } });
+  const send = (c, messages) => c.callTool({ name: 'send', arguments: { messages } });
 
-  // ---------- 三个工具和说明 ----------
+  // ---------- 五个工具和说明 ----------
   const c1 = await http1('check-mcp');
   const { tools } = await c1.listTools();
-  check(tools.map((t) => t.name).join() === 'look,act,guide', `三个工具：${tools.map((t) => t.name).join('、')}`);
-  const [tLook, tAct] = tools;
+  check(tools.map((t) => t.name).join() === 'look,act,operate,send,guide', `五个工具：${tools.map((t) => t.name).join('、')}`);
+  const [tLook, tAct, tOp, tSend] = tools;
   check(tLook.annotations.readOnlyHint === true && tAct.annotations.readOnlyHint === false && !tLook.inputSchema.required, 'look 标成只读、什么都不用填；act 不标只读');
-  check(METHODS.every((m) => (m.act ? !tLook.description.includes(`wa.${m.name}(`) && tAct.description.includes(`wa.${m.name}(`) : tLook.description.includes(`wa.${m.name}(`))), 'look 的说明里没有会改东西的函数，act 的说明里都有');
+  check([tOp, tSend].every((t) => t.annotations.destructiveHint === true && t.annotations.readOnlyHint === false) && tAct.annotations.destructiveHint === false, '发消息、点页面照实标成撤不回的，AI 软件能只在这两样上问用户');
+  const listed = (t, m) => t.description.split('\n').some((l) => l.startsWith(`wa.${m.name}(`) && l.includes('：'));
+  check(METHODS.every((m) => listed(tLook, m) === !m.act && listed(tAct, m) === (!!m.act && !m.op) && listed(tOp, m) === !!m.op), '每个函数只在能用它的那个工具里说明一次');
   const size = JSON.stringify(tools).length;
-  check(size < 7000, `三个工具的说明一共 ${size} 字，每次对话都要带着，不能太长`);
+  check(size < 7000, `五个工具的说明一共 ${size} 字，每次对话都要带着，不能太长`);
   const ins = c1.getInstructions();
   check(/look/.test(ins.slice(0, 512)) && ins.length < 512, `连接说明 ${ins.length} 字（Codex 只保证读前 512 字）`);
   check((await c1.callTool({ name: 'guide', arguments: {} })).content[0].text.includes('wa.waiting') && st.asked.length === 0, 'guide 不读聊天，不用允许');
@@ -138,6 +146,11 @@ async function main() {
   check(r.isError && /要用 act 工具/.test(text(r)) && !st.active, 'look 里不能动手');
   r = await act(c1, "await wa.show('Sales ES'); await wa.draft('Sales DE', 'Anna Müller', 'Hi Anna'); return wa.messages('Sales DE', 'Nobody')");
   check(r.isError && /没找到「Nobody」/.test(text(r)) && /已经做完，不要重做：wa\.show\("Sales ES"\)；wa\.draft/.test(text(r)) && st.draft.text === 'Hi Anna', '中间出错：写明哪几步已经做完');
+  check(/填 operate|operate/.test(text(await act(c1, "return wa.click('Sales DE', 'Archived')"))) && !st.clicks.length, 'act 里不能点页面');
+  r = await operate(c1, "await wa.click('Sales DE', 'Archived'); return wa.page()");
+  check(!r.isError && /WAswitch 的窗口/.test(text(r)) && JSON.stringify(st.clicks) === '[["a1","Archived",false]]', 'operate 能点页面、看页面；不填账号是软件自己的窗口');
+  r = await operate(c1, "return wa.send('Sales DE', 'Anna Müller', 'x')");
+  check(r.isError && /发消息用 send 工具/.test(text(r)) && !st.sent.length, '脚本里不能发消息，告诉它用 send');
   r = await look(c1, { script: 'const x = ;' });
   check(r.isError && /脚本写错了/.test(text(r)) && /第 1 行/.test(text(r)), '语法错误写明第几行');
   r = await look(c1, { script: "return 'x'.repeat(90000)" });
@@ -146,6 +159,39 @@ async function main() {
   check(r.isError && /要填 script/.test(text(r)), 'act 不填脚本：说明要填什么');
   r = await c1.callTool({ name: 'send_message', arguments: {} });
   check(r.isError && /没有 send_message/.test(text(r)), '没有的工具：说明能用哪几个');
+
+  // ---------- 发消息 ----------
+  r = await send(c1, [{ account: 'Sales DE', chat: 'Anna Müller', text: 'Hi Anna' }, { account: 'Sales ES', chat: '+34 612 345 678', text: 'Hola Lucía' }]);
+  check(!r.isError && JSON.stringify(st.sent.sort()) === '[["a1","Anna Müller","Hi Anna"],["a2","Lucía Gómez","Hola Lucía"]]' && /1\. Sales DE，Anna Müller：已发送。\n2\. Sales ES，Lucía Gómez：已发送。/.test(text(r)), `一次发给两个人，逐条写结果：${text(r).replace(/\n/g, ' | ')}`);
+  r = await send(c1, [{ account: 'Sales DE', chat: 'Anna Müller', text: 'Hi Anna' }]);
+  check(st.sent.length === 2 && /没有再发/.test(text(r)), `AI 软件等超时原样再叫一次：不会发成两条（${text(r)}）`);
+  r = await send(c1, [{ account: 'Sales DE', chat: 'Anna Müller', text: 'New one' }, { account: 'Sales DE', chat: 'Ana', text: 'x' }]);
+  check(r.isError && st.sent.length === 2 && /一条都没发/.test(text(r)) && /第 2 条/.test(text(r)), `有一条对不上就一条都不发：${text(r).replace(/\n/g, ' | ')}`);
+  r = await send(c1, [{ account: 'Sales DE', target: '@42' }]);
+  check(!r.isError && JSON.stringify(st.clicks.at(-1)) === '["a1","@42",true]', '页面上准备好的（转发、图片）：点它的发送按钮');
+
+  // ---------- 窗口顶部写着谁在操作；用户点「停止」 ----------
+  st.acting = [];
+  await look(c1);
+  check(!st.acting.length, '只是看：不提示');
+  await operate(c1, "await wa.click('Sales DE', 'A'); await wa.click('Sales DE', 'B'); return 1");
+  check(st.acting.join() === 'check-mcp,', '动手时提示一次是谁，做完收起');
+  st.slow = 200;
+  st.sent = [];
+  const sending = send(c1, ['Anna Müller', 'Pierre Dubois', 'Anna Müller'].map((c, i) => ({ account: 'Sales DE', chat: c, text: `Stop me ${i}` })));
+  while (st.sent.length < 1 || !st.sending) await wait(5);
+  const reading = look(c1);
+  let t0 = Date.now();
+  ctl.stopActing();
+  r = await sending;
+  check(r.isError && /用户点了「停止」/.test(text(r)) && Date.now() - t0 < 150 && /1\. Sales DE，Anna Müller：已发送/.test(text(r)) && /2\. .*不知道成没成/.test(text(r)) && !/3\. /.test(text(r)), `点「停止」：马上回话，写明发到哪了（${Date.now() - t0} 毫秒：${text(r).replace(/\n/g, ' | ')}）`);
+  check(!(await reading).isError, '只是在看的不受影响');
+  await wait(500);
+  check(st.sent.length === 1, '停止以后，剩下的都没发');
+  r = await act(c1, "return wa.show('Sales DE')");
+  check(r.isError && /用户点了「停止」/.test(text(r)), '刚点完停止，AI 马上再来一次也不做，要先问用户');
+  ctl.stoppedAt = 0;
+  st.slow = 0;
 
   // ---------- 锁屏：停掉正在跑的，允许过的不变 ----------
   st.slow = 300;
@@ -180,7 +226,7 @@ async function main() {
   const theirs = act(c3, loop);
   const others = look(c1, { script: "for (let i = 0; i < 8; i += 1) await wa.waiting(); return 'done'" });
   await wait(150);
-  let t0 = Date.now();
+  t0 = Date.now();
   ctl.revoke('codex');
   r = await theirs;
   const quick = Date.now() - t0;
@@ -194,6 +240,7 @@ async function main() {
   check(r.isError && st.asked.length === 4, '收回以后要重新问');
   const log = ctl.status().aiLog.map((e) => `${e.client} ${e.text}`);
   check(log.includes('check-mcp 看了没回的客户') && log.some((x) => /check-mcp 读了「Anna Müller」（Sales DE）/.test(x)) && log.includes('check-mcp 给「Anna Müller」放了草稿（Sales DE）'), `读了什么、放了什么草稿都有记录（${log.length} 条）`);
+  check(['check-mcp 发给「Anna Müller」（Sales DE）：Hi Anna', 'check-mcp 点了页面上的发送（Sales DE）', 'check-mcp 在「Sales DE」里点了「按钮 A」、点了「按钮 B」'].every((x) => log.includes(x)), `发了什么、点了什么也都有（${log.filter((x) => /发给|点了/.test(x)).join('；')}）`);
 
   // 脚本结束了，它排着队的动作不再做
   st.signals = [];
@@ -226,7 +273,7 @@ async function main() {
     return c;
   };
   const b1 = await bridge('check-mcp', {});
-  check((await b1.listTools()).tools.length === 3 && /look/.test(b1.getInstructions()), '桥接列出三个工具和连接说明');
+  check((await b1.listTools()).tools.length === 5 && /look/.test(b1.getInstructions()), '桥接列出五个工具和连接说明');
   check(!(await look(b1)).isError, '桥接报的是 AI 软件自己的名字，允许过的直接能用');
   const n = st.asked.length;
   st.answers.push('allow');
@@ -244,7 +291,7 @@ async function main() {
   check(r.isError && /设置 › AI 接口/.test(text(r)), `关着时桥接说明怎么开：${text(r)}`);
   await b2.close();
   const b3 = await bridge('Antigravity', { WASWITCH_CLIENT: 'agy' });
-  check((await b3.listTools()).tools.length === 3 && !(await b3.callTool({ name: 'guide', arguments: {} })).isError, 'WAswitch 没开着时，AI 软件照样能启动、列得出工具');
+  check((await b3.listTools()).tools.length === 5 && !(await b3.callTool({ name: 'guide', arguments: {} })).isError, 'WAswitch 没开着时，AI 软件照样能启动、列得出工具');
   await ctl2.setEnabled(true);
   check(ctl2.status().token !== token1 && !(await look(b3)).isError, '重新开启换了新 token，桥接自动用新的，不用改 AI 软件的配置');
   await b1.close(); await b3.close();

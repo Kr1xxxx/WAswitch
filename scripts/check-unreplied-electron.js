@@ -131,18 +131,11 @@ app.whenReady().then(async () => {
     const chatOpener = createChatOpener({
       findAcc: (id) => (id === 'w1' ? acc : null),
       isLite: () => false,
-      userBusy: () => false,
       problem: () => false,
       activate: () => {},
-      activateForUser: async () => {},
       webContents: () => wc,
       waPage,
       navigate: (_id, url) => { navigated.push(url); wc.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(OPEN_CHAT(target.name, '447700900123'))}`); return true; },
-      liteChats: () => [],
-      liteOpen: () => {},
-      request: () => null,
-      setRequest: () => {},
-      clearRequest: () => {},
       wait,
     });
     const activated = [];
@@ -155,8 +148,7 @@ app.whenReady().then(async () => {
       waPage,
       activate: async (id) => { activated.push(id); },
       liteOpen: () => {},
-      // main.js 接的是 chat-open.js 的 openForUser；它和 MCP 的 open 走同一段网页版打开（openWeb），这里用 open（不看用户忙不忙）
-      openNumber: (id, digits) => (chatOpener.openForUser ? chatOpener.openForUser({ accountId: id, phone: digits, force: true }) : chatOpener.open({ accountId: id, phone: digits })),
+      openNumber: (id, digits) => chatOpener.openForUser({ accountId: id, phone: digits, force: true }),
     });
     const res = await opener.open(target.accountId, target.key);
     assert.deepStrictEqual(res, { result: 'opened' }, `打开结果 ${JSON.stringify(res)}`);
@@ -698,11 +690,9 @@ window.wa = new Proxy({}, { get: (_t, k) => {
         const qChatOpener = createChatOpener({
           findAcc: (id) => (id === 'w1' ? qAcc : null),
           isLite: () => false,
-          userBusy: () => false,
-          problem: () => false,
+              problem: () => false,
           activate: () => {},
-          activateForUser: async () => {},
-          webContents: () => (qwc.isDestroyed() ? null : qwc),
+              webContents: () => (qwc.isDestroyed() ? null : qwc),
           waPage,
           navigate: (_id, url) => {
             navigatedUrls.push(url);

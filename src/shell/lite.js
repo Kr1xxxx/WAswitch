@@ -52,8 +52,8 @@ function makeLitePage(id) {
   const list = h('div', { class: 'lite-list', role: 'list' });
   const title = h('div', { class: 'lite-head' });
   const msgs = h('div', { class: 'lite-msgs', role: 'log' });
-  const input = h('textarea', { rows: '1', maxlength: '4000', placeholder: '输入消息', 'aria-label': '输入消息', 'aria-description': 'Enter 发送，Shift + Enter 换行' });
-  const sendBtn = h('button', { class: 'btn primary lite-send', type: 'button' }, '发送');
+  const input = h('textarea', { rows: '1', maxlength: '4000', placeholder: '输入消息', 'aria-label': '输入消息', 'aria-description': 'Enter 发送，Shift + Enter 换行', 'data-ai-send': '' }); // data-ai-send：AI 接口认这个，按 Enter、点它要用 send 工具
+  const sendBtn = h('button', { class: 'btn primary lite-send', type: 'button', 'data-ai-send': '' }, '发送');
   const err = h('div', { class: 'lite-err', role: 'alert' });
   const conv = h('div', { class: 'lite-conv' }, title, msgs, err, h('div', { class: 'lite-compose' }, input, sendBtn));
   const empty = h('div', { class: 'lite-empty' }, '在左边选一个对话。');
@@ -392,6 +392,12 @@ function makeLitePage(id) {
     return 'ok';
   }
 
+  // AI 接口已经把这段发出去了：输入框里还留着一模一样的草稿就清掉，免得用户再发一遍
+  function drop(jid, text) {
+    if (jid === openJid && input.value.trim() === text.trim()) { input.value = ''; input.style.height = ''; }
+    if (drafts.get(jid)?.text.trim() === text.trim()) drafts.delete(jid);
+  }
+
   // 主进程发来这个号当前对话的译文（list 为空 = 拿掉）。内容没变不重画
   function setTr(list) {
     const next = new Map((Array.isArray(list) ? list : []).filter((e) => e && typeof e.id === 'string').map((e) => [e.id, e]));
@@ -413,7 +419,7 @@ function makeLitePage(id) {
     patchTrs();
   }
 
-  return { el, msgs, update, fill, setTr, setImg, trFlush };
+  return { el, msgs, update, fill, drop, setTr, setImg, trFlush };
 }
 
 if (window.wa.onLiteImg) {
@@ -664,7 +670,10 @@ async function liteFillDraft({ id, jid, text, force, focus }) {
   }
   return litePages.has(id) ? 'chat' : 'none';
 }
-if (window.wa.onLiteFill) window.wa.onLiteFill(async (req) => window.wa.liteFilled(req.n, await liteFillDraft(req)));
+if (window.wa.onLiteFill) window.wa.onLiteFill(async (req) => {
+  if (req.drop) { litePages.get(req.id)?.drop(req.jid, req.text); return; }
+  window.wa.liteFilled(req.n, await liteFillDraft(req));
+});
 
 // 账号删掉后释放页面
 function liteForget(ids) {

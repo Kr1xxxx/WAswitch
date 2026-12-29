@@ -36,6 +36,7 @@
 - 测设置先调 publicConfig()（懒加载）。默认关的设置如果 save() 每次都写进文件，默认改成开以后就成了「用户选了关」：用一次性标记（#237）。
 - 截图里选形变按钮用 `[data-morph^=key]`，morphBtn 的 key 保存前后不能变，不然忙、成功、失败的状态会丢。原生菜单截图：替换 Menu.buildFromTemplate，或者 CDP 加 `import -window root`。
 - 新调用了 `window.wa.X`，用替身 preload 的自检就会坏：可选的 wa 接口先判断有没有。
+- 建的时候就藏着（`setVisible(false)`）的 WebContentsView，大小一直是 0，只调 `setBounds` 没用，页面什么都不画、点击也落不进去；先显示过一次再藏的不会。测后台的号要两种都测（`scripts/check-ai-page.js` 的 c）。
 
 **WhatsApp 页面的 fixture**
 

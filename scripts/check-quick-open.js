@@ -568,10 +568,14 @@ const runPromise = (async () => {
     const rel = (f) => path.relative(ROOT, f).replace(/\\/g, '/');
 
     const withSendInput = files.filter((f) => fs.readFileSync(f, 'utf8').includes('sendInputEvent')).map(rel);
-    assert.deepStrictEqual(withSendInput, ['src/quick-open.js'], `U19: sendInputEvent 仅允许出现在 src/quick-open.js，实际：${JSON.stringify(withSendInput)}`);
+    // ai-page.js 是 AI 接口点页面的地方（shen 2026-12-29 要 AI 直接操作每个页面），由 check-ai-page.js 查
+    assert.deepStrictEqual(withSendInput.sort(), ['src/ai-page.js', 'src/quick-open.js'], `U19: sendInputEvent 仅允许出现在 src/quick-open.js 和 src/ai-page.js，实际：${JSON.stringify(withSendInput)}`);
 
     const withRequireQuickOpen = files.filter((f) => /require\(['"]\.\/quick-open(?:\.js)?['"]\)/.test(fs.readFileSync(f, 'utf8'))).map(rel);
     assert.deepStrictEqual(withRequireQuickOpen, ['src/main.js'], `U19: require('./quick-open') 仅允许出现在 src/main.js，实际：${JSON.stringify(withRequireQuickOpen)}`);
+
+    const withRequireAiPage = files.filter((f) => /require\(['"]\.{1,2}\/ai-page(?:\.js)?['"]\)/.test(fs.readFileSync(f, 'utf8'))).map(rel);
+    assert.deepStrictEqual(withRequireAiPage, ['src/main.js'], `U19: require('./ai-page') 仅允许出现在 src/main.js，实际：${JSON.stringify(withRequireAiPage)}`);
 
     const withQuickOpenProp = files.filter((f) => /\bquickOpen\s*:/.test(fs.readFileSync(f, 'utf8'))).map(rel);
     assert.deepStrictEqual(withQuickOpenProp, ['src/main.js'], `U19: quickOpen: 仅允许出现在 src/main.js，实际：${JSON.stringify(withQuickOpenProp)}`);

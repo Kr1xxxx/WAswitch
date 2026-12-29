@@ -1,10 +1,10 @@
-// Real isolated Electron DOM tests for audited composer and clipboard races.
+// Real isolated Electron DOM tests for audited composer and conversation-identity races.
+// Placing drafts in the WhatsApp page (chat switches, typing in between) is covered by check-ai-page.js.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
-const { app, BrowserWindow, clipboard, ClipboardItem } = require('electron');
+const { app, BrowserWindow } = require('electron');
 const waPage = require('../src/wa-page');
-const { createDraftPlacer } = require('../src/draft-place');
 app.on('window-all-closed', () => {});
 app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: true, width: 1000, height: 720, webPreferences: { sandbox: true, contextIsolation: true } });
@@ -57,29 +57,8 @@ app.whenReady().then(async () => {
 
     await win.loadFile(path.join(__dirname, 'fixtures/wa-compose.html'));
     const wc = win.webContents;
-    await page("document.getElementById('compose').focus(); true");
-    let pasteCount = 0;
-    const originalPaste = wc.paste.bind(wc);
-    wc.paste = () => { pasteCount++; originalPaste(); };
-    const deps = {
-      findAcc: () => ({ id: 'a' }), isLite: () => false, autoBlock: () => '', stillShown: () => true,
-      webContents: () => wc, waPage, ClipboardItem, request: () => null, setRequest() {},
-      clipboard: { read: () => clipboard.read(), readText: () => clipboard.readText(), clear: () => clipboard.clear(),
-        write: data => clipboard.write(data),
-        writeText: async text => {
-          await clipboard.writeText(text);
-          await page("document.querySelector('[data-id]').setAttribute('data-id', 'false_19999999999@c.us_CHANGED'); true");
-        } },
-      wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
-    };
-    const p = createDraftPlacer(deps);
-    const result = await p.place({ accountId: 'a', chat: 'Anna Müller', text: 'private A draft' });
-    assert.equal(result.result, 'pending');
-    assert.equal(pasteCount, 0);
-    assert.equal(await page("document.getElementById('compose').textContent"), '');
-    assert.equal(wc.listenerCount('input-event'), 0);
-    console.log('PASS 8: actual DOM switch with unchanged title during clipboard write prevents native paste');
     const reader = require('../src/read-messages').createMessageReader({ findAcc: () => ({ id: 'a' }), isLite: () => false, webContents: () => wc, waPage });
+    await page("document.querySelector('[data-id]').setAttribute('data-id', 'false_19999999999@c.us_READ'); true");
     const target = await reader.locateChat('a', 'Anna Müller');
     assert.ok(target.ok);
     await page("document.querySelector('[data-id]').setAttribute('data-id', 'false_18888888888@c.us_CHANGED'); true");
@@ -103,35 +82,6 @@ app.whenReady().then(async () => {
       assert.equal((await reader.locateChat('a', '')).ok, false);
     }
     console.log('PASS 6 follow-up: real DOM missing titles read correctly; changed/missing identities reject');
-
-    await win.loadFile(path.join(__dirname, 'fixtures/wa-compose.html'));
-    await page("document.getElementById('compose').focus(); true");
-    await clipboard.writeText('original clipboard');
-    let typed = false;
-    let keyEvents = 0;
-    const onKey = () => { keyEvents++; };
-    wc.on('before-input-event', onKey);
-    const typingPlacer = createDraftPlacer({ ...deps, clipboard,
-      wait: async ms => {
-        await new Promise(resolve => setTimeout(resolve, ms));
-        if (!typed) {
-          assert.equal(await page("document.getElementById('compose').textContent"), 'draft then type');
-          typed = true;
-          wc.sendInputEvent({ type: 'keyDown', keyCode: 'X' });
-          wc.sendInputEvent({ type: 'char', keyCode: 'x' });
-          wc.sendInputEvent({ type: 'keyUp', keyCode: 'X' });
-          await page('true');
-        }
-      },
-    });
-    assert.deepEqual(await typingPlacer.place({ accountId: 'a', chat: 'Anna Müller', text: 'draft then type' }), { result: 'placed' });
-    assert.ok(typed && keyEvents > 0, 'native typing occurred before confirmation');
-    assert.equal(await page("document.getElementById('compose').textContent"), 'draft then typex');
-    assert.equal(await clipboard.readText(), 'original clipboard');
-    assert.deepEqual(await page('window.__ev.sent'), [], 'no messages sent');
-    wc.removeListener('before-input-event', onKey);
-    assert.equal(wc.listenerCount('before-input-event'), 0);
-    console.log('PASS 8 follow-up: native paste then native typing confirms and restores clipboard');
     win.destroy(); app.exit(0);
   } catch (error) { console.error(error); win.destroy(); app.exit(1); }
 }).catch(error => { console.error(error); app.exit(1); });

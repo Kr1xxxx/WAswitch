@@ -205,7 +205,7 @@ body.collapsed .foot .upd-check { display: none; }
 
 /* ---------- 右侧暖纸卡片 ---------- */
 /* 卡片里的页面按卡片自己的宽高排版（容器查询），样式里不再看窗口大小；窗口窄时收侧栏、收工作台还是主进程管 */
-#card { container: card / size; flex: 1; min-width: 0; margin: 8px 8px 8px 0; background: var(--paper); border-radius: var(--r-l); box-shadow: 0 0 0 var(--hair) var(--charcoal-6); overflow: hidden; display: flex; flex-direction: column; }
+#card { position: relative; container: card / size; flex: 1; min-width: 0; margin: 8px 8px 8px 0; background: var(--paper); border-radius: var(--r-l); box-shadow: 0 0 0 var(--hair) var(--charcoal-6); overflow: hidden; display: flex; flex-direction: column; }
 #topbar { flex: none; height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 10px 0 14px; background: var(--paper); border-bottom: var(--hair) solid var(--line); font-size: var(--fs-m); color: var(--soft); }
 #topbar[hidden] { display: none; }
 /* 顶栏空白处可以拖动窗口；按钮、标签、输入框不拖，照常点 */
@@ -216,7 +216,12 @@ body.collapsed .foot .upd-check { display: none; }
 #aibar[hidden] { display: none; }
 #aibar .grow { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #aibar .btn { height: var(--h-m); padding: 0 14px; }
-#aibar .grow.bad { color: var(--danger); }
+/* AI 正在操作：外圆角 10 = 按钮圆角 6 + 内边距 4 */
+.ai-doing { display: inline-flex; align-items: center; gap: 4px; padding: 4px 4px 4px 12px; border-radius: var(--r-m); background: var(--amber-3); color: var(--amber-12); font-size: var(--fs-s); white-space: nowrap; }
+.ai-doing-who { max-width: 140px; overflow: hidden; text-overflow: ellipsis; font-weight: var(--fw-strong); }
+.ai-doing .btn { height: var(--h-s); margin-left: 8px; padding: 0 12px; border-radius: var(--r-s); font-size: var(--fs-s); }
+#aidoing { position: absolute; top: 8px; right: 12px; z-index: 30; -webkit-app-region: no-drag; }
+#aidoing[hidden] { display: none; }
 /* 底色本身有颜色的地方（黄色提示条和纠错建议、绿色更新卡）：主按钮用墨底白字，不用橙色 */
 #aibar, .login-err, .dk-suggest, .update-box.new { --primary: var(--text); --primary-hover: var(--control-on-hover); --primary-active: var(--control-on-hover); --on-primary: var(--white); }
 #topbar .who { color: var(--text); font-weight: var(--fw-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

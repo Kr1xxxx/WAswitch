@@ -1,7 +1,9 @@
 // 自检：用真的软件走一遍「连接 AI 软件」到 AI 读聊天、动手（fixtures/mcp-app.js：本机仿的 web.whatsapp.com，两个号）。
 // 像用户那样：打开设置窗，点 AGY、Codex 的「连接」，再照写进它们配置里的命令启动桥接，和 AGY、Codex 启动它的方式一样。查：
 //   没装 AGY 时说明；点「连接」只问一次；配置里的命令真的能用；「谁没回」一次答完，两个号都有，没点开对话、没标已读、没动页面；
-//   act 能切账号、打开对话；没点「连接」的 AI 软件被拒绝后读不到；锁屏后读不到，解锁接着能用；
+//   act 能切账号、打开对话、在几个对话里各放一条草稿；send 给两个号的 3 个客户各发一条，都发给对的人，写错人时一条都不发；
+//   operate 能进软件的每一页、点账号菜单，看得到从没点开过的号；删除账号要用户自己确认；顶部写着谁在操作，点「停止」马上停；
+//   没点「连接」的 AI 软件被拒绝后读不到；锁屏后读不到，解锁接着能用；
 //   软件重启后不用再允许；软件关着时说明要先打开；在设置里断开后配置里拿掉、读不到。
 // 用法：xvfb-run -a -s "-screen 0 1920x1200x24" node scripts/check-mcp-app.js
 const fs = require('fs');
@@ -36,6 +38,8 @@ async function main() {
   };
   const look = (c, args = {}) => c.callTool({ name: 'look', arguments: args });
   const act = (c, script) => c.callTool({ name: 'act', arguments: { script } });
+  const operate = (c, script) => c.callTool({ name: 'operate', arguments: { script } });
+  const send = (c, messages) => c.callTool({ name: 'send', arguments: { messages } });
   try {
     let shell = await app.page('shell/index.html');
     await app.until(async () => (await Promise.all((await app.pages('web.whatsapp.com')).map((p) => p.evaluate('document.readyState').finally(p.close)))).every((s) => s === 'complete'));
@@ -57,7 +61,7 @@ async function main() {
     check(!!await app.until(async () => /断开/.test(await rowText('codex')), 8000), '点「连接」：Codex 连接好');
     const asked = app.asked();
     check(asked.length === 2 && asked.every((a) => /使用 WAswitch 吗/.test(a.message) && a.fromSettings && a.buttons.join() === '拒绝,允许'), `每个 AI 软件问一次，从设置窗里问，没装的不问（${asked.map((a) => a.message).join(' ')}）`);
-    const n = asked.length;
+    let n = asked.length;
     const agyCfg = JSON.parse(fs.readFileSync(path.join(app.home, '.gemini', 'config', 'mcp_config.json'), 'utf8')).mcpServers.waswitch;
     const toml = fs.readFileSync(path.join(app.home, '.codex', 'config.toml'), 'utf8');
     const codexEnv = Object.fromEntries([...toml.matchAll(/^(\w+)\s*=\s*"([^"]*)"$/gm)].map((m) => [m[1], JSON.parse(`"${m[2]}"`)]));
@@ -86,9 +90,71 @@ async function main() {
     r = await act(codex, "const a = await wa.accounts(); const b = await wa.show('Sales FR'); return [a.length, b]");
     check(!r.isError && /已切到「Sales FR」/.test(text(r)), `Codex 能切账号：${text(r).split('\n').slice(0, 2).join(' ')}`);
     r = await act(codex, "return wa.open('Sales DE', 'Emma Schneider')");
-    check(!r.isError && /已在「Sales DE」打开/.test(text(r)) && app.hits.some((h) => h.url.includes('phone=4915111110003')), `Codex 能按名字打开对话：${text(r).split('\n')[0]}`);
+    check(!r.isError && /已在「Sales DE」打开/.test(text(r)) && app.hits.length === pages0, `Codex 能按名字打开对话，页面不用重新加载：${text(r).split('\n')[0]}`);
     r = await look(codex, { script: "return (await wa.messages('Sales DE', 'Emma Schneider')).map((m) => m.text)" });
     check(/discount for 50 trays/.test(text(r)), '打开以后接着读得到');
+
+    r = await act(codex, "for (const [c, t] of [['Anna Müller', 'Hi Anna, yes, we ship to Berlin.'], ['Lukas Weber', 'Hi Lukas, any questions about the catalog?'], ['Emma Schneider', 'Hi Emma, 5% for 50 trays.']]) await wa.draft('Sales DE', c, t)");
+    const [de, fr] = await Promise.all((await app.pages('web.whatsapp.com')).map(async (p) => [p, await p.evaluate("document.body.innerText.includes('Camille')")])).then((l) => (l[0][1] ? [l[1][0], l[0][0]] : [l[0][0], l[1][0]]));
+    const drafts = await de.evaluate('window.__drafts()');
+    check(!r.isError && [...drafts].sort().join('|') === 'Anna Müller: Hi Anna, yes, we ship to Berlin.|Emma Schneider: Hi Emma, 5% for 50 trays.|Lukas Weber: Hi Lukas, any questions about the catalog?' && !app.sent.length, `一次放好 3 条草稿，各在各的对话里，没有发出去（${drafts.join('；')}）`);
+
+    // ---------- 发消息 ----------
+    r = await send(codex, [{ account: 'Sales DE', chat: 'Anna Müller', text: 'Hi Anna, yes.' }, { account: 'Sales DE', chat: 'Camille Laurent', text: 'Bonjour' }]);
+    check(r.isError && !app.sent.length, `有一条写错了人：一条都不发（${text(r).split('\n')[0]}）`);
+    t = Date.now();
+    r = await send(codex, [
+      { account: 'Sales DE', chat: 'Anna Müller', text: 'Hi Anna, yes, we ship to Berlin.' },
+      { account: 'Sales FR', chat: '+33 6 12 34 00 01', text: 'Bonjour Camille, oui, bien sûr.\nQuelle adresse ?' },
+      { account: 'Sales DE', chat: 'Emma Schneider', text: 'Hi Emma, 5% for 50 trays.' },
+    ]);
+    const got = app.sent.map((m) => `${m.from}>${m.to}:${m.body}`).sort();
+    check(!r.isError && got.join('|') === ['Sales DE>Anna Müller:Hi Anna, yes, we ship to Berlin.', 'Sales DE>Emma Schneider:Hi Emma, 5% for 50 trays.', 'Sales FR>Camille Laurent:Bonjour Camille, oui, bien sûr.\nQuelle adresse ?'].join('|'), `给两个号的 3 个客户各发一条，都发给对的人，一字不差（${Date.now() - t} 毫秒；${got.join('；')}）`);
+    r = await look(codex, { script: "return (await wa.waiting()).map((w) => w.chat)" });
+    check(!/Anna|Emma|Camille/.test(text(r).split('完成：')[0]), '回过的客户不再列在「没回」里');
+
+    // ---------- 操作每一页 ----------
+    r = await operate(agy, `const out = [];
+      for (const t of ['搜索', '翻译', '待回复', '开聊', '设置']) out.push(await wa.click('', t));
+      for (const t of ['通用', '翻译', '通知', '内存', '隔离自检', '连接记录', '使用提示', '团队', 'AI 接口', '关于']) out.push(await wa.click('', t));
+      await wa.click('', '返回账号');
+      return out.map((x) => (/^# (.*)$/m.exec(x) || [])[1]).join('、')`);
+    check(!r.isError && text(r).startsWith('搜索、翻译、待回复、开聊、快捷设置、通用、翻译、通知、内存、隔离自检、连接记录、使用提示、团队、AI 接口、WAswitch'), `AGY 一次走完 15 页：${text(r).split('\n')[0]}（${/用时 \d+ 毫秒/.exec(text(r))}）`);
+    r = await operate(agy, "await wa.click('', '账号菜单'); return wa.click('', '编辑名称、颜色和代理…')");
+    check(/# 编辑账号/.test(text(r)), '点得到账号菜单里的项');
+    r = await operate(agy, "await wa.fill('', '备注', 'Berlin team'); await wa.click('', '保存'); await wa.click('', '账号菜单'); return wa.click('', '编辑名称、颜色和代理…')");
+    check(/备注：Berlin team/.test(text(r)), '改账号备注，存得住');
+    await operate(agy, "return wa.click('', '取消')");
+    r = await look(agy, { script: "return wa.page('Sales FR')" });
+    check(/row Hugo Martin/.test(text(r)), '藏在后面的号，页面也看得到');
+    app.answer('wait');
+    r = await operate(agy, "await wa.click('', '账号菜单'); return wa.click('', '删除「Sales FR」…')");
+    r = r.isError ? r : await look(agy, { script: 'return wa.page()' });
+    check(/弹着一个系统窗口，只有用户能点：「删除「Sales FR」？」/.test(text(r)) && (await app.pages('web.whatsapp.com')).length === 2, `删除账号要用户自己确认，AI 知道在等用户（${text(r).split('\n')[1]}）`);
+
+    app.answer(0);
+    await app.until(async () => !/系统窗口/.test(text(await look(agy, { script: 'return wa.page()' }))), 3000);
+    n = app.asked().length;
+
+    // ---------- 没聊过的号码 ----------
+    const fresh = [{ account: 'Sales FR', chat: '+31 6 12345678', text: 'Hallo, onze prijslijst.' }];
+    const before = app.sent.length;
+    r = await send(codex, fresh);
+    await sleep(2500); // 对话列表的缓存过了，这时它已经是聊过的人
+    const again = await send(codex, fresh);
+    check(!r.isError && /已发送/.test(text(r)) && /没有再发/.test(text(again)) && app.sent.length === before + 1 && app.sent.at(-1).phone === '31612345678', `没聊过的号码也能发；AI 软件等不及、原样再叫一次，不会发成两条（${text(again).split('\n')[0]}）`);
+
+    // ---------- 「停止」 ----------
+    const busy = operate(agy, "for (;;) { await wa.click('', '搜索'); await wa.click('', '翻译'); }");
+    const pill = await app.until(() => shell.evaluate("[...document.querySelectorAll('.ai-doing')].map((x) => x.innerText.replace(/\\s+/g, ' ')).find((x) => x.startsWith('AGY'))"), 5000);
+    await sleep(500);
+    t = Date.now();
+    await shell.evaluate("[...document.querySelectorAll('.ai-doing button')].at(-1).click()");
+    r = await busy;
+    check(/AGY 正在操作 停止/.test(pill) && r.isError && /用户点了「停止」/.test(text(r)) && Date.now() - t < 1000, `顶部写着「${pill}」，点「停止」${Date.now() - t} 毫秒后停下`);
+    r = await operate(agy, "return wa.click('', '翻译')");
+    check(r.isError && /用户点了「停止」/.test(text(r)), '停了以后不会自己接着点');
+    for (const p of [de, fr]) p.close();
 
     // ---------- 没允许的 AI 软件 ----------
     app.answer(0);
@@ -110,7 +176,7 @@ async function main() {
     check(r.isError && /锁定/.test(text(r)) && !/Anna/.test(text(r)), `锁着时读不到：${text(r).split('\n')[0]}`);
     await shell.evaluate('window.wa.lock(false)');
     r = await app.until(async () => { const x = await look(agy); return !x.isError && x; }, 5000);
-    check(!!r && /Anna Müller/.test(text(r)) && app.asked().length === n + 1, '解锁后接着能用，不用再允许');
+    check(!!r && /Sales DE/.test(text(r)) && app.asked().length === n + 1, '解锁后接着能用，不用再允许');
 
     // ---------- 几个 AI 软件一起用 ----------
     const many = await Promise.all(Array.from({ length: 12 }, (_, i) => look(i % 2 ? agy : codex, i % 3 ? { script: 'return (await wa.waiting()).length' } : {})));

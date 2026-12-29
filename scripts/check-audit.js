@@ -4,11 +4,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { EventEmitter } = require('node:events');
 const { FloatCore, msgHash } = require('../src/floatcore');
 const { migrate, TrStore, textKey } = require('../src/trstore');
 const { McpModule } = require('../src/mcp-module');
-const { createDraftPlacer } = require('../src/draft-place');
 const { AiLog, editCustomer } = require('../src/mcp/customer-edit');
 const { Records } = require('../src/records');
 const { customerHooks } = require('../src/customer-mcp');
@@ -157,65 +155,6 @@ const msg = (chat, n, text, out = false) => ({ id: String(out) + '_' + chat + '_
       const answer = log.undo(log.entries[0].id);
       assert.equal(answer.ok, field === 'unchanged', field);
       assert.equal(!!records.get(rec.id), field !== 'unchanged', field);
-    }
-  });
-  await test('8: clipboard await cannot paste into same-name different chat', async () => {
-    const wc = new EventEmitter();
-    let chat = '111@c.us', pasted = 0, clip = 'original';
-    wc.focus = () => {}; wc.paste = () => { pasted++; };
-    const p = createDraftPlacer({
-      webContents: () => wc, findAcc: () => ({ id: 'a' }), isLite: () => false,
-      autoBlock: () => '', stillShown: () => true, request: () => null, setRequest: () => {},
-      waPage: { readChatPeer: async () => ({ title: 'Same', chat }),
-        composeState: async () => ({ chat, box: true, empty: true, focus: 'compose', has: false }) },
-      clipboard: { read: async () => [], writeText: async text => { clip = text; chat = '222@c.us'; },
-        readText: async () => clip, clear: () => { clip = ''; } }, wait: tick,
-    });
-    const result = await p.place({ accountId: 'a', chat: 'Same', text: 'private draft' });
-    assert.equal(result.result, 'pending'); assert.equal(pasted, 0);
-    assert.equal(wc.eventNames().length, 0);
-  });
-  await test('8 follow-up: post-paste input, clipboard ownership and invalidation', async () => {
-    for (const scenario of ['normal', 'typing', 'copy', 'chat-change', 'navigation', 'hidden', 'missing-draft', 'pre-input']) {
-      const wc = new EventEmitter();
-      const original = { 'text/plain': 'original text', 'text/html': '<b>original text</b>' };
-      let formats = { ...original }, chat = '111@c.us', shown = true, pasted = 0, restores = 0;
-      class Item {
-        constructor(data) { this.data = data; this.types = Object.keys(data); }
-        async getType(type) { return this.data[type]; }
-      }
-      wc.focus = () => {}; wc.paste = () => { pasted++; };
-      const p = createDraftPlacer({
-        webContents: () => wc, findAcc: () => ({ id: 'a' }), isLite: () => false,
-        autoBlock: () => '', stillShown: () => shown, request: () => null, setRequest() {},
-        waPage: { readChatPeer: async () => ({ title: 'Same', chat }),
-          composeState: async () => ({ chat, box: true, empty: !pasted, focus: 'compose', has: !!pasted && scenario !== 'missing-draft' }) },
-        ClipboardItem: Item,
-        clipboard: {
-          read: async () => [new Item({ ...formats })], readText: async () => formats['text/plain'],
-          writeText: async text => {
-            formats = { 'text/plain': text };
-            if (scenario === 'pre-input') wc.emit('before-input-event', {}, { type: 'keyDown' });
-          },
-          write: async items => { restores++; formats = { ...items[0].data }; }, clear: () => { formats = {}; },
-        },
-        wait: async () => {
-          if (scenario === 'typing' || scenario === 'copy' || scenario === 'missing-draft') wc.emit('before-input-event', {}, { type: 'keyDown' });
-          if (scenario === 'copy') formats = { 'text/plain': 'new user copy' };
-          if (scenario === 'chat-change') chat = '222@c.us';
-          if (scenario === 'navigation') wc.emit('did-start-navigation');
-          if (scenario === 'hidden') shown = false;
-        },
-      });
-      const result = await p.place({ accountId: 'a', chat: 'Same', text: 'draft text' });
-      const confirmed = ['normal', 'typing', 'copy'].includes(scenario);
-      assert.deepEqual(result, scenario === 'pre-input' ? { result: 'pending', why: '放的时候页面状态变了' }
-        : confirmed ? { result: 'placed' } : { result: 'placed', unconfirmed: true }, scenario);
-      assert.equal(pasted, scenario === 'pre-input' ? 0 : 1, scenario);
-      const restored = ['normal', 'typing', 'pre-input'].includes(scenario);
-      assert.equal(restores, restored ? 1 : 0, scenario);
-      assert.deepEqual(formats, restored ? original : { 'text/plain': scenario === 'copy' ? 'new user copy' : 'draft text' }, scenario);
-      assert.equal(wc.eventNames().length, 0, scenario + ' listener cleanup');
     }
   });
   await test('13: output-stream and directory failures return error without crashing', async () => {
