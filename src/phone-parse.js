@@ -11,7 +11,7 @@
 //      否则补所选账号的国家码。
 //   4. 所选账号自己没有号码（没登录过）：不补，要用户带上国家码。
 // 位数对不上只提醒，不拦（数据万一不对，不挡真号码）。
-// MCP 的 open_chat 不走这里（src/mcp/open-chat.js：不补国家码，单个 0 开头不认）。
+// MCP 的 wa.open 不走这里（src/mcp/api.js：不补国家码，单个 0 开头不认）。
 const META = require('./phone-meta');
 
 const NP0 = new Set(META.NP0);

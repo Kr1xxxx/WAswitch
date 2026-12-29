@@ -30,8 +30,8 @@ const hooks = {
   renameAccount: () => true,
   removeAccount: async () => 'cancelled',
   checkLogin: async () => 'logged_in',
-  readChatList: async () => ({ ok: false, reason: 'empty' }),
-  confirmRead: async () => 'deny',
+  readChats: async () => ({ ok: false, reason: 'empty' }),
+  confirmClient: async () => 'deny',
 };
 
 async function checkBundle(bundle, tmp) {
@@ -48,7 +48,7 @@ async function checkBundle(bundle, tmp) {
   const client = new Client({ name: 'check-module', version: '1.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(st.url), { requestInit: { headers: { Authorization: `Bearer ${st.token}` } } }));
   const tools = await client.listTools();
-  check(tools.tools.length === 7, `打包文件的工具列表（${tools.tools.length} 个）`);
+  check(tools.tools.map((t) => t.name).join() === 'look,act,guide', `打包文件的工具列表（${tools.tools.length} 个）`);
   await client.close();
   // 像 Claude Desktop 那样用打包文件 + 桥接参数启动
   const bridge = new Client({ name: 'check-bridge', version: '1.0.0' });
@@ -58,7 +58,7 @@ async function checkBundle(bundle, tmp) {
     env: { ...process.env, WASWITCH_TOKEN_FILE: st.tokenFile },
   }));
   const bt = await bridge.listTools();
-  check(bt.tools.length === 7, `打包文件当 stdio 桥接用（${bt.tools.length} 个工具）`);
+  check(bt.tools.map((t) => t.name).join() === 'look,act,guide', `打包文件当 stdio 桥接用（${bt.tools.length} 个工具）`);
   await bridge.close();
   await ctl.close();
 }
@@ -85,7 +85,7 @@ function fakeFetch(state) {
 }
 
 function makeModule(dataDir, expected, state) {
-  const calls = { start: [], dispose: 0, changes: 0 };
+  const calls = { start: [], dispose: 0, disconnect: 0, changes: 0 };
   const m = new McpModule({
     dir: path.join(dataDir, 'modules', 'mcp'),
     dataDir,
@@ -102,6 +102,7 @@ function makeModule(dataDir, expected, state) {
       let enabled = false;
       return {
         controller: { status: () => ({ enabled, running: enabled, url: 'http://127.0.0.1:1/mcp', error: '' }), setEnabled: async (on) => { enabled = on; } },
+        disconnectAll: () => { calls.disconnect += 1; if (state.badConfig) throw new Error('写不了'); },
         dispose: async () => { calls.dispose += 1; },
         close: async () => {},
         openSettings: () => {},
@@ -181,13 +182,13 @@ async function checkLoader(bundleFile, expected, tmp) {
   await m.init();
   check(m.status === 'ready' && state.urls.length === n && calls.start.length === 1, '重启后校验本地文件直接加载，不重新下载');
 
-  // 重启：开关关着，不加载；点“详细设置”时才加载
+  // 重启：开关关着，不加载；点「连接 AI 软件」时才加载
   fs.writeFileSync(path.join(dataDir, 'mcp.json'), JSON.stringify({ ...conf, enabled: false }));
   ({ m, calls } = makeModule(dataDir, expected, state));
   await m.init();
   check(m.status === 'ready' && calls.start.length === 0, '重启后开关关着：不加载');
   await m.openSettings();
-  check(calls.start.length === 1, '打开详细设置时才加载');
+  check(calls.start.length === 1, '打开「连接 AI 软件」时才加载');
 
   // 开关关着时本地文件被改：打开开关时发现，不加载，报错可重试
   fs.appendFileSync(path.join(dir, 'waswitch-mcp.js'), '\n// 坏了');
@@ -229,11 +230,26 @@ async function checkLoader(bundleFile, expected, tmp) {
   const conf2 = JSON.parse(fs.readFileSync(path.join(dataDir, 'mcp.json'), 'utf8'));
   check(m.status === 'ready' && conf2.enabled === true && calls.start.length === 1, '补下后照常加载，开关保持原来的状态');
 
+  // 卸载时开关关着、没加载：也要先加载，把 AI 软件配置里的 WAswitch 拿掉；配置写不了也照样卸掉
+  {
+    const inst = fs.readFileSync(path.join(dir, 'installed.json'));
+    fs.writeFileSync(path.join(dataDir, 'mcp.json'), JSON.stringify({ ...conf, enabled: false }));
+    const off = makeModule(dataDir, expected, state);
+    await off.m.init();
+    state.badConfig = true;
+    await off.m.uninstall();
+    state.badConfig = false;
+    check(off.calls.start.length === 1 && off.calls.disconnect === 1 && off.calls.dispose === 1 && off.m.status === 'none', '开关关着时卸载：照样从 AI 软件的配置里拿掉，写不了也不卡住');
+    fs.writeFileSync(path.join(dir, 'waswitch-mcp.js'), bytes);
+    fs.writeFileSync(path.join(dir, 'installed.json'), inst);
+    fs.writeFileSync(path.join(dataDir, 'mcp.json'), JSON.stringify({ ...conf, enabled: true }));
+  }
+
   // 卸载
   fs.writeFileSync(path.join(dataDir, 'mcp-token.json'), JSON.stringify({ token: 'x'.repeat(40), url: 'u' }));
   await m.uninstall();
   const conf3 = JSON.parse(fs.readFileSync(path.join(dataDir, 'mcp.json'), 'utf8'));
-  check(m.status === 'none' && calls.dispose === 1, '卸载：关掉 MCP');
+  check(m.status === 'none' && calls.dispose === 1 && calls.disconnect === 1, '卸载：关掉 MCP，从 AI 软件的配置里拿掉');
   check(!fs.existsSync(path.join(dir, 'waswitch-mcp.js')) && !fs.existsSync(path.join(dir, 'installed.json')) && !fs.existsSync(path.join(dataDir, 'mcp-token.json')), '卸载：删掉文件和 token');
   check(conf3.enabled === false && conf3.layer2 === true && m.view().legacy === false, '卸载：开关关掉，其他设置保留，不显示旧版本提示');
   ({ m, calls } = makeModule(dataDir, expected, state));

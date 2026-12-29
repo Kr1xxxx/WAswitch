@@ -250,7 +250,7 @@ function makeLitePage(id) {
     pendingView = null;
     lastMsgKey = key;
     const nearBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 60;
-    // 本机还没聊过的号码（AI 用 open_chat 打开的）没有名字，显示号码
+    // 本机还没聊过的号码（AI 用 wa.open 打开的）没有名字，显示号码
     const bare = /@s\.whatsapp\.net$/.test(view.jid || '') ? `+${view.jid.split('@')[0]}` : '';
     const name = view.title || (chats.find((c) => c.jid === view.jid) || {}).name || bare;
     const mono = liteHeadMono(name);

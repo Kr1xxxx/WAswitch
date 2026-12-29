@@ -15,7 +15,7 @@ const os = require('os');
 const log = require('./log');
 const logUpload = require('./log-upload');
 const logWatchdog = require('./log-watchdog');
-const { writeJsonAtomic, writeJsonQuiet, hasBrokenBackup } = require('./atomic');
+const { writeJsonAtomic, writeJsonQuiet, readJsonRetry, hasBrokenBackup } = require('./atomic');
 const exitFlush = require('./exit-flush');
 const fingerprint = require('./fingerprint');
 fingerprint.setupProcess(app); // Shared Worker、Service Worker 的 UA 和语言，要在 app ready 之前
@@ -59,6 +59,7 @@ const { parsePhone, ccOf } = require('./phone-parse');
 const { cleanDetected, ownNumber } = require('./own-phone');
 const { createOpenHistory, shownOpens } = require('./open-history');
 const { createMessageReader } = require('./read-messages');
+const { createAiReader } = require('./ai-read');
 const { McpModule, loadExpected } = require('./mcp-module');
 const { LiteHost } = require('./lite/host');
 const { fillLite } = require('./trfill');
@@ -893,7 +894,7 @@ const notifier = new Notifier({
     ...(visibleAccounts().length ? [{ label: locked ? '聊天已锁定' : '立即锁定聊天', enabled: !locked, click: () => setLocked(true) }] : []),
     { label: '未读总览…', click: () => { notifier.showWindow(); showPage('overview'); } },
     { label: '设置…', click: () => { notifier.showWindow(); showPage('settings'); } },
-    ...(mcpModule?.available() && !locked && !loginLocked() && !upgradeLocked() ? [{ label: 'AI 接口设置…', click: () => mcpModule.openSettings() }] : []),
+    ...(mcpModule?.available() && !locked && !loginLocked() && !upgradeLocked() ? [{ label: '连接 AI 软件…', click: () => mcpModule.openSettings() }] : []),
   ],
   trayText: () => (updater ? updater.trayText() : ''),
   updateMenu: () => {
@@ -1238,7 +1239,7 @@ function accountStatus(id) {
   return pendingLoad.has(id) || view.webContents.isLoading() ? 'loading' : 'ready';
 }
 
-// 活动中的系统确认框（删除账号、读对话、搜客户共用）：停号/锁屏/退登时统一中止
+// 活动中的系统确认框（删除账号、允许 AI 软件共用）：停号/锁屏/退登时统一中止
 let activeConfirm = null; // { abort: AbortController, accountIds: Set<string> | null }
 function abortConfirm(accountId = null) {
   if (!activeConfirm) return;
@@ -1281,7 +1282,6 @@ const mcpHooks = guardMcp({
   },
   removeAccount: (id, opts) => (findAcc(id) ? removeAccount(id, opts) : 'not_found'),
 
-  // ---- 第二层：读对话列表 ----
   // 读之前现查一次是否已登录（只读检测），结果同步到掉线检测的状态里
   checkLogin: async (id) => {
     // 轻量模式没有网页，登录状态来自后台进程
@@ -1301,101 +1301,44 @@ const mcpHooks = guardMcp({
     if (state !== 'unknown' && typeof blindWatch !== 'undefined') blindWatch.onLoginResult(id, detail);
     return state;
   },
-  readChatList: async (id, opts) => {
-    if (isLite(findAcc(id))) return { ok: false, reason: 'lite' };
-    const view = views.get(id);
-    if (!view || pendingLoad.has(id)) return { ok: false, reason: 'loading' };
-    return waPage.readChatList(view.webContents, opts);
+  // ---- 读聊天：不点开对话、不标已读（见 ai-read.js）。done：在「待回复」里点过办完，之后客户没再说话 ----
+  readChats: async (id) => {
+    const r = await aiReader.chats(id);
+    if (!r.ok) return r;
+    const lite = isLite(findAcc(id));
+    return { ...r, chats: r.chats.map((c) => ({ ...c, done: unrepliedStore().isDone(id, lite ? c.key : c.name, c.at) })) };
   },
-  // search_chats：网页号读左侧列表已显示的对话（同 list_chats，只读）；轻量号读后台保存的全部对话
-  readAllChats: async (id, { includePreview } = {}) => {
-    const acc = findAcc(id);
-    if (!acc) return { ok: false, reason: 'loading' };
-    if (isLite(acc)) {
-      let list = null;
-      try { list = await liteHost.chatList(id); } catch { list = null; }
-      if (!Array.isArray(list)) return { ok: false, reason: 'loading' };
-      return {
-        ok: true,
-        scope: 'all',
-        filtered: false,
-        chats: list.map((c) => ({
-          name: String(c.name || ''),
-          number: c.number || null,
-          unread: Number(c.unread) || 0,
-          time: c.ts ? new Date(c.ts * 1000).toISOString() : '',
-          is_group: !!c.group,
-          ...(includePreview ? { preview: String(c.preview || '') } : {}),
-        })),
-      };
-    }
-    const view = views.get(id);
-    if (!view || pendingLoad.has(id)) return { ok: false, reason: 'loading' };
-    const r = await waPage.readChatList(view.webContents, { includePreview: !!includePreview });
-    return r && r.ok ? { ...r, scope: 'visible' } : r;
-  },
-  // ---- 读聊天消息（read_messages）：网页版只读当前打开的对话，轻量版从本机缓存读任意已有对话（见 read-messages.js） ----
-  locateChat: (id, chat) => messageReader.locateChat(id, chat),
-  readMessages: (id, opts) => messageReader.readMessages(id, opts),
+  readMessages: (id, chat, limit) => aiReader.messages(id, chat, limit),
 
-  // 返回 'deny' | 'once' | 'ten' | 'busy'。timeoutMs 内没人点算拒绝
-  // kind：'list' 读对话列表 | 'search' 找对话（search_chats）| 'messages' 读某个对话的聊天消息（read_messages，弹窗写明会读到消息内容）
-  confirmRead: async ({ kind, query, client, account, accountId, accountIds, includePreview, timeoutMs, chat, limit }) => {
-    if (uiPrivacyLocked() || !winAlive()) return 'deny';
+  // 一个 AI 软件第一次用时问一次。返回 'allow' | 'deny' | 'busy' | 'timeout'（没人点，或问到一半锁屏了）
+  // name 是它自己报的（known：点「连接」配好的 AGY、Codex）；parent：从哪个窗口问，不填就是主窗口
+  confirmClient: async ({ name, known, timeoutMs, parent }) => {
+    if (uiPrivacyLocked() || !winAlive()) return 'timeout';
     if (activeConfirm) return 'busy';
-    const ids = new Set();
-    if (accountId) ids.add(String(accountId));
-    if (Array.isArray(accountIds)) for (const x of accountIds) if (x) ids.add(String(x));
     const abort = new AbortController();
-    activeConfirm = { abort, accountIds: ids.size ? ids : null };
+    activeConfirm = { abort, accountIds: null };
     const timer = setTimeout(() => abort.abort(), timeoutMs);
-    notifier.showWindow();
+    const from = parent && !parent.isDestroyed() ? parent : null;
+    if (!from) notifier.showWindow();
     try {
-      if (!winAlive()) return 'deny';
-      const { response } = await dialog.showMessageBox(win, {
+      const { response } = await dialog.showMessageBox(from || win, {
         signal: abort.signal,
         type: 'question',
-        buttons: ['拒绝', '允许这一次', '10 分钟内允许'],
-        defaultId: 0,
+        buttons: ['拒绝', '允许'],
+        defaultId: from ? 1 : 0, // 用户自己点「连接」来的才默认「允许」；突然弹出来的，正在打字时按回车不能算允许
         cancelId: 0,
         noLink: true,
-        ...(kind === 'messages' ? {
-          title: 'AI 想读取聊天消息',
-          // 对话名称是对方或群里定的，去掉控制字符和改变文字方向的隐藏字符
-          // eslint-disable-next-line no-control-regex
-          message: `允许 AI 读取「${account}」里「${String(chat || '').replace(/[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '').slice(0, 60)}」最近 ${limit} 条消息吗？`,
-          detail: [
-            `客户端自称：${client}（这个名字是客户端自己报的，不一定真实）`,
-            '会读到消息内容：每条消息的文字、时间、是不是你发的。',
-            '只读，不会点开别的对话，不会标为已读，不保存到电脑。读到的内容会发给这个 AI 客户端所用的 AI 服务商。',
-            '「10 分钟内允许」只对这个连接、这个账号有效（期间读这个账号的其他对话也不再问），可以在 AI 接口设置里随时撤销。2 分钟内不选视为拒绝。',
-          ].join('\n'),
-        } : {
-          title: kind === 'search' ? 'AI 想找对话' : 'AI 想读取对话列表',
-          message: kind === 'search'
-            ? `允许 AI 在「${account}」里找名字或号码含「${String(query || '').slice(0, 64)}」的对话吗？`
-            : `允许 AI 读取「${account}」的对话列表吗？`,
-          detail: [
-            `客户端自称：${client}（这个名字是客户端自己报的，不一定真实）`,
-            ...(kind === 'search' ? [
-              includePreview
-                ? '会发给 AI：找到的对话的名称、号码、未读数、时间，以及最后一条消息预览（你在设置里打开了预览）。'
-                : '会发给 AI：找到的对话的名称、号码、未读数、时间。不含消息内容。',
-              '网页版账号只看对话列表顶部已经显示的对话，轻量模式账号看本机保存的全部对话。只读，不会点开对话，不会标为已读。',
-              '「10 分钟内允许」只对这个连接、这些账号有效，可以在 AI 接口设置里随时撤销。2 分钟内不选视为拒绝。',
-            ] : [
-              includePreview
-                ? '会读取：对话名称、未读数、时间，以及每个对话的最后一条消息预览（你在设置里打开了预览）。'
-                : '会读取：对话名称、未读数、时间。不含消息内容。',
-              '只读，不会点开对话，不会标为已读。读到的内容会发给这个 AI 客户端所用的 AI 服务商。',
-              '「10 分钟内允许」只对这个连接、这个账号有效，可以在 AI 接口设置里随时撤销。2 分钟内不选视为拒绝。',
-            ]),
-          ].join('\n'),
-        }),
+        title: '允许 AI 使用 WAswitch',
+        message: `允许「${name}」使用 WAswitch 吗？`,
+        detail: [
+          '它能读所有账号的聊天和客户资料，也能打开对话、写草稿、改客户资料。',
+          '读到的内容会发给它用的 AI 服务商。',
+          ...(known ? [] : ['这个名字是它自己报的。不是你在用的软件就点「拒绝」。']),
+          '只问这一次，在 设置 › AI 接口 里可以收回。',
+        ].join('\n'),
       });
-      if (abort.signal.aborted || uiPrivacyLocked()) return 'deny';
-      for (const id of ids) if (!findAcc(id)) return 'deny';
-      return ['deny', 'once', 'ten'][response] || 'deny';
+      if (abort.signal.aborted || uiPrivacyLocked()) return 'timeout';
+      return response === 1 ? 'allow' : 'deny';
     } finally {
       clearTimeout(timer);
       if (activeConfirm && activeConfirm.abort === abort) activeConfirm = null;
@@ -1410,39 +1353,6 @@ const mcpHooks = guardMcp({
   // ---- 客户资料：搜索本机客户名单（见 mcp/customers.js），只读 ----
   // 和面板一样不含停着的号名下的客户；账号名只给看得见的号
   listCustomers: () => (customerStore ? panelData().customers : []),
-  // 返回 'deny' | 'once' | 'ten' | 'busy'。timeoutMs 内没人点算拒绝
-  confirmCustomers: async ({ client, query, timeoutMs }) => {
-    if (uiPrivacyLocked() || !winAlive()) return 'deny';
-    if (activeConfirm) return 'busy';
-    const abort = new AbortController();
-    activeConfirm = { abort, accountIds: null };
-    const timer = setTimeout(() => abort.abort(), timeoutMs);
-    notifier.showWindow();
-    try {
-      if (!winAlive()) return 'deny';
-      const { response } = await dialog.showMessageBox(win, {
-        signal: abort.signal,
-        type: 'question',
-        buttons: ['拒绝', '允许这一次', '10 分钟内允许'],
-        defaultId: 0,
-        cancelId: 0,
-        noLink: true,
-        title: 'AI 想搜索客户资料',
-        message: `允许 AI 在客户名单里搜索 ${query} 吗？`,
-        detail: [
-          `客户端自称：${client}（这个名字是客户端自己报的，不一定真实）`,
-          '会读到：搜到的客户的名字、电话、标签、备注和跟进时间。只读，不会改资料。',
-          '读到的内容会发给这个 AI 客户端所用的 AI 服务商。',
-          '「10 分钟内允许」对这个连接的所有搜索有效，可以在 AI 接口设置里随时撤销。2 分钟内不选视为拒绝。',
-        ].join('\n'),
-      });
-      if (abort.signal.aborted || uiPrivacyLocked()) return 'deny';
-      return ['deny', 'once', 'ten'][response] || 'deny';
-    } finally {
-      clearTimeout(timer);
-      if (activeConfirm && activeConfirm.abort === abort) activeConfirm = null;
-    }
-  },
   // ---- 辅助工具：话术、翻译（客户时间在 mcp/helpers.js 里按号码算，不用 hooks） ----
   listQuickReplies: () => (replyStore ? replyStore.list().map(({ id, title, text, updatedAt }) => ({ id, title, text, updatedAt })) : []),
   translateModes: () => (modeStore ? modeStore.list() : []),
@@ -1519,9 +1429,21 @@ const messageReader = createMessageReader({
     return { jid, title };
   },
 });
+// AI 接口读聊天：网页号读 WhatsApp 已经载入内存的那份，读不到时用上面的 messageReader 读正开着的对话
+const aiReader = createAiReader({
+  findAcc: (id) => findAcc(id),
+  isLite,
+  webContents: (id) => {
+    const view = views.get(id);
+    return view && !view.webContents.isDestroyed() && !pendingLoad.has(id) && !problems.has(id) ? view.webContents : null;
+  },
+  waPage,
+  lite: () => liteHost,
+  openReader: messageReader,
+  log: (msg) => console.log(msg),
+});
 
-
-// MCP 打开对话（open_chat）。网页版只让页面跳到 WhatsApp 自己的网址，不注入脚本
+// MCP 打开对话（wa.open）。网页版只让页面跳到 WhatsApp 自己的网址，不注入脚本
 const chatOpener = createChatOpener({
   findAcc: (id) => findAcc(id),
   isLite,
@@ -2070,7 +1992,7 @@ function setLocked(on) {
   if (on) {
     abortConfirm();
     closeContextMenu();
-    mcp?.controller.clearAuth();
+    mcp?.controller.halt();
     undoSlot.clear();
     clearDownloadToast();
     searchReset(); shelfClose();
@@ -2113,7 +2035,7 @@ function checkIdleLock() {
 
 // 所有账号视图大小相同，只显示当前账号。其他账号设为隐藏，
 // Chromium 会把它们当作后台页面处理（降低优先级、节流、释放画面缓存），但消息照常接收。
-// ---------- 右侧面板：客户名单（只存本机，不同步、不上传）；话术页 2026-12-04 去掉了，存着的话术留在本机（MCP 的 list_quick_replies 还能读，panel:export/import 的 replies 也留着） ----------
+// ---------- 右侧面板：客户名单（只存本机，不同步、不上传）；话术页 2026-12-04 去掉了，存着的话术留在本机（MCP 的 wa.replies 还能读，panel:export/import 的 replies 也留着） ----------
 // 一打开软件就展开；未拿到 cloudCaps 前先平稳停在「翻译」不闪空白 AI 页，拿到 reply 权限且未手动切过页时自动切入「AI 回复」；
 // 切账号、切联系人保持当前页签不回跳；用户点顶栏按钮或 Ctrl/Cmd+Shift+K 收起后，这次运行内保持收起
 let panelOpen = true;
@@ -2147,7 +2069,7 @@ function panelData() {
     })),
   };
 }
-// MCP 修改客户资料（update_customer）和撤销用的接口，见 customer-mcp.js
+// MCP 修改客户资料（wa.saveCustomer）和撤销用的接口，见 customer-mcp.js
 Object.assign(mcpHooks, guardMcp(customerHooks({
   store: () => customerStore,
   findAcc: (id) => findAcc(id),
@@ -2531,7 +2453,7 @@ function refresh() {
   if (upgNow && !upgradeWasLocked) {
     abortConfirm();
     closeContextMenu();
-    mcp?.controller.clearAuth();
+    mcp?.controller.halt();
     selTr?.hide();
     mcpModule?.closeSettings();
     undoSlot.clear();
@@ -2629,7 +2551,7 @@ function parkAccount(acc) {
   urTr.dropAccount(acc.id);
   urZoneDropAccount(acc.id);
   resetLiteBackfill(acc.id);
-  mcp?.controller.gate.clearAccount(acc.id);
+  aiReader.forget(acc.id);
   notifier.forget(acc.id);
   clearDownloadToast();
   memoryManager.forget(acc.id);
@@ -2924,7 +2846,7 @@ async function checkLogin(acc) {
     if (state === 'needs_qr') {
       if (typeof syncProbe !== 'undefined') syncProbe?.noteAccountNeedsQr(acc.id);
       if (typeof fullSync !== 'undefined') fullSync?.noteAccountNeedsQr(acc.id);
-      mcp?.controller.gate.clearAccount(acc.id);
+      aiReader.forget(acc.id);
       if (typeof notifier.update === 'function') notifier.update(acc, 0, { isActive: false });
       if (typeof rememberUnread === 'function') rememberUnread(acc.id, 0);
     }
@@ -3673,7 +3595,7 @@ function bindLiteEvents() {
     if (status === 'loggedOut') { liteMe.delete(id); clearDetectedPhone(acc); } // 重新扫码的可能是另一个号
     if (status === 'open') { loginStates.set(id, 'logged_in'); noteLoggedIn(id, 'logged_in'); if (me) liteMe.set(id, me); setDetectedPhone(acc, waPage.parseWid(me)); }
     if (['qr', 'qrExpired', 'loggedOut'].includes(status)) loginStates.set(id, 'needs_qr');
-    if (['qr', 'qrExpired', 'loggedOut'].includes(status)) mcp?.controller.gate.clearAccount(id);
+    if (['qr', 'qrExpired', 'loggedOut'].includes(status)) aiReader.forget(id);
     if (['qr', 'qrExpired', 'loggedOut', 'banned', 'authError'].includes(status)) {
       liteUnreadChats.delete(id);
       notifier.update(acc, 0, { isActive: false });
@@ -3883,7 +3805,7 @@ function showPage(next) {
   }
 }
 
-// prefill：新建账号时预填的名称（MCP 的 add_account 用）
+// prefill：新建账号时预填的名称（MCP 的 wa.addAccount 用）
 let editorPrefill = null;
 function openEditor(id, prefill = null, { focus = true } = {}) {
   if (loginLocked()) return;
@@ -3904,7 +3826,7 @@ function openEditor(id, prefill = null, { focus = true } = {}) {
 }
 
 // 返回 'removed' | 'cancelled' | 'busy' | 'not_found'。timeoutMs：超时没人点就当取消（MCP 调用用）
-// MCP 引起的确认框同一时间只弹一个（删除账号、读对话列表、读聊天消息共用）
+// MCP 引起的确认框同一时间只弹一个（删除账号、允许 AI 软件共用）
 async function removeAccount(id, { timeoutMs } = {}) {
   const acc = findAcc(id);
   if (!acc) return 'not_found';
@@ -3960,7 +3882,7 @@ async function removeAccount(id, { timeoutMs } = {}) {
     urTr.dropAccount(id);
     urZoneDropAccount(id);
     followup.forget(id);
-    mcp?.controller.gate.clearAccount(id);
+    aiReader.forget(id);
     notifier.forget(id);
     clearDownloadToast();
     chatNames().dropAccount(id);
@@ -4546,7 +4468,7 @@ async function checkLoginLock() {
     cancelBootByGen();
     abortConfirm();
     closeContextMenu();
-    mcp?.controller.clearAuth();
+    mcp?.controller.halt();
     undoSlot.clear();
     clearDownloadToast();
     searchReset(); shelfClose();
@@ -4581,8 +4503,12 @@ function onUpgradeRequired() {
   if (team && team.tokenPlain()) updater?.checkForUpgrade();
 }
 
-function clearMcpAiLogDisk() {
-  try { fs.rmSync(path.join(app.getPath('userData'), 'mcp-ai-log.json'), { force: true }); } catch { /* 已经没了 */ }
+// 换了人登录：AI 操作记录和「允许过哪些 AI 软件」都不留给下一个人。AI 接口没加载时（开关关着）也要清，所以直接改文件
+function clearMcpDisk() {
+  try { fs.rmSync(path.join(dataStart.home, 'mcp-ai-log.json'), { force: true }); } catch { /* 已经没了 */ }
+  const file = path.join(dataStart.home, 'mcp.json');
+  const { value } = readJsonRetry(file);
+  if (value && Array.isArray(value.clients) && value.clients.length) writeJsonQuiet(file, { ...value, clients: [] }, 2);
 }
 
 function setupTeam() {
@@ -4604,12 +4530,12 @@ function setupTeam() {
       // 刚解锁（登录成功、恢复）：交给 checkLoginLock 按 2.5 秒错开启动，不在这里一起启动
       unpark: (acc) => { if (loginWasLocked) return; unparkAccount(acc).then(refresh, (e) => console.warn(`恢复账号 ${acc.id} 失败：${e.message}`)); },
       createSeat: (seat) => createTeamSeat(seat),
-      // 换了人登录：上一个人解不开的旧队列文件也删（还在的队列由 crmReconcile 按 keepQueue 删）；断开 MCP 会话并清空日志/授权、弹窗、客户卡、收款通知、AI 回复/草稿与撤销槽
+      // 换了人登录：上一个人解不开的旧队列文件也删（还在的队列由 crmReconcile 按 keepQueue 删）；断开 MCP 会话并清空日志、收回允许、弹窗、客户卡、收款通知、AI 回复/草稿与撤销槽
       personChanged: () => {
         abortConfirm();
         closeContextMenu();
         mcp?.controller.clearForPersonChange();
-        clearMcpAiLogDisk();
+        clearMcpDisk();
         notifier.clearPopups();
         blindWatch.resetAll();
         syncProbe?.onPersonChanged();
@@ -4624,7 +4550,7 @@ function setupTeam() {
       onTokenGone: () => {
         abortConfirm();
         closeContextMenu();
-        mcp?.controller.clearAuth();
+        mcp?.controller.halt();
         notifier.clearPopups();
         blindWatch.resetAll();
         syncProbe?.onLogout();
@@ -5545,7 +5471,7 @@ handleShell('team:login', async ({ email, code } = {}) => {
 handleShell('team:logout', async () => {
   abortConfirm();
   closeContextMenu();
-  mcp?.controller.clearAuth();
+  mcp?.controller.halt();
   notifier.clearPopups();
   undoSlot.clear();
   clearDownloadToast();

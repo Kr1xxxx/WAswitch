@@ -1,11 +1,11 @@
-// MCP「打开对话」（open_chat）在主进程这边的做法：在某个账号里打开和某个号码的对话。
+// MCP「打开对话」（wa.open）在主进程这边的做法：在某个账号里打开和某个号码的对话。
 //
 //   网页版：让账号页面跳到 WhatsApp 自己的 https://web.whatsapp.com/send?phone=号码（和点 wa.me 链接一样），
 //          不往 WhatsApp 页面注入脚本、不模拟点击；网址里只有号码，永远不带要发的文字。（待回复网页号的首屏唯一同名秒切见 quick-open.js，shen 2026-12-15 事项 757 C5 授权）
 //          跳转会刷新这个号的页面，所以输入框里有没发的字时先在窗口顶部问用户。
 //   轻量模式：对话列表在软件自己的界面里，直接选中这个对话。
 //
-// 打开后会切到这个账号（和 switch_account 一样不抢键盘焦点，窗口在托盘里就留在托盘里）。
+// 打开后会切到这个账号（和 wa.show 一样不抢键盘焦点，窗口在托盘里就留在托盘里）。
 // 用户正在打字或编辑账号时不直接开，改在窗口顶部问，用户点“打开”才开。
 // 只打开，不发送、不标已读（用户自己看到对话时 WhatsApp 才会像平常一样标已读）。
 // 由 main.js 的 mcpHooks.openChat 调用；MCP 的代码不直接引用这个文件。
@@ -23,7 +23,7 @@ const sendUrl = (digits) => `https://web.whatsapp.com/send?phone=${digits}`;
 
 // 用户粘贴来的号码整理成只有数字的国际号码（不带 +），认不出返回 ''。规则在 phone-parse.js：
 // 认 wa.me 链接、国家码后面的 (0)、不换行空格和斜杠；defaultCc（所选账号自己的国家码）给了就给没写国家码的号码补上，
-// 没给时单个 0 开头（本国拨号）不认。MCP 的 open_chat 用自己的 normalizePhone（src/mcp/open-chat.js），不补国家码
+// 没给时单个 0 开头（本国拨号）不认。MCP 的 wa.open 用自己的 normalizePhone（src/mcp/api.js），不补国家码
 function normalizePhone(raw, defaultCc = '') {
   return parsePhone(raw, defaultCc).digits;
 }

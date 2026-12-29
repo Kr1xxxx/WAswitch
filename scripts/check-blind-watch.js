@@ -683,6 +683,7 @@ async function main() {
       noteLoggedIn: () => {},
       armQrWatch: () => {},
       mcp: null,
+      aiReader: { forget() {} },
       refresh: () => {},
     });
     vm.runInContext(`${teamStatusSrc}\n${checkLoginSrc}\n${setProblemSrc}\nthis.__exp = { teamStatusOf, checkLogin, setProblem };`, ctx);

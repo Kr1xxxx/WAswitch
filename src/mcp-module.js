@@ -4,10 +4,10 @@
 // src/mcp-module.json，再打安装包。所以下载来的文件和安装包本身一样可信：对不上就删掉、不加载。
 //
 // 用户在 设置 › AI 接口 点“下载”：从来财下（和自动更新同一个地址 /api/device/update/、同一个网络，
-// 带团队登录的设备令牌；没登录团队下不了），下到 <userData>/modules/mcp/waswitch-mcp.js（文件名固定，Claude Desktop 配一次就不用改），
+// 带团队登录的设备令牌；没登录团队下不了），下到 <userData>/modules/mcp/waswitch-mcp.js（文件名固定，AI 软件配一次就不用改），
 // 每次加载前再校验一次。第一次下载后 MCP 是关着的，要用户自己打开开关。
 // 软件更新后版本对不上：下载过的电脑自动在后台下配套的新文件，开关状态不变。
-// 卸载：关掉 MCP、断开客户端、删文件和 token；各项开关设置保留。
+// 卸载：关掉 MCP、断开 AI 软件（从 AGY、Codex 的配置里拿掉）、删文件和 token。
 // 开发版（从源码运行，没有 mcp-module.json）直接用仓库里的 src/mcp，不下载。
 const fs = require('fs');
 const path = require('path');
@@ -330,7 +330,7 @@ class McpModule {
     });
   }
 
-  // 能不能打开详细设置（托盘菜单用）
+  // 能不能打开「连接 AI 软件」（托盘菜单用）
   available() { return this.status === 'ready' || this.status === 'dev'; }
 
   openSettings() {
@@ -357,8 +357,10 @@ class McpModule {
     clearTimeout(this.retryTimer);
     if (this._downloading) await this._downloading.catch(() => {});
     return this._runOp(async () => {
+      await this._ensureLoaded(); // 关着时没加载，加载了才能从 AI 软件的配置里拿掉
       if (this.mcp) {
         const m = this.mcp;
+        try { m.disconnectAll?.(); } catch (e) { this.o.log?.(`从 AI 软件的配置里拿掉时出错：${e.message}`); }
         this.mcp = null;
         try { await m.dispose(); } catch (e) { this.o.log?.(`MCP 关闭出错：${e.message}`); }
         this.o.stopped?.();

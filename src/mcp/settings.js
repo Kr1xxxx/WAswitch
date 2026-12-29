@@ -1,93 +1,42 @@
 const $ = (id) => document.getElementById(id);
-const time = (t) => TrInfo.when(t);
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; };
+let failed = {}; // AI 软件 id -> 上次没连上的原因
+
+function row(name, desc, cls, label, onclick) {
+  const r = el('div', 'row');
+  const txt = el('span', 'txt');
+  txt.append(el('span', 'name', name), el('span', `desc ${cls}`, desc));
+  const btn = el('button', '', label);
+  btn.onclick = async () => { btn.disabled = true; try { await onclick(); } finally { btn.disabled = false; } };
+  r.append(txt, btn);
+  return r;
+}
 
 function render(s) {
   $('enabled').checked = s.enabled;
   const st = $('state');
-  if (s.error) { st.className = 'bad'; st.textContent = `没能开启：${s.error}`; }
-  else if (s.running) { st.className = 'ok'; st.textContent = `运行中：${s.url}`; }
-  else { st.className = ''; st.textContent = '已关闭'; }
-  $('details').hidden = !s.running;
-  $('claudeCode').textContent = s.snippets.claudeCode;
-  $('claudeDesktop').textContent = s.snippets.claudeDesktop;
-  const body = $('clients');
-  body.innerHTML = '';
-  for (const c of s.clients) {
-    const tr = document.createElement('tr');
-    for (const v of [c.name, time(c.connectedAt), time(c.lastSeen), String(c.calls)]) {
-      const td = document.createElement('td');
-      td.textContent = v;
-      tr.appendChild(td);
+  st.className = `desc ${s.error ? 'bad' : ''}`;
+  st.textContent = s.error ? `没能开启：${s.error}` : '';
+
+  // 点「连接」：问一次允许，写进它的配置，AI 接口没开的话一起开
+  $('targets').replaceChildren(...s.targets.map((t) => {
+    if (t.on) {
+      return row(t.name, t.used ? '已连接' : `已连接，重新打开 ${t.name} 后就能用`, 'ok', '断开', async () => {
+        const r = await window.mcp.disconnect(t.id);
+        failed = r.ok ? {} : { [t.id]: r.message };
+        render(r.view);
+      });
     }
-    body.appendChild(tr);
-  }
-  $('noClients').hidden = s.clients.length > 0;
+    return row(t.name, failed[t.id] || '', 'bad', '连接', async () => {
+      const r = await window.mcp.connect(t.id);
+      failed = r.ok ? {} : { [t.id]: r.message };
+      render(r.view);
+    });
+  }));
 
-  $('layer2').checked = s.layer2;
-  $('preview').checked = s.preview;
-  $('preview').disabled = !s.layer2;
-  const allows = $('allows');
-  allows.innerHTML = '';
-  for (const a of s.allows) {
-    const li = document.createElement('li');
-    li.textContent = `允许客户端（自称 ${a.client}）读「${a.account}」的${a.kind === 'messages' ? '聊天消息' : `对话列表${a.preview ? '（含预览）' : ''}`}，到 ${time(a.until)}`;
-    const btn = document.createElement('button');
-    btn.textContent = '撤销';
-    btn.onclick = async () => render(await window.mcp.revoke(a.key));
-    li.appendChild(btn);
-    allows.appendChild(li);
-  }
-  $('allowsBox').hidden = !s.allows.length;
-  const log = $('readLog');
-  log.innerHTML = '';
-  for (const r of s.readLog) {
-    const li = document.createElement('li');
-    li.textContent = r.kind === 'search'
-      ? `${time(r.at)} ${r.client} 在「${r.account}」里找「${r.query}」，找到 ${r.count} 个对话${r.preview ? '（含预览）' : ''}`
-      : r.kind === 'messages'
-      ? `${time(r.at)} ${r.client} 读了「${r.account}」的 ${r.count} 条消息`
-      : `${time(r.at)} ${r.client} 读了「${r.account}」${r.count} 个对话${r.preview ? '（含预览）' : ''}`;
-    log.appendChild(li);
-  }
-  $('logBox').hidden = !s.readLog.length;
-
-  $('drafts').checked = s.drafts;
-  const draftLog = $('draftLog');
-  draftLog.innerHTML = '';
-  const RESULT = { placed: '已放进输入框', pending: '在窗口顶部等你确认', busy: '上一条还没处理，没放', gone: '账号不存在' };
-  const OPENED = { opened: '已打开', already: '本来就开着', pending: '在窗口顶部等你确认', busy: '顶部还有请求没处理，没开', failed: '没打开', gone: '账号不存在' };
-  for (const d of s.draftLog || []) {
-    const li = document.createElement('li');
-    li.textContent = d.kind === 'open'
-      ? `${time(d.at)} ${d.client} 在「${d.account}」打开和 ${d.chat} 的对话：${OPENED[d.result] || d.result}`
-      : `${time(d.at)} ${d.client} 给「${d.account}」的「${d.chat}」起草了 ${d.chars} 字：${RESULT[d.result] || d.result}`;
-    draftLog.appendChild(li);
-  }
-  $('draftLogBox').hidden = !(s.draftLog || []).length;
-
-  $('customers').checked = !!s.customers;
-  const cAllows = $('customerAllows');
-  cAllows.innerHTML = '';
-  for (const a of s.customerAllows || []) {
-    const li = document.createElement('li');
-    li.textContent = `允许客户端（自称 ${a.client}）搜索客户资料，到 ${time(a.until)}`;
-    const btn = document.createElement('button');
-    btn.textContent = '撤销';
-    btn.onclick = async () => render(await window.mcp.revokeCustomers(a.key));
-    li.appendChild(btn);
-    cAllows.appendChild(li);
-  }
-  $('customerAllowsBox').hidden = !(s.customerAllows || []).length;
-  const cLog = $('customerLog');
-  cLog.innerHTML = '';
-  for (const r of s.customerLog || []) {
-    const li = document.createElement('li');
-    li.textContent = `${time(r.at)} ${r.client} 搜了 ${r.query}，返回 ${r.count} 个客户`;
-    cLog.appendChild(li);
-  }
-  $('customerLogBox').hidden = !(s.customerLog || []).length;
-  $('helpers').checked = !!s.helpers;
-  $('customerEdit').checked = !!s.customerEdit;
+  // 自己配的 AI 软件：允许过的能收回，拒绝过的能改成允许
+  $('others').replaceChildren(...s.others.map((c) => row(c.name, c.allowed ? '已允许' : '没有允许', c.allowed ? 'ok' : '', c.allowed ? '收回' : '允许',
+    async () => render(await (c.allowed ? window.mcp.revoke(c.id) : window.mcp.allow(c.id))))));
   renderAiLog(s.aiLog || []);
 }
 
@@ -152,22 +101,10 @@ function renderAiLog(list) {
   $('aiLogBox').hidden = !list.length;
 }
 
-$('layer2').onchange = async (e) => render(await window.mcp.setLayer2(e.target.checked));
-$('preview').onchange = async (e) => render(await window.mcp.setPreview(e.target.checked));
-$('drafts').onchange = async (e) => render(await window.mcp.setDrafts(e.target.checked));
-$('customers').onchange = async (e) => render(await window.mcp.setCustomers(e.target.checked));
-$('helpers').onchange = async (e) => render(await window.mcp.setHelpers(e.target.checked));
-$('customerEdit').onchange = async (e) => render(await window.mcp.setCustomerEdit(e.target.checked));
-
 $('enabled').onchange = async (e) => {
-  const el = e.target;
-  el.disabled = true;
-  try { render(await window.mcp.setEnabled(el.checked)); } finally { el.disabled = false; }
-};
-$('regenerate').onclick = async (e) => {
-  const el = e.currentTarget;
-  el.disabled = true;
-  try { render(await window.mcp.regenerate()); } finally { el.disabled = false; }
+  const box = e.target;
+  box.disabled = true;
+  try { render(await window.mcp.setEnabled(box.checked)); } finally { box.disabled = false; }
 };
 // 复制成功：按钮原地换成绿色小对勾（同位置同大小），约 1.5 秒后变回，和主窗口一致。对勾用全软件那套图标（icons.js）
 for (const b of document.querySelectorAll('[data-copy]')) {

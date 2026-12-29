@@ -2,7 +2,7 @@
 // MCP 第二层读取对话列表时也复用这里。
 //
 // 规则（经 shen 同意）：只在隔离环境（isolated world）里只读检查，不在页面自己的环境里运行脚本，
-// 不修改页面。掉线检测不读聊天内容；MCP 第二层只在用户确认后读对话列表（预览默认不读）和当前打开对话的消息（read_messages）。
+// 不修改页面。掉线检测不读聊天内容；AI 接口只在用户允许过那个 AI 软件以后读聊天（见 ai-read.js）。
 // 对话顶栏的头像只读地址（readOpenChat 的 pic，见 HEAD_PIC_CODE），员工点开的那个对话才读；不点开、不去问 WhatsApp。
 // 两个例外：
 //   1. （shen 2026-10-30 选的）设置里「译文显示在消息下面」时，paintTranslations 在客户消息的气泡里、原文下面
@@ -45,7 +45,7 @@ async function runIsolated(wc, code, { timeout = TIMEOUTS.short, caller = '', ob
   return { ok: false, error: res && res.error };
 }
 
-// 受限单入口主世界只读执行（仅限后台完整同步办法 2 内存快照回退使用）。
+// 受限单入口主世界只读执行（只给后台完整同步办法 2 的内存快照回退和 AI 接口读聊天 ai-read.js 用）。
 // 强制 observe: false（绝不连累 hangGuard），带超时保护与销毁守卫；原有全部方法继续 100% 锁定 ISOLATED_WORLD = 1001。
 async function runMainReadonly(wc, code, { timeout = TIMEOUTS.short } = {}) {
   if (!wc || wc.isDestroyed()) return { ok: false, destroyed: true };
@@ -516,7 +516,7 @@ function parsePre(raw) {
 // 悬浮翻译和 CRM 同步：只读当前打开的对话的最后 20 条消息。
 // 只用 querySelector / getAttribute / textContent（不用 innerText，不触发排版），不滚动、不聚焦、不改页面。
 // 不读群里的发送人、引用的消息和链接预览；时间只在隔离环境里解析成数字（t），发送人名字不带出来。每条最多 4000 字，总共最多 20000 字。
-// MCP 的 read_messages 和 CRM 采集可以多读一些（最多 50 条，总共最多 40000 字），见 readOpenChat 的 max
+// AI 接口和 CRM 采集可以多读一些（最多 50 条，总共最多 40000 字），见 readOpenChat 的 max
 const MAX_MSGS = 20;
 const MAX_MSGS_LIMIT = 50;
 // 译文显示在消息下面时另外带回「屏幕上看得到的消息」（vis，上下各多算一屏）：往上翻到更早的记录时，

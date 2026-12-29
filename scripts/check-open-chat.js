@@ -1,8 +1,7 @@
-// MCP「打开对话」（open_chat）自检：不需要 Electron、不需要 WhatsApp 账号，用假的数据跑一遍。
+// 按号码打开对话（src/chat-open.js）自检：不需要 Electron、不需要 WhatsApp 账号，用假的数据跑一遍。
+// AI 那边（act 里的 wa.open）的参数和说明在 check-mcp-api.js 里查。
 // 检查：
-//   MCP 这边：默认关（工具列表还是 7 个）、和起草回复共用开关、只有 id 和 phone 两个参数、号码整理和拒绝、
-//            登录检查、每 5 秒一次、各种结果给 AI 的说明、设置页记录只有号码后 4 位、关掉开关工具消失。
-//   主进程这边（src/chat-open.js）：用户在打字时只在顶部问、不切号不跳转；网页版已经开着不刷新；
+//   AI 打开（open）：用户在打字时只在顶部问、不切号不跳转；网页版已经开着不刷新；
 //            输入框里有没发的字先问；正常时切号 + 跳到 /send?phone=号码（网址里没有文字）并确认对话出现；
 //            看不出号码时算“没确认”；等不到对话时报失败；轻量模式选中已有对话、没有时开空对话、不选群；
 //            横幅里点“打开”/“忽略”；起草草稿在等时不覆盖；页面有问题时不开；代码里没有注入、按键、发送。
@@ -11,21 +10,13 @@
 // 运行：node scripts/check-open-chat.js（npm run check:mcp 会一起跑）
 const fs = require('fs');
 const os = require('os');
-const net = require('net');
 const path = require('path');
-const { McpController } = require('../src/mcp/server');
 const { createChatOpener, sendUrl, WEB_WAIT_MS, normalizePhone: userPhone } = require('../src/chat-open');
-const { normalizePhone, maskPhone } = require('../src/mcp/open-chat');
 const { parsePhone, ccOf } = require('../src/phone-parse');
 const { createOpenHistory, shownOpens, KEEP: OPEN_KEEP } = require('../src/open-history');
-const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
-const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
-// 端口让系统挑：自己随机挑会撞上前面几项自检刚断开的本机连接（还在 TIME_WAIT 的端口监听不了，EADDRINUSE）
-const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.once('error', reject); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 
 let failures = 0;
 const check = (ok, text) => { console.log(`${ok ? '通过' : '失败'}：${text}`); if (!ok) failures += 1; };
-const json = (r) => JSON.parse(r.content[0].text);
 
 // ---------- 主进程这边：chat-open.js ----------
 
@@ -301,108 +292,9 @@ async function checkUserOpen() {
   check(/openForUser/.test(block) && /parsePhone\(phone, ccOf\(ownNumber\(acc\)\)\)/.test(block) && !/executeJavaScript|sendInputEvent|insertText/.test(block), 'main.js 的开聊先整理号码再交给 openForUser，没有注入和按键');
 }
 
-// ---------- MCP 这边：open_chat 工具 ----------
-
-async function checkTool() {
-  check(normalizePhone('+49 151 2345678') === '491512345678', '号码整理：+49 151 2345678');
-  check(normalizePhone('0049 (151) 234-5678') === '491512345678', '号码整理：0049 开头');
-  check(normalizePhone('49.151.2345678') === '491512345678', '号码整理：不带 + 的国际号码');
-  check(normalizePhone('0151 2345678') === '', '号码整理：0 开头的本国拨号不认');
-  check(normalizePhone('+49 151 abc') === '' && normalizePhone('49151&text=hi') === '' && normalizePhone('+1 23') === '', '号码整理：有字母、符号或太短都不认');
-  check(maskPhone('491512345678') === '…5678', '设置页只显示号码后 4 位');
-
-  const st = { opens: [], answers: [], login: { a1: 'logged_in', a2: 'needs_qr', l1: 'logged_in' } };
-  const hooks = {
-    listAccounts: () => [
-      { id: 'a1', name: '工作号', active: true, unread: 0, muted: false, mode: 'web', status: 'ready', login: 'logged_in', problem: '' },
-      { id: 'a2', name: '客服号', active: false, unread: 0, muted: false, mode: 'web', status: 'ready', login: 'needs_qr', problem: '' },
-      { id: 'l1', name: '小号', active: false, unread: 0, muted: false, mode: 'lite', status: 'ready', login: 'logged_in', problem: '' },
-    ],
-    activate: () => 'done',
-    openAddAccount: () => 'done',
-    renameAccount: () => true,
-    removeAccount: async () => 'cancelled',
-    checkLogin: async (id) => st.login[id] || 'unknown',
-    readChatList: async () => ({ ok: false, reason: 'empty' }),
-    confirmRead: async () => 'deny',
-    placeDraft: async () => ({ result: 'placed' }),
-    openChat: async (args) => { st.opens.push(args); return st.answers.shift() || { result: 'opened' }; },
-  };
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waswitch-open-'));
-  fs.writeFileSync(path.join(dir, 'mcp.json'), JSON.stringify({ enabled: true, port: await freePort() }));
-  const ctl = new McpController({ dataDir: dir, version: 'test', hooks });
-  await ctl.init();
-  const s0 = ctl.status();
-  const client = new Client({ name: 'check-open', version: '1.0.0' });
-  await client.connect(new StreamableHTTPClientTransport(new URL(s0.url), { requestInit: { headers: { Authorization: `Bearer ${s0.token}` } } }));
-  const names = async () => (await client.listTools()).tools.map((t) => t.name);
-
-  const def = await names();
-  check(!def.includes('open_chat') && def.length === 7, `默认关：工具列表里没有 open_chat，还是 7 个（${def.length}）`);
-  ctl.setDrafts(true);
-  await new Promise((r) => setTimeout(r, 200));
-  const on = await names();
-  check(on.includes('open_chat') && on.includes('draft_reply'), '打开“允许 AI 按号码打开对话，把写好的回复放进输入框”：open_chat 和 draft_reply 一起出现');
-  const tool = (await client.listTools()).tools.find((t) => t.name === 'open_chat');
-  const props = Object.keys(tool.inputSchema.properties).sort();
-  check(JSON.stringify(props) === '["id","phone"]', `open_chat 只有 id 和 phone 两个参数，没有文字或批量参数（${props.join(', ')}）`);
-  check(/不发送/.test(tool.description) && /不标已读/.test(tool.description) && /pending/.test(tool.description), '工具说明写明不发送、不标已读、打字时会问');
-  check(tool.annotations.destructiveHint === false && tool.annotations.readOnlyHint === false, '工具标注为非破坏性');
-
-  let clock = 10_000_000;
-  // 每个会话的限速用的是注册时传入的 now，这里换成假时钟：重新连接一次让新会话用上
-  await client.close();
-  const realNow = Date.now;
-  Date.now = () => clock;
-  const c2 = new Client({ name: 'check-open', version: '1.0.0' });
-  await c2.connect(new StreamableHTTPClientTransport(new URL(s0.url), { requestInit: { headers: { Authorization: `Bearer ${s0.token}` } } }));
-  const call = (args) => c2.callTool({ name: 'open_chat', arguments: args });
-
-  const r1 = json(await call({ id: 'a1', phone: '+49 151 2345678' }));
-  check(r1.opened === true && r1.confirmed === true && r1.sent === false && r1.phone === '+491512345678', '打开成功：opened、confirmed、sent: false');
-  check(st.opens.length === 1 && st.opens[0].accountId === 'a1' && st.opens[0].phone === '491512345678' && /check-open/.test(st.opens[0].client), '交给主进程的是整理过的号码');
-  const r2 = await call({ id: 'a1', phone: '+49 151 2345678' });
-  check(r2.isError && /5 秒/.test(r2.content[0].text) && st.opens.length === 1, '同一个连接 5 秒内再打开：拒绝');
-  clock += 5001;
-  const bad = await call({ id: 'a1', phone: '0151 2345678' });
-  check(bad.isError && /国家码/.test(bad.content[0].text) && st.opens.length === 1, '0 开头的本国号码：说明要带国家码，不打开');
-  const qr = await call({ id: 'a2', phone: '+49 151 2345678' });
-  check(qr.isError && /重新扫码/.test(qr.content[0].text) && st.opens.length === 1, '账号要扫码：不打开');
-  const none = await call({ id: 'zz', phone: '+49 151 2345678' });
-  check(none.isError && st.opens.length === 1, '账号不存在：不打开');
-
-  const next = async (answer, args = { id: 'a1', phone: '+1 415 555 0100' }) => { clock += 5001; st.answers.push(answer); return call(args); };
-  const p = json(await next({ result: 'pending', why: '用户正在打字或编辑账号' }));
-  check(p.pending === true && p.opened === false && /不要重复调用/.test(p.next), 'pending：告诉 AI 已在顶部询问、不要重复调用');
-  const al = json(await next({ result: 'already' }));
-  check(al.already === true && al.opened === true, 'already：对话本来就开着');
-  const un = json(await next({ result: 'opened', unconfirmed: true }));
-  check(un.opened === true && un.confirmed === false && /没能确认/.test(un.next), '没确认号码：告诉 AI 请用户看一下');
-  const bz = await next({ result: 'busy' });
-  check(bz.isError && /等用户处理/.test(bz.content[0].text), 'busy：顶部已有请求');
-  const fl = await next({ result: 'failed', reason: 'no_chat' });
-  check(fl.isError && /没有注册 WhatsApp/.test(fl.content[0].text), '等不到对话：说明可能没注册 WhatsApp');
-  const lite = json(await next({ result: 'opened', found: false }, { id: 'l1', phone: '+49 30 123456' }));
-  check(lite.opened === true && lite.found === false && /空对话/.test(lite.next), '轻量模式没有聊天记录：告诉 AI 开的是空对话');
-
-  const log = ctl.status().draftLog.filter((d) => d.kind === 'open');
-  check(log.length >= 7 && log.every((d) => /^…\d{4}$/.test(d.chat)), `设置页记录打开了几次，号码只留后 4 位（${log.length} 条）`);
-  check(!JSON.stringify(ctl.status()).includes('4155550100') && !JSON.stringify(ctl.status()).includes('491512345678'), '设置页数据里没有完整号码');
-
-  ctl.setDrafts(false);
-  await new Promise((r) => setTimeout(r, 200));
-  const off = (await c2.listTools()).tools.map((t) => t.name);
-  check(!off.includes('open_chat') && !off.includes('draft_reply') && off.length === 7, '关掉开关：open_chat 和 draft_reply 一起消失');
-  Date.now = realNow;
-  await c2.close();
-  await ctl.close();
-  fs.rmSync(dir, { recursive: true, force: true });
-}
-
 (async () => {
   await checkOpener();
   await checkUserOpen();
-  await checkTool();
   console.log(failures ? `\n${failures} 项失败` : '\n全部通过');
   process.exit(failures ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

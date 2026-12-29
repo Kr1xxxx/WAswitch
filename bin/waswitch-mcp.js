@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-// stdio 桥接：给只支持 stdio 的 MCP 客户端（例如 Claude Desktop）用。
-// 它从 WAswitch 的 mcp-token.json 读取端口和 token，把请求转发给正在运行的 WAswitch。
+// stdio 桥接：AI 软件（AGY、Codex、Claude Desktop……）启动它，它把请求转给正在运行的 WAswitch。
+// 端口和 token 从 WAswitch 的 mcp-token.json 读，换了 token 不用改 AI 软件的配置。
+// 工具清单和说明在这里直接回（和 WAswitch 里是同一份 src/mcp/text.js）：WAswitch 还没开时，AI 软件也能正常启动、看得到工具。
 //
-// 用法（WAswitch 的“MCP 接口设置”窗口会生成完整配置）：
-//   WASWITCH_TOKEN_FILE=<userData>/mcp-token.json node bin/waswitch-mcp.js
-// 也可以用 WAswitch 自带的 Electron 运行：设置 ELECTRON_RUN_AS_NODE=1。
+// 环境变量（「连接」按钮和「复制配置」会写好）：
+//   WASWITCH_TOKEN_FILE   mcp-token.json 的位置
+//   WASWITCH_CLIENT       是哪个 AI 软件（agy | codex），没有就用它自己报的名字
+//   ELECTRON_RUN_AS_NODE=1  用 WAswitch 自带的 Electron 当 Node 跑
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -13,6 +15,10 @@ const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/cli
 const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
 const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio.js');
 const { ListToolsRequestSchema, CallToolRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
+const { TOOLS, INSTRUCTIONS, GUIDE } = require('../src/mcp/text');
+
+// 比 AI 软件自己的 180 秒短一点：第一次用要等用户点「允许」（最多 2 分钟）
+const CALL_TIMEOUT_MS = 175 * 1000;
 
 // 没指定时按 Electron 的默认 userData 位置找
 function candidates() {
@@ -36,52 +42,57 @@ function readToken() {
 const log = (msg) => process.stderr.write(`[waswitch-mcp] ${msg}\n`);
 
 async function main() {
-  const conf = readToken();
-  const server = new Server({ name: 'waswitch', version: '0.1.0' }, { capabilities: { tools: {} } });
-  let client = null;
+  const server = new Server({ name: 'waswitch', title: 'WAswitch', version: '1.0.0' }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
+  let connecting = null; // Promise<Client>：几个调用同时来时只连一次
 
   // 每次需要时才连接；WAswitch 重启或换 token 后自动重连
-  async function getClient() {
-    if (client) return client;
-    const t = readToken() || conf;
-    if (!t) throw new Error('找不到 WAswitch 的连接文件。请打开 WAswitch，在 设置 › AI 接口 里下载并开启 MCP。');
-    const c = new Client({ name: 'waswitch-mcp-bridge', version: '0.1.0' });
+  async function open() {
+    const t = readToken();
+    if (!t) throw new Error('WAswitch 的 AI 接口没有开。请用户打开 WAswitch，在 设置 › AI 接口 里开启。');
+    const me = server.getClientVersion() || {};
+    const c = new Client({ name: me.name || 'waswitch-mcp-bridge', title: me.title, version: me.version || '1.0.0' });
     const transport = new StreamableHTTPClientTransport(new URL(t.url), {
-      requestInit: { headers: { Authorization: `Bearer ${t.token}` } },
+      requestInit: { headers: { Authorization: `Bearer ${t.token}`, ...(process.env.WASWITCH_CLIENT ? { 'x-waswitch-client': process.env.WASWITCH_CLIENT } : {}) } },
     });
-    try {
-      await c.connect(transport);
-    } catch (e) {
-      throw new Error(`连不上 WAswitch（${e.message}）。请确认 WAswitch 正在运行并已开启 MCP。`);
+    try { await c.connect(transport); } catch (e) {
+      throw new Error(`连不上 WAswitch，请用户打开它再试。${e.cause && e.cause.code === 'ECONNREFUSED' ? '' : `（${e.message}）`}`);
     }
-    transport.onclose = () => { client = null; };
-    client = c;
+    transport.onclose = () => { connecting = null; };
     return c;
+  }
+  function getClient() {
+    if (!connecting) {
+      const p = open();
+      connecting = p;
+      p.catch(() => { if (connecting === p) connecting = null; });
+    }
+    return connecting;
   }
 
   async function withRetry(fn) {
-    try {
-      return await fn(await getClient());
-    } catch (e) {
-      // 只有会话失效（WAswitch 重启 → 404，换了 token → 401）时才重连重试一次。
+    const used = getClient();
+    try { return await fn(await used); } catch (e) {
+      // 只有请求肯定没送到（会话失效：WAswitch 重启 → 404，换了 token → 401；WAswitch 关着 → 连不上）时才重连重试一次。
       // 其他错误不重试，避免同一个操作执行两次。
-      if (e.code !== 404 && e.code !== 401) throw e;
-      client = null;
+      const refused = e.cause && e.cause.code === 'ECONNREFUSED';
+      if (e.code !== 404 && e.code !== 401 && !refused) throw e.cause ? new Error('和 WAswitch 的连接断了，不知道刚才做到哪一步，先用 look 看一眼。') : e;
+      if (connecting === used) connecting = null;
       return fn(await getClient());
     }
   }
 
-  server.setRequestHandler(ListToolsRequestSchema, async (req) => withRetry((c) => c.listTools(req.params)));
-  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+  server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
+    if (req.params.name === 'guide') return { content: [{ type: 'text', text: GUIDE }] };
+    const { name, arguments: args } = req.params;
     try {
-      return await withRetry((c) => c.callTool(req.params));
+      return await withRetry((c) => c.callTool({ name, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal: extra.signal }));
     } catch (e) {
       return { content: [{ type: 'text', text: e.message }], isError: true };
     }
   });
 
   await server.connect(new StdioServerTransport());
-  if (!conf) log('暂时找不到连接文件，等 WAswitch 开启 MCP 后再调用即可。');
 }
 
 main().catch((e) => { log(e.stack || e.message); process.exit(1); });

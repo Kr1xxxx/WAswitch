@@ -202,7 +202,7 @@ class LiteProc {
     return this.request({ type: 'image', id, jid, msgId }, 120000);
   }
 
-  // MCP read_messages：按名称或号码找对话、读最近的消息（只读本机缓存）
+  // AI 接口 wa.messages：按名称或号码找对话、读最近的消息（只读本机缓存）
   ask(msg) {
     if (!this.sessions.has(msg.id)) return Promise.resolve({ ok: false, reason: 'notrunning' });
     return this.request(msg, 10000);

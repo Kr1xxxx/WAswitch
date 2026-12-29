@@ -1,90 +1,122 @@
-// 把 MCP 接到 WAswitch：控制器、设置窗口和它的 IPC。
+// 把 MCP 接到 WAswitch：控制器、「连接 AI 软件」窗口和它的 IPC。
 // 这部分代码不在安装包里：发版时打成单独下载的文件（见 src/mcp-module.js 和 scripts/build-mcp.js），
-// 主程序下载、校验后调用 setupMcp(...)。设置窗口的页面（settings.html / settings.js / preload.js）留在安装包里，路径由 uiDir 传进来。
+// 主程序下载、校验后调用 setupMcp(...)。窗口的页面（settings.html / settings.js / preload.js）和
+// AI 脚本页面的预加载（script-preload.js）留在安装包里，路径由 uiDir 传进来。
 // 卸载时调用 dispose()：关服务、关窗口、注销 IPC，之后可以再次 setupMcp。
 const { app, BrowserWindow, ipcMain, clipboard, Menu } = require('electron');
 const path = require('path');
-const { McpController } = require('./server');
+const { McpController, CONFIRM_TIMEOUT_MS } = require('./server');
+const { createSandbox } = require('./sandbox');
+const connector = require('./connect');
 const { editMenuTemplate, editActions } = require('../page-menu');
 const copyText = require('../copy-text').makeCopyText(clipboard);
 
-// bridgeArgs：Claude Desktop 配置里用 WAswitch 自带的 Electron 运行 stdio 桥接时的参数
+// bridgeArgs：AI 软件用 WAswitch 自带的 Electron 运行 stdio 桥接（bin/waswitch-mcp.js）时的参数
 // onStatus：状态变了（开关、运行、出错）时通知主程序刷新设置页
 // dataDir：mcp.json、mcp-token.json 放哪（主程序传 %APPDATA%\WAswitch，账号数据搬到 D 盘也不动）
 function setupMcp({ hooks, lockLocalPage, uiDir = __dirname, bridgeArgs, onStatus = () => {}, dataDir = app.getPath('userData') }) {
   let win = null;
+  const sandbox = createSandbox({ uiDir });
   const controller = new McpController({
     dataDir,
     version: app.getVersion(),
     hooks,
+    runScript: sandbox.run,
     onChange: () => {
       if (win && !win.isDestroyed()) win.webContents.send('mcp:update', view());
       onStatus();
     },
   });
 
-  function snippets(s) {
-    if (!s.running) return { claudeCode: '', claudeDesktop: '' };
-    const args = bridgeArgs || [path.join(app.getAppPath(), 'bin', 'waswitch-mcp.js')];
-    return {
-      claudeCode: `claude mcp add --transport http waswitch ${s.url} --header "Authorization: Bearer ${s.token}"`,
-      claudeDesktop: JSON.stringify({
-        mcpServers: {
-          waswitch: {
-            command: process.execPath,
-            args,
-            env: { ELECTRON_RUN_AS_NODE: '1', WASWITCH_TOKEN_FILE: s.tokenFile },
-          },
-        },
-      }, null, 2),
-    };
-  }
+  // 写进 AI 软件配置里的那一项
+  const bridge = (client = '') => ({
+    command: process.execPath,
+    args: bridgeArgs || [path.join(app.getAppPath(), 'bin', 'waswitch-mcp.js')],
+    env: { ELECTRON_RUN_AS_NODE: '1', WASWITCH_TOKEN_FILE: controller.status().tokenFile, ...(client ? { WASWITCH_CLIENT: client } : {}) },
+  });
 
-  // 给设置窗口的数据：显示的命令里 token 打码，点“复制”时才取真实 token
-  function view() {
+  // 给没有「连接」按钮的 AI 软件
+  function snippet(key) {
     const s = controller.status();
-    const { token, ...rest } = s;
-    const shown = snippets(s);
-    if (token) shown.claudeCode = shown.claudeCode.replace(token, `${token.slice(0, 4)}••••••••`);
-    return { ...rest, snippets: shown };
+    if (key === 'command') return s.token ? `claude mcp add --transport http waswitch ${s.url} --header "Authorization: Bearer ${s.token}"` : '';
+    return JSON.stringify({ mcpServers: { waswitch: bridge() } }, null, 2);
   }
 
-  // 用 handle() 注册，dispose() 时一起注销；严格校验仅允许独立 MCP 设置窗调用，拒绝其它 WebContents 越权
+  // 给窗口的数据。token 不给页面
+  function view() {
+    const { token, tokenFile, clients, ...rest } = controller.status();
+    const targets = connector.TARGETS.map((t) => {
+      const c = clients.find((x) => x.id === t.id);
+      // 写进配置了、也允许了，才算连接好
+      return { id: t.id, name: t.name, on: !!(c && c.allowed) && connector.stateOf(t, process.execPath) === 'on', used: !!(c && c.connected) };
+    });
+    return { ...rest, targets, others: clients.filter((c) => !connector.target(c.id)) };
+  }
+
+  async function connect(id) {
+    const t = connector.target(id);
+    if (!t) return { ok: false, message: '' };
+    const none = connector.missing(t); // 没装的先说，不白问一次
+    if (none) return { ok: false, message: none };
+    if (!controller.allowed(id)) {
+      const answer = await hooks.confirmClient({ name: t.name, known: true, timeoutMs: CONFIRM_TIMEOUT_MS, parent: win });
+      if (answer !== 'allow') return { ok: false, message: '' };
+    }
+    const r = connector.connect(id, bridge(id));
+    if (!r.ok) return r;
+    controller.allow({ id, name: t.name });
+    if (!controller.status().running) await controller.setEnabled(true);
+    return { ok: true, message: '' };
+  }
+
+  function disconnect(id) {
+    const r = connector.disconnect(id);
+    if (r.ok) controller.revoke(id);
+    return { ok: r.ok, message: r.ok ? '' : r.message };
+  }
+
+  // 只接受这个窗口自己发来的消息
   const channels = [];
-  const fromSettings = (e) => !!(win && !win.isDestroyed() && e && e.sender === win.webContents);
+  const fromSettings = (e) => win && !win.isDestroyed() && e.sender === win.webContents;
   const handle = (ch, fn) => {
     ipcMain.removeHandler(ch);
     ipcMain.handle(ch, (e, ...args) => {
       if (!fromSettings(e)) throw new Error('not allowed');
-      return fn(e, ...args);
+      return fn(...args);
     });
     channels.push(ch);
   };
   handle('mcp:status', () => view());
-  handle('mcp:set-enabled', async (_e, on) => { await controller.setEnabled(on); return view(); });
-  handle('mcp:regenerate', async () => { await controller.regenerateToken(); return view(); });
-  // 这些开关打开时不弹说明：随时能关，读对话、读消息、搜客户每次都另有确认，AI 改客户资料可以在「AI 操作记录」里撤销
-  handle('mcp:set-layer2', (_e, on) => { controller.setLayer2(on); return view(); });
-  handle('mcp:set-preview', (_e, on) => { controller.setPreview(on); return view(); });
-  handle('mcp:set-drafts', (_e, on) => { controller.setDrafts(on); return view(); });
-  handle('mcp:set-customers', (_e, on) => { controller.setCustomers(on); return view(); });
-  handle('mcp:revoke-customers', (_e, key) => { controller.customerGate.revoke(key); return view(); });
-  // 辅助工具：不弹窗，设置页上写清楚会发什么出去
-  handle('mcp:set-helpers', (_e, on) => { controller.setHelpers(on); return view(); });
-  handle('mcp:set-customer-edit', (_e, on) => { controller.setCustomerEdit(on); return view(); });
-  // 撤销一条 AI 操作，返回 { view, message }
-  handle('mcp:undo', (_e, id) => {
+  handle('mcp:set-enabled', async (on) => { await controller.setEnabled(on); return view(); });
+  handle('mcp:connect', async (id) => ({ ...await connect(String(id)), view: view() }));
+  handle('mcp:disconnect', (id) => ({ ...disconnect(String(id)), view: view() }));
+  // 自己配的 AI 软件：拒绝过的在这里改成允许，允许过的在这里收回
+  handle('mcp:allow', (id) => {
+    const c = controller.status().clients.find((x) => x.id === id);
+    if (c) controller.allow(c);
+    return view();
+  });
+  handle('mcp:revoke', (id) => { controller.revoke(String(id)); return view(); });
+  // 撤销一条 AI 操作，返回 { view, ok, message }
+  handle('mcp:undo', (id) => {
     const r = typeof id === 'string' ? controller.aiLog.undo(id) : { ok: false, message: '找不到这条记录' };
     return { view: view(), ...r };
   });
-  handle('mcp:revoke', (_e, key) => { controller.gate.revoke(key); return view(); });
-  // 返回有没有真的写进剪贴板：设置窗只在成功时打对勾
-  handle('mcp:copy', (_e, key) => copyText(snippets(controller.status())[key]));
+  // 返回有没有真的写进剪贴板：窗口只在成功时打对勾。还没开就先开，不然复制出去的连不上
+  handle('mcp:copy', async (key) => {
+    if (!controller.status().running) await controller.setEnabled(true);
+    return copyText(snippet(key));
+  });
+
+  // 卸载时：把写进 AI 软件配置里的那一项拿掉，不然它们每次启动都报连不上
+  function disconnectAll() {
+    for (const t of connector.TARGETS) if (connector.stateOf(t, process.execPath) !== 'off') disconnect(t.id);
+  }
 
   function openSettings() {
     if (win && !win.isDestroyed()) { win.show(); win.focus(); return; }
     win = new BrowserWindow({
-      width: 620, height: 680, minimizable: false, maximizable: false, title: 'AI 接口设置',
+      width: 620, height: 680, minimizable: false, maximizable: false, title: '连接 AI 软件',
       webPreferences: { preload: path.join(uiDir, 'preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false },
     });
     win.setMenu(null);
@@ -107,9 +139,10 @@ function setupMcp({ hooks, lockLocalPage, uiDir = __dirname, bridgeArgs, onStatu
     win = null;
     for (const ch of channels) ipcMain.removeHandler(ch);
     await controller.close();
+    sandbox.dispose();
   }
 
-  return { controller, openSettings, closeSettings, init: () => controller.init(), close: () => controller.close(), dispose };
+  return { controller, openSettings, closeSettings, disconnectAll, init: () => controller.init(), close: () => controller.close(), dispose };
 }
 
 module.exports = { setupMcp };

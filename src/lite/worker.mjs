@@ -55,7 +55,7 @@ async function handle(m) {
     case 'read':
       if (s) await s.read(m.jid);
       return undefined;
-    // MCP read_messages：只读本机缓存，不标已读、不联网
+    // AI 接口 wa.messages：只读本机缓存，不标已读、不联网
     case 'findChat':
       if (!s || !s.store) return { ok: false, reason: 'notrunning' };
       return findChat(s.store, m.chat);
