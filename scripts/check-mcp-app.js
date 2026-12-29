@@ -146,7 +146,7 @@ async function main() {
 
     // ---------- 「停止」 ----------
     const busy = operate(agy, "for (;;) { await wa.click('', '搜索'); await wa.click('', '翻译'); }");
-    const pill = await app.until(() => shell.evaluate("[...document.querySelectorAll('.ai-doing')].map((x) => x.innerText.replace(/\\s+/g, ' ')).find((x) => x.startsWith('AGY'))"), 5000);
+    const pill = await app.until(() => shell.evaluate("[...document.querySelectorAll('.ai-doing')].filter((x) => x.checkVisibility()).map((x) => x.innerText.replace(/\\s+/g, ' ')).find((x) => x.startsWith('AGY'))"), 5000);
     await sleep(500);
     t = Date.now();
     await shell.evaluate("[...document.querySelectorAll('.ai-doing button')].at(-1).click()");
