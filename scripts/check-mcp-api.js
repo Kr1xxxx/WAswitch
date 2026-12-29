@@ -234,9 +234,16 @@ async function main() {
   s = await one({ chat: '+31 6 12345678' });
   const s2 = await one({ chat: 'Pieter' });
   check(/没有再发/.test(s.text) && /没有再发/.test(s2.text) && sends().filter((x) => x[1].startsWith('31612345678')).length === 1, `没聊过的号码发完就有了对话，再叫一次认得出是同一条（${s.text}）`);
+  // 新对话记成了隐私编号，内存里查不到号码，只有名字是号码
+  await one({ chat: '+31 6 87654321' });
+  chats.a1.push({ ...chat('+31 6 87654321', '', { me: true, since: 0 }), key: '99887766@lid' });
+  s = await one({ chat: '+31 6 87654321' });
+  check(/没有再发/.test(s.text) && sends().filter((x) => /31687654321|99887766/.test(x[1])).length === 1, `新对话查不到号码也认得出是同一条（${s.text}）`);
   {
     const n = sends().length;
     const no = async (list, want, what) => { const m = await err(send(list)); check(/一条都没发/.test(m) && want.test(m) && sends().length === n, `${what}（${m.replace(/\n/g, ' | ')}）`); };
+    chats.a1.push(chat('Pieter', '31699999999', { archived: true, me: true, since: 0 }));
+    await no([{ account: 'a1', chat: 'Pieter', text: 'x' }], /有 2 个对话叫「Pieter」（有归档的）：\+31612345678、\+31699999999/, '重名的那个已归档：也不猜');
     await no([{ account: 'a1', chat: '0170 1234567', text: 'x' }], /带国家码/, '0 开头的本地写法，末尾和列表里的人一样：不猜，不发');
     await no([{ account: 'a1', chat: '(479) 912-34567', text: 'x' }], /带国家码/, '没写 + 的号码，列表里也没有：不当成国家码 47 发给陌生人');
     await no([{ account: 'a1', chat: '+0170 1234567', text: 'x' }], /带国家码/, '+ 后面是 0：不发');

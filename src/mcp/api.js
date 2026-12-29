@@ -330,12 +330,14 @@ class Api {
       if (r.source === 'visible') throw new Error(`「${acc.name}」这次只读得到列表最上面的对话，不知道有没有重名的，不能按名字发。请写手机号，带国家码。`);
       const c = await this.chat(acc, chat);
       if (fold(c.name) !== fold(chat)) throw new Error(`「${acc.name}」里没有名字正好是「${chat}」的对话，最像的是「${c.name}」${c.number ? `（+${c.number}）` : ''}。确认是这个人就写全名或手机号。`);
+      const same = r.chats.filter((x) => fold(x.name) === fold(c.name)); // 归档的也算：打开、放草稿时会先挑没归档的
+      if (same.length > 1) throw new Error(`「${acc.name}」里有 ${same.length} 个对话叫「${c.name}」${same.some((x) => x.archived) ? '（有归档的）' : ''}：${same.map((x) => plus(x.number) || (x.group ? '群' : '没有号码')).join('、')}。请写手机号，带国家码。`);
       return c;
     }
     const full = /^[\s(]*(\+|00)[\s(]*[1-9]/.test(chat) && normalizePhone(chat);
     const number = full || digits(chat);
     const known = r.chats.filter((c) => !c.group && (c.number || (looksLikePhone(c.name) ? digits(c.name) : '')) === number);
-    if (known.length === 1) return known[0];
+    if (known.length === 1) return full ? { ...known[0], number } : known[0];
     if (!full) throw new Error(`「${chat}」要写全，带国家码，例如 +49 151 12345678。`);
     return { key: '', name: '', number };
   }
