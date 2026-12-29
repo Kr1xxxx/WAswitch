@@ -24,6 +24,7 @@ function log(text) {
 }
 
 let busy = 0;
+let flooded = false;
 const waiting = [];
 function next() {
   while (busy < MAX_BUSY && waiting.length) {
@@ -35,8 +36,11 @@ function next() {
 // args 是 JSON 文字
 function call(name, args) {
   if (String(args).length > MAX_ARGS) return Promise.resolve({ ok: false, error: '参数太长。' });
-  if (waiting.length === MAX_WAITING) ipcRenderer.send('wa:flood');
-  if (waiting.length >= MAX_WAITING) return new Promise(() => {});
+  if (waiting.length >= MAX_WAITING) {
+    if (!flooded) ipcRenderer.send('wa:flood');
+    flooded = true;
+    return new Promise(() => {});
+  }
   return new Promise((done) => { waiting.push({ name: String(name), args: String(args), done }); next(); });
 }
 
