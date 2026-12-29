@@ -9,8 +9,9 @@ module.exports = async function runScript(source, { call, log, signal }) {
       log,
     },
   };
+  const code = compile(source);
   const stop = new Promise((_r, reject) => { signal?.addEventListener('abort', () => reject(new Error('已停止')), { once: true }); });
-  const r = await Promise.race([vm.runInNewContext(compile(source), { window }), stop]);
+  const r = await Promise.race([vm.runInNewContext(code, { window }), stop]);
   if (!r.ok) throw new Error(r.error);
   return r.value;
 };
