@@ -6,6 +6,7 @@ const MAX_LINES = 2000;
 const MAX_CHARS = 80000; // server.js 最后只给 AI 前 40000 字
 const MAX_ARGS = 200000;
 const MAX_BUSY = 64; // 同时进行的调用，多出来的排队
+const MAX_WAITING = 5000; // 排队排到这么多，多半是循环里忘了等结果：让主进程停掉这段脚本，不然它自己的进程会占掉几 GB 内存
 
 let lines = 0;
 let chars = 0;
@@ -34,6 +35,8 @@ function next() {
 // args 是 JSON 文字
 function call(name, args) {
   if (String(args).length > MAX_ARGS) return Promise.resolve({ ok: false, error: '参数太长。' });
+  if (waiting.length === MAX_WAITING) ipcRenderer.send('wa:flood');
+  if (waiting.length >= MAX_WAITING) return new Promise(() => {});
   return new Promise((done) => { waiting.push({ name: String(name), args: String(args), done }); next(); });
 }
 

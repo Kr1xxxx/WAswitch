@@ -88,6 +88,7 @@ async function main() {
   let most = 0;
   let total = 0;
   await calm('不等结果，不停地调用', "for (;;) wa.chats()", { call: async () => { total += 1; busy += 1; most = Math.max(most, busy); await wait(20); busy -= 1; return 1; } });
+  check(/前面加 await/.test(await err(run('for (;;) wa.chats()'))), '不等结果的调用堆太多：停下来，告诉 AI 要加 await');
   check(most <= 64, `同时进行的调用不超过 64 个（最多 ${most} 个，一共 ${total} 次）`);
   await calm('参数特别大', "await wa.chats('x'.repeat(3e8))");
   await calm('返回几百兆', "return 'x'.repeat(3e8)");

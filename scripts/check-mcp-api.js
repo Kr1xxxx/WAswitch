@@ -226,12 +226,12 @@ async function main() {
 
   // ---------- 记录：读了什么、放了什么草稿、改了什么账号 ----------
   const words = log.view().filter((e) => e.text).map((e) => e.text);
-  check(eq(words.slice().sort(), ['给「Jürgen Müller」放了草稿（Sales DE）', '账号「Sales FR」改名为「France」', '删除了账号「France」'].sort()), `放草稿、改账号名、删账号都有记录（${words.join('；')}）`);
+  check(eq(words.slice().sort(), ['打开了「+491519998877」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '给「Jürgen Müller」放了草稿（Sales DE）', '账号「Sales FR」改名为「France」', '删除了账号「France」'].sort()), `打开对话、放草稿、改账号名、删账号都有记录（${words.join('；')}）`);
   {
     const one = new Api({ hooks, log, client: 'AGY', now: () => NOW });
     for (const c of ['Jürgen Müller', 'Archived', 'Muted', 'Done', 'Done']) await one.messages({ account: 'a1', chat: c });
     await one.chats({});
-    check(one.readText() === '读了「Jürgen Müller」（Sales DE）、「Archived」（Sales DE）、「Muted」（Sales DE）等 4 个对话，看了对话列表', `读了哪些写成一句话（${one.readText()}）`);
+    check(one.readText() === '读了「Jürgen Müller」（Sales DE）、「Archived」（Sales DE）、「Muted」（Sales DE）、「Done」（Sales DE），看了对话列表', `读了哪些写成一句话（${one.readText()}）`);
     let t = 1000;
     const l2 = new AiLog({ dir: fs.mkdtempSync(path.join(dir, 'log-')), hooks, now: () => t });
     l2.note({ op: 'read', client: 'AGY', text: '看了对话列表' });

@@ -78,12 +78,11 @@ class Api {
   readText() {
     const names = [...this.seen.chats.values()];
     return [
-      names.length ? `读了${names.slice(0, 3).join('、')}${names.length > 3 ? `等 ${names.length} 个对话` : ''}` : '',
+      names.length ? `读了${names.join('、')}` : '',
       ...this.seen.lists,
     ].filter(Boolean).join('，');
   }
 
-  opened(acc, name) { this.seen.chats.set(`${acc.id}|${name}`, `「${name}」（${acc.name}）`); }
 
   // ---- 找账号、找对话 ----
   account(q) {
@@ -229,7 +228,7 @@ class Api {
         ? `「${acc.name}」这次读不到「${c.name}」的消息：WhatsApp 页面可能改版了，只能读正开着的那个对话。可以在 act 里用 wa.open 打开它再读，打开后客户会看到已读。`
         : `「${acc.name}」读「${c.name}」失败：${readFail(r && r.reason)}。`);
     }
-    this.opened(acc, c.name);
+    this.seen.chats.set(`${acc.id}|${c.name}`, `「${c.name}」（${acc.name}）`);
     if (r.more && r.messages.length < n) {
       this.warn?.(`「${c.name}」只读到 ${r.messages.length} 条，更早的 WhatsApp 还没载入。真的需要时在 act 里用 wa.open 打开它再读，打开后客户会看到已读。`);
     }
@@ -320,7 +319,8 @@ class Api {
     if (r.result === 'busy') throw new Error('窗口顶部还有一个请求在等用户处理，等用户处理完再试。');
     if (r.result === 'gone' || r.result === 'failed') throw new Error(OPEN_FAIL[r.result === 'gone' ? 'gone' : r.reason] || OPEN_FAIL.no_chat);
     if (r.result === 'pending') return `${r.why || '用户正在使用 WAswitch'}，已在窗口顶部问要不要打开。不用再调一次。`;
-    this.opened(acc, name || `+${phone}`);
+    // 打开了客户就看到已读：做完马上记，脚本后来被停掉也有
+    this.log.note({ op: 'open', client: this.client, text: `打开了「${name || `+${phone}`}」（${acc.name}）` });
     if (r.result === 'already') return `「${acc.name}」里${who}的对话本来就开着。`;
     if (r.unconfirmed) return '已打开一个对话，但看不出号码，请用户看一眼是不是这个客户。';
     return `已在「${acc.name}」打开${who}的对话${acc.mode === 'lite' && !r.found ? '（本机还没有聊天记录）' : ''}。`;

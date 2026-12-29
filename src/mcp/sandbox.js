@@ -48,8 +48,9 @@ function createSandbox({ uiDir }) {
       const stop = new Promise((_r, reject) => { signal?.addEventListener('abort', () => reject(new Error('已停止')), { once: true }); });
       const late = new Promise((_r, reject) => { timer = setTimeout(() => reject(Object.assign(new Error(`脚本跑了 ${Math.round(timeoutMs / 1000)} 秒还没完，已停下。`), { timeout: true })), timeoutMs); });
       const gone = new Promise((_r, reject) => { wc.once('render-process-gone', () => reject(new Error('脚本的运行环境退出了（可能占用内存太多）。'))); wc.once('destroyed', () => reject(new Error('AI 接口已关闭。'))); });
+      const flood = new Promise((_r, reject) => { wc.ipc.once('wa:flood', () => reject(new Error('没等结果的调用堆了太多，已停下。每次 wa.xxx 前面加 await。'))); });
       const work = wc.loadURL(PAGE).then(() => wc.executeJavaScript(code, false));
-      const r = await Promise.race([work, late, gone, stop]);
+      const r = await Promise.race([work, late, gone, stop, flood]);
       stuck = false;
       if (!r || !r.ok) throw new Error((r && r.error) || '脚本出错');
       return r.value;
