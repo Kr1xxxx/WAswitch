@@ -20,6 +20,8 @@ const DE = [
   { name: 'Anna Müller', phone: '4915111110001', unread: 2, msgs: [{ min: 300, me: true, body: 'Here is our price list.' }, { min: 95, body: 'Thanks! Do you ship to Berlin?' }, { min: 90, body: 'And how long does it take?' }] },
   { name: 'Lukas Weber', phone: '4915111110002', msgs: [{ min: 400, body: 'Hello' }, { min: 380, me: true, body: 'Hi Lukas, catalog attached.' }] },
   { name: 'Emma Schneider', phone: '4915111110003', msgs: [{ min: 500, body: 'Can I get a discount for 50 trays?' }] },
+  // 都回过了，排在后面：要翻列表才看得见
+  ...Array.from({ length: 40 }, (_, i) => ({ name: `Customer ${i}`, phone: `49151222200${String(i).padStart(2, '0')}`, msgs: [{ min: 1000 + i, me: true, body: 'Thanks!' }] })),
 ];
 const FR = [
   { name: 'Camille Laurent', phone: '33612340001', unread: 1, msgs: [{ min: 40, body: 'Bonjour, vous avez des échantillons ?' }] },
@@ -113,6 +115,19 @@ async function main() {
     check(!r.isError && got.join('|') === ['Sales DE>Anna Müller:Hi Anna, yes, we ship to Berlin.', 'Sales DE>Emma Schneider:Hi Emma, 5% for 50 trays.', 'Sales FR>Camille Laurent:Bonjour Camille, oui, bien sûr.\nQuelle adresse ?'].join('|'), `给两个号的 3 个客户各发一条，都发给对的人，一字不差（${Date.now() - t} 毫秒；${got.join('；')}）`);
     r = await look(codex, { script: "return (await wa.waiting()).map((w) => w.chat)" });
     check(!/Anna|Emma|Camille/.test(text(r).split('完成：')[0]), '回过的客户不再列在「没回」里');
+
+    // 屏幕上开着的是 Sales FR。没聊过的号码要重新加载页面才打得开；做到一半用户又切了号：两种时候页面都不能睡着，睡着的页面点了没反应
+    let from = app.sent.length;
+    r = await send(codex, [{ account: 'Sales DE', chat: '+49 160 5550101', text: 'Hi, our catalog.' }, { account: 'Sales DE', chat: '+49 160 5550102', text: 'Hi, our price list.' }]);
+    check(!r.isError && app.sent.slice(from).map((m) => `${m.from}>${m.body}`).join('|') === 'Sales DE>Hi, our catalog.|Sales DE>Hi, our price list.', `不在屏幕上的号，给两个没聊过的号码也发得出去（${text(r).split('\n').slice(0, 2).join('；')}）`);
+    from = app.sent.length;
+    const loads = app.hits.length;
+    await shell.evaluate("window.wa.switchTo('1')");
+    await sleep(500);
+    const going = send(codex, ['Customer 20', 'Customer 30', 'Customer 38'].map((c) => ({ account: 'Sales DE', chat: c, text: `Hi ${c}` })));
+    for (const id of ['2', '1', '2']) { await sleep(id === '1' ? 1500 : 150); await shell.evaluate(`window.wa.switchTo('${id}')`); }
+    r = await going;
+    check(!r.isError && app.sent.slice(from).map((m) => m.to).join('、') === 'Customer 20、Customer 30、Customer 38' && app.hits.length === loads, `要翻列表才看得见的 3 个客户，发到一半用户切走、切回、再切走：都发出去，不重新加载页面（重新加载 ${app.hits.length - loads} 次；${text(r).split('\n').slice(0, 3).join('；')}）`);
 
     // ---------- 操作每一页 ----------
     r = await operate(agy, `const out = [];

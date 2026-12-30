@@ -237,12 +237,12 @@ class Api {
     const r = await this.hooks.readMessages(acc.id, c, n);
     if (!r || !r.ok) {
       throw new Error(r && r.reason === 'not_open'
-        ? `「${acc.name}」这次读不到「${c.name}」的消息：WhatsApp 页面可能改版了，只能读正开着的那个对话。可以在 act 里用 wa.open 打开它再读，打开后客户会看到已读。`
+        ? `「${acc.name}」这次读不到「${c.name}」的消息：WhatsApp 页面可能改版了，只能读正开着的那个对话。可以在 act 里用 wa.open 打开它再读，打开后客户可能会看到已读。`
         : `「${acc.name}」读「${c.name}」失败：${readFail(r && r.reason)}。`);
     }
     this.seen.chats.set(`${acc.id}|${c.name}`, `「${c.name}」（${acc.name}）`);
     if (r.more && r.messages.length < n) {
-      this.warn?.(`「${c.name}」只读到 ${r.messages.length} 条，更早的 WhatsApp 还没载入。真的需要时在 act 里用 wa.open 打开它再读，打开后客户会看到已读。`);
+      this.warn?.(`「${c.name}」只读到 ${r.messages.length} 条，更早的 WhatsApp 还没载入。真的需要时在 act 里用 wa.open 打开它再读，打开后客户可能会看到已读。`);
     }
     return r.messages.map((m) => ({ me: m.me, time: stamp(m.at), text: m.text, ...(m.sender ? { sender: m.sender } : {}), ...(ACKS[m.ack] ? { status: ACKS[m.ack] } : {}) }));
   }
@@ -532,7 +532,7 @@ const METHODS = [
   { name: 'translate', params: ['text', 'to', 'from', 'mode'], doc: '翻译一段文字，返回译文。to 如 en、de、中文' },
   { name: 'page', params: ['page'], doc: '页面现在的样子：一行一样东西，能点能填的前面有编号 @12。page 填账号是它的 WhatsApp 页面，不填是 WAswitch 自己的窗口' },
   { name: 'waitFor', params: ['page', 'text', 'seconds'], doc: '等页面上出现这些字（默认最多 10 秒），返回那时的样子' },
-  { name: 'open', act: true, params: ['account', 'chat'], doc: '打开对话（客户会看到已读），不切换窗口。只是要看消息用 wa.messages，不用打开' },
+  { name: 'open', act: true, params: ['account', 'chat'], doc: '打开对话（客户可能会看到已读），不切换窗口。只是要看消息用 wa.messages，不用打开' },
   { name: 'draft', act: true, params: ['account', 'chat', 'text'], doc: '把写好的回复放进这个对话的输入框，不发送。可以给几个对话各放一条' },
   { name: 'show', act: true, params: ['account'], doc: '窗口切到这个账号' },
   { name: 'saveCustomer', act: true, params: ['id', 'account', 'phone', 'name', 'tags', 'addTags', 'removeTags', 'note', 'appendNote', 'followUpAt'], doc: '新建或修改客户资料，给一个对象。给 id，或 account + phone；没有这个客户就新建。followUpAt 如 2026-11-03T10:00，空字符串清除。用户能撤销' },

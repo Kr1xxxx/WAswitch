@@ -189,7 +189,10 @@ module.exports = function pageLib(cfg) {
   const EDIT = '[contenteditable="true"],textarea,input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit])';
   // 点哪里：先滚到看得见，再挑一个真的点得到它、又不落在里面别的按钮上的位置
   function point(el) {
+    const was = el.getBoundingClientRect();
     el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    const is = el.getBoundingClientRect();
+    const moved = Math.abs(is.top - was.top) > 1 || Math.abs(is.left - was.left) > 1; // 刚滚过来的，列表还会重画
     const all = el.getClientRects();
     const r = [...all].find((x) => x.width >= 1 && x.height >= 1) || el.getBoundingClientRect();
     const v = meet(view(), r);
@@ -204,7 +207,7 @@ module.exports = function pageLib(cfg) {
       if (!hit || !(el.contains(hit) || hit.contains(el))) { cover = cover || hit; continue; }
       const inner = hit.closest('button,a[href],input,textarea,select,[role="button"],[role="checkbox"]');
       if (inner && inner !== el && el.contains(inner)) continue;
-      return { x, y, iw: innerWidth, ih: innerHeight };
+      return { x, y, iw: innerWidth, ih: innerHeight, ...(moved ? { moved } : {}) };
     }
     return { error: cover ? `被「${cut(clean(cover.getAttribute('aria-label') || cover.textContent) || cover.tagName.toLowerCase(), 40)}」挡住了，先关掉它` : '点不到，它里面全是别的按钮' };
   }
@@ -312,6 +315,16 @@ module.exports = function pageLib(cfg) {
     return at && !at.error ? at : null;
   }
 
+  // 画出来没有。没画过的页面收得到鼠标移动，点击和按键会被浏览器直接丢掉。
+  // 窗口收在托盘里时没有「第一次画出来」的记录，看它是不是一帧一帧在画：卡住的页面最多跑两三帧就停
+  const FRAMES = 8;
+  let ran = -1;
+  const drawn = () => {
+    if (performance.getEntriesByType('paint').length) return true;
+    if (ran < 0) { ran = 0; const next = () => { ran += 1; if (ran < FRAMES) requestAnimationFrame(next); }; requestAnimationFrame(next); }
+    return ran >= FRAMES;
+  };
+
   // 点了没反应时写进日志的：页面收到几次按下、几次点击，多大，有没有开着对话。不含名字和聊天
   const heard = { mousedown: 0, click: 0 };
   for (const t of Object.keys(heard)) document.addEventListener(t, () => { heard[t] += 1; }, true);
@@ -330,5 +343,5 @@ module.exports = function pageLib(cfg) {
     return performance.now() - watch.at;
   }
 
-  return { snapshot, aim, count: () => seq, focused, value, keySends, choose, scroll, has, blank, row, list, box, sendButton, state, quiet };
+  return { snapshot, aim, count: () => seq, focused, value, keySends, choose, scroll, has, blank, row, list, box, sendButton, drawn, state, quiet };
 };

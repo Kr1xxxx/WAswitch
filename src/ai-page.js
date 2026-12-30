@@ -26,6 +26,7 @@ const WAIT_USER_MS = 18 * 1000;
 const OPEN_MS = 5000; // 点了对话那一行，最多等这么久打开（一半的时候还没开就再点一次）
 const CONFIRM_MS = 8000; // 按了发送，最多等这么久看到它发出去
 const CALL_MS = 4000;
+const DRAW_MS = 8000; // 页面还没画出第一帧时，最多等这么久
 const KEYS = { enter: 'Enter', escape: 'Escape', esc: 'Escape', tab: 'Tab', arrowup: 'Up', arrowdown: 'Down', arrowleft: 'Left', arrowright: 'Right', up: 'Up', down: 'Down', left: 'Left', right: 'Right', pageup: 'PageUp', pagedown: 'PageDown', home: 'Home', end: 'End', backspace: 'Backspace', delete: 'Delete', space: 'Space' };
 
 const squash = (s) => String(s || '').replace(/[\u200b-\u200f\ufe0f]/g, '').replace(/\s+/g, ' ').trim();
@@ -103,7 +104,12 @@ function createAiPages(deps) {
     wc.setBackgroundThrottling(false); // 每次都设：用户切号时会改回去
     if (s.awake) return false;
     s.awake = true;
-    if (!s.sized) { s.sized = true; deps.giveSize(wc); }
+    if (!s.sized) {
+      s.sized = true;
+      deps.giveSize(wc);
+      // 整页重新加载后换了一个新的画面，它又是睡着的：再叫醒一次，不然什么都不画，点了也没反应
+      wc.on('did-navigate', () => { if (s.awake && !wc.isDestroyed()) wc.setBackgroundThrottling(false); });
+    }
     try {
       if (!wc.debugger.isAttached()) { wc.debugger.attach('1.3'); s.detach = true; }
       if (!s.ack) {
@@ -130,6 +136,27 @@ function createAiPages(deps) {
       if (s.detach) { s.detach = false; try { wc.debugger.detach(); } catch { /* 已经断开 */ } }
     }, deps.pace === 0 ? 50 : REST_MS);
     s.rest.unref?.();
+  }
+
+  // 等页面画完两帧
+  const frames = (wc) => deps.waPage.runIsolated(wc, 'new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(() => r(1))); })', { timeout: 1000, caller: 'aiPage', observe: false });
+  // 等页面画出第一帧：在这之前点击和按键会被浏览器直接丢掉（刚加载完、电脑慢的时候）
+  async function drawn(id, wc, step) {
+    const until = Date.now() + DRAW_MS;
+    while (!await call(id, wc, 'drawn')) {
+      if (Date.now() > until) { deps.log?.(`AI 等了 ${DRAW_MS / 1000} 秒，页面还没画出来`); return; }
+      await step();
+      await wait(50);
+    }
+  }
+  // 找到要点的位置。要滚一下才看得见的，等列表重画完再量一次：不然按下和松开会落在两样东西上，不算点击
+  async function locate(id, wc, fn, target) {
+    const at = await call(id, wc, fn, target);
+    if (!at || !at.moved) return at;
+    await frames(wc);
+    if (!at.ref) return call(id, wc, fn, target);
+    const again = await call(id, wc, fn, at.ref);
+    return again.error ? call(id, wc, fn, target) : again;
   }
 
   // ---- 找页面 ----
@@ -189,8 +216,8 @@ function createAiPages(deps) {
       };
       const woke = await wake(wc);
       try {
-        // 刚醒的页面第一帧会按新的大小重排，点早了会落空：等它画完两帧
-        if (woke && id) await deps.waPage.runIsolated(wc, 'new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(() => r(1))); })', { timeout: 1000, caller: 'aiPage', observe: false });
+        await drawn(id, wc, step);
+        if (woke && id) await frames(wc); // 刚醒的页面第一帧会按新的大小重排，点早了会落空
         return await fn({ wc, step });
       } finally { sleepSoon(wc); }
     };
@@ -274,7 +301,7 @@ function createAiPages(deps) {
       await settle(id, wc);
       return { name: item.label, text: await seen(id, wc) };
     }
-    const at = await call(id, wc, 'aim', String(target));
+    const at = await locate(id, wc, 'aim', String(target));
     if (at.error) throw await notFound(id, wc, at);
     if (at.send && !send) throw new Error(`「${at.name || target}」是发送按钮。发消息用 send 工具：文字写明 account、chat、text；转发、图片这类已经准备好的，写 account 和 target: '${at.ref}'。`);
     if (send && !at.send) throw new Error(`「${at.name || target}」不是发送按钮。点别的用 operate。`);
@@ -288,7 +315,7 @@ function createAiPages(deps) {
   const fill = (id, target, text, { signal } = {}) => hold(id, signal, async ({ wc, step }) => {
     await step(id ? GAP_MS : null);
     stateOf(wc).menu = null;
-    const at = await call(id, wc, 'aim', String(target));
+    const at = await locate(id, wc, 'aim', String(target));
     if (at.error) throw await notFound(id, wc, at);
     if (at.select) {
       const r = await call(id, wc, 'choose', at.ref, String(text));
@@ -385,7 +412,7 @@ function createAiPages(deps) {
   }
   // 在左侧列表里点那一行；不在这一屏就从头往下翻
   async function clickRow(id, wc, chat, step) {
-    let at = await call(id, wc, 'row', chat.name);
+    let at = await locate(id, wc, 'row', chat.name);
     let home = null;
     if (at.n !== 1) {
       home = (await call(id, wc, 'list', 'top')).at;
@@ -393,7 +420,7 @@ function createAiPages(deps) {
       for (let i = 0; i < 40 && Date.now() < until; i += 1) {
         await step();
         await wait(deps.pace === 0 ? 40 : 120);
-        at = await call(id, wc, 'row', chat.name);
+        at = await locate(id, wc, 'row', chat.name);
         if (at.n === 1 || !(await call(id, wc, 'list', 'next')).moved) break;
       }
     }
@@ -401,7 +428,7 @@ function createAiPages(deps) {
     let ok = false;
     for (let i = 0; i < 2 && !ok && at.n === 1; i += 1) {
       await step(GAP_MS);
-      const now = await call(id, wc, 'row', chat.name); // 等的这一会儿来了新消息，那一行可能换了位置
+      const now = await locate(id, wc, 'row', chat.name); // 等的这一会儿来了新消息，那一行可能换了位置
       if (now.n !== 1) break;
       await step();
       await tap(id, wc, now);
@@ -435,6 +462,7 @@ function createAiPages(deps) {
     const b = await call(id, wc, 'box');
     if (b && squash(b.text)) throw new Error(`「${deps.findAcc(id)?.name}」现在开着的对话里有没发的字。打开 +${chat.number} 要重新加载页面，会丢掉，请用户先处理。`);
     if (!await deps.navigate(id, chat.number)) throw new Error(`没能打开 +${chat.number} 的对话。这个号码可能没有注册 WhatsApp，或者网络慢，请用户看一眼。`);
+    await drawn(id, wc, step);
     if (!await waitOpen(id, wc, chat, step)) throw new Error(`打开了一个对话，但认不出是不是 +${chat.number}，先没往下做。请用户看一眼。`);
   }
 
@@ -512,7 +540,7 @@ function createAiPages(deps) {
       const before = await mine(id, chat, text);
       await step(BEFORE_SEND_MS);
       const b = await call(id, wc, 'box');
-      const btn = await call(id, wc, 'sendButton');
+      const btn = await locate(id, wc, 'sendButton');
       if (!b || squash(b.text) !== squash(text) || !await isOpen(id, wc, chat)) throw new Error('发之前核对，对话或输入框里的字变了，没有发。');
       if (!btn && !b.focus && await deps.waPage.focusCompose(wc, 0) !== 'compose') throw new Error('找不到发送按钮，没有发。');
       await step();
@@ -534,7 +562,10 @@ function createAiPages(deps) {
     });
   }
 
-  return { watch, byAi, byAiNow, takeMenu, page, click, fill, press, scroll, waitFor, open, draft, send };
+  // AI 正在用这个页面：切号、收进托盘时不能让它睡（main.js 的 syncThrottling）
+  const awake = (wc) => !!wc && !!states.get(wc)?.awake;
+
+  return { watch, awake, byAi, byAiNow, takeMenu, page, click, fill, press, scroll, waitFor, open, draft, send };
 }
 
 module.exports = { createAiPages };

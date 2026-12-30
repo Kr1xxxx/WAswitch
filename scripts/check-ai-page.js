@@ -263,6 +263,19 @@ async function main() {
   await ai.open('b', await chat('b', 'Lukas Weber'));
   check(navs === navs0 && JSON.stringify(await js(b, 'window.__opened')) === '["Lukas Weber"]', `点空了会再点一下，不重新加载页面（重新加载 ${navs - navs0} 次）`);
 
+  // 页面刚加载完、还没画出第一帧（电脑慢、显卡进程还没起来）：这时候的点击会被浏览器直接丢掉，要等画出来再点
+  if (process.platform !== 'win32') {
+    const gpu = app.getAppMetrics().find((p) => p.type === 'GPU').pid;
+    process.kill(gpu, 'SIGSTOP');
+    setTimeout(() => process.kill(gpu, 'SIGCONT'), 2500);
+    await reset('b');
+    await js(b, "window.__early = []; addEventListener('mousedown', () => window.__early.push(!performance.getEntriesByType('paint').length), true); true");
+    t = Date.now();
+    await ai.open('b', await chat('b', 'Lukas Weber'));
+    s = await js(b, 'JSON.stringify([window.__opened, window.__early])');
+    check(s === '[["Lukas Weber"],[false]]', `页面还没画出来时先等着，画出来再点（${Date.now() - t} 毫秒，${s}）`);
+  }
+
   // WhatsApp 改版、看不出现在开着哪个对话时：名字不重复的照常发，有重名的不发
   await reset('b', { fault: 'blind' });
   r = await ai.send('b', await chat('b', 'Lukas Weber'), 'Hi Lukas');

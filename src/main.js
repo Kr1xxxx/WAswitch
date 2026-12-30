@@ -1482,7 +1482,7 @@ const aiPages = createAiPages({
     const v = views.get(id);
     if (v?.webContents !== wc) { wc.setBackgroundThrottling(true); return; }
     throttled.delete(v);
-    memory.syncBackgroundThrottling([[id, v]], { isVisible: viewVisible, throttled });
+    syncThrottling([[id, v]]);
   },
   liteOpen: (id, jid) => { liteOpen.set(id, jid); syncLiteWatch(); pushState(); },
   liteFill,
@@ -2121,6 +2121,8 @@ function checkFollowUps() {
 // 后台降级：所有非当前可见网页号开启后台节流（省内存省电），当前可见网页号恢复前台不节流。
 // 离开账号页时保持页面尺寸不变，切回时不重排；后台收消息推送和未读红点不受影响。
 const throttled = new WeakMap(); // 账号页面 -> 现在是否允许后台节流（页面重建后重新设）
+// AI 正在用的页面和看得见的一样，不节流
+const syncThrottling = (list) => memory.syncBackgroundThrottling(list, { isVisible: (id) => viewVisible(id) || aiPages.awake(views.get(id)?.webContents), throttled });
 const viewVisible = (id) => winShown() && viewShown(id);
 let lastViewBounds = null;
 let laidFor = ''; // 上次排版时显示着的网页号
@@ -2177,7 +2179,7 @@ function layout() {
     view.setVisible(viewShown(id));
     memoryManager.markBackground(id, !current || winHidden);
   }
-  memory.syncBackgroundThrottling(views, { isVisible: viewVisible, throttled });
+  syncThrottling(views);
   trIpc.layoutFloat();
   selTr.sync();
   syncLiteWatch();
@@ -3256,7 +3258,7 @@ async function createView(acc, loadDelay = 0) {
   if (!winAlive()) { view.webContents.close(); return; }
   win.contentView.addChildView(view);
   views.set(acc.id, view);
-  memory.syncBackgroundThrottling([[acc.id, view]], { isVisible: viewVisible, throttled });
+  syncThrottling([[acc.id, view]]);
   watchBlank(acc, view, ses);
   // 切走时正在放的语音放完了再静音；点进页面、开始放语音时也按当下看没看着重新对一遍
   wc.on('audio-state-changed', syncWaSound);
