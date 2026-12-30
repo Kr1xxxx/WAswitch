@@ -524,7 +524,8 @@ class Api {
     return how;
   }
 
-  async saveCustomer(a) {
+  async saveCustomer(args) {
+    const a = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== null)); // null 当没给，不是清空
     const acc = a.account ? this.account(a.account) : null;
     if (this.hooks.crmOn()) {
       const peer = a.phone ? normalizePhone(a.phone) : '';

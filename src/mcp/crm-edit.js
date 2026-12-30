@@ -55,6 +55,7 @@ async function edit({ hooks, log, client, signal, args: a, peer }) {
   if (a.note !== undefined && a.appendNote) throw new Error('note 是整体替换，不能和 appendNote 一起用。');
   if (!a.id && !peer) throw new Error('要给 id，或者给带国家码的 phone。');
   const got = await hooks.crmGet({ id: a.id ? String(a.id) : '', peer });
+  if (signal && signal.aborted) throw new Error('已停止');
   if (!got.ok) throw new Error(`${got.text || '没读到客户资料'}。`);
   if (got.customers.length > 1) throw new Error(`这个号码有 ${got.customers.length} 位客户：${got.customers.map((c) => `${c.name}（id ${c.id}）`).join('、')}。请填 id。`);
   const cur = got.customers[0] || null;

@@ -5,6 +5,7 @@
 //   fault（测出错）：'stuck' 按发送没反应 | 'queue' 发出去一直排队 | 'fail' 发失败 | 'jump' 一打字就跳到别的对话 | 'slow' 点了对话 600 毫秒才打开 | 'lost' 发了但内存里读不到
 //     | 'miss' 第一次按下那一刻列表重画，这一下落空
 //     | 'blind' 看不出现在开着哪个对话：内存里没标，消息编号是新版的，不带号码
+//     | 'cover' 出文件预览时，顶栏和消息从页面上拿掉（'blind'、'dropjump' 也这样）| 'dragjump' 文件拖到上面还没放下，跳到别的对话 | 'dropjump' 放下那一刻跳到别的对话
 // 发出去的记在 window.__sent；打开过的对话记在 window.__opened
 // 看得见又有焦点时，开着的对话算已读（照 WhatsApp 的做法），记在 window.__read；window.__receive(号码, 文字) 是客户又发来一条
 const installMemory = require('./wa-memory');
@@ -125,26 +126,33 @@ function run({ chats, openPhone, fault, isNew }) {
   }
   // 文件拖进对话：先盖一层「放在这里」，放下以后出预览，按预览上的发送才发出去。发了的记在 window.__sent：[文件] 名字 (大小)
   let over = null;
+  const jump = () => { over = null; show(chats.find((x) => x !== open)); };
   addEventListener('dragenter', (e) => {
     e.preventDefault();
     if (over || !e.target.closest?.('#main') || !e.dataTransfer.types.includes('Files')) return;
     document.querySelector('#main').insertAdjacentHTML('beforeend', '<div id="over" style="position:absolute;inset:0 0 0 300px;background:white">Drag file here</div>');
     over = document.querySelector('#over');
+    if (window.__fault === 'dragjump') { window.__fault = ''; setTimeout(jump, 50); }
   });
   addEventListener('dragover', (e) => e.preventDefault());
+  addEventListener('dragleave', (e) => { if (over && !e.relatedTarget?.closest?.('#main')) { over.remove(); over = null; } }); // 拖出对话区才收掉
   addEventListener('drop', async (e) => {
     e.preventDefault();
     const f = e.target === over && e.dataTransfer.files[0];
     over?.remove();
     over = null;
     if (!f || window.__fault === 'nofile') return;
+    if (window.__fault === 'dropjump') jump();
     const c = open;
     const body = await f.text();
+    const cover = ['cover', 'blind', 'dropjump'].includes(window.__fault);
+    if (cover) document.querySelectorAll('#main header, #main [role="application"]').forEach((x) => x.remove());
+    const close = () => { document.querySelector('#preview').remove(); if (cover) show(c); };
     document.querySelector('#app').insertAdjacentHTML('beforeend', `<div id="preview" style="position:absolute;inset:0 0 0 300px;background:white"><button aria-label="Close">x</button><span>${esc(f.name)}</span><div role="button" tabindex="0" aria-label="Send" style="position:absolute;right:20px;bottom:20px"><span data-icon="wds-ic-send-filled"><svg width="24" height="24"></svg></span></div></div>`);
-    document.querySelector('#preview [aria-label="Close"]').onclick = () => document.querySelector('#preview').remove();
+    document.querySelector('#preview [aria-label="Close"]').onclick = close;
     document.querySelector('#preview [aria-label="Send"]').onclick = () => {
       if (window.__fault === 'stuck') return;
-      document.querySelector('#preview').remove();
+      close();
       add(c, `[文件] ${f.name} (${body.length})`, { type: /^image\//.test(f.type) ? 'image' : 'document', filename: f.name });
     };
   });

@@ -82,6 +82,6 @@ function parseFollowUp(v, now) {
   return { at };
 }
 
-const cleanTag = (t, n = 20) => String(t).replace(/\s+/g, ' ').trim().slice(0, n);
+const cleanTag = (t, n = 20) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 
 module.exports = { normLang, phoneDigits, localNow, daypart, LANG_NAMES, PLAIN_MODE, parseFollowUp, cleanTag };

@@ -574,7 +574,8 @@ function setupCustomerIpc(ctx, opts = {}) {
     return r;
   }
 
-  async function save(data) {
+  // undoBar：存完在底部给「撤销」。AI 存的不给，「撤销」只记最近一次，会顶掉用户自己刚做的；AI 的在「AI 操作记录」里撤
+  async function save(data, { undoBar = true } = {}) {
     sync();
     if (!gate()) return { error: { kind: 'off', text: '', until: 0 } };
     if (!isObj(data) || typeof data.id !== 'string' || !data.id || !Number.isSafeInteger(data.version) || !isObj(data.fields) || !Object.keys(data.fields).length) {
@@ -597,7 +598,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     if (r.ok && !r.same && r.customer.version !== data.version) {
       const keys = Object.keys(data.fields);
       const old = pick(base, keys);
-      if (Object.keys(old).length === keys.length && ctx.offerUndo) {
+      if (undoBar && Object.keys(old).length === keys.length && ctx.offerUndo) {
         ctx.offerUndo({ kind: 'crm', where: 'panel', text: '已保存客户资料' }, () => { undoSave({ id: data.id, keys, old, saved: r.customer, peer, accId: snapAcc, chatKey: snapChatKey, snapMember }); });
       }
     }
@@ -860,11 +861,12 @@ function setupCustomerIpc(ctx, opts = {}) {
     const known = id ? searchPool.get(poolKeyOf(id)) : null;
     const num = peer || (known ? phonesOf(known).find((x) => PEER.test(x)) : '') || '';
     if (!num) return { ok: true, peer: '', customers: known ? [known] : [], can: cloneCan(lastCan) };
+    if (!PEER.test(num)) return { ok: false, text: '号码不对，要写全，带国家码，例如 +49 151 12345678' };
     const r = await aiLookup([num], { fresh: true });
     if (!r.ok) return r;
     return { ok: true, peer: num, customers: id ? r.by[num].filter((c) => c.id === id) : r.by[num], can: cloneCan(lastCan) };
   }
-  const ai = { on: () => { sync(); return gate() && !ctx.locked; }, lookup: (peers) => aiLookup(peers), get: aiGet, search: (query, max) => searchCustomers({ query, max }), save, create };
+  const ai = { on: () => { sync(); return gate() && !ctx.locked; }, lookup: (peers) => aiLookup(peers), get: aiGet, search: (query, max) => searchCustomers({ query, max }), save: (data) => save(data, { undoBar: false }), create };
 
   // 会话级手动关联（仅限无号码 / 群聊状态 C，绝不改写来财电话字段）
   function bindChat(data) {

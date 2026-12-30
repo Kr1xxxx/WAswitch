@@ -262,6 +262,25 @@ async function main() {
   await reset('b', { fault: 'nofile' });
   r = await fails(ai.sendFile('b', await chat('b', 'Anna Müller'), pdf));
   check(r.ok && /没等到预览，没有发/.test(r.text) && !(await sent(b)).length, `文件没放进去：${r.text}`);
+  await reset('b', { fault: 'cover' });
+  s = await ai.sendFile('b', await chat('b', 'Lukas Weber'), pdf);
+  check(s === 'sent' && (await sent(b)).join() === 'Lukas Weber,[文件] Price list 2026.pdf (13)', '预览出来后顶栏和消息都读不到：按内存里记的对话核对，照样发对人');
+  for (const [fault, what] of [['dragjump', '放下之前页面换到别的对话'], ['dropjump', '放下那一刻页面换到别的对话，预览又盖住顶栏'], ['blind', '预览出来后，顶栏和内存里都看不出开着谁']]) {
+    await reset('b', { fault });
+    r = await fails(ai.sendFile('b', await chat('b', 'Anna Müller'), pdf));
+    const left = await js(b, "!!document.querySelector('#preview')");
+    check(r.ok && (fault === 'dragjump' ? /切走/ : /没有发/).test(r.text) && !(await sent(b)).length && left === (fault !== 'dragjump') && !await js(b, "!!document.querySelector('#over')"), `${what}：不发（${r.text}，预览${left ? '还' : '没'}开着）`);
+  }
+  await reset('b');
+  const lockIt = until(() => js(b, "!!document.querySelector('#over')"), 5000).then(() => { locked = true; });
+  r = await fails(ai.sendFile('b', await chat('b', 'Anna Müller'), pdf));
+  await lockIt;
+  locked = false;
+  check(r.ok && /锁定/.test(r.text) && !(await sent(b)).length && await until(() => js(b, "!document.querySelector('#over, #preview')"), 1000), `拖到一半锁屏：不放下，页面上不留东西（${r.text}）`);
+  b.webContents.setZoomFactor(1.5);
+  r = await ai.sendFile('b', await chat('b', 'Anna Müller'), pdf).catch((e) => e.message);
+  b.webContents.setZoomFactor(1);
+  check(r === 'sent' && (await sent(b)).length === 1, `页面放大到 150%，文件照样放得进去（${r}）`);
   r = await fails(ai.sendFile('l', { key: 'x', name: 'Jonas' }, pdf));
   check(r.ok && /轻量号还不能发文件/.test(r.text), '轻量号：说明只能发文字');
 

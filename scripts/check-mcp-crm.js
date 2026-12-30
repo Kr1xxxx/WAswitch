@@ -81,7 +81,7 @@ async function main() {
   // ---------- 改 ----------
   r = await wa.saveCustomer({ phone: '+49 (0)151 12345678', addTags: ['Wholesale'], appendNote: 'Wants 50 trays', followUpAt: '2026-12-10', country: '德国' });
   check(r.id === 'c-1' && !r.created && eq(r.changed.sort(), ['next_follow', 'note', 'tags']) && card('c-1').tags.includes('Wholesale') && /Wants 50 trays$/.test(card('c-1').note) && card('c-1').next_follow === '2026-12-10', '按号码改标签、备注、下次跟进；没变的不算改');
-  check(undos.length === 1 && log.view()[0].customer === 'Salon Schneider' && log.view()[0].account === '来财' && log.view()[0].changes.length === 3, '软件里有「撤销」条，操作记录里写着改了什么');
+  check(!undos.length && log.view()[0].customer === 'Salon Schneider' && log.view()[0].account === '来财' && log.view()[0].changes.length === 3, '操作记录里写着改了什么；底部的「撤销」条留给用户自己的操作');
   const saves = () => fake.calls.filter((c) => c.route === 'save').length;
   const n0 = saves();
   r = await wa.saveCustomer({ id: 'c-1', addTags: ['wholesale'] });
@@ -100,6 +100,17 @@ async function main() {
   const clash = await err(wa.saveCustomer({ id: 'c-1', note: 'From AI' }));
   check(/「备注」在来财里刚被别人改过，没有存/.test(clash) && card('c-1').note === 'Changed on the web', `存的那一刻别人刚改过同一项：不盖掉（${clash}）`);
   card('c-1').note = old;
+  check(/号码不对，要写全/.test(await err(wa.saveCustomer({ phone: '+49 12345', note: 'x' }))), '号码太短：说清楚，不报程序错误');
+  const tags = [...card('c-1').tags];
+  r = await wa.saveCustomer({ id: 'c-1', note: null, tags: null, country: null, addTags: [null] });
+  check(eq(r.changed, []) && card('c-1').note === old && eq(card('c-1').tags, tags), '给 null 当没给：不清空，也没有叫「null」的标签');
+  const ctrl = new AbortController();
+  const api2 = newApi();
+  api2.signal = ctrl.signal;
+  const n1 = saves();
+  fake.next(() => { ctrl.abort(); return null; });
+  const halted = await err(callApi(api2, 'saveCustomer', [{ id: 'c-1', note: 'Too late' }], { canAct: true }));
+  check(/已停止/.test(halted) && saves() === n1 && card('c-1').note === old, '查客户的时候按了停止：不再存');
   ready = false;
   check(/本机的客户名单没有 email/.test(await err(wa.saveCustomer({ account: 'a1', phone: `+${DE}`, email: 'a@b.example' }))), '没连来财时，说明这一项本机没有');
   ready = true;

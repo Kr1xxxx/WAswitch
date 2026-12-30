@@ -394,6 +394,12 @@ function createAiPages(deps) {
     if (chat.number && number) return chat.number === number;
     return same && !await twins(id, chat.name);
   }
+  // 同上，给拖文件、出预览时用：顶栏可能被盖住，读不到就只按内存里记的那个；两边都读不到，算不是
+  async function stillOpen(id, wc, chat) {
+    if (await current(id, wc)) return isOpen(id, wc, chat);
+    const at = await deps.reader.active(id).catch(() => null);
+    return !!at && !!chat.key && at.key === chat.key;
+  }
   // 只剩名字能对的时候：列表里还有同名的，就分不清是哪一个
   async function twins(id, name) {
     const r = await deps.reader.chats(id).catch(() => null);
@@ -552,9 +558,19 @@ function createAiPages(deps) {
       await step(GAP_MS);
       const at = await call(id, wc, 'dropAt');
       if (!at || !await isOpen(id, wc, chat)) throw new Error('对话刚被切走了，没有发。');
-      const zoom = wc.getZoomFactor();
-      const drag = (type) => wc.debugger.sendCommand('Input.dispatchDragEvent', { type, x: at.x * zoom, y: at.y * zoom, data: { items: [], files: [file], dragOperationsMask: 1 } });
-      for (const type of ['dragEnter', 'dragOver', 'drop']) { await Promise.race([drag(type), wait(1500)]); await wait(120); }
+      // 这里的坐标是页面自己的，不用乘缩放（tap 用的 sendInputEvent 才要）
+      const drag = async (type, { x, y } = at) => { await Promise.race([wc.debugger.sendCommand('Input.dispatchDragEvent', { type, x, y, data: { items: [], files: [file], dragOperationsMask: 1 } }), wait(1500)]); };
+      try {
+        for (const type of ['dragEnter', 'dragOver']) { await drag(type); await wait(120); }
+        await step();
+        if (!await stillOpen(id, wc, chat)) throw new Error('对话刚被切走了，没有发。');
+      } catch (e) {
+        // 拖到一半不放了：先拖出对话区再取消。只取消的话页面收不到 dragleave，「放在这里」那一层会一直盖着
+        try { await drag('dragOver', { x: 1, y: 1 }); await drag('dragCancel'); } catch { /* 页面已经关了 */ }
+        throw e;
+      }
+      await drag('drop');
+      await wait(120);
       stateOf(wc).lastAt = Date.now();
       const until = Date.now() + PREVIEW_MS;
       let btn = null;
@@ -562,8 +578,7 @@ function createAiPages(deps) {
       if (!btn) throw new Error(`文件放进「${who}」的对话了，没等到预览，没有发。先看一眼 wa.page。`);
       await step(BEFORE_SEND_MS);
       btn = await call(id, wc, 'previewSend');
-      const now = await current(id, wc); // 预览会盖住顶栏，读不到时按没换
-      if (!btn || (now && !await isOpen(id, wc, chat))) throw new Error('发之前核对，对话或预览变了，没有发。先看一眼 wa.page。');
+      if (!btn || !await stillOpen(id, wc, chat)) throw new Error('发之前核对，对话或预览变了，没有发。先看一眼 wa.page。');
       await step();
       await tap(id, wc, btn);
       const r = await confirm(id, wc, chat, null, before);
