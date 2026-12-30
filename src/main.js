@@ -1388,6 +1388,7 @@ const mcpHooks = guardMcp({
 });
 // 谁在动手（空的是做完了）：做完以后，顶部的提示、页面上的蓝边、侧栏的蓝圈都再留几秒，AI 想下一步的时候不闪。锁屏时也要能收到，所以不经过 guardMcp
 const AI_LINGER_MS = 8000;
+const AI_OVER_MS = 150; // 马上收也等这一下：用户可能正按着「停止」，主进程比界面先收到按下，立刻拿掉按钮，这一下就点不上。界面收到按下以后自己会压到松手再画（dock.js 的 pressHold）
 const AI_QUIET_MS = 2 * 60 * 1000;
 let aiDoingTimer = null;
 let aiLit = []; // 正在操作哪几个号，侧栏的头像外面画一圈蓝
@@ -1400,10 +1401,14 @@ mcpHooks.aiActing = (name) => {
   aiAt = Date.now();
   if (name && !aiNow) aiOver = false;
   aiNow = name;
-  clearTimeout(aiDoingTimer);
-  const show = (v) => { if (v !== aiDoing) { aiDoing = v; pushState(); } };
-  if (name || aiOver) show(name); else aiDoingTimer = setTimeout(() => show(''), AI_LINGER_MS);
+  if (name && name !== aiDoing) { aiDoing = name; pushState(); }
+  aiDoingSoon();
 };
+// 没有在跑的了，过一会儿收提示
+function aiDoingSoon() {
+  clearTimeout(aiDoingTimer);
+  if (!aiNow) aiDoingTimer = setTimeout(() => { if (aiDoing) { aiDoing = ''; pushState(); } }, aiOver ? AI_OVER_MS : AI_LINGER_MS);
+}
 
 // 轻量模式的输入框在软件界面里：请界面填进去，界面回 'ok' | 'not_empty' | 'chat' | 'none'
 const liteFillWaits = new Map();
@@ -1498,7 +1503,7 @@ const aiPages = createAiPages({
   lit: (ids, over) => {
     aiLit = ids;
     aiOver = over;
-    if (over && !aiNow) { clearTimeout(aiDoingTimer); aiDoing = ''; }
+    if (over) aiDoingSoon();
     pushState();
   },
   log: (msg) => console.log(msg),
@@ -5063,7 +5068,8 @@ onShell('ai:answer', (yes) => {
   if (yes === true && req) runAiRequest(req, true);
 });
 // 用户在顶部点了「停止」
-onShell('ai:stop', () => { mcp?.controller.stopActing(); aiPages.dark(); mcpHooks.aiActing(''); });
+// 提示不在这里收：正在跑的几件事一件件收尾，最后一件做完才算停了
+onShell('ai:stop', () => { mcp?.controller.stopActing(); aiPages.dark(); });
 onShell('add', async () => { if (await confirmLeaveEditor()) openEditor(null); });
 onShell('edit', async (id) => { if (findAcc(id) && await confirmLeaveEditor()) openEditor(id); });
 // 编辑页的“取消”是明确放弃，不再问（discard 为 true）

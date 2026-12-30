@@ -136,8 +136,31 @@ async function main() {
   t = Date.now();
   await ai.click('', '左边的');
 const more = slow - (Date.now() - t);
-  check(more < 140, `软件自己的窗口：不等鼠标滑到，多的只是按住的几十毫秒（多 ${more} 毫秒）`);
+  check(more < 140, `软件自己的窗口：不等鼠标滑到，马上点（多 ${more} 毫秒）`);
   check(GLIDE_MS === parseInt(cssVar('tokens.css', 'fx'), 10), '滑多久和软件统一的动效时长一样');
+  ai.dark();
+
+  // ---------- AI 正在点的那一下，用户也按下鼠标（比如点「停止」）----------
+  const sw = shell.webContents;
+  const user = (type) => sw.sendInputEvent({ type, x: corner.x, y: corner.y, button: 'left', clickCount: 1 });
+  const press = async () => { user('mouseDown'); await wait(120); user('mouseUp'); await wait(60); return (await js(shell, 'hits.splice(0)')).join(); };
+  deps.pace = 1;
+  await js(shell, 'hits.splice(0)');
+  let pressed = null;
+  const onDown = (_e, i) => { if (i.type === 'mouseDown' && !pressed) pressed = wait(10).then(press); };
+  sw.on('before-mouse-event', onDown);
+  await fails(ai.click('', '左边的'));
+  sw.off('before-mouse-event', onDown);
+  check(await pressed === '左边的,角上的', `AI 刚按下，用户也按下鼠标：用户这一下照样点得上（点中的：${await pressed}）`);
+  await wait(3100); // 用户刚点过，AI 等 3 秒才动
+  let aims = 0;
+  pressed = null;
+  deps.waPage = { ...waPage, runIsolated: async (wc, code, o) => { const v = await waPage.runIsolated(wc, code, o); if (/A\.aim\(/.test(code) && (aims += 1) === 2) pressed = press(); return v; } };
+  const yielded = await fails(ai.click('', '左边的'));
+  deps.waPage = waPage;
+  check(await pressed === '角上的' && /已停手/.test(yielded), `AI 正要按，用户先按下了：AI 不按，用户这一下点得上（点中的：${await pressed}；${yielded}）`);
+  await wait(3100);
+  deps.pace = 0;
   ai.dark();
 
   // ---------- 减少动态效果 ----------

@@ -290,6 +290,7 @@ function createAiPages(deps) {
         guard();
         if (!s.cast && !deps.showing(wc)) { await cast(wc, true); await frames(wc, 1000, 8); } // 做到一半用户切走了，页面藏了起来
       };
+      step.guard = guard;
       // 按人的速度等。等得久就先不画，等完接着画
       step.rest = async (ms) => {
         const until = Date.now() + ms;
@@ -323,7 +324,8 @@ function createAiPages(deps) {
     if (lit.has(id)) show(wc, 'press', { x: at.x, y: at.y, still: !deps.showing(wc) });
     input(wc, { type: 'mouseMove', x, y });
     input(wc, { type: 'mouseDown', x, y, button, clickCount: 1 });
-    try { await wait(deps.pace === 0 ? 0 : 40 + Math.random() * 50); } finally { if (!wc.isDestroyed()) input(wc, { type: 'mouseUp', x, y, button, clickCount: 1 }); }
+    // 软件自己的窗口按下就松开：中间留空的话，用户正好在这时按「停止」，AI 的松开会把用户这一下也结束掉，点不上
+    try { if (id) await wait(deps.pace === 0 ? 0 : 40 + Math.random() * 50); } finally { if (!wc.isDestroyed()) input(wc, { type: 'mouseUp', x, y, button, clickCount: 1 }); }
     if (!wc.isDestroyed()) input(wc, { type: 'mouseMove', x: x + Math.ceil(zoom), y }); // 见 ai-page-lib 的 landed
     stateOf(wc).lastAt = Date.now();
   }
@@ -428,6 +430,7 @@ function createAiPages(deps) {
     await step();
     const at = await locate(id, wc, 'aim', ref); // 点之前最后再量一次：列表随时会往下挪
     if (at.error) throw await notFound(id, wc, at);
+    step.guard(); // 量的这一会儿用户按下了鼠标、点了停止：不点了
     await tap(id, wc, at, right ? 'right' : 'left');
     try {
       await settle(id, wc);
@@ -454,6 +457,7 @@ function createAiPages(deps) {
       if (!at.edit) throw no(); // 先认再点：不然会点到发送这类按钮上
       at = await locate(id, wc, 'aim', at.ref); // 等的这一会儿页面可能动过
       if (at.error) throw await notFound(id, wc, at);
+      step.guard();
       await tap(id, wc, at);
       await wait(60);
       if (!await call(id, wc, 'focused', at.ref)) throw no();
