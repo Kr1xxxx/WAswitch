@@ -406,9 +406,9 @@ function createAiPages(deps) {
       await step();
       await tap(id, wc, now);
       ok = await waitOpen(id, wc, chat, step, OPEN_MS / 2);
-      {
-        const [s, open] = [await call(id, wc, 'state', now.x, now.y), await current(id, wc)];
-        deps.log?.(`${ok ? '好' : '坏'} ${Date.now()} AI 点了对话没打开（第 ${i + 1} 次，点在 ${Math.round(now.x)},${Math.round(now.y)}）：${JSON.stringify({ ...s, name: open ? sameName(open.title, chat.name) : null, key: open && chat.key ? open.key === chat.key : null })}`);
+      if (!ok) {
+        const [s, open] = [await call(id, wc, 'state'), await current(id, wc)];
+        deps.log?.(`AI 点了对话没打开（第 ${i + 1} 次，点在 ${Math.round(now.x)},${Math.round(now.y)}）：${JSON.stringify({ ...s, name: open ? sameName(open.title, chat.name) : null, key: open && chat.key ? open.key === chat.key : null })}`);
       }
     }
     if (home !== null) await call(id, wc, 'list', home);

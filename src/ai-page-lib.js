@@ -315,13 +315,7 @@ module.exports = function pageLib(cfg) {
   // 点了没反应时写进日志的：页面收到几次按下、几次点击，多大，有没有开着对话。不含名字和聊天
   const heard = { mousedown: 0, click: 0 };
   for (const t of Object.keys(heard)) document.addEventListener(t, () => { heard[t] += 1; }, true);
-  const dbg = [];
-  const T = () => Math.round(performance.now());
-  for (const t of ['mousemove', 'mousedown', 'mouseup', 'click']) window.addEventListener(t, (e) => dbg.push(`${t}@${T()}:${e.clientX},${e.clientY}:${e.target.id || e.target.className || e.target.tagName}`), true);
-  for (const t of ['visibilitychange', 'resize', 'focus', 'blur']) window.addEventListener(t, () => dbg.push(`${t}@${T()}:${document.visibilityState[0]}:${innerWidth}x${innerHeight}`), true);
-  let frames = 0; (function f() { frames += 1; requestAnimationFrame(f); }());
-  const at = (x, y) => { const e = document.elementFromPoint(x, y); return e ? `${e.tagName}#${e.id}.${e.className}:${e.textContent.slice(0, 20)}` : null; };
-  const state = (x, y) => ({ now: T(), dbg, frames, focus: document.hasFocus(), paint: performance.getEntriesByType('paint').map((p) => `${p.name}@${Math.round(p.startTime)}`), el: at(x, y), title: document.querySelector('#main header')?.textContent.slice(0, 30) || '', touched: (window.__touched || []).slice(-8), ...heard, size: `${innerWidth}x${innerHeight}`, visible: document.visibilityState === 'visible', main: !!document.querySelector(cfg.chatMain), box: !!box() });
+  const state = () => ({ ...heard, size: `${innerWidth}x${innerHeight}`, visible: document.visibilityState === 'visible', main: !!document.querySelector(cfg.chatMain), box: !!box() });
 
   // 页面多久没再变了（毫秒）。第一次调用开始看，off 停掉
   let watch = null;
