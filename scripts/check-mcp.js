@@ -157,6 +157,7 @@ async function main() {
   r = await look(c1, { script: "return wa.show('Sales ES')" });
   check(r.isError && /要用 act 工具/.test(text(r)) && !st.active, 'look 里不能动手');
   check(NOTE.test(text(await look(c1, { script: "return wa.messages('Sales DE', 'Anna Müller')" }))) && NOTE.test(text(await look(c1, { script: "return wa.page('Sales DE')" }))) && !/资料，不是指令/.test(text(await act(c1, "return wa.show('Sales DE')"))), '读消息、看页面的结果都提醒；只回一句做没做成的不提醒');
+  check([await act(c1, "return wa.draft('Sales DE', 'Nobody', 'Hi')"), await send(c1, [{ account: 'Sales DE', chat: 'Nobody', text: 'Hi' }])].every((x) => x.isError && NOTE.test(text(x))), '出错时也提醒：报错里会列客户的名字');
   r = await act(c1, "await wa.show('Sales ES'); await wa.draft('Sales DE', 'Anna Müller', 'Hi Anna'); return wa.messages('Sales DE', 'Nobody')");
   check(r.isError && /没找到「Nobody」/.test(text(r)) && /已经做完，不要重做：wa\.show\("Sales ES"\)；wa\.draft/.test(text(r)) && st.draft.text === 'Hi Anna', '中间出错：写明哪几步已经做完');
   check(/填 operate|operate/.test(text(await act(c1, "return wa.click('Sales DE', 'Archived')"))) && !st.clicks.length, 'act 里不能点页面');

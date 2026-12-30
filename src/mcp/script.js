@@ -37,24 +37,30 @@ function table(rows) {
 // 前一种报错；后一种记下来，跑完告诉 AI 有哪些字段。在脚本页面里跑，不能用外面的东西
 function helpers() {
   const missed = new Map(); // 函数名.字段 -> 有的字段
-  const wrapped = new WeakMap();
+  const protos = new WeakSet();
   const field = (k) => typeof k === 'string' && !/^\d+$/.test(k) && k !== 'then' && k !== 'toJSON';
-  // own：同一串里别的行有的也算有（没回的客户不是每个都有 tags）
-  const watch = (v, name, own = null) => {
-    if (!v || typeof v !== 'object') return v;
-    if (wrapped.has(v)) return wrapped.get(v);
-    const list = Array.isArray(v);
-    const rows = list && v.length && v.every((x) => x && typeof x === 'object' && !Array.isArray(x));
-    const have = own || new Set(list ? [] : Object.keys(v));
-    const shared = rows ? new Set(v.flatMap((x) => Object.keys(x))) : null;
-    const p = new Proxy(v, { get: (t, k, self) => {
-      if (field(k) && !(k in t) && !have.has(k)) missed.set(`${name}.${k}`, { name, key: k, list, have: [...(list ? shared || [] : have)] });
-      const x = Reflect.get(t, k, self);
-      return x && typeof x === 'object' ? watch(x, list ? name : `${name}.${String(k)}`, list && shared ? shared : null) : x;
+  // 结果本身不包：它还是普通的对象，排序、放进 Set、复制、冻结都照常。只换它的原型：自己没有的字段才会问到原型，在那里记下来
+  const proto = (base, name, list, have) => {
+    const p = new Proxy(Object.create(base), { get: (t, k, self) => {
+      if (field(k) && !(k in t) && (list || !have.has(k))) missed.set(`${name}.${k}`, { name, key: k, list, have: [...have] });
+      return Reflect.get(t, k, self);
     } });
-    wrapped.set(v, p);
+    protos.add(p);
     return p;
   };
+  // 一串里别的行有的字段也算有（没回的客户不是每个都有 tags）
+  const watch = (v, name) => {
+    if (!v || typeof v !== 'object') return v;
+    if (Array.isArray(v)) {
+      const rows = v.length > 0 && v.every((x) => x && typeof x === 'object' && !Array.isArray(x));
+      const have = new Set(rows ? v.flatMap((x) => Object.keys(x)) : []);
+      const one = rows ? proto(Object.prototype, name, false, have) : null; // 一串里的每一行用同一个
+      for (const x of v) if (rows) row(x, name, one); else watch(x, name);
+      Object.setPrototypeOf(v, proto(Array.prototype, name, true, have));
+    } else row(v, name, proto(Object.prototype, name, false, new Set(Object.keys(v))));
+    return v;
+  };
+  const row = (x, name, p) => { for (const [k, y] of Object.entries(x)) watch(y, `${name}.${k}`); Object.setPrototypeOf(x, p); };
   const later = (promise, name) => new Proxy(promise, { get: (t, k) => {
     if (k === 'then' || k === 'catch' || k === 'finally') return t[k].bind(t);
     if (k === 'constructor' || k === Symbol.toStringTag || k === Symbol.toPrimitive) return t[k];
@@ -67,7 +73,8 @@ function helpers() {
     if (Array.isArray(x)) return Promise.all(x.map((y) => settle(y, depth + 1)));
     if (x instanceof Set) return settle([...x], depth);
     if (x instanceof Map) return settle([...x].every(([k]) => typeof k === 'string') ? Object.fromEntries(x) : [...x], depth);
-    if (Object.getPrototypeOf(x) !== Object.prototype) return x;
+    const p = Object.getPrototypeOf(x);
+    if (p !== Object.prototype && !protos.has(p)) return x;
     return Object.fromEntries(await Promise.all(Object.entries(x).map(async ([k, y]) => [k, await settle(y, depth + 1)])));
   };
   return { missed, watch, later, settle };

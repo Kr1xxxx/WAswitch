@@ -648,6 +648,8 @@ const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 // 参数按顺序给，或最后（唯一）一个是对象：按名字取
 // 结果里的一行（wa.chats、wa.waiting 给的）可以整个传进来：wa.messages(c)、wa.draft({ ...c, text })
 const isRow = (o) => o.account !== undefined && o.chat !== undefined && ('lastTime' in o || 'since' in o);
+// 那一行自带的，传进来时略过。自己加的不在这里：认得的照用（limit），写错的照报
+const ROW_KEYS = new Set(['number', 'unread', 'lastTime', 'lastFromMe', 'lastText', 'group', 'archived', 'waitMinutes', 'since', 'recent', 'customer', 'country', 'stage', 'level', 'tags', 'note', 'followUpAt']);
 function bind(method, args) {
   const out = {};
   const list = Array.isArray(args) ? [...args] : [];
@@ -656,7 +658,7 @@ function bind(method, args) {
   if (list.length > method.params.length) throw new Error(`参数太多。写法：${signature(method)}`);
   list.forEach((v, i) => { out[method.params[i]] = v; });
   for (const [k, v] of Object.entries(tail || {})) {
-    if (row && !['account', 'chat', 'text'].includes(k)) continue;
+    if (row && ROW_KEYS.has(k)) continue;
     if (!method.params.includes(k)) throw new Error(`没有「${k}」这个参数。写法：${signature(method)}`);
     out[k] = v;
   }

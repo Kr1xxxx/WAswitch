@@ -210,7 +210,7 @@ class McpController {
     const api = new Api({ hooks: this.hooks, log: this.aiLog, client: entry.client.name, signal: both, sent: this.sent, views });
     const mine = { client: entry.client.id, name: entry.client.name, tool: name, stop, acting: false };
     const began = () => { if (!mine.acting) this.acting(mine, mine.name); };
-    const work = name === 'send' ? (began(), api.send(args).then((r) => (r.ok ? ok(r.text) : fail(r.text)))) : source
+    const work = name === 'send' ? (began(), api.send(args).then((r) => (r.ok ? ok(r.text) : fail(`${r.text}\n${DATA_NOTE}`)))) : source
       ? this.runTool(api, source, { canAct: name !== 'look', canOperate: name === 'operate' }, both, began)
       : overview(api, { account: args.account }).then((text) => ok(`${text}\n\n${DATA_NOTE}`));
     this.running.add(mine);
@@ -236,7 +236,7 @@ class McpController {
     const done = []; // 已经做完的动作
     const doing = new Set();
     let size = 0;
-    let data = false; // 读过客户写的东西：结果后面提醒一句
+    let data = false; // 结果里可能有客户写的字：后面提醒一句
     api.warn = (m) => { if (!notes.includes(m) && notes.length < 20) notes.push(m); };
     const log = (text) => { size += text.length; if (size <= MAX_OUTPUT * 2) lines.push(text); };
     const call = async (name, args) => {
@@ -249,6 +249,9 @@ class McpController {
         const v = await callApi(api, name, args, can);
         if (acting) done.push(step);
         return v === undefined ? null : v;
+      } catch (e) {
+        data = true; // 报错里常常列着客户的名字
+        throw e;
       } finally { doing.delete(step); }
     };
     // 停下、出错时告诉 AI 做到哪了，免得重做
@@ -271,7 +274,7 @@ class McpController {
       tail.push('脚本跑完了，没有返回内容。用 return 或 console.log 给出结果。');
     }
     for (const n of notes) tail.push(`注意：${n}`);
-    if (data && (body || error.includes('\n'))) tail.push(DATA_NOTE);
+    if (data && (body || error)) tail.push(DATA_NOTE);
     const text = [body, tail.join('\n')].filter(Boolean).join('\n\n');
     return error ? fail(text) : ok(text);
   }
@@ -430,7 +433,7 @@ class McpController {
     const server = new this.sdk.Server({ name: 'waswitch', title: 'WAswitch', version: this.version }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
     server.setRequestHandler(this.sdk.ListToolsRequestSchema, async () => ({ tools: TOOLS }));
     server.setRequestHandler(this.sdk.CallToolRequestSchema, async (r, extra) => {
-      try { return await this.callTool(entry, r.params.name, r.params.arguments || {}, extra.signal); } catch (e) { return fail(String((e && e.message) || e)); }
+      try { return await this.callTool(entry, r.params.name, r.params.arguments || {}, extra.signal); } catch (e) { return fail(`${String((e && e.message) || e)}\n${DATA_NOTE}`); }
     });
     const transport = new this.sdk.StreamableHTTPServerTransport({
       sessionIdGenerator: () => crypto.randomUUID(),

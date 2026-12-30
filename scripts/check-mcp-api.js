@@ -286,6 +286,13 @@ async function main() {
   const [c0] = await wa.chats('a1', 'Done');
   const [byRow, byName] = [await wa.messages(c0), await wa.messages('a1', 'Done')];
   check(eq(byRow, byName) && /没有「lmit」这个参数/.test(await err(wa.messages({ account: 'a1', chat: 'Done', lmit: 3 }))), 'wa.chats 的一行可以整个传给 wa.messages；参数名写错还是报错');
+  const whole = [...await wa.chats(), ...await wa.waiting()];
+  const bad = [];
+  for (const x of whole) { const m = await err(wa.messages({ ...x, limit: 1 })); if (/这个参数/.test(m)) bad.push(m); }
+  const asked = async (o) => { await wa.messages(o); return st.calls.filter((x) => x[0] === 'readMessages').at(-1)[3]; };
+  const limits = [await asked({ ...c0, limit: 100 }), await asked(c0)];
+  check(!bad.length && ['archived', 'group', 'recent', 'tags', 'note', 'followUpAt'].every((k) => whole.some((x) => k in x)), `每一行自带的字段都不会当成写错（${whole.length} 行；${bad[0] || '没有报错'}）`);
+  check(limits.join() === '100,30' && /没有「message」这个参数/.test(await err(wa.draft({ ...c0, message: 'Hi' }))) && /没有「lmit」这个参数/.test(await err(wa.messages({ ...c0, lmit: 3 }))), `整行传进来时自己加的：limit 照用（${limits.join('、')} 条），写错的照报`);
   const docs = (m) => noField(m);
   check(/^wa\.chats 的结果里没有 name 这一项，有的是：chat、unread。$/.test(docs({ name: 'chats', key: 'name', have: ['chat', 'unread'] })) && docs({ name: 'waiting', key: 'tags', have: ['chat'] }) === '' && /就是一串，没有 \.chats/.test(docs({ name: 'chats', key: 'chats', list: true, have: ['chat'] })), '读了没有的字段：说有哪些；说明里写着、只是这次没有的不算');
 

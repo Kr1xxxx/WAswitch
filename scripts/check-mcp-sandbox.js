@@ -30,6 +30,10 @@ async function main() {
   const miss = [];
   check(await run('const r = await wa.rows(); r[0].extra = 1; return [r.length, r[0].chat, r[0].extra, r[0].name, r[1].tags, r.map((x) => x.last.at(-1).text), { ...r[1] }.chat, typeof r.list].join()', { missed: (l) => miss.push(...l) }) === '2,Anna,1,,,Hi,Yo,Lukas,undefined'
     && JSON.stringify(miss.map((m) => `${m.name}.${m.key}`)) === '["rows.name","rows.list"]' && miss[0].have.join() === 'chat,last,tags', `主进程给的结果照常能用，读了没有的字段会记下来（${JSON.stringify(miss)}）`);
+  const same = await run(`const r = await wa.rows(); const [a] = r; const done = new Set([a]); const at = new Map(r.map((x, i) => [x, i])); r.sort((x, y) => (x.chat < y.chat ? 1 : -1));
+    const kept = r.filter((x) => !done.has(x)).map((x) => x.chat); r.reverse(); r.reverse();
+    return [r.map((x) => x.chat), r.indexOf(a), r.includes(a), at.get(r[0]), kept, structuredClone(r)[1].last[0].text, Object.freeze(r)[1] === Object.freeze(a), r instanceof Array, a instanceof Object, a.constructor === Object].join()`);
+  check(same === 'Lukas,Anna,1,true,1,Lukas,Hi,true,true,true,true', `给的结果就是普通的对象：排过序再用 Set、Map、indexOf 找，还是同一个；能复制、能冻结（${same}）`);
   check(/^wa\.rows\(…\) 前面要加 await/.test(await err(run('return wa.rows().length'))) && await run('return [1, 2].map(async (i) => { await wa.slow(i); return { i }; })') === '每行依次是：i\n1\n2', '忘了 await 就说清楚；return 一串没等完的，等完再给');
   check(await err(run('await wa.fail()')) === '没有这个对话', '函数报的错原样给出来');
   check(await run('try { await wa.fail(); } catch (e) { return "接住了：" + e.message; }') === '接住了：没有这个对话', '脚本里能自己接住错误');
