@@ -15,13 +15,16 @@ module.exports = function pageLib(cfg) {
   const MAX = 14000;
 
   let seq = cfg.from; // 接着上一个页面的编号往下编：页面重新加载以后，旧编号不会指到别的东西上
-  const ids = new WeakMap(); // 元素 -> 编号：同一样东西一直是同一个编号
-  const refs = new Map(); // 编号 -> { el, sig }
+  const ids = new WeakMap(); // 元素 -> 编号
+  const refs = new Map(); // 编号 -> { el, role, sig }
+  const MAX_REFS = 3000;
   const clean = (s) => String(s || '').replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
   const safe = (s) => s.replace(/\/\/[^\s/@]+@/g, '//***@'); // 代理地址里的账号密码不给 AI
   const cut = (s, n) => { const a = Array.from(s); return a.length > n ? `${a.slice(0, n).join('')}…` : s; };
   const fold = (s) => clean(s).normalize('NFKC').toLowerCase();
   const shown = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  // 软件自己加的、不给 AI 的：「正在操作」提示，气泡里的译文（AI 读得懂原文，不用给两遍）
+  const mark = (el) => el.hasAttribute('data-ai-skip') || el.hasAttribute('data-wasw-tr');
 
   const roleOf = (el) => {
     const r = (el.getAttribute('role') || '').split(' ')[0];
@@ -38,7 +41,7 @@ module.exports = function pageLib(cfg) {
   const texts = (root, out = [], stop = null) => {
     for (const n of root.childNodes) {
       if (n.nodeType === 3) { const t = clean(n.data); if (t) out.push(t); continue; }
-      if (n.nodeType !== 1 || SKIP.test(n.tagName) || (stop && stop(n))) continue;
+      if (n.nodeType !== 1 || SKIP.test(n.tagName) || mark(n) || (stop && stop(n))) continue;
       if (n.tagName === 'IMG') { const t = clean(n.alt); if (t && t.length <= 40) out.push(t); continue; }
       if (!shown(n)) continue;
       const label = !n.firstChild && n.getAttribute('aria-label');
@@ -58,12 +61,60 @@ module.exports = function pageLib(cfg) {
     if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return fold(labelOf(el));
     return fold(el.getAttribute('aria-label') || texts(el)[0] || labelOf(el));
   };
-  const refOf = (el, role) => {
-    let id = ids.get(el);
-    if (!id) { seq += 1; id = `@${seq}`; ids.set(el, id); }
-    refs.set(id, { el: new WeakRef(el), role, sig: sigOf(el, role) });
+  // 一个编号只认一样东西：角色、字、在哪一块哪一行都一样。列表会拿同一个元素换着放别的对话：那时就换编号，AI 手里的旧编号不会指到别人身上
+  const zoneOf = (el) => {
+    const z = el.closest(`[role="dialog"],[role="alertdialog"],dialog,[role="menu"],#pane-side,${cfg.chatMain}`);
+    if (!z) return '';
+    if (z.id) return z.id;
+    const w = document.createTreeWalker(z, NodeFilter.SHOW_TEXT);
+    let first = clean(z.getAttribute('aria-label'));
+    while (!first && w.nextNode()) first = clean(w.currentNode.data);
+    return `${z.getAttribute('role')}:${first}`;
+  };
+  const homeOf = (el) => {
+    const id = el.closest('[data-id]')?.getAttribute('data-id');
+    if (id) return id;
+    const line = el.parentElement && el.parentElement.closest('[role="row"],[role="listitem"],[role="option"],li,tr');
+    return line ? sigOf(line, 'row') : '';
+  };
+  const lookOf = (el, role, sig = sigOf(el, role)) => [role, sig, homeOf(el), zoneOf(el)].join('|');
+  // 元素换掉了、还是那样东西的，编号照旧。只认上一次看的时候有、之后没翻过页、那时和现在都只有它一个是这样的：
+  // 同名的两个人，翻一页就是另一个；弹窗里的同名行也不是列表里那一行
+  let turn = 0; // 看了几次
+  let rolls = 0; // 翻了几次
+  const rolled = new Map(); // 翻过的那一块 -> 第几次
+  addEventListener('scroll', (e) => { rolls += 1; rolled.set(e.target, rolls); if (rolled.size > 50) for (const t of rolled.keys()) if (!t.isConnected) rolled.delete(t); }, true);
+  const still = (r, el) => ![...rolled].some(([t, n]) => n > r.rolls && t.contains(el));
+  const keep = (id, x) => {
+    ids.set(x.el, id);
+    refs.delete(id);
+    refs.set(id, { el: new WeakRef(x.el), role: x.role, sig: x.sig, look: x.look, turn, rolls });
+    for (const old of refs.keys()) { if (refs.size <= MAX_REFS) break; refs.delete(old); }
     return id;
   };
+  const known = (x) => { const id = ids.get(x.el); return id && refs.get(id)?.look === x.look ? id : ''; };
+  const same = (r) => { const el = r.el.deref(); return el && el.isConnected && lookOf(el, r.role) === r.look ? el : null; };
+  // 样子 -> 上一次看的编号，有几个一样的是 ''
+  const latest = () => { const m = new Map(); for (const [id, r] of refs) if (r.turn === turn) m.set(r.look, m.has(r.look) ? '' : id); return m; };
+  const refOf = (el, role) => {
+    const sig = sigOf(el, role);
+    const x = { el, role, sig, look: lookOf(el, role, sig) };
+    if (slots) { slots.push(x); return `\u0001${slots.length - 1}\u0001`; }
+    return keep(known(x) || `@${seq += 1}`, x);
+  };
+  // snapshot 走完一遍才知道哪些只有一个：先占位，最后一起编号
+  let slots = null;
+  function fillSlots(text) {
+    const n = new Map();
+    for (const x of slots) n.set(x.look, (n.get(x.look) || 0) + 1);
+    const old = latest();
+    const again = (x) => { const id = (x.role === 'row' || x.role === 'listitem') && x.sig && n.get(x.look) === 1 && old.get(x.look); const r = id && refs.get(id); return r && !same(r) && still(r, x.el) ? id : ''; };
+    const got = slots.map((x) => known(x) || again(x));
+    turn += 1;
+    const named = slots.map((x, i) => keep(got[i] || `@${seq += 1}`, x));
+    // eslint-disable-next-line no-control-regex
+    return text.replace(/\u0001(\d+)\u0001/g, (_m, i) => named[i]);
+  }
   const boxText = (el) => {
     let s = '';
     const walk = (n) => {
@@ -81,11 +132,24 @@ module.exports = function pageLib(cfg) {
     if (el.isContentEditable) return clean(boxText(el));
     return 'value' in el ? clean(el.value) : '';
   };
+  // 消息是谁发的，和 wa-page.js 读对话时认方向的办法一样；认不出就不标
+  const sideOf = (el) => {
+    const one = (s) => el.matches(s) || !!el.querySelector(s);
+    const id = (el.closest('[data-id]') || el.querySelector('[data-id]'))?.getAttribute('data-id') || '';
+    if (/^(true|false)_/.test(id)) return id.startsWith('true_') ? '我：' : '对方：';
+    if (one(cfg.msgOut)) return '我：';
+    if (one(cfg.msgIn)) return '对方：';
+    return [...el.querySelectorAll(cfg.msgTick)].some((x) => !x.closest(cfg.msgSkip)) ? '我：' : '';
+  };
   const lineOf = (el, role) => {
     const field = role === 'textbox' || role === 'searchbox' || role === 'combobox' || role === 'slider';
     const label = labelOf(el);
     const words = field ? [] : texts(el);
-    const name = FOLD.has(role) && words.length ? words.join(' ') : label || words.join(' ');
+    const row = cfg.wa && (role === 'row' || role === 'listitem');
+    // 开着对话时，左侧列表只要看得出是谁：预览给短的。对话里的消息标明是谁发的
+    if (row && el.closest('#pane-side') && document.querySelector(cfg.chatMain)) words.forEach((w, i) => { words[i] = cut(w, 40); });
+    const who = row && el.closest(cfg.chatMain) ? sideOf(el) : '';
+    const name = who + (FOLD.has(role) && words.length ? words.join(' ') : label || words.join(' '));
     const flags = [];
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') flags.push('不能点');
     if (el.getAttribute('aria-selected') === 'true' || el.getAttribute('aria-pressed') === 'true' || el.getAttribute('aria-current')) flags.push('选中');
@@ -101,8 +165,25 @@ module.exports = function pageLib(cfg) {
   const meet = (a, b) => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) });
   const empty = (r) => r.right - r.left < 1 || r.bottom - r.top < 1;
 
+  // 开着弹窗、弹窗外面什么都点不到时，返回这个弹窗。外面还有点得到的（弹窗不挡、菜单叠在弹窗上）返回 null，整页都给
+  function cover() {
+    const box = [...document.querySelectorAll('[role="dialog"],[role="alertdialog"],dialog[open]')].filter((x) => shown(x) && !empty(meet(view(), x.getBoundingClientRect()))).pop();
+    if (!box) return null;
+    for (const x of document.querySelectorAll(CAND)) {
+      if (box.contains(x) || x.contains(box) || !shown(x) || x.closest('[data-ai-skip]')) continue;
+      const r = meet(view(), x.getBoundingClientRect());
+      if (empty(r) || !x.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2))) continue;
+      if (kindOf(x, false)) return null;
+    }
+    return box;
+  }
+
   // 只给看得见的部分
   function snapshot() {
+    slots = [];
+    try { return fillSlots(look()); } finally { slots = null; }
+  }
+  function look() {
     const lines = [];
     let size = 0;
     let buf = [];
@@ -112,7 +193,7 @@ module.exports = function pageLib(cfg) {
       for (const n of node.childNodes) {
         if (size > MAX) return;
         if (n.nodeType === 3) { if (!inside) { const t = clean(n.data); if (t) buf.push(t); } continue; }
-        if (n.nodeType !== 1 || SKIP.test(n.tagName) || n.hasAttribute('data-ai-skip') || !shown(n)) continue; // data-ai-skip：给用户看的「正在操作」提示
+        if (n.nodeType !== 1 || SKIP.test(n.tagName) || mark(n) || !shown(n)) continue;
         const r = n.getBoundingClientRect();
         const has = r.width >= 1 && r.height >= 1;
         const st = getComputedStyle(n);
@@ -135,33 +216,45 @@ module.exports = function pageLib(cfg) {
         if (block) flush();
       }
     };
-    walk(document.body, view(), false, '');
+    const top = cover();
+    if (top) put('[弹窗]');
+    walk(top || document.body, view(), false, '');
     flush();
+    if (top) lines.push('（弹窗后面的点不到，没列）');
     if (size > MAX) lines.push('……（这一屏太长，后面的没给）');
     return lines.join('\n');
   }
 
   // ---- 找东西 ----
   const CAND = 'button,a,input,textarea,select,summary,[role],[contenteditable="true"],[tabindex],label';
+  // 名字相近的，最多 5 个：有一个词一样，或者一半以上的字挨着的顺序一样
+  function near(want, list) {
+    const words = (x) => new Set(x.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2));
+    const pairs = (x) => new Set(Array.from(x).map((c, i, a) => c + (a[i + 1] || '')).slice(0, -1));
+    const share = (a, b) => { let n = 0; for (const x of a) if (b.has(x)) n += 1; return n; };
+    const [w, p] = [words(want), pairs(want)];
+    const score = (name) => { const q = pairs(name.slice(0, 80)); return share(w, words(name)) + (p.size && q.size ? (2 * share(p, q)) / (p.size + q.size) : 0); };
+    return list.map((x) => ({ ...x, score: Math.max(...x.names.map(score)) })).filter((x) => x.score >= 0.5).sort((a, b) => b.score - a.score)
+      .filter((x, i, all) => !all.some((y, k) => k !== i && y.el.contains(x.el))).slice(0, 5);
+  }
   function find(target) {
     const t = clean(target);
     if (/^@\d+$/.test(t)) {
       const it = refs.get(t);
-      let el = it && it.el.deref();
-      if (it && !(el && el.isConnected)) {
-        // 页面重画过，原来那个元素换掉了：同样角色、同样字的只有一个，就是它
-        const again = [...document.querySelectorAll(CAND)].filter((x) => kindOf(x, false) === it.role && shown(x) && sigOf(x, it.role) === it.sig);
-        el = it.sig && again.length === 1 ? again[0] : null;
+      if (!it) return { error: `${t} 已经不在了，页面可能重新加载过。再看一次 wa.page` };
+      let el = same(it);
+      if (!el && it.sig && latest().get(it.look) === t) {
+        const now = [...document.querySelectorAll(CAND)].filter((x) => (kindOf(x, false) === it.role || roleOf(x) === it.role) && shown(x) && lookOf(x, it.role) === it.look);
+        if (now.length === 1 && still(it, now[0])) [el] = now;
       }
-      if (!el) return { error: `页面变了，${t} 已经不在了。再看一次 wa.page` };
-      const now = sigOf(el, it.role);
-      if (now !== it.sig) return { error: `页面变了，${t} 现在是「${cut(now, 40)}」，不是刚才的「${cut(it.sig, 40)}」。再看一次 wa.page` };
-      return { el, role: it.role };
+      if (el) return { el, role: it.role };
+      return { error: `页面变了，${t}${it.sig ? `「${cut(it.sig, 40)}」` : ''} 已经不在了。再看一次 wa.page` };
     }
     const want = fold(t);
     if (!want) return { error: '要写明点什么：编号（如 @12），或上面的字' };
     let best = 0;
     let found = [];
+    const seen = [];
     const add = (el, role, rank) => { if (rank < best) return; if (rank > best) { best = rank; found = []; } found.push({ el, role }); };
     for (const el of document.querySelectorAll(CAND)) {
       const r = roleOf(el);
@@ -169,6 +262,7 @@ module.exports = function pageLib(cfg) {
       if (!role || !shown(el)) continue;
       const names = [sigOf(el, role), fold(labelOf(el))].filter(Boolean);
       if (!names.length) continue;
+      seen.push({ el, role, names });
       add(el, role, names.includes(want) ? 3 : names.some((x) => x.startsWith(want)) ? 2 : names.some((x) => x.includes(want)) ? 1 : -1);
     }
     if (best < 3) {
@@ -181,8 +275,11 @@ module.exports = function pageLib(cfg) {
     // 点到标签的，就是它管的那个勾选框、输入框；套在一起的只留外面那个
     found = found.map((f) => (f.el.tagName === 'LABEL' && f.el.control && shown(f.el.control) ? { el: f.el.control, role: roleOf(f.el.control) } : f));
     found = found.filter((a, i) => !found.some((b, k) => k !== i && (b.el === a.el ? k < i : b.el.contains(a.el))));
-    if (!found.length) return { look: true, error: `页面上没有「${cut(t, 40)}」，可能要先翻一翻（wa.scroll）` };
-    if (found.length > 1) return { look: true, error: `有 ${found.length} 个对得上「${cut(t, 40)}」，请用编号：${found.slice(0, 8).map((f) => lineOf(f.el, f.role)).join('；')}` };
+    if (!found.length) {
+      const close = near(want, seen);
+      return { look: !close.length, error: `页面上没有「${cut(t, 40)}」${close.length ? `，名字相近的有：${close.map((f) => lineOf(f.el, f.role)).join('；')}。都不是就先翻一翻（wa.scroll）或看整页（wa.page）` : '，可能要先翻一翻（wa.scroll）'}` };
+    }
+    if (found.length > 1) return { error: `有 ${found.length} 个对得上「${cut(t, 40)}」，请用编号：${found.slice(0, 8).map((f) => lineOf(f.el, f.role)).join('；')}` };
     return found[0];
   }
 
@@ -220,13 +317,14 @@ module.exports = function pageLib(cfg) {
     return [btn, ...btn.querySelectorAll('[data-icon]')].some((x) => /(^|-)send(-|$)/i.test(x.getAttribute('data-icon') || '')) || /^(send|发送|傳送)$/i.test(clean(btn.getAttribute('aria-label')));
   };
 
-  function aim(target) {
-    const f = find(target);
+  function aim(what) {
+    const f = find(what);
     if (f.error) return f;
     const p = point(f.el);
     const name = cut(clean(labelOf(f.el) || texts(f.el)[0]), 40);
-    if (p.error) return { error: `「${name || target}」${p.error}` };
-    if (f.el.disabled || f.el.getAttribute('aria-disabled') === 'true') return { error: `「${name || target}」现在不能点` };
+    if (p.error) return { error: `「${name || what}」${p.error}` };
+    if (f.el.disabled || f.el.getAttribute('aria-disabled') === 'true') return { error: `「${name || what}」现在不能点` };
+    target(f.el, f.role, p);
     return { ...p, ref: refOf(f.el, f.role), name, role: f.role, select: f.el.tagName === 'SELECT', edit: typing(f.el) || !!f.el.querySelector(EDIT), send: !typing(f.el) && isSend(f.el) };
   }
 
@@ -335,6 +433,31 @@ module.exports = function pageLib(cfg) {
     return ran >= FRAMES;
   };
 
+  // 点中没有：瞄准时记住要点的那样，看浏览器把按下和点击给了谁。页面自己的监听一跑就可能把它换掉，所以在最外面、最先听
+  let aimed = null;
+  const target = (el, role, { x, y }) => { aimed = { el: new WeakRef(el), at: new WeakRef(document.elementFromPoint(x, y) || el), role, look: lookOf(el, role), down: '', click: '', from: null, after: false }; };
+  const hitBy = (e) => {
+    const t = e.composedPath()[0];
+    const el = aimed.el.deref();
+    if (!(t instanceof Element)) return '空白处';
+    if (el && (el.contains(t) || aimed.at.deref() === t || [...(el.labels || [])].some((l) => l.contains(t))) && (aimed.down === true || lookOf(el, aimed.role) === aimed.look)) return true;
+    // 按下和松开落在两样东西上时，浏览器把点击给了包着它们的那一块：谁都没点中
+    if (el && t.contains(el)) return '';
+    // 正好重画过：换了元素，还是那样东西
+    for (let x = t; x && x !== document.body; x = x.parentElement) if (kindOf(x, false) === aimed.role && lookOf(x, aimed.role) === aimed.look) return true;
+    const up = t.closest(CAND) || t;
+    return cut(clean(labelOf(up) || texts(up)[0]) || up.tagName.toLowerCase(), 40);
+  };
+  for (const [type, k] of [['mousedown', 'down'], ['click', 'click'], ['contextmenu', 'click']]) addEventListener(type, (e) => { if (aimed && e.isTrusted && !aimed[k]) aimed[k] = hitBy(e); }, true);
+  // 点完再挪一下鼠标：输入按先后排队，听到了后面这一下、没听到前面的按下，才算真的丢了，不是还没到
+  addEventListener('mousemove', (e) => {
+    if (!aimed || !e.isTrusted) return;
+    if (!aimed.from) aimed.from = [e.clientX, e.clientY];
+    else if (Math.abs(e.clientX - aimed.from[0]) + Math.abs(e.clientY - aimed.from[1]) <= 3 && e.clientX !== aimed.from[0]) aimed.after = true;
+  }, true);
+  // { down, click, lost }。down、click：true 点中了，'' 没收到，别的是点到了什么。没瞄准过（页面刚换）是 null
+  const landed = () => aimed && { down: aimed.down, click: aimed.click, lost: aimed.after && !aimed.down && !aimed.click };
+
   // 点了没反应时写进日志的：页面收到几次按下、几次点击，多大，有没有开着对话。不含名字和聊天
   const heard = { mousedown: 0, click: 0 };
   for (const t of Object.keys(heard)) document.addEventListener(t, () => { heard[t] += 1; }, true);
@@ -353,5 +476,5 @@ module.exports = function pageLib(cfg) {
     return performance.now() - watch.at;
   }
 
-  return { snapshot, aim, count: () => seq, focused, value, keySends, choose, scroll, has, blank, row, list, box, sendButton, dropAt, previewSend, drawn, state, quiet };
+  return { snapshot, aim, count: () => seq, focused, value, keySends, choose, scroll, has, blank, row, list, box, sendButton, dropAt, previewSend, drawn, state, quiet, landed };
 };
