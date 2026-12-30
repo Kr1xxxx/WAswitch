@@ -85,6 +85,7 @@ function createAiPages(deps) {
   const show = (wc, fn, arg) => { if (wc && !wc.isDestroyed()) deps.waPage.runIsolated(wc, showCode(fn, arg), { timeout: CALL_MS, caller: 'aiPage', observe: false }); };
   // 每次 light 配一次 fade
   function light(id, wc = null) {
+    for (const [other, o] of lit) if (other !== id && o.n <= 0) dark(other); // 换到别的页面去做了：原来那边先灭，免得看到两个鼠标
     const x = lit.get(id) || { n: 0, at: null, due: 0 };
     clearTimeout(x.timer);
     x.n += 1;

@@ -167,6 +167,16 @@ const more = slow - (Date.now() - t);
   check(/已锁定/.test(await fails(ai.open('a', anna))) && !lit.length, '锁屏时不亮');
   locked = false;
 
+  // ---------- 只有一个鼠标 ----------
+  await ai.open('a', anna);
+  await ai.click('', '左边的');
+  await wait(GLIDE_MS + 100);
+  check(!(await extra(a)).length && (await extra(shell)).length === 1 && !lit.length, '换到别的页面去做：原来那边马上淡出，不会有两个鼠标');
+  ai.dark();
+  const [one, two] = await Promise.all(['a', 'b'].map(async (id) => { const r = ai.open(id, anna); await wait(5); return r.then(() => lit.join()); }));
+  check([one, two].some((q) => q === 'a,b' || q === 'b,a'), '两个号同时在做：两边都亮');
+  ai.dark();
+
   // ---------- 轻量号 ----------
   const sent = ai.send('l', { key: 'x', name: 'Luca' }, 'Ciao');
   await until(() => wake, 1000);
