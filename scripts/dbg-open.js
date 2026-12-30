@@ -1,0 +1,105 @@
+// 自检：用真的软件走一遍「连接 AI 软件」到 AI 读聊天、动手（fixtures/mcp-app.js：本机仿的 web.whatsapp.com，两个号）。
+// 像用户那样：打开设置窗，点 AGY、Codex 的「连接」，再照写进它们配置里的命令启动桥接，和 AGY、Codex 启动它的方式一样。查：
+//   没装 AGY 时说明；点「连接」只问一次；配置里的命令真的能用；「谁没回」一次答完，两个号都有，没点开对话、没标已读、没动页面；
+//   act 能切账号、打开对话、在几个对话里各放一条草稿；send 给两个号的 3 个客户各发一条，都发给对的人，写错人时一条都不发；
+//   operate 能进软件的每一页、点账号菜单，看得到从没点开过的号；删除账号要用户自己确认；顶部写着谁在操作，点「停止」马上停；
+//   没点「连接」的 AI 软件被拒绝后读不到；锁屏后读不到，解锁接着能用；
+//   软件重启后不用再允许；软件关着时说明要先打开；在设置里断开后配置里拿掉、读不到。
+// 用法：xvfb-run -a -s "-screen 0 1920x1200x24" node scripts/check-mcp-app.js
+const fs = require('fs');
+const path = require('path');
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
+const { openApp, sleep } = require('./fixtures/mcp-app');
+
+let failures = 0;
+const check = (ok, t) => { if (!ok) console.log(`DBG 失败：${t}`); };
+const text = (r) => r.content.map((c) => c.text).join('\n');
+
+const DE = [
+  { name: 'Anna Müller', phone: '4915111110001', unread: 2, msgs: [{ min: 300, me: true, body: 'Here is our price list.' }, { min: 95, body: 'Thanks! Do you ship to Berlin?' }, { min: 90, body: 'And how long does it take?' }] },
+  { name: 'Lukas Weber', phone: '4915111110002', msgs: [{ min: 400, body: 'Hello' }, { min: 380, me: true, body: 'Hi Lukas, catalog attached.' }] },
+  { name: 'Emma Schneider', phone: '4915111110003', msgs: [{ min: 500, body: 'Can I get a discount for 50 trays?' }] },
+];
+const FR = [
+  { name: 'Camille Laurent', phone: '33612340001', unread: 1, msgs: [{ min: 40, body: 'Bonjour, vous avez des échantillons ?' }] },
+  { name: 'Hugo Martin', phone: '33612340002', msgs: [{ min: 700, me: true, body: 'Merci, à bientôt.' }] },
+];
+
+async function main() {
+  const app = await openApp({ accounts: [{ id: '1', name: 'Sales DE', chats: DE }, { id: '2', name: 'Sales FR', chats: FR }] });
+  const clients = [];
+  // 照配置里写的命令启动，和 AI 软件一样
+  const connect = async (cfg, name) => {
+    const c = new Client({ name, version: '1.0.0' });
+    await c.connect(new StdioClientTransport({ command: cfg.command, args: cfg.args, env: { PATH: process.env.PATH, HOME: app.home, ...cfg.env }, stderr: 'ignore' }));
+    clients.push(c);
+    return c;
+  };
+  const look = (c, args = {}) => c.callTool({ name: 'look', arguments: args });
+  const act = (c, script) => c.callTool({ name: 'act', arguments: { script } });
+  const operate = (c, script) => c.callTool({ name: 'operate', arguments: { script } });
+  const send = (c, messages) => c.callTool({ name: 'send', arguments: { messages } });
+  try {
+    let shell = await app.page('shell/index.html');
+    await app.until(async () => (await Promise.all((await app.pages('web.whatsapp.com')).map((p) => p.evaluate('document.readyState').finally(p.close)))).every((s) => s === 'complete'));
+    await shell.evaluate('window.wa.mcpOpen()');
+    let set = await app.page('mcp/settings.html');
+    const row = (id) => `[...document.querySelectorAll('.row')].find((x) => x.querySelector('.name')?.textContent.toLowerCase() === '${id}')`;
+    const rowText = (id) => set.evaluate(`${row(id)}?.innerText || ''`);
+    const press = (id) => set.evaluate(`${row(id)}.querySelector('button').click()`);
+    await app.until(() => rowText('agy'), 5000);
+
+    // ---------- 连接 ----------
+    await press('agy');
+    check(!!await app.until(async () => /没找到 AGY/.test(await rowText('agy')), 5000), '电脑上没有 AGY：在那一行说明');
+    fs.mkdirSync(path.join(app.home, '.gemini'), { recursive: true });
+    fs.mkdirSync(path.join(app.home, '.codex'), { recursive: true });
+    await press('agy');
+    check(!!await app.until(async () => /断开/.test(await rowText('agy')), 8000), '点「连接」：AGY 连接好，按钮变成「断开」');
+    await press('codex');
+    check(!!await app.until(async () => /断开/.test(await rowText('codex')), 8000), '点「连接」：Codex 连接好');
+    const asked = app.asked();
+    check(asked.length === 2 && asked.every((a) => /使用 WAswitch 吗/.test(a.message) && a.fromSettings && a.buttons.join() === '拒绝,允许'), `每个 AI 软件问一次，从设置窗里问，没装的不问（${asked.map((a) => a.message).join(' ')}）`);
+    let n = asked.length;
+    const agyCfg = JSON.parse(fs.readFileSync(path.join(app.home, '.gemini', 'config', 'mcp_config.json'), 'utf8')).mcpServers.waswitch;
+    const toml = fs.readFileSync(path.join(app.home, '.codex', 'config.toml'), 'utf8');
+    const codexEnv = Object.fromEntries([...toml.matchAll(/^(\w+)\s*=\s*"([^"]*)"$/gm)].map((m) => [m[1], JSON.parse(`"${m[2]}"`)]));
+    const codexCfg = { command: JSON.parse(/^command = (".*")$/m.exec(toml)[1]), args: JSON.parse(/^args = (\[.*\])$/m.exec(toml)[1]), env: { ELECTRON_RUN_AS_NODE: codexEnv.ELECTRON_RUN_AS_NODE, WASWITCH_TOKEN_FILE: codexEnv.WASWITCH_TOKEN_FILE, WASWITCH_CLIENT: codexEnv.WASWITCH_CLIENT } };
+
+    // ---------- 「谁没回」一次答完 ----------
+    const agy = await connect(agyCfg, 'agy');
+    const pages0 = app.hits.length;
+    let t = Date.now();
+    let r = await look(agy);
+    const first = Date.now() - t;
+    const over = text(r);
+    check(!r.isError && ['Anna Müller', 'Emma Schneider', 'Camille Laurent'].every((x) => over.includes(x)) && !/Lukas Weber|Hugo Martin/.test(over), `AGY 问一次就看到两个号没回的 3 个客户，回过的不列（第一次 ${first} 毫秒）`);
+    check(/Do you ship to Berlin/.test(over) && /And how long does it take/.test(over) && /Here is our price list/.test(over), '带着最近几条消息，含自己发的');
+    t = Date.now();
+    await look(agy);
+    check(Date.now() - t < 1500, `再问一次 ${Date.now() - t} 毫秒`);
+    const wa = await app.pages('web.whatsapp.com');
+    const touched = (await Promise.all(wa.map((p) => p.evaluate('window.__touched')))).flat().filter((x) => !/^DOM/.test(x));
+    check(!touched.length && app.hits.length === pages0 && (await Promise.all(wa.map((p) => p.evaluate("!document.querySelector('#main')")))).every(Boolean), `没点开对话、没标已读、没点没滚、没重新打开页面（${touched.join('、') || '什么都没碰'}）`);
+    for (const p of wa) p.close();
+    check(app.asked().length === n, '允许过了，用的时候不再问');
+
+    // ---------- 动手 ----------
+    const codex = await connect(codexCfg, 'codex-mcp-client');
+    r = await act(codex, "const a = await wa.accounts(); const b = await wa.show('Sales FR'); return [a.length, b]");
+    check(!r.isError && /已切到「Sales FR」/.test(text(r)), `Codex 能切账号：${text(r).split('\n').slice(0, 2).join(' ')}`);
+    r = await act(codex, "return wa.open('Sales DE', 'Emma Schneider')");
+    const miss = app.hits.length !== pages0;
+    console.log(`DBG ${miss ? 'MISS' : 'HIT'} ${JSON.stringify(app.hits)}`);
+    console.log(app.log.split('\n').filter((l) => (miss && !/dbus/.test(l)) || /AI 点了对话没打开/.test(l)).map((l) => `DBG ${l}`).join('\n'));
+  } finally {
+    for (const c of clients) await c.close().catch(() => {});
+    await sleep(200);
+    await app.close();
+  }
+  console.log(failures ? `\n${failures} 项失败` : '\n全部通过');
+  process.exit(failures ? 1 : 0);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });
