@@ -1392,13 +1392,17 @@ const AI_QUIET_MS = 2 * 60 * 1000;
 let aiDoingTimer = null;
 let aiLit = []; // 正在操作哪几个号，侧栏的头像外面画一圈蓝
 let aiAt = 0;
+let aiNow = ''; // 这一刻真的在跑的；aiDoing 做完还多留几秒
+let aiOver = false; // 用户接手、点了停止、锁屏：蓝边已经马上灭了，提示也不多留
 // AI 正在操作，或者两分钟内操作过：它在想下一步，也可能等超时、把刚发过的再叫一次，这时重启会忘了发过什么
 const aiBusy = () => !!aiDoing || Date.now() - aiAt < AI_QUIET_MS;
 mcpHooks.aiActing = (name) => {
   aiAt = Date.now();
+  if (name && !aiNow) aiOver = false;
+  aiNow = name;
   clearTimeout(aiDoingTimer);
   const show = (v) => { if (v !== aiDoing) { aiDoing = v; pushState(); } };
-  if (name) show(name); else aiDoingTimer = setTimeout(() => show(''), AI_LINGER_MS);
+  if (name || aiOver) show(name); else aiDoingTimer = setTimeout(() => show(''), AI_LINGER_MS);
 };
 
 // 轻量模式的输入框在软件界面里：请界面填进去，界面回 'ok' | 'not_empty' | 'chat' | 'none'
@@ -1491,7 +1495,12 @@ const aiPages = createAiPages({
   show: (id) => aiAsk({ kind: 'switch', id }),
   dialog: () => boxText,
   linger: AI_LINGER_MS,
-  lit: (ids) => { aiLit = ids; pushState(); },
+  lit: (ids, over) => {
+    aiLit = ids;
+    aiOver = over;
+    if (over && !aiNow) { clearTimeout(aiDoingTimer); aiDoing = ''; }
+    pushState();
+  },
   log: (msg) => console.log(msg),
   // 藏着建的页面，要显示过一下才有大小（只设 setBounds 没用）。马上又藏起来，屏幕上看不到
   giveSize: (wc) => {

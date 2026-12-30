@@ -1,7 +1,7 @@
 // AI 操作时给用户看的蓝边和鼠标的自检（src/ai-show.js、ai-page.js），在 Electron 里跑，看截图上的颜色。查：
 //   动手时四周亮蓝边，鼠标滑到点的地方；只是看时不亮；停手一会儿自己灭，用户接手、停止、锁屏马上灭；
 //   藏着的号切过去就看得到；页面重新加载后下一步重新放；轻量号只在侧栏画圈；
-//   不挡点击，AI 看到的页面和没有它时一样，页面只看得到一个空元素，放进去以后不再动它；减少动态效果时直接到位。
+//   不挡点击，AI 看到的页面和没有它时一样，页面只看得到一个空元素，亮、灭都不动它；减少动态效果时直接到位；软件自己的窗口不等鼠标滑到。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-ai-show.js
 const fs = require('fs');
 const os = require('os');
@@ -51,11 +51,12 @@ async function main() {
   const reader = createAiReader({ ...base, openReader: createMessageReader({ ...base, liteOpenChat: () => null }) });
   let locked = false;
   let lit = [];
+  let over = null; // 最近一次说的是不是「马上收」：窗口顶部的提示跟着它
   let wake;
   const deps = {
     ...base, reader, locked: () => locked, problem: () => false, shell: () => shell.webContents, pages: () => [a.webContents, b.webContents], showing: (wc) => shown.has(wc),
     navigate: async () => false, show: () => 'switched', dialog: () => '', giveSize: () => {}, rest: (wc) => wc.setBackgroundThrottling(true), log: () => {}, pace: 0,
-    liteSend: () => new Promise((r) => { wake = () => r({ ok: true }); }), linger: LINGER, lit: (ids) => { lit = ids; },
+    liteSend: () => new Promise((r) => { wake = () => r({ ok: true }); }), linger: LINGER, lit: (ids, now) => { lit = ids; over = now; },
   };
   const ai = createAiPages(deps);
   const load = (id) => views[id].webContents.loadFile(file(`${id}.html`, page({ chats: CHATS })));
@@ -88,22 +89,25 @@ async function main() {
   check((await js(shell, 'hits')).join() === '左边的', '不挡点击：按钮照常收到');
   const x = await extra(shell);
   check(x.length === 1 && x[0].html === '<div aria-hidden="true"></div>' && !x[0].root && !x[0].hit, `页面只看得到多了一个空元素（${x[0]?.html}）`);
-  check((await js(shell, 'seen')).join() === 'childList HTML', `放进去以后不再动它，不会被当成页面还在变（${await js(shell, 'seen')}）`);
   check(await ai.page('') === plain && /没有变化/.test(c.note), 'AI 看到的页面和没有它时一样，也不把它当成变化');
   await ai.click('', '角上的');
   await wait(GLIDE_MS + 60);
   const corner = await mid('#b');
   s = await shot(shell);
   check(s.edge && s.mouse(corner.x, corner.y), '再点别处：鼠标滑过去');
-  check(!await until(async () => !(await extra(shell)).length, LINGER - 500) && await until(async () => !(await extra(shell)).length, 1500), '停手一会儿才灭，灭了以后不留东西');
-  check((await shot(shell)).none, '灭了：截图上没有蓝边');
+  const dim = async (v = shell) => (await shot(v)).none;
+  check(!await until(dim, LINGER - 500) && await until(dim, 1500) && !over, '停手一会儿才灭');
+  await wait(GLIDE_MS + 50);
+  s = await shot(shell);
+  check(s.none && !s.mouse(corner.x, corner.y), '灭了：截图上没有蓝边，也没有鼠标');
+  check((await js(shell, 'seen')).join() === 'childList HTML' && (await extra(shell)).length === 1, `亮、灭都不动那个元素，页面看不出来（${await js(shell, 'seen')}）`);
 
   // ---------- 马上灭 ----------
-  const gone = async () => !!await until(async () => !(await extra(shell)).length, 200);
+  const gone = async () => { await wait(60); return over && dim(); };
   await ai.click('', '左边的');
   shell.webContents.sendInputEvent({ type: 'mouseDown', x: 700, y: 60, button: 'left', clickCount: 1 });
   shell.webContents.sendInputEvent({ type: 'mouseUp', x: 700, y: 60, button: 'left', clickCount: 1 });
-  check(await gone(), '用户点了一下：马上灭');
+  check(await gone(), '用户点了一下：马上灭，说一声「马上收」');
   deps.pace = 1;
   await wait(3100); // 用户刚点过的页面，AI 等 3 秒才动
   deps.pace = 0;
@@ -112,13 +116,19 @@ async function main() {
   check(await gone(), '点了「停止」或锁屏：马上灭');
   const stop = new AbortController();
   deps.pace = 1;
-  const run = fails(ai.click('', '角上的', { signal: stop.signal }));
-  await until(async () => (await extra(shell)).length, 1000);
-  await wait(60);
+  see(a);
+  const run = fails(ai.click('a', 'Archived', { signal: stop.signal }));
+  await until(() => lit.join() === 'a', 1000);
+  await until(async () => (await shot(a)).edge, 1000);
   stop.abort();
-  check(await run === '已停止。' && await gone() && (await js(shell, 'hits')).filter((h) => h === '角上的').length === 1, '鼠标滑到一半点了「停止」：没点下去，马上灭');
+  check(await run === '已停止。' && over && await until(() => dim(a), 300) && await js(a, "document.querySelector('#archived').getAttribute('aria-pressed')") === 'false', 'WhatsApp 页面上鼠标滑到一半点了「停止」：没点下去，马上灭');
+  see(shell);
+  over = null;
+  ai.dark();
+  check(over, '没亮着时点「停止」：也说一声「马上收」');
 
   // ---------- 不耽误 ----------
+  await ai.click('', '左边的'); // 先叫醒，下面两次才好比
   let t = Date.now();
   await ai.click('', '左边的');
   const slow = Date.now() - t;
@@ -126,7 +136,7 @@ async function main() {
   t = Date.now();
   await ai.click('', '左边的');
 const more = slow - (Date.now() - t);
-  check(more >= 150 && more < 330, `软件自己的窗口：点一下多等的是鼠标滑的 0.15 秒和按住的几十毫秒（多 ${more} 毫秒）`);
+  check(more < 140, `软件自己的窗口：不等鼠标滑到，多的只是按住的几十毫秒（多 ${more} 毫秒）`);
   check(GLIDE_MS === parseInt(cssVar('tokens.css', 'fx'), 10), '滑多久和软件统一的动效时长一样');
   ai.dark();
 
@@ -141,7 +151,7 @@ const more = slow - (Date.now() - t);
   const { root } = await d.sendCommand('DOM.getDocument', { depth: -1, pierce: true });
   const find = (n, cls) => ((n.attributes || []).some((v, i) => i % 2 && n.attributes[i - 1] === 'class' && v.split(' ').includes(cls)) ? n : [...(n.children || []), ...(n.shadowRoots || [])].map((k) => find(k, cls)).find(Boolean));
   const style = async (cls) => Object.fromEntries((await d.sendCommand('CSS.getComputedStyleForNode', { nodeId: find(root, cls).nodeId })).computedStyle.map((p) => [p.name, p.value]));
-  check((await style('mouse'))['transition-duration'] === '0s' && (await style('all'))['transition-duration'] === '0s', '系统开了「减少动态效果」：直接到位，不滑');
+  check(/^0s$/.test((await style('mouse'))['transition-duration']) && /^0s(, 0s)*$/.test((await style('all'))['transition-duration']), '系统开了「减少动态效果」：直接到位，不滑');
   check((await style('text'))['font-size'] === cssVar('fonts/fonts.css', 'fs-s') && (await style('text'))['border-top-left-radius'] === cssVar('tokens.css', 'r-s'), '字号、圆角和软件一样');
   d.detach();
   ai.dark();
@@ -171,7 +181,11 @@ const more = slow - (Date.now() - t);
   await ai.open('a', anna);
   await ai.click('', '左边的');
   await wait(GLIDE_MS + 100);
-  check(!(await extra(a)).length && (await extra(shell)).length === 1 && !lit.length, '换到别的页面去做：原来那边马上淡出，不会有两个鼠标');
+  s = await shot(shell);
+  see(a);
+  await wait(200);
+  check(s.edge && await dim(a) && !lit.length, '换到别的页面去做：原来那边马上淡出，不会有两个鼠标');
+  see(shell);
   ai.dark();
   const [one, two] = await Promise.all(['a', 'b'].map(async (id) => { const r = ai.open(id, anna); await wait(5); return r.then(() => lit.join()); }));
   check([one, two].some((q) => q === 'a,b' || q === 'b,a'), '两个号同时在做：两边都亮');
@@ -180,7 +194,7 @@ const more = slow - (Date.now() - t);
   // ---------- 轻量号 ----------
   const sent = ai.send('l', { key: 'x', name: 'Luca' }, 'Ciao');
   await until(() => wake, 1000);
-  check(lit.join() === 'l' && !(await extra(shell)).length, '轻量号在发：只在侧栏画圈');
+  check(lit.join() === 'l' && await dim(), '轻量号在发：只在侧栏画圈');
   wake();
   await sent;
   check(await until(() => !lit.length, LINGER + 500), '发完一会儿：圈没了');

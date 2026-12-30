@@ -176,7 +176,10 @@ async function main() {
     await sleep(500);
     t = Date.now();
     await shell.evaluate("[...document.querySelectorAll('.ai-doing button')].at(-1).click()");
+    const left = await app.until(async () => !await shell.evaluate("[...document.querySelectorAll('.ai-doing')].some((x) => x.checkVisibility())"), 500);
+    const took = Date.now() - t;
     r = await busy;
+    check(left, `点「停止」：顶部的提示 ${took} 毫秒后收起，不再多留`);
     check(/AGY 正在操作 停止/.test(pill) && r.isError && /用户点了「停止」/.test(text(r)) && Date.now() - t < 1000, `顶部写着「${pill}」，点「停止」${Date.now() - t} 毫秒后停下`);
     r = await operate(agy, "return wa.click('', '翻译')");
     check(r.isError && /用户点了「停止」/.test(text(r)), '停了以后不会自己接着点');

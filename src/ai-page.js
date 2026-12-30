@@ -22,7 +22,6 @@ const DIM_MS = 300; // 停手多久以后不再画。最费电的就是藏着的
 const NAP_MS = 800; // 换对话前、连着发之间按人的速度等，等得比这久就先不画，动手前再接着画
 const LATE_MS = 800; // 点中了但页面没变：再等这么久，还没变才说没变化。软件自己的窗口画得快，等 300
 const GAP_MS = [300, 700]; // WhatsApp 页面上两下之间。鼠标滑过去的时间算在这里面
-const GLIDE_OWN_MS = 150; // 软件自己的窗口两下之间不等，鼠标滑了这么久（走完约八成）就点
 const BEFORE_SEND_MS = [500, 1000]; // 字放好到按发送
 const BETWEEN_SENDS_MS = [1200, 2500]; // 同一个号连着发
 const SWITCH_MS = [2000, 3500]; // 同一个号从一个对话换到另一个对话
@@ -81,7 +80,8 @@ function createAiPages(deps) {
 
   // ---- 给用户看的蓝边和鼠标（ai-show.js）----
   const lit = new Map(); // 正亮着的：账号 id（软件自己的窗口是 ''）-> { wc（轻量号没有）, n 几件事在做, timer, at 鼠标停在哪, due 什么时候滑到 }
-  const tellLit = () => deps.lit?.([...lit.keys()].filter(Boolean));
+  // over：用户接手、停止、锁屏，马上灭的；顶部的提示也跟着马上收
+  const tellLit = (over = false) => deps.lit?.([...lit.keys()].filter(Boolean), over);
   const show = (wc, fn, arg) => { if (wc && !wc.isDestroyed()) deps.waPage.runIsolated(wc, showCode(fn, arg), { timeout: CALL_MS, caller: 'aiPage', observe: false }); };
   // 每次 light 配一次 fade
   function light(id, wc = null) {
@@ -107,10 +107,11 @@ function createAiPages(deps) {
     clearTimeout(x.timer);
     lit.delete(id);
     show(x.wc, 'off', now);
-    tellLit();
+    tellLit(now && !lit.size);
   }
-  const darkAll = () => { for (const id of [...lit.keys()]) dark(id, true); };
-  // 动手前先写明要做什么、让鼠标滑过去；接着的 step 会等它滑到。at 不填：鼠标不动
+  const darkAll = () => { for (const id of [...lit.keys()]) dark(id, true); tellLit(true); };
+  // 动手前先写明要做什么、让鼠标滑过去。WhatsApp 页面上接着的 step 会等它滑到（本来就要等按人的手速）；软件自己的窗口不等，马上点，鼠标同时滑过去。
+  // 鼠标停在哪只是给人看的：真的点在哪，以按下前最后量的位置为准。at 不填：鼠标不动
   function point(id, wc, text, at) {
     const x = lit.get(id);
     if (!x) return; // 用户刚接手，已经灭了
@@ -119,7 +120,7 @@ function createAiPages(deps) {
     show(wc, 'go', { text, still, from: x.at, ...to });
     if (!to) return;
     x.at = to;
-    x.due = still || deps.pace === 0 ? 0 : Date.now() + (id ? GLIDE_MS : GLIDE_OWN_MS);
+    x.due = !id || still || deps.pace === 0 ? 0 : Date.now() + GLIDE_MS;
   }
 
   // ---- 系统菜单（账号菜单、「添加」这类）----

@@ -337,7 +337,8 @@ function groupHead(g) {
   const chev = icon('chevron-down', 12);
   chev.classList.add('gchev');
   const head = h('button', {
-    class: `group-head${g.collapsed ? ' closed' : ''}`,
+    // 折着时里面的号看不到，AI 在里面操作就把圈画在这一行
+    class: `group-head${g.collapsed ? ' closed' : ''}${g.collapsed && s.accounts.some((a) => a.groupId === g.id && a.ai) ? ' ai' : ''}`,
     'data-k': g.id,
     title: `${g.name}：${g.count} 个号${g.muted ? '，整组不弹通知' : ''}${g.collapsed ? '（已折叠，点开）' : ''}\n右键：改名、整组不弹通知、解散`,
     'aria-expanded': String(!g.collapsed),
