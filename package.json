@@ -25,6 +25,7 @@
     "check:ai-read": "electron scripts/check-ai-read.js",
     "check:ai-page": "electron scripts/check-ai-page.js",
     "check:ai-exact": "electron scripts/check-ai-exact.js",
+    "check:ai-show": "electron scripts/check-ai-show.js",
     "check:mcp-sandbox": "electron scripts/check-mcp-sandbox.js",
     "check:mcp-app": "node scripts/check-mcp-app.js",
     "check:view-race": "node scripts/check-view-race.js",

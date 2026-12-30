@@ -1,6 +1,6 @@
 # AGENTS.md
 
-给改这个仓库的 AI（Codex、Claude 等）和人看。改这个仓库之前先读完这一页。下面的界面规则管这些地方： `src/shell`、`src/popup`、`src/seltr`、`src/mcp/settings.html`、悬浮翻译窗、网页号气泡里的译文块（`src/wa-page.js` 的 `TR_CSS`）、安装包图（`build/art`）和团队后台 `server/public/admin`。
+给改这个仓库的 AI（Codex、Claude 等）和人看。改这个仓库之前先读完这一页。下面的界面规则管这些地方： `src/shell`、`src/popup`、`src/seltr`、`src/mcp/settings.html`、悬浮翻译窗、网页号气泡里的译文块（`src/wa-page.js` 的 `TR_CSS`）、AI 操作时的蓝边和鼠标（`src/ai-show.js`）、安装包图（`build/art`）和团队后台 `server/public/admin`。
 
 加功能前先看 `docs/PRODUCT.md`（给谁用、定过不做的）；碰登录、代理、密钥、发送、外链、更新前先看 `docs/SECURITY.md`（最怕什么、已经接受的风险）。
 
@@ -77,6 +77,7 @@
 ## 6. 阴影和装饰
 
 - 少用阴影和圆角，不随手加。
+- 发光只有一处：AI 操作时页面四周的蓝边。它和 AI 的蓝色鼠标、侧栏头像外的蓝圈（`.avatar.ai`）都用 blue 9，只在 AI 动手时出现，做完就灭（shen 2026-12-30）。蓝边是静止的，不做呼吸：一直动很费电。
 - 卡片不加彩色左边线。
 - 不加装饰性的图标、渐变、插画。
 
