@@ -88,6 +88,8 @@ async function main() {
   const sent = (v) => js(v, 'window.__sent.map((x) => [x.to, x.body])');
   const box = (v) => js(v, "[...(document.querySelector('#main footer [contenteditable]')?.childNodes || [])].map((n) => n.textContent).join('\\n')");
   const reset = async (id, over) => { await load(id, over); };
+  // 用户在开着的对话里接着打了几个字
+  const userAdds = (v, t) => js(v, `{ const e = document.querySelector('#main footer [contenteditable]'); e.focus(); getSelection().selectAllChildren(e); getSelection().collapseToEnd(); document.execCommand('insertText', false, ${JSON.stringify(t)}); }`);
   await clipboard.writeText('用户剪贴板里的字');
   win.focus(); a.webContents.focus();
   await wait(200);
@@ -119,8 +121,8 @@ async function main() {
   const save = /(@\d+) button 保存/.exec(s)[1];
   s = (await ai.click('', save)).text;
   check(/已保存/.test(s), '按编号点');
-  r = await fails(ai.click('', save));
-  check(r.ok && /再看一次/.test(r.text), `编号对应的东西不在了就说，不乱点：${r.text}`);
+  const gone = await ai.click('', save).then(() => null, (e) => e);
+  check(gone && /已经不在了/.test(gone.message) && /已保存/.test(gone.page), `编号对应的东西不在了就说，不乱点，把页面现在的样子一起给：${gone?.message}`);
   s = (await ai.click('', '最下面的按钮')).text;
   check(/到底了/.test(s) || await js(shell, "document.querySelector('#out').textContent") === '到底了', '在下面看不见的会先滚过去再点');
   s = await ai.scroll('', 'up');
@@ -194,8 +196,15 @@ async function main() {
   await ai.draft('b', await chat('b', 'Emma 🌸 Schneider'), 'Hi Emma, 5% from 50 trays.');
   await ai.draft('b', await chat('b', 'Anna Müller'), text);
   check(await box(b) === text && !(await sent(b)).length, '几个对话各放一条，再放一样的不会放两遍，都没有发送');
+  // 自己放的草稿、用户没改过：能换。改过一个字就是用户的了
+  let old1 = '';
+  await ai.draft('b', await chat('b', 'Anna Müller'), 'Hi Anna, 3 days.', { replaced: (x) => { old1 = x; } });
+  check(await box(b) === 'Hi Anna, 3 days.' && /^Hi Anna, yes, we ship/.test(old1), 'AI 换掉自己之前放的草稿，说一声换掉了什么');
+  await userAdds(b, ' OK?');
   r = await fails(ai.draft('b', await chat('b', 'Anna Müller'), 'Something else'));
-  check(r.ok && /已经有没发的字/.test(r.text) && await box(b) === text, `输入框里有别的字就不动：${r.text.slice(0, 60)}`);
+  check(r.ok && /已经有没发的字/.test(r.text) && await box(b) === 'Hi Anna, 3 days. OK?', `用户改过就不动：${r.text.slice(0, 60)}`);
+  r = await fails(ai.send('b', await chat('b', 'Anna Müller'), 'Something else'));
+  check(r.ok && /已经有没发的字/.test(r.text) && !(await sent(b)).length, '发消息也不动用户改过的字');
   check(await clipboard.readText() === '用户剪贴板里的字', '没有动剪贴板');
   check(before && await js(a, 'document.hasFocus()') && a.webContents.isFocused(), '没有抢走用户正在用的页面的焦点');
   await wait(400);
@@ -252,8 +261,14 @@ async function main() {
   r = await deps.reader.messages('b', await chat('b', 'Lukas Weber'), 5);
   check(r.messages.at(-1).text === '[文件] Price list 2026.pdf', '发出去的文件读得到名字');
   await ai.draft('b', await chat('b', 'Anna Müller'), 'half');
+  await userAdds(b, '!');
   r = await fails(ai.sendFile('b', await chat('b', 'Anna Müller'), pdf));
-  check(r.ok && /输入框里有没发的字/.test(r.text) && (await sent(b)).length === 2, `输入框里有没发的字：先不发文件（${r.text}）`);
+  check(r.ok && /输入框里有没发的字/.test(r.text) && (await sent(b)).length === 2 && await box(b) === 'half!', `输入框里有用户的字：先不发文件（${r.text}）`);
+  await ai.fill('b', 'Type to Anna Müller', 'Here it is.');
+  let old2 = '';
+  r = await ai.sendFile('b', await chat('b', 'Anna Müller'), pdf, { replaced: (x) => { old2 = x; } });
+  s = JSON.stringify((await sent(b)).at(-1));
+  check(r === 'sent' && old2 === 'Here it is.' && s === JSON.stringify(['Anna Müller', '[文件] Price list 2026.pdf (13)']), `是 AI 自己填的字：先拿掉再发文件，不会带上（${s}）`);
   await reset('b', { fault: 'stuck' });
   r = await fails(ai.sendFile('b', await chat('b', 'Anna Müller'), pdf));
   check(r.ok && /预览还开着，没有发出去/.test(r.text) && !(await sent(b)).length, `按发送没反应：${r.text}`);
@@ -307,6 +322,17 @@ async function main() {
   const navs0 = navs;
   await ai.open('b', await chat('b', 'Lukas Weber'));
   check(navs === navs0 && JSON.stringify(await js(b, 'window.__opened')) === '["Lukas Weber"]', `点空了会再点一下，不重新加载页面（重新加载 ${navs - navs0} 次）`);
+  // 按编号点也一样；对话已经换了的不再点，别的按钮更不再点
+  const kinds = [await ai.click('b', 'Anna Müller'), await ai.click('b', 'Menu'), await ai.click('b', 'Archived')].map((r) => r.inChat);
+  check(JSON.stringify(kinds) === '[true,true,false]', `分得出点的是不是一个对话或者对话里的东西（${kinds.join()}）`);
+  await reset('b');
+  const lostClick = async (what) => { await js(b, "window.__fault = 'miss'; window.__downs = 0; window.__opened.length = 0; if (!window.__counts) { window.__counts = 1; addEventListener('mousedown', () => { window.__downs += 1; }, true); } true"); const r = await ai.click('b', what); return { note: r.note, got: JSON.stringify(await js(b, '[window.__downs, window.__opened]')) }; };
+  let lost = await lostClick('Anna Müller');
+  check(!lost.note && lost.got === '[2,["Anna Müller"]]', `按编号点左侧的一行，松开前列表重画了：再点一次，打开的是对的人（${JSON.stringify(lost)}）`);
+  await js(b, "document.querySelector('#pane-side').addEventListener('mousedown', () => { const t = document.querySelector('#main header [title]'); t.title = 'Lukas Weber'; t.textContent = 'Lukas Weber'; }, { once: true }); true");
+  lost = await lostClick('Emma 🌸 Schneider');
+  check(/不一定算点中/.test(lost.note) && lost.got.startsWith('[1,'), `按下时对话已经换了：不再点，照实说（${JSON.stringify(lost)}）`);
+  await reset('b');
 
   // 页面刚加载完、还没画出第一帧（电脑慢、显卡进程还没起来）：这时候的点击会被浏览器直接丢掉，要等画出来再点
   if (process.platform !== 'win32') {

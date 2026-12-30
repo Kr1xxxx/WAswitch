@@ -1,6 +1,6 @@
 // 跑 AI 脚本的地方（src/mcp/sandbox.js）的自检，在 Electron 里用真的隐藏网页跑：
 //   脚本里只有 wa.xxx 和 console.log；没有 Node、文件、网络，页面跳不走、弹不出窗口；
-//   死循环、超时、按停止、占满内存都只影响它自己，跑完不留进程；开一次够快。
+//   死循环、超时、按停止、占满内存都只影响它自己；连着跑接着用同一个空白网页，停手后关掉；开一次够快。
 // 运行：xvfb-run -a npx electron --no-sandbox scripts/check-mcp-sandbox.js
 const fs = require('fs');
 const http = require('http');
@@ -20,13 +20,17 @@ async function main() {
   const { createSandbox } = require('../src/mcp/sandbox');
   const box = createSandbox({ uiDir: path.join(__dirname, '..', 'src', 'mcp') });
   const calls = [];
-  const call = async (name, args) => { calls.push([name, args]); if (name === 'fail') throw new Error('没有这个对话'); if (name === 'slow') await wait(100); return { name, args }; };
+  const call = async (name, args) => { calls.push([name, args]); if (name === 'fail') throw new Error('没有这个对话'); if (name === 'slow') await wait(100); if (name === 'rows') return [{ chat: 'Anna', last: [{ text: 'Hi' }], tags: ['VIP'] }, { chat: 'Lukas', last: [{ text: 'Yo' }] }]; return { name, args }; };
   const logs = [];
   const run = (src, o = {}) => box.run(src, { call, log: (t) => logs.push(t), timeoutMs: 5000, ...o });
   const err = async (p) => { try { return `没报错：${await p}`; } catch (e) { return e.message; } };
 
-  check(await run('1 + 1') === '2' && await run('return "a"') === 'a' && await run('```js\nreturn [{ a: 1 }, { a: 2 }]\n```') === '{"a":1}\n{"a":2}', '表达式、带 return 的几行、带代码块记号的都能跑；列表一行一个');
+  check(await run('1 + 1') === '2' && await run('return "a"') === 'a' && await run('```js\nreturn [{ a: 1 }, { a: 2 }]\n```') === '每行依次是：a\n1\n2', '表达式、带 return 的几行、带代码块记号的都能跑；列表一行一个');
   check(await run('const r = await wa.chats("Sales DE", { unread: true }); console.log("n", 1, r.name); return r.args') === '["Sales DE",{"unread":true}]' && logs.join() === 'n 1 chats' && calls[0][0] === 'chats', 'wa.xxx 走主进程，console.log 收得到');
+  const miss = [];
+  check(await run('const r = await wa.rows(); r[0].extra = 1; return [r.length, r[0].chat, r[0].extra, r[0].name, r[1].tags, r.map((x) => x.last.at(-1).text), { ...r[1] }.chat, typeof r.list].join()', { missed: (l) => miss.push(...l) }) === '2,Anna,1,,,Hi,Yo,Lukas,undefined'
+    && JSON.stringify(miss.map((m) => `${m.name}.${m.key}`)) === '["rows.name","rows.list"]' && miss[0].have.join() === 'chat,last,tags', `主进程给的结果照常能用，读了没有的字段会记下来（${JSON.stringify(miss)}）`);
+  check(/^wa\.rows\(…\) 前面要加 await/.test(await err(run('return wa.rows().length'))) && await run('return [1, 2].map(async (i) => { await wa.slow(i); return { i }; })') === '每行依次是：i\n1\n2', '忘了 await 就说清楚；return 一串没等完的，等完再给');
   check(await err(run('await wa.fail()')) === '没有这个对话', '函数报的错原样给出来');
   check(await run('try { await wa.fail(); } catch (e) { return "接住了：" + e.message; }') === '接住了：没有这个对话', '脚本里能自己接住错误');
   check(/第 2 行/.test(await err(run('const a = 1;\nconst b = ;\nreturn a;'))), '语法错误写明第几行');
@@ -105,7 +109,7 @@ async function main() {
   check(await err(run('while (true) {}', { signal: ac.signal })) === '已停止' && Date.now() - t < 700, '按停止：马上停');
   check(await err(run('return 1', { signal: AbortSignal.abort() })) === '已停止', '开始前就停了的不跑');
   await wait(300);
-  check(count() === 0, `跑完不留网页（${count()} 个）`);
+  check(count() === 0, `没跑完就停的不留网页（${count()} 个）`);
   t = Date.now();
   const other = run('while (true) {}', { timeoutMs: 1500 }).catch(() => {});
   await wait(100);
@@ -115,10 +119,34 @@ async function main() {
   await other;
   const alive = (pid) => { try { process.kill(pid, 0); return !/ Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
   let pid = 0;
-  await run('setTimeout(() => { while (true) {} }, 60); await wa.pid(); return 1', { call: async () => { pid = webContents.getAllWebContents().map((c) => !c.isDestroyed() && c.getOSProcessId()).find(Boolean); } });
-  const was = pid > 0;
-  for (let i = 0; i < 40 && (alive(pid) || count()); i += 1) await wait(100);
-  check(was && !alive(pid) && count() === 0, '结果给出来以后还在后台转圈的，一样结束，不留进程');
+  const pidNow = () => webContents.getAllWebContents().map((c) => !c.isDestroyed() && c.getOSProcessId()).find(Boolean) || 0;
+  await run('await wa.pid(); setTimeout(() => { while (true) {} }, 0); return 1', { call: async () => { pid = pidNow(); } });
+  t = Date.now();
+  await run('return 1');
+  for (let i = 0; i < 40 && alive(pid); i += 1) await wait(100);
+  check(pid > 0 && !alive(pid) && Date.now() - t < 2500, `结果给出来以后还在后台转圈的，一样结束，不留进程（${Date.now() - t} 毫秒）`);
+
+  // ---------- 连着跑的接着用同一个网页，互不相干 ----------
+  await run('return 1');
+  pid = pidNow();
+  const late = [];
+  const next = [];
+  await run('window.name = "x"; window.keep = 1; Array.prototype.keep = 1; onbeforeunload = () => "x"; setInterval(() => wa.late(), 1); (async () => { for (;;) await wa.late(); })(); await wa.slow(); return 1', { call: async (n) => { late.push(n); if (n === 'slow') await wait(60); } });
+  const had = late.length;
+  const clean = await run('const a = [window.name, typeof window.keep, typeof [].keep, history.length].join(); await wa.slow(); return a', { call: async (n) => { next.push(n); await wait(60); } });
+  check(had > 1 && next.join() === 'slow' && late.length <= had + 64 && clean === ',undefined,undefined,1', `上一段留下的变量、定时器、没做完的调用，到不了下一段（${clean}，下一段收到 ${next.join()}）`);
+  await Promise.all([1, 2, 3].map((i) => run(`await wa.slow(${i}); return ${i}`)));
+  await wait(300);
+  check(alive(pid) && count() === 1, `连着跑一直用同一个进程；几段同时跑，跑完也只留一个（${count()} 个）`);
+  const quick = createSandbox({ uiDir: path.join(__dirname, '..', 'src', 'mcp'), keepMs: 400 });
+  await quick.run('return 1', { call, log: () => {}, timeoutMs: 5000 });
+  await wait(200);
+  const two = count();
+  await wait(700);
+  check(two === 2 && count() === 1, '停手一会儿就关掉');
+  process.kill(pid, 'SIGKILL');
+  await wait(200);
+  check(count() === 0 && await run('return 5') === '5', '留着的那个自己退出了：换一个新的，照常跑');
 
   // ---------- 不抢键盘焦点：用户正在打字时 AI 在跑 ----------
   const w = new BrowserWindow({ show: true, width: 600, height: 400 });

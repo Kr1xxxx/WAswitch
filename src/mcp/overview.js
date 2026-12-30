@@ -11,7 +11,7 @@ const cut = (s, n = MAX_LINE) => { const t = String(s || '').replace(/\s+/g, ' '
 function waited(min) {
   if (min === null) return '';
   if (min < 60) return `等了 ${min} 分钟`;
-  if (min < 48 * 60) return `等了 ${Math.floor(min / 60)} 小时${min % 60 ? ` ${min % 60} 分` : ''}`;
+  if (min < 48 * 60) return `等了 ${Math.floor(min / 60)} 小时${min % 60 && min < 180 ? ` ${min % 60} 分` : ''}`;
   return `等了 ${Math.floor(min / 1440)} 天`;
 }
 // 今天的只写钟点
@@ -39,9 +39,10 @@ async function overview(api, { account } = {}) {
 
   const total = pairs.length;
   const rows = await api.waitingRows(pairs, MAX_ROWS);
-  const out = [`现在 ${stamp(t)}`, '', `账号 ${accs.length} 个`, ...lines, '', total ? `没回的客户 ${total} 个，等得最久的在前` : '没有没回的客户。'];
+  const one = rows.length > 1 && rows.every((r) => r.account === rows[0].account); // 都在一个号里：只在标题写一次
+  const out = [`现在 ${stamp(t)}`, '', `账号 ${accs.length} 个`, ...lines, '', total ? `没回的客户 ${total} 个${one ? `，都在 ${rows[0].account}` : ''}，等得最久的在前` : '没有没回的客户。'];
   rows.forEach((r, i) => {
-    const facts = [r.account, r.number, waited(r.waitMinutes), r.unread ? `未读 ${r.unread}` : '', r.customer && r.customer !== r.chat ? `客户 ${r.customer}` : '', r.country, r.stage ? `阶段 ${r.stage}` : '', r.level ? `等级 ${r.level}` : '', r.tags ? `标签 ${r.tags.join('、')}` : '', r.followUpAt ? `跟进 ${r.followUpAt}` : ''].filter(Boolean);
+    const facts = [one ? '' : r.account, r.number, waited(r.waitMinutes), r.unread ? `未读 ${r.unread}` : '', r.customer && r.customer !== r.chat ? `客户 ${r.customer}` : '', r.country, r.stage ? `阶段 ${r.stage}` : '', r.level ? `等级 ${r.level}` : '', r.tags ? `标签 ${r.tags.join('、')}` : '', r.followUpAt ? `跟进 ${r.followUpAt}` : ''].filter(Boolean);
     out.push(`${i + 1}. ${r.chat}（${facts.join('，')}）`);
     if (r.note) out.push(`   备注：${cut(r.note)}`);
     // 我们最后一句，加上客户之后说的

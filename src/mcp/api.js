@@ -9,7 +9,7 @@ const { searchCustomers } = require('./customers');
 const { editCustomer } = require('./customer-edit');
 const { crmRow, editCrm } = require('./crm-edit');
 const { normLang, phoneDigits, localNow, daypart, LANG_NAMES, PLAIN_MODE } = require('./helpers');
-const { matcher, fold, digits, looksLikePhone, samePhone } = require('./match');
+const { matcher, fold, digits, looksLikePhone, samePhone, nearest } = require('./match');
 const { Views } = require('./views');
 
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 和软件的「待回复」一样：超过 7 天没回的不再列
@@ -115,7 +115,7 @@ class Api {
     const found = same.length ? same : list.filter((a) => fold(a.name).includes(s));
     if (found.length === 1) return found[0];
     if (found.length) throw new Error(`有 ${found.length} 个账号对得上「${q}」：${found.map((a) => `${a.name}（id ${a.id}）`).join('、')}。请填 id。`);
-    throw new Error(`没有叫「${q}」的账号。现有：${names()}`);
+    throw Object.assign(new Error(`没有叫「${q}」的账号。现有：${names()}`), { noAccount: true });
   }
 
   async ready(acc) {
@@ -148,7 +148,8 @@ class Api {
     }
     if (found.length === 1) return found[0];
     if (found.length) throw new Error(`「${acc.name}」里有 ${found.length} 个对话对得上「${s}」：${found.slice(0, 8).map((c) => `${c.name}${c.number ? `（+${c.number}）` : ''}`).join('、')}。请写全名，重名的填手机号。`);
-    throw new Error(`「${acc.name}」里没找到「${s}」。${r.source === 'visible' ? '这次只读到列表最上面看得见的对话。' : ''}可以先用 wa.chats('${acc.name}', '名字的一部分') 找。`);
+    const near = looksLikePhone(s) ? [] : nearest(s, r.chats, (c) => c.name);
+    throw new Error(`「${acc.name}」里没找到「${s}」。${r.source === 'visible' ? '这次只读到列表最上面看得见的对话。' : ''}${near.length ? `名字相近的：${near.map((c) => `${c.name}${c.number ? `（+${c.number}）` : ''}`).join('、')}。` : `可以先用 wa.chats('${acc.name}', '名字的一部分') 找，不填账号就在全部号里找。`}`);
   }
 
   // ---- 只读 ----
@@ -397,9 +398,10 @@ class Api {
     if (!body.trim()) throw new Error('草稿是空的。');
     await this.ready(acc);
     const c = await this.target(acc, chat);
-    await this.hooks.placeDraft(acc.id, c, body, { signal: this.signal });
+    let old = '';
+    await this.hooks.placeDraft(acc.id, c, body, { signal: this.signal, replaced: (t) => { old = t; } });
     this.log.note({ op: 'draft', client: this.client, text: `给「${nameOf(c)}」放了草稿（${acc.name}）` });
-    return `草稿已放进${whoOf(c)}的输入框（${acc.name}），没有发送。`;
+    return `草稿已放进${whoOf(c)}的输入框（${acc.name}），没有发送。${OLD_DRAFT(old)}`;
   }
 
   // ---- 看页面、点页面 ----
@@ -421,7 +423,7 @@ class Api {
   async step(id, run) {
     try {
       const r = await run();
-      return this.views.after(id, r.text, r.note);
+      return this.views.after(id, r.text, r.note, r.inChat);
     } catch (e) {
       if (!e.page) throw e;
       throw new Error(this.views.after(id, e.page, e.message));
@@ -431,7 +433,8 @@ class Api {
   async waitFor({ page, text, seconds }) {
     if (!String(text || '').trim()) throw new Error('要写明等什么字出现。');
     const id = this.pageId(page);
-    return this.step(id, async () => ({ text: await this.hooks.pageWaitFor(id, text, seconds, { signal: this.signal }) }));
+    const s = Number(seconds) >= 500 ? Number(seconds) / 1000 : seconds; // 写成毫秒了
+    return this.step(id, async () => ({ text: await this.hooks.pageWaitFor(id, text, s, { signal: this.signal }) }));
   }
 
   async click({ page, target, right }) {
@@ -495,7 +498,11 @@ class Api {
         await this.ready(acc);
         const c = await this.recipient(acc, m.chat);
         const key = JSON.stringify([acc.id, c.number || c.key, body]); // 先用号码：没聊过的人发完才有 key，再叫一次时要认得出是同一条
-        return { i, lane: acc.id, where: acc.name, who: nameOf(c), body, key, run: async () => ({ r: await (file ? this.hooks.sendFile(acc.id, c, full, { signal: this.signal }) : this.hooks.sendMessage(acc.id, c, body, { signal: this.signal })) }) };
+        return { i, lane: acc.id, where: acc.name, who: nameOf(c), body, key, run: async () => {
+          let old = '';
+          const o = { signal: this.signal, replaced: (t) => { old = t; } };
+          return { r: await (file ? this.hooks.sendFile(acc.id, c, full, o) : this.hooks.sendMessage(acc.id, c, body, o)), old };
+        } };
       } catch (e) { bad.push(`第 ${i + 1} 条：${e.message}`); return null; }
     }));
     jobs.forEach((j, i) => { if (j && j.key && jobs.findIndex((x) => x && x.key === j.key) !== i) bad.push(`第 ${i + 1} 条和前面的一模一样。`); });
@@ -545,7 +552,8 @@ class Api {
     }
     // 点页面上的发送：没点中、点了没变化的照实说，不说成已经点了
     const at = !j.key && done.open ? `开着「${done.open}」的对话，` : '';
-    const how = done.note ? { say: `不知道发出去没有。${at}${done.note}不要重发，先用 wa.page 看一眼。` } : done.r === 'pressed' ? { ...SENT.pressed, say: `${at}${SENT.pressed.say}` } : SENT[done.r] || SENT.unknown;
+    let how = done.note ? { say: `不知道发出去没有。${at}${done.note}不要重发，先用 wa.page 看一眼。` } : done.r === 'pressed' ? { ...SENT.pressed, say: `${at}${SENT.pressed.say}` } : SENT[done.r] || SENT.unknown;
+    if (done.old) how = { ...how, say: `${how.say}${OLD_DRAFT(done.old)}` };
     if (j.key) this.sent.set(j.key, { at: this.now(), done: true, sure: how.ok });
     this.log.note({ op: 'send', client: this.client, text: j.key ? `发给「${j.who}」（${j.where}）：${j.body.replace(/\s+/g, ' ').slice(0, 200)}` : `点了页面上的发送（${j.where}${done.open ? `，开着「${done.open}」的对话` : ''}）` });
     return how;
@@ -598,9 +606,10 @@ const SENT = {
   queued: { ok: true, say: '已点发送，消息在 WhatsApp 里排队，网络好了会自己发出去。不要重发。' },
   unknown: { ok: false, say: '已点发送，但没能确认发出去。不要重发，先用 wa.messages 看一眼。' },
 };
+const OLD_DRAFT = (t) => (t ? `输入框里你之前放的草稿「${t.slice(0, 60)}」换掉了。` : '');
 const nameOf = (c) => c.name || `+${c.number}`;
 const whoOf = (c) => (c.name ? `「${c.name}」${c.number && !looksLikePhone(c.name) ? `（+${c.number}）` : ''}` : ` +${c.number} `);
-const needTarget = (t) => { if (!String(t || '').trim()) throw new Error("要写明点什么：编号（如 '@12'），或上面的字。"); return String(t); };
+const needTarget = (t) => { if (Number.isInteger(t) && t > 0) return `@${t}`; if (!String(t || '').trim()) throw new Error("要写明点什么：编号（如 '@12'），或上面的字。"); return String(t); };
 
 function stateOf(a) {
   if (a.status === 'error') return '有问题';
@@ -614,8 +623,8 @@ const METHODS = [
   { name: 'waiting', params: ['account', 'limit'], doc: '没回的客户，等得最久的在前：account、chat、number、waitMinutes、since、unread、recent（最后几条 {me, time, text}），是客户的还有 customer、country、stage、level、tags、note、followUpAt。不填 account 看全部号' },
   { name: 'chats', params: ['account', 'query', 'unread', 'limit'], doc: '对话列表，最近的在前：account、chat、number、unread、lastTime、lastFromMe、lastText、group。query 按名字或号码找，unread 为 true 只要未读，不填 account 找全部号' },
   { name: 'messages', params: ['account', 'chat', 'limit'], doc: '一个对话的消息，从旧到新：{me, time, text, sender}。chat 填名字或手机号，limit 默认 30、最多 200' },
-  { name: 'customers', params: ['query', 'tag', 'account', 'limit'], doc: '客户资料，和软件右侧「客户资料」是同一份（来财）：id、name、contact、country、phone、email、address、stage、level、product、tags、note、followUpAt，空的不给。query 按名字、号码、邮箱找；不填 query 是最近聊过的那些客户，带着 account 和 chat' },
-  { name: 'files', params: [], doc: '能发给客户的图片和文件的名字：电脑「文档」里「WAswitch 资料」文件夹放着的，和软件顶栏「常用资料」是同一份。用 send 的 file 发' },
+  { name: 'customers', params: ['query', 'tag', 'account', 'limit'], doc: '客户资料：id、name、contact、country、phone、email、address、stage、level、product、tags、note、followUpAt，空的不给。query 按名字、号码、邮箱找；不填 query 是最近聊过的那些客户，带着 account 和 chat' },
+  { name: 'files', params: [], doc: '能发给客户的图片和文件的名字，在电脑「文档」的「WAswitch 资料」里。用 send 的 file 发' },
   { name: 'time', params: ['number'], doc: '按手机号算客户当地时间：place、localTime、weekday、part（night / morning / working_hours / evening）' },
   { name: 'replies', params: ['query', 'limit'], doc: '用户存的常用回复：title、text' },
   { name: 'translate', params: ['text', 'to', 'from', 'mode'], doc: '翻译一段文字，返回译文。to 如 en、de、中文' },
@@ -637,19 +646,39 @@ const BY_NAME = new Map(METHODS.map((m) => [m.name, m]));
 
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 // 参数按顺序给，或最后（唯一）一个是对象：按名字取
+// 结果里的一行（wa.chats、wa.waiting 给的）可以整个传进来：wa.messages(c)、wa.draft({ ...c, text })
+const isRow = (o) => o.account !== undefined && o.chat !== undefined && ('lastTime' in o || 'since' in o);
 function bind(method, args) {
   const out = {};
   const list = Array.isArray(args) ? [...args] : [];
   const tail = list.length && isObj(list[list.length - 1]) ? list.pop() : null;
+  const row = !!tail && isRow(tail) && method.params.includes('chat');
   if (list.length > method.params.length) throw new Error(`参数太多。写法：${signature(method)}`);
   list.forEach((v, i) => { out[method.params[i]] = v; });
   for (const [k, v] of Object.entries(tail || {})) {
+    if (row && !['account', 'chat', 'text'].includes(k)) continue;
     if (!method.params.includes(k)) throw new Error(`没有「${k}」这个参数。写法：${signature(method)}`);
     out[k] = v;
   }
   return out;
 }
 const signature = (m) => (m.name === 'saveCustomer' ? `wa.saveCustomer({ ${m.params.join(', ')} })` : `wa.${m.name}(${m.params.join(', ')})`);
+
+// 脚本读了没有的字段：m 是 { name 从哪个函数的结果里读的, key, list 是不是在一串上直接读的, have 有哪些 }（script.js 的 helpers）。
+// 说明里写着的（没有值时就不给的，如 tags）不算写错
+function noField({ name, key, list, have }) {
+  const m = BY_NAME.get(String(name).split('.')[0]);
+  if (!m || new RegExp(`\\b${key.replace(/\W/g, '')}\\b`).test(m.doc)) return '';
+  const fields = have.length ? (list ? `，每一项有：${have.join('、')}` : `，有的是：${have.join('、')}`) : '';
+  return `${list ? `wa.${name} 给的就是一串，没有 .${key}` : `wa.${name} 的结果里没有 ${key} 这一项`}${fields}。`;
+}
+
+// 第一个参数忘了写账号：照它写的补一个例子
+function needsAccount(api, m, args) {
+  if (!['account', 'page'].includes(m.params[0]) || m.params.length < 2 || typeof args?.[0] !== 'string' || isObj(args.at(-1))) return '';
+  const [first] = api.hooks.listAccounts();
+  return first ? `第一个参数是账号，例如 wa.${m.name}(${[first.name, ...args].slice(0, m.params.length).map((a) => JSON.stringify(a)).join(', ')})。` : '';
+}
 
 // 脚本里每次 wa.xxx(...) 都走这里
 async function callApi(api, name, args, { canAct, canOperate }) {
@@ -658,7 +687,11 @@ async function callApi(api, name, args, { canAct, canOperate }) {
   if (!m) throw new Error(`没有 wa.${name}。能用的：${METHODS.filter((x) => (x.op ? canOperate : canAct || !x.act)).map((x) => x.name).join('、')}`);
   if (m.op && !canOperate) throw new Error(`wa.${name} 直接点页面，要用 operate 工具。`);
   if (m.act && !canAct) throw new Error(`wa.${name} 会改东西，要用 act 工具。`);
-  return api[name](bind(m, args));
+  const given = bind(m, args);
+  try { return await api[name](given); } catch (e) {
+    if (!e.noAccount) throw e;
+    throw new Error(`${e.message}。${needsAccount(api, m, args)}`);
+  }
 }
 
-module.exports = { Api, METHODS, callApi, signature, stateOf, readFail, stamp, cleanText, normalizePhone, MAX_AGE_MS };
+module.exports = { Api, METHODS, callApi, noField, signature, stateOf, readFail, stamp, cleanText, normalizePhone, MAX_AGE_MS };

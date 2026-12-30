@@ -13,9 +13,9 @@ const http = require('http');
 const crypto = require('crypto');
 const cfg = require('./config');
 const { AiLog } = require('./customer-edit');
-const { Api, METHODS, callApi } = require('./api');
+const { Api, METHODS, callApi, noField } = require('./api');
 const { overview } = require('./overview');
-const { TOOLS, INSTRUCTIONS, GUIDE, DATA, DATA_NOTE } = require('./text');
+const { TOOLS, INSTRUCTIONS, GUIDE, DATA_NOTE } = require('./text');
 const { target } = require('./connect');
 const { Views } = require('./views');
 
@@ -63,6 +63,7 @@ function reply(res, status, message) {
 
 const ok = (text) => ({ content: [{ type: 'text', text }] });
 const fail = (text) => ({ content: [{ type: 'text', text }], isError: true });
+const PLAIN = ['open', 'draft', 'show', 'addAccount', 'renameAccount', 'removeAccount']; // 只回一句做没做成，里面没有客户写的话
 const isAct = (name) => METHODS.some((m) => m.name === name && m.act);
 
 // 这个连接是哪个 AI 软件。点「连接」配好的带着编号（agy、codex）；自己配的用它报的名字。
@@ -78,7 +79,7 @@ function clientOf(headers, body) {
 
 class McpController {
   // hooks：main.js 的 mcpHooks（用法见 api.js）；onChange() 在状态变化时调用（刷新设置窗口）
-  // runScript(source, { call, log, signal, timeoutMs })：跑 AI 脚本的地方（sandbox.js；自检可以换成假的）
+  // runScript(source, { call, log, missed, signal, timeoutMs })：跑 AI 脚本的地方（sandbox.js；自检可以换成假的）
   constructor({ dataDir, version, hooks, onChange, runScript }) {
     this.dataDir = dataDir;
     this.version = version;
@@ -211,7 +212,7 @@ class McpController {
     const began = () => { if (!mine.acting) this.acting(mine, mine.name); };
     const work = name === 'send' ? (began(), api.send(args).then((r) => (r.ok ? ok(r.text) : fail(r.text)))) : source
       ? this.runTool(api, source, { canAct: name !== 'look', canOperate: name === 'operate' }, both, began)
-      : overview(api, { account: args.account }).then((text) => ok(`${text}\n\n${DATA}`));
+      : overview(api, { account: args.account }).then((text) => ok(`${text}\n\n${DATA_NOTE}`));
     this.running.add(mine);
     try {
       const stopped = new Promise((r) => { stop.signal.addEventListener('abort', r, { once: true }); });
@@ -230,20 +231,19 @@ class McpController {
 
   // signal：AI 软件那边按了停止，脚本跟着停
   async runTool(api, source, can, signal, began) {
-    const t = Date.now();
     const lines = [];
     const notes = [];
     const done = []; // 已经做完的动作
     const doing = new Set();
     let size = 0;
-    let calls = 0;
+    let data = false; // 读过客户写的东西：结果后面提醒一句
     api.warn = (m) => { if (!notes.includes(m) && notes.length < 20) notes.push(m); };
     const log = (text) => { size += text.length; if (size <= MAX_OUTPUT * 2) lines.push(text); };
     const call = async (name, args) => {
       if (signal && signal.aborted) throw new Error('已停止');
-      calls += 1;
       const step = `wa.${name}(${(args || []).map((a) => JSON.stringify(a)).join(', ')})`.slice(0, 160);
       const acting = isAct(name);
+      if (!PLAIN.includes(name)) data = true;
       if (acting) { began(); doing.add(step); }
       try {
         const v = await callApi(api, name, args, can);
@@ -258,7 +258,8 @@ class McpController {
     ].filter(Boolean).join('\n');
     let error = '';
     let value;
-    try { value = await this.runScript(source, { call, log, signal, timeoutMs: SCRIPT_TIMEOUT_MS }); } catch (e) { error = e.message; }
+    const missed = (list) => { for (const m of list) { const s = noField(m); if (s) api.warn(s); } };
+    try { value = await this.runScript(source, { call, log, missed, signal, timeoutMs: SCRIPT_TIMEOUT_MS }); } catch (e) { error = e.message; }
     if (value !== undefined && value !== null) lines.push(value);
     let body = lines.join('\n');
     if (body.length > MAX_OUTPUT) body = `${body.slice(0, MAX_OUTPUT)}\n……（太长，后面 ${body.length - MAX_OUTPUT} 字没给。用 limit 或只 return 需要的字段）`;
@@ -270,7 +271,7 @@ class McpController {
       tail.push('脚本跑完了，没有返回内容。用 return 或 console.log 给出结果。');
     }
     for (const n of notes) tail.push(`注意：${n}`);
-    tail.push(`${error ? '没跑完' : '完成'}：调用 ${calls} 次，用时 ${Date.now() - t} 毫秒。${body || error.includes('\n') ? DATA_NOTE : ''}`);
+    if (data && (body || error.includes('\n'))) tail.push(DATA_NOTE);
     const text = [body, tail.join('\n')].filter(Boolean).join('\n\n');
     return error ? fail(text) : ok(text);
   }

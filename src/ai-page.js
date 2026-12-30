@@ -58,6 +58,7 @@ function createAiPages(deps) {
   const states = new WeakMap(); // webContents -> 见 stateOf
   const sentAt = new Map(); // 账号 id -> 上次发出去的时间
   const counts = new Map(); // 账号 id -> 编号编到几了
+  const drafts = new Map(); // `账号 id|对话` -> AI 自己放进输入框、还没发的字。用户没改过，AI 才能换掉它
 
   function stateOf(wc) {
     let s = states.get(wc);
@@ -401,13 +402,20 @@ function createAiPages(deps) {
     if (send && !at.send) throw new Error(`「${at.name || target}」不是发送按钮。点别的用 operate。`);
     point(id, wc, at.send ? '发送' : right ? '右键' : '点击', at);
     await step(id ? GAP_MS : null);
-    const open = send && id ? (await current(id, wc))?.title : ''; // 记到操作记录里
+    const chat = id && (send || at.row) ? await current(id, wc) : null;
+    const open = send ? chat?.title : ''; // 记到操作记录里
     const was = await seen(id, wc);
     let r = await tapped(id, wc, at.ref, was, step, right);
     // 确实被浏览器丢了（没在画的页面会这样）：让它画起来，再点一次。发送按钮不再点
     if (r.lost && !send) {
       await cast(wc, true);
       await step(id ? GAP_MS : null);
+      r = await tapped(id, wc, at.ref, was, step, right);
+    }
+    // 左侧的一行按下了，松开前列表正好重画，这一下没给到谁（一直来新消息时常有）：开着的对话没换，就再点，最多再两次
+    const still = async () => { const now = await current(id, wc); return (now?.title || '') === (chat?.title || '') && (now?.key || '') === (chat?.key || ''); };
+    for (let n = 0; n < 2 && at.row && !right && !r.broke && r.down && !r.click && await still(); n += 1) {
+      await step(GAP_MS);
       r = await tapped(id, wc, at.ref, was, step, right);
     }
     const name = at.name || String(target);
@@ -423,7 +431,7 @@ function createAiPages(deps) {
     else if (!r.click) note = r.down ? `按下了「${name}」，松开前页面正好动了，不一定算点中。看清楚现在是什么样再接着做。` : `页面没收到点「${name}」这一下。`;
     else if (r.same) note = `点了「${name}」，页面没有变化。`;
     else if (send && r.fresh) note = `点了「${name}」，页面跟着重新加载了。`;
-    return { name: at.name, open, note, text: r.text };
+    return { name: at.name, open, note, text: r.text, inChat: at.inChat };
   });
   // 点一下，等页面不动了，看点中没有。返回 { text, same（和点之前一样）, down、click、lost（见 ai-page-lib 的 landed） }，点完以后读不到页面是 { broke 原因 }
   async function tapped(id, wc, ref, was, step, right) {
@@ -468,6 +476,9 @@ function createAiPages(deps) {
       const got = await call(id, wc, 'value', at.ref);
       if (got === null || squash(got) !== squash(text)) throw new Error(`「${at.name || target}」里现在是「${String(got || '').slice(0, 60)}」，和要填的不一样。先看一眼页面。`);
     }
+    // 填的是对话输入框：也算 AI 放的草稿，之后能自己换
+    const b = id && text ? await call(id, wc, 'box').catch(() => null) : null;
+    if (b && b.focus && squash(b.text) === squash(text)) { const c = await current(id, wc); if (c) keepDraft(id, { key: c.key, number: c.number, name: c.title }, text); }
     await settle(id, wc);
     return { name: at.name, text: await seen(id, wc) };
   });
@@ -490,7 +501,7 @@ function createAiPages(deps) {
   const scroll = (id, dir, target, { signal } = {}) => hold(id, signal, async ({ wc, step }) => {
     await step(id ? GAP_MS : null);
     const r = await call(id, wc, 'scroll', dir === 'up' ? 'up' : 'down', target ? String(target) : null);
-    if (r.error) throw new Error(`${r.error}。`);
+    if (r.error) throw await notFound(id, wc, r);
     stateOf(wc).lastAt = Date.now();
     point(id, wc, '翻页', r);
     if (!r.moved) return { note: `已经到${dir === 'up' ? '最上面' : '最下面'}了。`, text: await seen(id, wc) };
@@ -608,28 +619,48 @@ function createAiPages(deps) {
     if (!await waitOpen(id, wc, chat, step)) throw new Error(`打开了一个对话，但认不出是不是 +${chat.number}，先没往下做。请用户看一眼。`);
   }
 
-  // 把字放进这个对话的输入框，并核对一字不差
-  async function put(id, wc, chat0, text, step) {
+  // 输入框里的是不是 AI 自己上次放的、用户没改过
+  const draftAt = (id, chat) => `${id}|${chat.key || chat.number || squash(chat.name)}`;
+  const ownDraft = (id, chat, b) => !!squash(b.text) && drafts.get(draftAt(id, chat)) === squash(b.text);
+  function keepDraft(id, chat, text) {
+    drafts.delete(draftAt(id, chat));
+    drafts.set(draftAt(id, chat), squash(text));
+    if (drafts.size > 500) drafts.delete(drafts.keys().next().value);
+  }
+  // 把字放进这个对话的输入框，并核对一字不差。replaced：换掉了自己之前放的草稿，说一声
+  async function put(id, wc, chat0, text, step, replaced) {
     const chat = await goto(id, wc, chat0, step);
     const who = chat.name || `+${chat.number}`;
     let b = await call(id, wc, 'box');
     if (squash(b.text) === squash(text)) return chat; // 之前放好的草稿
-    if (squash(b.text)) throw new Error(`「${who}」的输入框里已经有没发的字：「${squash(b.text).slice(0, 40)}」。没有动它，请用户先处理。`);
+    const old = ownDraft(id, chat, b) ? squash(b.text) : '';
+    if (squash(b.text) && !old) throw new Error(`「${who}」的输入框里已经有没发的字：「${squash(b.text).slice(0, 40)}」。没有动它，请用户先处理。`);
     point(id, wc, '打字', b);
     await step(GAP_MS);
     if (await deps.waPage.focusCompose(wc, 0) !== 'compose') throw new Error(`光标放不进「${who}」的输入框，可能有弹窗挡着。先看一眼 wa.page。`);
     if (!await isOpen(id, wc, chat)) throw new Error('对话刚被切走了，没有放。');
     await step();
+    if (old) await clearOwn(id, wc, chat, who, replaced);
     await type(wc, text);
     for (let i = 0; i < 20; i += 1) {
       await wait(50);
       b = await call(id, wc, 'box');
-      if (b && squash(b.text) === squash(text)) return chat;
+      if (b && squash(b.text) === squash(text)) { keepDraft(id, chat, text); return chat; }
     }
     await step();
     const mine = b && b.focus && await isOpen(id, wc, chat);
     if (mine) await clear(wc);
     throw new Error(mine ? `放进「${who}」输入框的字和要写的对不上，已清掉，没有发。` : `往「${who}」的输入框里放字时，对话被切走了，没有发。先看一眼 wa.page。`);
+  }
+
+  // 清掉自己之前放的草稿。清之前再核对一次：等的这一会儿用户可能改过
+  async function clearOwn(id, wc, chat, who, replaced) {
+    const b = await call(id, wc, 'box');
+    if (!b || !b.focus || !ownDraft(id, chat, b)) throw new Error(`「${who}」的输入框里的字刚变了，没有动它。请用户先处理。`);
+    await clear(wc);
+    if (squash((await call(id, wc, 'box'))?.text)) throw new Error(`「${who}」输入框里原来的草稿没清掉，没有往下做。先看一眼 wa.page。`);
+    drafts.delete(draftAt(id, chat));
+    replaced?.(squash(b.text));
   }
 
   // 轻量号
@@ -651,9 +682,9 @@ function createAiPages(deps) {
     if (deps.isLite(deps.findAcc(id))) { await liteLit(id, () => lite(id, chat, null, checker(signal))); return; }
     await hold(id, signal, async ({ wc, step }) => goto(id, wc, chat, step));
   }
-  async function draft(id, chat, text, { signal } = {}) {
+  async function draft(id, chat, text, { signal, replaced } = {}) {
     if (deps.isLite(deps.findAcc(id))) { await liteLit(id, () => lite(id, chat, text, checker(signal))); return; }
-    await hold(id, signal, async ({ wc, step }) => put(id, wc, chat, text, step));
+    await hold(id, signal, async ({ wc, step }) => put(id, wc, chat, text, step, replaced));
   }
 
   // 自己发过的、和这段一样的有几条，最新一条发出去没有。text 是 null：数自己发的图片、文件（读出来是「[文件] 名字」这样）
@@ -681,14 +712,19 @@ function createAiPages(deps) {
   // 同一个号连着发几条，中间隔一会儿
   const gap = async (id, rest = wait) => { const left = (sentAt.get(id) || 0) + random(BETWEEN_SENDS_MS) - Date.now(); if (left > 0) await rest(left); };
   // 发「WAswitch 资料」里的一个文件：和用户从「常用资料」拖进对话一样，放下、等 WhatsApp 出预览、按预览上的发送。返回同 send
-  async function sendFile(id, chat0, file, { signal } = {}) {
+  async function sendFile(id, chat0, file, { signal, replaced } = {}) {
     if (deps.isLite(deps.findAcc(id))) throw new Error('轻量号还不能发文件，只能发文字。');
     return hold(id, signal, async ({ wc, step }) => {
       await gap(id, step.rest);
       const chat = await goto(id, wc, chat0, step);
       const who = chat.name || `+${chat.number}`;
       const b = await call(id, wc, 'box');
-      if (b && squash(b.text)) throw new Error(`「${who}」的输入框里有没发的字：「${squash(b.text).slice(0, 40)}」。放进文件会把它带上，先没动，请用户先处理。`);
+      if (b && ownDraft(id, chat, b)) {
+        await step();
+        if (await deps.waPage.focusCompose(wc, 0) !== 'compose' || !await isOpen(id, wc, chat)) throw new Error('对话刚被切走了，没有发。');
+        await step();
+        await clearOwn(id, wc, chat, who, replaced);
+      } else if (b && squash(b.text)) throw new Error(`「${who}」的输入框里有没发的字：「${squash(b.text).slice(0, 40)}」。放进文件会把它带上，先没动，请用户先处理。`);
       if (await call(id, wc, 'previewSend')) throw new Error(`「${who}」上开着一页还没发的预览或转发，先没动。先看一眼 wa.page。`);
       if (!wc.debugger.isAttached()) throw new Error('这个页面开着开发者工具，放不进文件。请用户先关掉。');
       const before = await mine(id, chat, null);
@@ -727,7 +763,7 @@ function createAiPages(deps) {
     });
   }
   // 返回 'sent' | 'queued'（在 WhatsApp 里排着，网络好了自己会发）| 'unknown'（按了发送，没看到它出现）
-  async function send(id, chat0, text, { signal } = {}) {
+  async function send(id, chat0, text, { signal, replaced } = {}) {
     if (deps.isLite(deps.findAcc(id))) return liteLit(id, async () => {
       const check = checker(signal);
       if (!chat0.key) await lite(id, chat0, null, check);
@@ -741,7 +777,7 @@ function createAiPages(deps) {
     });
     return hold(id, signal, async ({ wc, step }) => {
       await gap(id, step.rest);
-      const chat = await put(id, wc, chat0, text, step);
+      const chat = await put(id, wc, chat0, text, step, replaced);
       const before = await mine(id, chat, text);
       point(id, wc, '发送', await locate(id, wc, 'sendButton'));
       await step(BEFORE_SEND_MS);
@@ -751,6 +787,7 @@ function createAiPages(deps) {
       if (!btn && !b.focus && await deps.waPage.focusCompose(wc, 0) !== 'compose') throw new Error('找不到发送按钮，没有发。');
       await step();
       if (btn) await tap(id, wc, btn); else key(wc, 'Enter');
+      drafts.delete(draftAt(id, chat));
       const r = await confirm(id, wc, chat, text, before);
       if (r) return r;
       const left = wc.isDestroyed() ? null : await call(id, wc, 'box').catch(() => null);

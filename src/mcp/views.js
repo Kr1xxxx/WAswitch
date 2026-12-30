@@ -45,6 +45,18 @@ function diff(a, b) {
   return out.join('\n');
 }
 
+// 点的是一个对话、或者对话里的东西，又要给整页时：左侧整个列表用不着，写一句有几个就行（一屏三百来个 token）
+const ROW = /^@\d+ (row|listitem) (?!对方：|我：)/;
+function noList(text) {
+  const lines = text.split('\n');
+  const from = lines.findIndex((l) => ROW.test(l));
+  if (from < 0 || !lines[0].includes('，开着「') || text.includes(COVERED)) return text;
+  let to = from;
+  while (to < lines.length && (ROW.test(lines[to]) || lines[to].startsWith(' '))) to += 1;
+  const n = lines.slice(from, to).filter((l) => ROW.test(l)).length;
+  return n < 4 ? text : [...lines.slice(0, from), `（左侧列表的 ${n} 个对话没列，要看用 wa.page）`, ...lines.slice(to)].join('\n');
+}
+
 class Views {
   constructor(had = new Map()) {
     this.had = had;
@@ -60,16 +72,17 @@ class Views {
   // 整页
   whole(page, text) { return this.put(page, text, text); }
 
-  // 做完一步。note：这一步要说明的（没点中这类），写在最前面
-  after(page, text, note = '') {
+  // 做完一步。note：这一步要说明的（没点中这类），写在最前面；inChat：点的是一个对话，或者对话里的东西
+  after(page, text, note = '', inChat = false) {
     const had = this.had.get(page);
     const say = (body) => this.put(page, text, [note, body].filter(Boolean).join('\n'));
-    if (!had || text.includes(CUT) || had.text.includes(CUT)) return say(text);
+    const all = () => say(inChat ? noList(text) : text);
+    if (!had || text.includes(CUT) || had.text.includes(CUT)) return all();
     const head = text.split('\n', 1)[0];
     // 弹窗关了：和盖上之前的那一页比
     const back = had.under && had.text.includes(COVERED) && !text.includes(COVERED);
     const d = diff(back ? had.under : had.text, text);
-    if (d.length > text.length * BIG) return say(text);
+    if (d.length > text.length * BIG) return all();
     if (!d) return say(back ? `${head}\n弹窗关了，页面和弹窗打开前一样。` : `${head}\n页面和这次调用前给你的一样。`);
     return say(`${head}\n${back ? '弹窗关了。和弹窗打开前比，' : '和这次调用前给你的比，'}${d}`);
   }

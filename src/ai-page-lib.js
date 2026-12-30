@@ -156,8 +156,8 @@ module.exports = function pageLib(cfg) {
     const label = labelOf(el);
     const words = field ? [] : texts(el);
     const row = cfg.wa && (role === 'row' || role === 'listitem');
-    // 开着对话时，左侧列表只要看得出是谁：预览给短的。对话里的消息标明是谁发的
-    if (row && el.closest('#pane-side') && document.querySelector(cfg.chatMain)) words.forEach((w, i) => { words[i] = cut(w, 40); });
+    // 左侧列表只要看得出是谁：预览给短的（要看消息有 wa.messages）。对话里的消息标明是谁发的
+    if (row && el.closest('#pane-side')) words.forEach((w, i) => { words[i] = cut(w, 40); });
     const who = row && el.closest(cfg.chatMain) ? sideOf(el) : '';
     const name = who + (FOLD.has(role) && words.length ? words.join(' ') : label || words.join(' '));
     const flags = [];
@@ -167,7 +167,8 @@ module.exports = function pageLib(cfg) {
     if (el.getAttribute('aria-expanded') === 'true') flags.push('展开着');
     if (field && (document.activeElement === el || el.contains(document.activeElement))) flags.push('光标在这里');
     const v = field ? valueOf(el) : '';
-    if (role === 'combobox' && el.tagName === 'SELECT') flags.push(`可选：${cut([...el.options].map((o) => clean(o.textContent)).join('、'), 300)}`);
+    // 选项多的（几十种语言）只举几个：选错了会列出全部
+    if (role === 'combobox' && el.tagName === 'SELECT') { const o = [...el.options].map((x) => clean(x.textContent)); flags.push(o.length > 8 ? `可选 ${o.length} 种，例如 ${cut(o.slice(0, 3).join('、'), 60)}` : `可选：${cut(o.join('、'), 300)}`); }
     return `${refOf(el, role)} ${role}${name ? ` ${cut(safe(name), 300)}` : ''}${flags.length ? `（${flags.join('，')}）` : ''}${v ? `：${cut(safe(v), 500)}` : ''}`;
   };
 
@@ -253,14 +254,14 @@ module.exports = function pageLib(cfg) {
     const t = clean(target);
     if (/^@\d+$/.test(t)) {
       const it = refs.get(t);
-      if (!it) return { error: `${t} 已经不在了，页面可能重新加载过。再看一次 wa.page` };
+      if (!it) return { look: true, error: `${t} 已经不在了，页面可能重新加载过` };
       let el = same(it);
       if (!el && it.sig && latest().get(it.look) === t) {
         const now = [...document.querySelectorAll(CAND)].filter((x) => (kindOf(x, false) === it.role || roleOf(x) === it.role) && shown(x) && lookOf(x, it.role) === it.look);
         if (now.length === 1 && still(it, now[0])) [el] = now;
       }
       if (el) return { el, role: it.role };
-      return { error: `页面变了，${t}${it.sig ? `「${cut(it.sig, 40)}」` : ''} 已经不在了。再看一次 wa.page` };
+      return { look: true, error: `页面变了，${t}${it.sig ? `「${cut(it.sig, 40)}」` : ''} 已经不在了${it.look.endsWith('|pane-side|') ? '（列表往下挪了）。打开对话用 wa.open，写名字，不用编号' : ''}` };
     }
     const want = fold(t);
     if (!want) return { error: '要写明点什么：编号（如 @12），或上面的字' };
@@ -334,10 +335,12 @@ module.exports = function pageLib(cfg) {
     if (f.error) return f;
     const p = point(f.el);
     const name = cut(clean(labelOf(f.el) || texts(f.el)[0]), 40);
-    if (p.error) return { error: `「${name || what}」${p.error}` };
+    if (p.error) return { look: true, error: `「${name || what}」${p.error}` };
     if (f.el.disabled || f.el.getAttribute('aria-disabled') === 'true') return { error: `「${name || what}」现在不能点` };
     target(f.el, f.role, p);
-    return { ...p, ref: refOf(f.el, f.role), name, role: f.role, select: f.el.tagName === 'SELECT', edit: typing(f.el) || !!f.el.querySelector(EDIT), send: !typing(f.el) && isSend(f.el) };
+    // row：左侧对话列表里的一行。点它只会打开那个对话，没点上时可以再点
+    const row = cfg.wa && /^(row|listitem)$/.test(f.role) && !!f.el.closest(SIDE);
+    return { ...p, ref: refOf(f.el, f.role), name, role: f.role, row, inChat: row || (cfg.wa && !!f.el.closest(cfg.chatMain)), select: f.el.tagName === 'SELECT', edit: typing(f.el) || !!f.el.querySelector(EDIT), send: !typing(f.el) && isSend(f.el) };
   }
 
   // 光标是不是在这样东西里（填之前核对）
