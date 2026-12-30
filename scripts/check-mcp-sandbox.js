@@ -30,6 +30,10 @@ async function main() {
   const miss = [];
   check(await run('const r = await wa.rows(); r[0].extra = 1; return [r.length, r[0].chat, r[0].extra, r[0].name, r[1].tags, r.map((x) => x.last.at(-1).text), { ...r[1] }.chat, typeof r.list].join()', { missed: (l) => miss.push(...l) }) === '2,Anna,1,,,Hi,Yo,Lukas,undefined'
     && JSON.stringify(miss.map((m) => `${m.name}.${m.key}`)) === '["rows.name","rows.list"]' && miss[0].have.join() === 'chat,last,tags', `主进程给的结果照常能用，读了没有的字段会记下来（${JSON.stringify(miss)}）`);
+  const own = [];
+  check(await run(`const r = await wa.rows(); r.find((x) => x.chat === 'Lukas').done = true; for (const x of r) x.n = (x.n || 0) + 1; r.push({ chat: 'Eva' }); r.total = 3;
+    return [r.filter((x) => x.done).map((x) => x.chat), r.map((x) => x.n || 0), r.length, r.total, r[0].name].join()`, { missed: (l) => own.push(...l) }) === 'Lukas,1,1,0,3,3,'
+    && JSON.stringify(own.map((m) => [m.key, m.have.join()])) === '[["name","chat,last,tags"]]', `脚本自己加的字段不算记错，别的照记（${JSON.stringify(own)}）`);
   const same = await run(`const r = await wa.rows(); const [a] = r; const done = new Set([a]); const at = new Map(r.map((x, i) => [x, i])); r.sort((x, y) => (x.chat < y.chat ? 1 : -1));
     const kept = r.filter((x) => !done.has(x)).map((x) => x.chat); r.reverse(); r.reverse();
     return [r.map((x) => x.chat), r.indexOf(a), r.includes(a), at.get(r[0]), kept, structuredClone(r)[1].last[0].text, Object.freeze(r)[1] === Object.freeze(a), r instanceof Array, a instanceof Object, a.constructor === Object].join()`);

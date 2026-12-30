@@ -41,9 +41,13 @@ function helpers() {
   const field = (k) => typeof k === 'string' && !/^\d+$/.test(k) && k !== 'then' && k !== 'toJSON';
   // 结果本身不包：它还是普通的对象，排序、放进 Set、复制、冻结都照常。只换它的原型：自己没有的字段才会问到原型，在那里记下来
   const proto = (base, name, list, have) => {
+    const added = new Set(); // 脚本自己加的字段（c.done = true），再读不算记错
     const p = new Proxy(Object.create(base), { get: (t, k, self) => {
-      if (field(k) && !(k in t) && (list || !have.has(k))) missed.set(`${name}.${k}`, { name, key: k, list, have: [...have] });
+      if (field(k) && !(k in t) && !added.has(k) && (list || !have.has(k))) missed.set(`${name}.${k}`, { name, key: k, list, have: [...have] });
       return Reflect.get(t, k, self);
+    }, set: (t, k, v, self) => {
+      added.add(k); missed.delete(`${name}.${String(k)}`);
+      return Reflect.set(t, k, v, self);
     } });
     protos.add(p);
     return p;
