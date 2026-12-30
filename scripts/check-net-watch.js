@@ -186,7 +186,7 @@ const WS_WA = { resourceType: 'webSocket', url: 'wss://web.whatsapp.com/ws/chat'
 const XHR_WA = { resourceType: 'xhr', url: 'https://web.whatsapp.com/api/ping' };
 
 (async () => {
-  await test('① 静态门禁：全仓 src/ 源码 webRequest.on 精确等于 5 处且不新增监听', async () => {
+  await test('① 静态门禁：全仓 src/ 源码 webRequest.on 精确等于 6 处且不新增监听', async () => {
     const files = walkJsFiles(path.join(root, 'src'));
     const hits = [];
     for (const file of files) {
@@ -201,9 +201,10 @@ const XHR_WA = { resourceType: 'xhr', url: 'https://web.whatsapp.com/api/ping' }
         }
       });
     }
-    assert.strictEqual(hits.length, 5, `期望 webRequest.on 精确等于 5 处，实际 ${hits.length} 处：\n${hits.join('\n')}`);
+    assert.strictEqual(hits.length, 6, `期望 webRequest.on 精确等于 6 处，实际 ${hits.length} 处：\n${hits.join('\n')}`);
     assert.strictEqual(hits.filter((h) => h.startsWith('src/main.js:')).length, 4);
     assert.strictEqual(hits.filter((h) => h.startsWith('src/updater.js:')).length, 1);
+    assert.strictEqual(hits.filter((h) => h.startsWith('src/mcp/sandbox.js:')).length, 1); // 跑 AI 脚本的会话，和账号的会话无关：什么都不许联网
     const watchBlankSrc = extractFn(mainSrc, 'function watchBlank(acc, view, ses)');
     assert.ok(watchBlankSrc.includes('netWatch.onDone(acc.id, d)'), 'watchBlank onCompleted 必须调用 netWatch.onDone');
     assert.ok(watchBlankSrc.includes('netWatch.onError(acc.id, d)'), 'watchBlank onErrorOccurred 必须调用 netWatch.onError');
@@ -659,6 +660,7 @@ const XHR_WA = { resourceType: 'xhr', url: 'https://web.whatsapp.com/api/ping' }
       armQrWatch: () => {},
       waPage: { loginState: async () => loginStateReturn, readOwnNumber: async () => '' },
       mcp: null,
+      aiReader: { forget() {} },
       team: null,
       startAccount: async () => {},
       refresh: () => {},
@@ -735,7 +737,7 @@ const XHR_WA = { resourceType: 'xhr', url: 'https://web.whatsapp.com/api/ping' }
     await helpers.checkLogin(acc);
     assert.strictEqual(netDown.has('a1'), false, 'checkLogin 查到 needs_qr 必须调用 netWatch.forget 清掉 netDown');
     const mcpCheckStart = mainSrc.indexOf('checkLogin: async (id) => {');
-    const mcpCheckEnd = mainSrc.indexOf('readChatList: async (id, opts) => {', mcpCheckStart);
+    const mcpCheckEnd = mainSrc.indexOf('readChats: async (id) => {', mcpCheckStart);
     assert.ok(mcpCheckStart > 0 && mcpCheckEnd > mcpCheckStart);
     const mcpCheckSrc = mainSrc.slice(mcpCheckStart, mcpCheckEnd);
     assert.ok(mcpCheckSrc.includes('netWatch.forget(id)'), 'mcpHooks.checkLogin 查到非 logged_in 时必须调用 netWatch.forget(id)');

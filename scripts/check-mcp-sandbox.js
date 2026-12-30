@@ -1,0 +1,156 @@
+// 跑 AI 脚本的地方（src/mcp/sandbox.js）的自检，在 Electron 里用真的隐藏网页跑：
+//   脚本里只有 wa.xxx 和 console.log；没有 Node、文件、网络，页面跳不走、弹不出窗口；
+//   死循环、超时、按停止、占满内存都只影响它自己，跑完不留进程；开一次够快。
+// 运行：xvfb-run -a npx electron --no-sandbox scripts/check-mcp-sandbox.js
+const fs = require('fs');
+const http = require('http');
+const net = require('net');
+const path = require('path');
+const { app, webContents, BrowserWindow, WebContentsView } = require('electron');
+
+let failures = 0;
+const say = (s) => fs.writeSync(2, `${s}\n`); // app.exit 时 stdout 可能丢，写 stderr
+const check = (ok, text) => { say(`${ok ? '通过' : '失败'}：${text}`); if (!ok) failures += 1; };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+app.disableHardwareAcceleration();
+app.on('window-all-closed', () => {});
+
+async function main() {
+  const { createSandbox } = require('../src/mcp/sandbox');
+  const box = createSandbox({ uiDir: path.join(__dirname, '..', 'src', 'mcp') });
+  const calls = [];
+  const call = async (name, args) => { calls.push([name, args]); if (name === 'fail') throw new Error('没有这个对话'); if (name === 'slow') await wait(100); return { name, args }; };
+  const logs = [];
+  const run = (src, o = {}) => box.run(src, { call, log: (t) => logs.push(t), timeoutMs: 5000, ...o });
+  const err = async (p) => { try { return `没报错：${await p}`; } catch (e) { return e.message; } };
+
+  check(await run('1 + 1') === '2' && await run('return "a"') === 'a' && await run('```js\nreturn [{ a: 1 }, { a: 2 }]\n```') === '{"a":1}\n{"a":2}', '表达式、带 return 的几行、带代码块记号的都能跑；列表一行一个');
+  check(await run('const r = await wa.chats("Sales DE", { unread: true }); console.log("n", 1, r.name); return r.args') === '["Sales DE",{"unread":true}]' && logs.join() === 'n 1 chats' && calls[0][0] === 'chats', 'wa.xxx 走主进程，console.log 收得到');
+  check(await err(run('await wa.fail()')) === '没有这个对话', '函数报的错原样给出来');
+  check(await run('try { await wa.fail(); } catch (e) { return "接住了：" + e.message; }') === '接住了：没有这个对话', '脚本里能自己接住错误');
+  check(/第 2 行/.test(await err(run('const a = 1;\nconst b = ;\nreturn a;'))), '语法错误写明第几行');
+  check(await err(run('null.x')).then((m) => /null/.test(m)), '运行时出错给出原因');
+  const t0 = Date.now();
+  await run('return Promise.all([1,2,3,4,5,6,7,8].map((i) => wa.slow(i)))');
+  check(Date.now() - t0 < 900, `Promise.all 是同时跑的（${Date.now() - t0} 毫秒）`);
+
+  // ---------- 碰不到外面 ----------
+  let hits = 0;
+  const srv = http.createServer((_q, s) => { hits += 1; s.end('x'); });
+  await new Promise((r) => { srv.listen(0, '127.0.0.1', r); });
+  const url = `http://127.0.0.1:${srv.address().port}/`;
+  check(await run('return [typeof require, typeof process, typeof module, typeof electron, typeof Buffer].join()') === 'undefined,undefined,undefined,undefined,undefined', '没有 Node');
+  const got = await run(`const out = [];
+    try { await fetch(${JSON.stringify(url)}); out.push('fetch'); } catch {}
+    await new Promise((r) => { const i = new Image(); i.onload = i.onerror = r; i.src = ${JSON.stringify(url)}; setTimeout(r, 300); });
+    try { new WebSocket(${JSON.stringify(url.replace('http', 'ws'))}); } catch {}
+    try { navigator.sendBeacon(${JSON.stringify(url)}, 'x'); } catch {}
+    const s = document.createElement('script'); s.src = ${JSON.stringify(url)}; document.head?.append(s);
+    const f = document.createElement('iframe'); f.src = ${JSON.stringify(url)}; document.documentElement.append(f);
+    try { out.push(window.open(${JSON.stringify(url)}) ? 'open' : ''); } catch {}
+    await new Promise((r) => setTimeout(r, 300));
+    return out.join('');`);
+  await err(run(`location.href = ${JSON.stringify(url)}; await new Promise((r) => setTimeout(r, 300)); return 'ok'`));
+  check(hits === 0 && got === '', `联不了网：fetch、图片、WebSocket、beacon、script、iframe、开窗口、跳转都不行（收到 ${hits} 个请求）`);
+  let calls2 = 0;
+  const relay = net.createServer((c) => { calls2 += 1; c.on('error', () => {}); c.on('data', () => c.destroy()); });
+  await new Promise((r) => { relay.listen(0, '127.0.0.1', r); });
+  const viaRtc = (host) => run(`const pc = new RTCPeerConnection({ iceTransportPolicy: 'relay', iceServers: [{ urls: 'turn:${host}:${relay.address().port}?transport=tcp', username: 'hello', credential: 'x' }] });
+    pc.createDataChannel('x'); await pc.setLocalDescription(await pc.createOffer()); await new Promise((r) => setTimeout(r, 1200)); pc.close(); return 1`);
+  await err(viaRtc('127.0.0.1'));
+  await err(viaRtc('localhost'));
+  relay.close();
+  check(calls2 === 0, `视频通话的连接方式也出不去（收到 ${calls2} 个连接）`);
+  check(/disabled inside/.test(await err(run('localStorage.setItem("a", "b"); return "写进去了"'))), '存不了东西');
+  await run('window.keep = 1; return 1');
+  check(await run('return typeof window.keep') === 'undefined', '每次都是新的，变量不会留到下一次');
+
+  // ---------- 乱来的脚本拖不垮主进程 ----------
+  let worst = 0;
+  let last = Date.now();
+  const beat = setInterval(() => { worst = Math.max(worst, Date.now() - last); last = Date.now(); }, 20);
+  const calm = async (what, src, o = {}) => {
+    worst = 0; last = Date.now();
+    const mem = process.memoryUsage().rss;
+    const from = Date.now();
+    const m = await err(run(src, { timeoutMs: 2000, ...o }));
+    const took = Date.now() - from;
+    await wait(50);
+    const more = Math.round((process.memoryUsage().rss - mem) / 1048576);
+    check(worst < 500 && took < 3000 && more < 200, `${what}：主进程最多卡 ${worst} 毫秒，内存多 ${more} MB，${took} 毫秒停下（${String(m).slice(0, 40)}）`);
+  };
+  logs.length = 0;
+  await calm('不停地打印', "for (;;) console.log('checking', 1)");
+  check(logs.length <= 2001 && /后面的没给/.test(logs.at(-1)), `打印到上限就不再送出来，最后写明没给全（${logs.length} 行）`);
+  await calm('一次打印几百兆', "console.log('x'.repeat(3e8)); return 1");
+  let busy = 0;
+  let most = 0;
+  let total = 0;
+  await calm('不等结果，不停地调用', "for (;;) wa.chats()", { call: async () => { total += 1; busy += 1; most = Math.max(most, busy); await wait(20); busy -= 1; return 1; } });
+  check(/前面加 await/.test(await err(run('for (;;) wa.chats()'))), '不等结果的调用堆太多：停下来，告诉 AI 要加 await');
+  check(most <= 64, `同时进行的调用不超过 64 个（最多 ${most} 个，一共 ${total} 次）`);
+  await calm('参数特别大', "await wa.chats('x'.repeat(3e8))");
+  await calm('返回几百兆', "return 'x'.repeat(3e8)");
+  clearInterval(beat);
+  check(await run('return (await Promise.all(Array.from({ length: 300 }, (_, i) => wa.chats(i)))).length') === '300', '一次调用 300 个也都等得到结果');
+
+  // ---------- 停得下来 ----------
+  const count = () => webContents.getAllWebContents().length;
+  let t = Date.now();
+  check(/跑了 1 秒还没完/.test(await err(run('while (true) {}', { timeoutMs: 1000 }))) && Date.now() - t < 1500, `死循环：到时间就停（${Date.now() - t} 毫秒）`);
+  t = Date.now();
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 200);
+  check(await err(run('while (true) {}', { signal: ac.signal })) === '已停止' && Date.now() - t < 700, '按停止：马上停');
+  check(await err(run('return 1', { signal: AbortSignal.abort() })) === '已停止', '开始前就停了的不跑');
+  await wait(300);
+  check(count() === 0, `跑完不留网页（${count()} 个）`);
+  t = Date.now();
+  const other = run('while (true) {}', { timeoutMs: 1500 }).catch(() => {});
+  await wait(100);
+  t = Date.now();
+  await run('return 1');
+  check(Date.now() - t < 700, `一段卡死不影响另一段（${Date.now() - t} 毫秒）`);
+  await other;
+  const alive = (pid) => { try { process.kill(pid, 0); return !/ Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
+  let pid = 0;
+  await run('setTimeout(() => { while (true) {} }, 60); await wa.pid(); return 1', { call: async () => { pid = webContents.getAllWebContents().map((c) => !c.isDestroyed() && c.getOSProcessId()).find(Boolean); } });
+  const was = pid > 0;
+  for (let i = 0; i < 40 && (alive(pid) || count()); i += 1) await wait(100);
+  check(was && !alive(pid) && count() === 0, '结果给出来以后还在后台转圈的，一样结束，不留进程');
+
+  // ---------- 不抢键盘焦点：用户正在打字时 AI 在跑 ----------
+  const w = new BrowserWindow({ show: true, width: 600, height: 400 });
+  await w.loadURL('data:text/html,<input autofocus>');
+  w.focus(); w.webContents.focus();
+  await w.webContents.executeJavaScript("document.querySelector('input').focus()");
+  await wait(200);
+  let blurs = 0;
+  w.webContents.on('blur', () => { blurs += 1; });
+  for (let i = 0; i < 3; i += 1) await run('return wa.chats()');
+  await wait(200);
+  const kept = blurs === 0 && w.webContents.isFocused() && await w.webContents.executeJavaScript('document.hasFocus()');
+  // 对照：放进窗口里的隐藏页面加载时确实会抢（说明这个检查测得出来）
+  const v = new WebContentsView();
+  w.contentView.addChildView(v); v.setVisible(false);
+  await v.webContents.loadURL('data:text/html,x');
+  await wait(200);
+  check(kept, `不抢用户正在打字的输入框的焦点（对照：放进窗口的隐藏页面${blurs ? '会' : '不会'}抢）`);
+  v.webContents.close(); w.destroy();
+
+  // ---------- 快不快 ----------
+  const times = [];
+  for (let i = 0; i < 8; i += 1) { t = Date.now(); await run('return wa.chats()'); times.push(Date.now() - t); }
+  times.sort((a, b) => a - b);
+  check(times[0] < 300, `开一次跑一小段：最快 ${times[0]} 毫秒，中间值 ${times[4]} 毫秒`);
+  const big = await run('return "x".repeat(200000)');
+  check(big.length === 200000, '大的结果也传得回来');
+  srv.close();
+  box.dispose();
+}
+
+app.whenReady().then(main).then(() => {
+  say(failures ? `\n${failures} 项失败` : '\nAI 脚本运行环境自检全部通过');
+  app.exit(failures ? 1 : 0);
+}, (e) => { say(String(e && e.stack)); app.exit(1); });

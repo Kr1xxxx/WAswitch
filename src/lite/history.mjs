@@ -1,7 +1,7 @@
-// 轻量模式：给 MCP 的 read_messages 用，从本机聊天缓存里找对话、读最近的消息。
+// 轻量模式：给 AI 接口用，从本机聊天缓存里找对话、读最近的消息。
 // 只读：不标已读、不发回执、不改缓存。不引用 Baileys，方便单独测试。
 
-export const MAX_LIMIT = 50;
+export const MAX_LIMIT = 200;
 const MAX_TOTAL = 40000; // 一次最多返回这么多字，超了丢掉更早的
 
 const isGroup = (jid) => String(jid).endsWith('@g.us');
@@ -48,7 +48,7 @@ const stamp = (sec) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
 
-// 读某个对话最近 limit 条（最多 50 条），从旧到新。返回 { ok, jid, title, group, messages } 或 { ok: false, reason: 'notfound' }
+// 读某个对话最近 limit 条（最多 200 条），从旧到新。返回 { ok, jid, title, group, messages } 或 { ok: false, reason: 'notfound' }
 export function readHistory(store, jid, limit) {
   if (!store.chats.has(jid)) return { ok: false, reason: 'notfound' };
   const n = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), MAX_LIMIT) : 20;

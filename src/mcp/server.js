@@ -6,18 +6,24 @@
 //   - 带 Origin 头的请求一律拒绝：浏览器网页发起的请求都会带 Origin，MCP 客户端不会
 //   - 每个请求都要带 Authorization: Bearer <token>
 //   - 默认关闭；关闭时删除 token 文件，重新开启时换新 token
+//   - 每个 AI 软件第一次用时问用户一次，允许了一直有效，在设置里收回
 //
 // 只在开启时才加载 MCP 相关代码，关闭时不占内存。
 const http = require('http');
 const crypto = require('crypto');
 const cfg = require('./config');
-const { ChatGate } = require('./chats');
-const { DraftLog } = require('./drafts');
-const { CustomerGate } = require('./customers');
-const { TranslateLimit } = require('./helpers');
 const { AiLog } = require('./customer-edit');
+const { Api, METHODS, callApi } = require('./api');
+const { overview } = require('./overview');
+const { TOOLS, INSTRUCTIONS, GUIDE, DATA } = require('./text');
+const { target } = require('./connect');
 
 const CONFIRM_TIMEOUT_MS = 2 * 60 * 1000;
+const SCRIPT_TIMEOUT_MS = 50 * 1000; // 多数 AI 软件一次调用最多等 60 秒
+const MAX_OUTPUT = 40000; // 一次最多给这么多字，太长 AI 读得慢还费钱
+const HALTED = 'WAswitch 锁定了或退出了登录，已停止。';
+const CLOSED = '用户关掉了 AI 接口，已停止。';
+const REPLY_MS = 100; // 断开之前等一下，让停下的调用把话回给 AI，不然它要干等到自己超时
 const MAX_BODY = 1024 * 1024;
 const MAX_SESSIONS = 8;
 const SESSION_IDLE_MS = 30 * 60 * 1000;
@@ -51,33 +57,56 @@ function reply(res, status, message) {
   res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message }, id: null }));
 }
 
+const ok = (text) => ({ content: [{ type: 'text', text }] });
+const fail = (text) => ({ content: [{ type: 'text', text }], isError: true });
+const isAct = (name) => METHODS.some((m) => m.name === name && m.act);
+
+// 这个连接是哪个 AI 软件。点「连接」配好的带着编号（agy、codex）；自己配的用它报的名字。
+// 都是对方自己说的：本机的程序想冒充拦不住，确认框和设置页上照这个名字显示
+function clientOf(headers, body) {
+  const t = target(String(headers['x-waswitch-client'] || ''));
+  if (t) return { id: t.id, name: t.name };
+  const info = ([].concat(body).find((m) => m && m.method === 'initialize')?.params || {}).clientInfo || {};
+  // eslint-disable-next-line no-control-regex
+  const name = String(info.title || info.name || '').replace(/[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '').trim().slice(0, 40);
+  return name ? { id: `name:${name}`, name } : { id: 'name:', name: '没写名字的 AI 软件' };
+}
+
 class McpController {
-  // hooks：见 tools.js；另外 onChange() 在状态变化时调用（刷新设置窗口）
-  constructor({ dataDir, version, hooks, onChange }) {
+  // hooks：main.js 的 mcpHooks（用法见 api.js）；onChange() 在状态变化时调用（刷新设置窗口）
+  // runScript(source, { call, log, signal, timeoutMs })：跑 AI 脚本的地方（sandbox.js；自检可以换成假的）
+  constructor({ dataDir, version, hooks, onChange, runScript }) {
     this.dataDir = dataDir;
     this.version = version;
     this.hooks = hooks;
     this.onChange = onChange || (() => {});
+    this.runScript = runScript;
     this.settings = cfg.loadSettings(dataDir);
     this.token = null;
     this.httpServer = null;
-    this.sessions = new Map(); // sessionId -> { transport, server, connectedAt, lastSeen, calls }
+    this.sessions = new Map(); // sessionId -> { transport, server, client, connectedAt, lastSeen, calls }
+    this.asking = new Map(); // AI 软件 id -> 正在等用户点的那个确认框
+    this.denied = new Map(); // AI 软件 id -> 名字：这次打开 WAswitch 后拒绝过的，重新连上也不再弹
     this.error = '';
     this.sweeper = null;
     this._op = Promise.resolve(); // 启停/换 token/换人清理严格异步串行化
-    // 二层的“10 分钟内允许”和读取记录，只在内存里
-    this.gate = new ChatGate({ hooks, onChange: () => this.onChange() });
-    // 起草回复的记录（谁给哪个对话起草了几个字，不含内容），只在内存里
-    this.drafts = new DraftLog({ onChange: () => this.onChange() });
-    // 客户资料的“10 分钟内允许”和搜索记录，只在内存里
-    this.customerGate = new CustomerGate({ hooks, onChange: () => this.onChange() });
-    // 辅助工具里翻译的限速（每个连接），只在内存里
-    this.trLimit = new TranslateLimit();
     // AI 操作记录（改客户资料），存在本机，可撤销
     this.aiLog = new AiLog({ dir: dataDir, hooks, onChange: () => this.onChange() });
+    this.running = new Set(); // 正在跑的调用 { client, stop: AbortController }
   }
 
   status() {
+    // 允许过的 AI 软件，加上现在连着但还没允许的、刚拒绝过的
+    const seen = new Map();
+    for (const [id, name] of this.denied) seen.set(id, { id, name, allowed: false, connected: false, lastSeen: 0 });
+    for (const c of this.settings.clients) seen.set(c.id, { id: c.id, name: c.name, allowed: true, connected: false, lastSeen: 0 });
+    for (const s of this.sessions.values()) {
+      if (!s.client) continue;
+      const row = seen.get(s.client.id) || { id: s.client.id, name: s.client.name, allowed: false, connected: false, lastSeen: 0 };
+      row.connected = true;
+      row.lastSeen = Math.max(row.lastSeen, s.lastSeen);
+      seen.set(s.client.id, row);
+    }
     return {
       enabled: this.settings.enabled,
       running: !!this.httpServer,
@@ -86,29 +115,136 @@ class McpController {
       token: this.token,
       tokenFile: cfg.tokenPath(this.dataDir),
       error: this.error,
-      layer2: this.settings.layer2,
-      preview: this.settings.preview,
-      layer2Acknowledged: this.settings.layer2Acknowledged,
-      drafts: this.settings.drafts,
-      draftLog: this.drafts.log,
-      customers: this.settings.customers,
-      customerAllows: this.customerGate.activeAllows(),
-      customerLog: this.customerGate.log,
-      helpers: this.settings.helpers,
-      customerEdit: this.settings.customerEdit,
+      clients: [...seen.values()],
       aiLog: this.aiLog.view(),
-      allows: this.gate.activeAllows(),
-      readLog: this.gate.log,
-      clients: [...this.sessions.values()].map((s) => {
-        const c = s.server.server.getClientVersion();
-        return {
-          name: c ? `${c.name}${c.version ? ` ${c.version}` : ''}` : '未知客户端',
-        connectedAt: s.connectedAt,
-        lastSeen: s.lastSeen,
-          calls: s.calls,
-        };
-      }),
     };
+  }
+
+  // ---- 允许哪个 AI 软件用 ----
+  allowed(id) { return this.settings.clients.some((c) => c.id === id); }
+
+  allow({ id, name }) {
+    if (!this.allowed(id)) {
+      this.settings.clients.push({ id, name, at: Date.now() });
+      cfg.saveSettings(this.dataDir, this.settings);
+    }
+    this.denied.delete(id);
+    this.onChange();
+  }
+
+  revoke(id) {
+    this.settings.clients = this.settings.clients.filter((c) => c.id !== id);
+    cfg.saveSettings(this.dataDir, this.settings);
+    this.halt('用户收回了允许，已停止。', id);
+    this.onChange();
+  }
+
+  // 第一次用时问一次，允许了一直有效。返回 null 表示可以用，否则返回给 AI 的说明
+  async ensureAllowed(entry) {
+    const { client } = entry;
+    if (this.allowed(client.id)) return null;
+    // 拒绝过的不再弹，免得断开重连一次又问一次；用户可以在设置里改成允许
+    const no = `用户没有允许「${client.name}」使用 WAswitch。要用的话请用户在 设置 › AI 接口 里点「${target(client.id) ? '连接' : '允许'}」。`;
+    if (this.denied.has(client.id)) return no;
+    let ask = this.asking.get(client.id);
+    if (!ask) {
+      ask = Promise.resolve(this.hooks.confirmClient({ name: client.name, known: !!target(client.id), timeoutMs: CONFIRM_TIMEOUT_MS }))
+        .finally(() => this.asking.delete(client.id));
+      this.asking.set(client.id, ask);
+    }
+    const answer = await ask;
+    if (answer === 'allow') { this.allow(client); return null; }
+    if (answer === 'busy') return 'WAswitch 里有一个确认框在等用户处理，处理完再试。';
+    if (answer === 'deny') { this.denied.set(client.id, client.name); this.onChange(); return no; }
+    return '用户还没在 WAswitch 里点「允许」。请用户点一下再试。';
+  }
+
+  // 停掉正在跑的调用，已经读到的也不给，AI 只收到 why。clientId 不填就停全部
+  // 锁屏、退出登录、要先更新时用：允许过的 AI 软件不变，解锁后接着能用
+  halt(why = HALTED, clientId = '') {
+    for (const { client, stop } of this.running) if (!clientId || client === clientId) stop.abort(why);
+  }
+
+  async dropAll(why) {
+    if (this.running.size) {
+      this.halt(why);
+      await new Promise((r) => { setTimeout(r, REPLY_MS); });
+    }
+    for (const id of [...this.sessions.keys()]) await this.dropSession(id);
+  }
+
+  // ---- 三个工具 ----
+  async callTool(entry, name, args, signal) {
+    if (name === 'guide') return ok(GUIDE);
+    const act = name === 'act';
+    if (!act && name !== 'look') return fail(`没有 ${name} 这个工具。能用的：look、act、guide`);
+    const no = await this.ensureAllowed(entry);
+    if (no) return fail(no);
+    if (signal && signal.aborted) return fail('已停止');
+    const source = typeof args.script === 'string' ? args.script.trim() : '';
+    if (!source && act) return fail('act 要填 script。能用的函数见 act 的说明，或调用 guide。');
+
+    const stop = new AbortController();
+    const both = AbortSignal.any([stop.signal, signal].filter(Boolean));
+    const api = new Api({ hooks: this.hooks, log: this.aiLog, client: entry.client.name, signal: both });
+    const work = source
+      ? this.runTool(api, source, act, both)
+      : overview(api, { account: args.account }).then((text) => ok(`${text}\n\n${DATA}`));
+    const mine = { client: entry.client.id, stop };
+    this.running.add(mine);
+    try {
+      const stopped = new Promise((r) => { stop.signal.addEventListener('abort', r, { once: true }); });
+      const r = await Promise.race([work, stopped]);
+      if (stop.signal.aborted) return fail(String(stop.signal.reason));
+      if (!both.aborted) this.aiLog.note({ op: 'read', client: entry.client.name, text: api.readText() });
+      return r;
+    } finally {
+      this.running.delete(mine);
+      stop.abort(); // 到时间停掉、没等就返回的：还在排队的（打开对话、翻译）不再做
+    }
+  }
+
+  // signal：AI 软件那边按了停止，脚本跟着停
+  async runTool(api, source, canAct, signal) {
+    const t = Date.now();
+    const lines = [];
+    const notes = [];
+    const done = []; // 已经做完的动作：出错时告诉 AI，免得重做
+    const doing = new Set();
+    let size = 0;
+    let calls = 0;
+    api.warn = (m) => { if (!notes.includes(m) && notes.length < 20) notes.push(m); };
+    const log = (text) => { size += text.length; if (size <= MAX_OUTPUT * 2) lines.push(text); };
+    const call = async (name, args) => {
+      if (signal && signal.aborted) throw new Error('已停止');
+      calls += 1;
+      const step = `wa.${name}(${(args || []).map((a) => JSON.stringify(a)).join(', ')})`.slice(0, 160);
+      const acting = isAct(name);
+      if (acting) doing.add(step);
+      try {
+        const v = await callApi(api, name, args, { canAct });
+        if (acting) done.push(step);
+        return v === undefined ? null : v;
+      } finally { doing.delete(step); }
+    };
+    let error = '';
+    let value;
+    try { value = await this.runScript(source, { call, log, signal, timeoutMs: SCRIPT_TIMEOUT_MS }); } catch (e) { error = e.message; }
+    if (value !== undefined && value !== null) lines.push(value);
+    let body = lines.join('\n');
+    if (body.length > MAX_OUTPUT) body = `${body.slice(0, MAX_OUTPUT)}\n……（太长，后面 ${body.length - MAX_OUTPUT} 字没给。用 limit 或只 return 需要的字段）`;
+    const tail = [];
+    if (error) {
+      tail.push(`出错：${error}`);
+      if (done.length) tail.push(`这几步已经做完，不要重做：${done.join('；')}`);
+      if (doing.size) tail.push(`这几步还没返回，不知道成没成，先看一眼再决定：${[...doing].join('；')}`);
+    } else if (!body) {
+      tail.push('脚本跑完了，没有返回内容。用 return 或 console.log 给出结果。');
+    }
+    for (const n of notes) tail.push(`注意：${n}`);
+    tail.push(`${error ? '没跑完' : '完成'}：调用 ${calls} 次，用时 ${Date.now() - t} 毫秒。${body ? DATA : ''}`);
+    const text = [body, tail.join('\n')].filter(Boolean).join('\n\n');
+    return error ? fail(text) : ok(text);
   }
 
   _serialize(fn) {
@@ -117,21 +253,13 @@ class McpController {
     return next;
   }
 
-  // 锁屏/退登/token 失效时立即清空 10 分钟读取授权
-  clearAuth() {
-    this.gate.clearAll();
-    this.customerGate.clearAll();
-  }
-
-  // 换人登录：断开活动会话并清空内存读取日志与磁盘 mcp-ai-log.json
+  // 换人登录：断开所有 AI 软件，收回允许，清掉磁盘上的 AI 操作记录
   clearForPersonChange() {
     return this._serialize(async () => {
-      for (const id of [...this.sessions.keys()]) await this.dropSession(id);
-      this.gate.clearAll();
-      this.gate.log = [];
-      this.customerGate.clearAll();
-      this.customerGate.log = [];
-      this.drafts.log = [];
+      this.settings.clients = [];
+      this.denied.clear();
+      cfg.saveSettings(this.dataDir, this.settings);
+      await this.dropAll(HALTED);
       this.aiLog.clearAll();
       this.onChange();
     });
@@ -163,88 +291,6 @@ class McpController {
     });
   }
 
-  // 第二层开关。打开/关闭时通知已连接的客户端工具列表变了（tools/list_changed）
-  setLayer2(on) {
-    this.settings.layer2 = !!on;
-    if (on) this.settings.layer2Acknowledged = true;
-    cfg.saveSettings(this.dataDir, this.settings);
-    if (!on) this.gate.clearAll();
-    // 读对话组：list_chats、search_chats、read_messages 一起开关
-    for (const s of this.sessions.values()) {
-      for (const t of [s.chatTool, s.searchTool, s.messageTool]) {
-        if (!t) continue;
-        if (on) t.enable(); else t.disable();
-      }
-    }
-    this.onChange();
-  }
-
-  // 起草回复开关，和第二层一样关着时工具不出现在列表里
-  setDrafts(on) {
-    this.settings.drafts = !!on;
-    cfg.saveSettings(this.dataDir, this.settings);
-    for (const s of this.sessions.values()) {
-      // open_chat 和 draft_reply 同属“起草”这一组，共用一个开关
-      for (const t of [s.draftTool, s.openTool]) {
-        if (!t) continue;
-        if (on) t.enable(); else t.disable();
-      }
-    }
-    this.onChange();
-  }
-
-  // 客户资料开关：关着时 search_customers 不出现在列表里；关闭时清掉所有“10 分钟内允许”
-  setCustomers(on) {
-    this.settings.customers = !!on;
-    cfg.saveSettings(this.dataDir, this.settings);
-    if (!on) this.customerGate.clearAll();
-    for (const s of this.sessions.values()) {
-      if (!s.customerTool) continue;
-      if (on) s.customerTool.enable(); else s.customerTool.disable();
-    }
-    this.onChange();
-  }
-
-  // 辅助工具开关（话术、翻译、客户时间），关着时三个工具都不出现在列表里
-  setHelpers(on) {
-    this.settings.helpers = !!on;
-    cfg.saveSettings(this.dataDir, this.settings);
-    for (const s of this.sessions.values()) {
-      for (const t of s.helperTools || []) { if (on) t.enable(); else t.disable(); }
-    }
-    this.onChange();
-  }
-
-  // 修改客户资料开关，关着时 update_customer 不出现在列表里。AI 操作记录不受开关影响，随时能撤销
-  setCustomerEdit(on) {
-    this.settings.customerEdit = !!on;
-    cfg.saveSettings(this.dataDir, this.settings);
-    for (const s of this.sessions.values()) {
-      if (!s.customerEditTool) continue;
-      if (on) s.customerEditTool.enable(); else s.customerEditTool.disable();
-    }
-    this.onChange();
-  }
-
-  setPreview(on) {
-    const turnedOn = !this.settings.preview && !!on;
-    this.settings.preview = !!on;
-    cfg.saveSettings(this.dataDir, this.settings);
-    if (turnedOn) this.gate.previewTurnedOn();
-    this.onChange();
-  }
-
-  // 断开所有客户端并换新 token，旧配置立即失效
-  regenerateToken() {
-    return this._serialize(async () => {
-      if (!this.settings.enabled) return;
-      await this._close();
-      this.token = cfg.newToken();
-      await this._listen();
-      this.onChange();
-    });
-  }
-
   listen() {
     return this._serialize(() => this._listen());
   }
@@ -255,19 +301,10 @@ class McpController {
     this.error = '';
     const { port } = this.settings;
     // 依赖只在开启时加载
-    const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
+    const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
     const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
-    const { isInitializeRequest } = require('@modelcontextprotocol/sdk/types.js');
-    const { registerAccountTools } = require('./tools');
-    const { registerChatTools } = require('./chats');
-    const { registerMessageTools } = require('./messages');
-    const { registerDraftTools } = require('./drafts');
-    const { registerSearchTools } = require('./search');
-    const { registerCustomerTools } = require('./customers');
-    const { registerHelperTools } = require('./helpers');
-    const { registerOpenChatTool } = require('./open-chat');
-    const { registerCustomerEditTools } = require('./customer-edit');
-    this.sdk = { McpServer, StreamableHTTPServerTransport, isInitializeRequest, registerAccountTools, registerChatTools, registerMessageTools, registerDraftTools, registerSearchTools, registerCustomerTools, registerHelperTools, registerCustomerEditTools, registerOpenChatTool };
+    const { isInitializeRequest, ListToolsRequestSchema, CallToolRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
+    this.sdk = { Server, StreamableHTTPServerTransport, isInitializeRequest, ListToolsRequestSchema, CallToolRequestSchema };
 
     const server = http.createServer((req, res) => {
       this.handle(req, res).catch((e) => reply(res, e.status || 500, e.status ? e.message : '内部错误'));
@@ -296,7 +333,7 @@ class McpController {
   async _close() {
     clearInterval(this.sweeper);
     this.sweeper = null;
-    for (const id of [...this.sessions.keys()]) await this.dropSession(id);
+    await this.dropAll(CLOSED);
     if (this.httpServer) {
       const s = this.httpServer;
       this.httpServer = null;
@@ -309,11 +346,6 @@ class McpController {
     const s = this.sessions.get(id);
     if (!s) return;
     this.sessions.delete(id);
-    this.gate.clearSession(id);
-    this.drafts.clearSession(id);
-    this.customerGate.clearSession(id);
-    this.trLimit.clearSession(id);
-    this.aiLog.clearSession(id);
     try { await s.transport.close(); } catch { /* 已经断开 */ }
     try { await s.server.close(); } catch { /* 已经断开 */ }
   }
@@ -365,60 +397,12 @@ class McpController {
       await this.dropSession(oldest[0]);
     }
 
-    const entry = { transport: null, server: null, chatTool: null, searchTool: null, messageTool: null, draftTool: null, openTool: null, customerTool: null, helperTools: [], customerEditTool: null, connectedAt: Date.now(), lastSeen: Date.now(), calls: 0 };
-    const server = new this.sdk.McpServer(
-      { name: 'waswitch', version: this.version },
-      { instructions: '管理 WAswitch 里的多个 WhatsApp 账号。账号管理随时可用；用户在设置里打开“允许 AI 找对话、读对话列表和聊天消息”后，可以用 list_chats 读对话列表、用 search_chats 按名字或号码跨账号找对话、用 read_messages 读某个对话最近的消息（每次要用户确认）；打开“允许 AI 按号码打开对话，把写好的回复放进输入框”后，可以用 open_chat 打开和某个号码的对话、用 draft_reply 把一条回复放进输入框，由用户自己按发送；打开“允许 AI 读话术库、翻译文字、查客户当地时间”后，可以读话术（list_quick_replies）、用软件的翻译设置翻译文字（translate_text）、按号码查客户当地时间（get_customer_time）；打开“允许 AI 改客户的标签、备注、跟进时间和新建客户”后，可以用 update_customer 改客户的标签、备注、跟进时间或新建客户，每次修改用户都能撤销；打开“允许 AI 搜索客户名单”后，可以用 search_customers 按名字、号码或标签搜客户名单（每次要用户确认）。不能发送消息，也不能群发。' },
-    );
-    this.sdk.registerAccountTools(server, this.hooks, { confirmTimeoutMs: CONFIRM_TIMEOUT_MS });
-    const readOpts = {
-      gate: this.gate,
-      previewAllowed: () => this.settings.preview,
-      confirmTimeoutMs: CONFIRM_TIMEOUT_MS,
-      sessionInfo: (extra) => {
-        const c = server.server.getClientVersion();
-        return { session: extra.sessionId || 'unknown', client: c ? `${c.name}${c.version ? ` ${c.version}` : ''}` : '未知客户端' };
-      },
-    };
-    entry.chatTool = this.sdk.registerChatTools(server, this.hooks, readOpts);
-    entry.searchTool = this.sdk.registerSearchTools(server, this.hooks, readOpts);
-    entry.messageTool = this.sdk.registerMessageTools(server, this.hooks, readOpts);
-    // 第二层（读对话组）关着时工具不出现在列表里
-    if (!this.settings.layer2) { entry.chatTool.disable(); entry.searchTool.disable(); entry.messageTool.disable(); }
-    entry.draftTool = this.sdk.registerDraftTools(server, this.hooks, {
-      log: this.drafts,
-      sessionInfo: (extra) => {
-        const c = server.server.getClientVersion();
-        return { session: extra.sessionId || 'unknown', client: c ? `${c.name}${c.version ? ` ${c.version}` : ''}` : '未知客户端' };
-      },
+    const entry = { transport: null, server: null, client: clientOf(req.headers, body), connectedAt: Date.now(), lastSeen: Date.now(), calls: 0 };
+    const server = new this.sdk.Server({ name: 'waswitch', title: 'WAswitch', version: this.version }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
+    server.setRequestHandler(this.sdk.ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+    server.setRequestHandler(this.sdk.CallToolRequestSchema, async (r, extra) => {
+      try { return await this.callTool(entry, r.params.name, r.params.arguments || {}, extra.signal); } catch (e) { return fail(String((e && e.message) || e)); }
     });
-    entry.openTool = this.sdk.registerOpenChatTool(server, this.hooks, {
-      log: this.drafts,
-      sessionInfo: (extra) => {
-        const c = server.server.getClientVersion();
-        return { session: extra.sessionId || 'unknown', client: c ? `${c.name}${c.version ? ` ${c.version}` : ''}` : '未知客户端' };
-      },
-    });
-    if (!this.settings.drafts) { entry.draftTool.disable(); entry.openTool.disable(); }
-    entry.customerTool = this.sdk.registerCustomerTools(server, this.hooks, {
-      gate: this.customerGate,
-      confirmTimeoutMs: CONFIRM_TIMEOUT_MS,
-      sessionInfo: (extra) => {
-        const c = server.server.getClientVersion();
-        return { session: extra.sessionId || 'unknown', client: c ? `${c.name}${c.version ? ` ${c.version}` : ''}` : '未知客户端' };
-      },
-    });
-    if (!this.settings.customers) entry.customerTool.disable();
-    entry.helperTools = this.sdk.registerHelperTools(server, this.hooks, { limit: this.trLimit });
-    if (!this.settings.helpers) for (const t of entry.helperTools) t.disable();
-    entry.customerEditTool = this.sdk.registerCustomerEditTools(server, this.hooks, {
-      log: this.aiLog,
-      sessionInfo: (extra) => {
-        const c = server.server.getClientVersion();
-        return { session: extra.sessionId || 'unknown', client: c ? `${c.name}${c.version ? ` ${c.version}` : ''}` : '未知客户端' };
-      },
-    });
-    if (!this.settings.customerEdit) entry.customerEditTool.disable();
     const transport = new this.sdk.StreamableHTTPServerTransport({
       sessionIdGenerator: () => crypto.randomUUID(),
       onsessioninitialized: (id) => {
@@ -426,7 +410,7 @@ class McpController {
         this.onChange();
       },
     });
-    // 断开（包括客户端正常结束会话）时走 dropSession，连同这个连接的“10 分钟内允许”一起清掉
+    // 断开（包括客户端正常结束会话）时走 dropSession
     transport.onclose = () => {
       if (transport.sessionId && this.sessions.get(transport.sessionId) === entry) {
         this.dropSession(transport.sessionId).then(() => this.onChange());

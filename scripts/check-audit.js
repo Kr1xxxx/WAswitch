@@ -9,7 +9,7 @@ const { FloatCore, msgHash } = require('../src/floatcore');
 const { migrate, TrStore, textKey } = require('../src/trstore');
 const { McpModule } = require('../src/mcp-module');
 const { createDraftPlacer } = require('../src/draft-place');
-const { AiLog, registerCustomerEditTools } = require('../src/mcp/customer-edit');
+const { AiLog, editCustomer } = require('../src/mcp/customer-edit');
 const { Records } = require('../src/records');
 const { customerHooks } = require('../src/customer-mcp');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waswitch-audit-'));
@@ -147,14 +147,10 @@ const msg = (chat, n, text, out = false) => ({ id: String(out) + '_' + chat + '_
     const hooks = { listAccounts: () => [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }],
       ...customerHooks({ store: () => records, findAcc: id => ({ id }), parked: () => false }) };
     const log = new AiLog({ dir: p, hooks });
-    const handlers = {};
-    registerCustomerEditTools({ registerTool(name, opts, fn) { handlers[name] = fn; } }, hooks,
-      { log, sessionInfo: () => ({ session: 'test', client: 'test' }) });
     for (const field of ['lang', 'accountId', 'unchanged', 'legacy']) {
-      const res = await handlers.update_customer({ account_id: 'a', name: field }, {});
-      const result = JSON.parse(res.content[0].text);
-      assert.ok(result.customer_id);
-      const rec = records.get(result.customer_id);
+      const result = editCustomer({ hooks, log, client: 'test', args: { accountId: 'a', name: field } });
+      assert.ok(result.id);
+      const rec = records.get(result.id);
       if (field === 'lang') records.upsert({ ...rec, lang: 'de' });
       if (field === 'accountId') records.upsert({ ...rec, accountId: 'b' });
       if (field === 'legacy') delete log.entries[0].after.accountId;

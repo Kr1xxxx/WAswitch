@@ -336,6 +336,11 @@ class Unreplied {
 
   get(id, key) { return this.byAcc.get(String(id))?.get(String(key)) || null; }
   getTodo(id, key) { return this.todos.get(String(id))?.get(todoKey(key)) || null; }
+  // 这个对话点过「办完」，之后客户没再说话（key：网页号是对话名字，轻量号是 jid）。AI 接口列没回的客户时用
+  isDone(id, key, lastAt) {
+    const e = this.byAcc.get(String(id))?.get(/@/.test(key) ? String(key) : cleanKey(key));
+    return !!(e && e.dismissed && e.doneAt && lastAt <= e.doneAt + MIN);
+  }
   // 被动回填客户号码（仅接收可信来源，只补不改，已有值不覆盖）
   setDigits(id, key, digits) {
     const accId = String(id || '');

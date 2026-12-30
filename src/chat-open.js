@@ -1,11 +1,11 @@
-// MCP「打开对话」（open_chat）在主进程这边的做法：在某个账号里打开和某个号码的对话。
+// MCP「打开对话」（wa.open）在主进程这边的做法：在某个账号里打开和某个号码的对话。
 //
 //   网页版：让账号页面跳到 WhatsApp 自己的 https://web.whatsapp.com/send?phone=号码（和点 wa.me 链接一样），
 //          不往 WhatsApp 页面注入脚本、不模拟点击；网址里只有号码，永远不带要发的文字。（待回复网页号的首屏唯一同名秒切见 quick-open.js，shen 2026-12-15 事项 757 C5 授权）
 //          跳转会刷新这个号的页面，所以输入框里有没发的字时先在窗口顶部问用户。
 //   轻量模式：对话列表在软件自己的界面里，直接选中这个对话。
 //
-// 打开后会切到这个账号（和 switch_account 一样不抢键盘焦点，窗口在托盘里就留在托盘里）。
+// 打开后会切到这个账号（和 wa.show 一样不抢键盘焦点，窗口在托盘里就留在托盘里）。
 // 用户正在打字或编辑账号时不直接开，改在窗口顶部问，用户点“打开”才开。
 // 只打开，不发送、不标已读（用户自己看到对话时 WhatsApp 才会像平常一样标已读）。
 // 由 main.js 的 mcpHooks.openChat 调用；MCP 的代码不直接引用这个文件。
@@ -17,13 +17,14 @@ const { parsePhone } = require('./phone-parse');
 const OPEN_ASK_MS = 60 * 1000; // 顶部横幅 1 分钟没人点就消失
 const WEB_WAIT_MS = 40 * 1000; // 网页版跳转后最多等 40 秒对话出现
 const WEB_STEP_MS = 500;
+const AI_GAP_MS = 4000; // AI 在同一个网页号里连着打开对话：上一个打开以后隔这么久再开下一个，和人手差不多
 const LITE_WAIT_MS = 1500; // 轻量模式切过去后等对话列表推过来
 
 const sendUrl = (digits) => `https://web.whatsapp.com/send?phone=${digits}`;
 
 // 用户粘贴来的号码整理成只有数字的国际号码（不带 +），认不出返回 ''。规则在 phone-parse.js：
 // 认 wa.me 链接、国家码后面的 (0)、不换行空格和斜杠；defaultCc（所选账号自己的国家码）给了就给没写国家码的号码补上，
-// 没给时单个 0 开头（本国拨号）不认。MCP 的 open_chat 用自己的 normalizePhone（src/mcp/open-chat.js），不补国家码
+// 没给时单个 0 开头（本国拨号）不认。MCP 的 wa.open 用自己的 normalizePhone（src/mcp/api.js），不补国家码
 function normalizePhone(raw, defaultCc = '') {
   return parsePhone(raw, defaultCc).digits;
 }
@@ -71,6 +72,8 @@ function isOtherPhoneTitle(title, digits) {
 function createChatOpener(deps) {
   let inFlight = false;
   let nonce = 0;
+  let line = Promise.resolve(); // AI 的打开一个一个来
+  const lastAi = new Map(); // 网页号 id -> AI 上次在这个号里打开完的时间
   const now = deps.now || Date.now;
   const isLocked = () => (typeof deps.locked === 'function' ? !!deps.locked() : false);
 
@@ -147,7 +150,23 @@ function createChatOpener(deps) {
 
   // phone：只有数字的国际号码（不带 +），MCP 那边已经整理好。
   // 返回 { result: 'opened' | 'already' | 'pending' | 'busy' | 'gone' | 'failed', why?, reason?, unconfirmed?, found?, title? }
-  async function open({ accountId, phone, client }) {
+  // signal：AI 那边停了，还在排队的不再开
+  function open(args) {
+    const turn = line.then(async () => {
+      const stopped = () => !!(args.signal && args.signal.aborted);
+      const from = (lastAi.get(args.accountId) || 0) + AI_GAP_MS;
+      while (!stopped() && now() < from) await deps.wait(Math.min(200, from - now()));
+      if (stopped()) return { result: 'failed', reason: 'stopped' };
+      const r = await openOne(args);
+      const acc = deps.findAcc(args.accountId);
+      if (['opened', 'failed'].includes(r.result) && acc && !deps.isLite(acc)) lastAi.set(args.accountId, now());
+      return r;
+    });
+    line = turn.catch(() => {});
+    return turn;
+  }
+
+  async function openOne({ accountId, phone, client }) {
     if (isLocked()) return { result: 'failed', reason: 'locked' };
     const cur = deps.request();
     if (inFlight || (cur && (cur.kind === 'open' || cur.kind === 'draft'))) return { result: 'busy' };
@@ -216,4 +235,4 @@ function createChatOpener(deps) {
   return { open, answer, openForUser };
 }
 
-module.exports = { createChatOpener, normalizePhone, sendUrl, OPEN_ASK_MS, WEB_WAIT_MS };
+module.exports = { createChatOpener, normalizePhone, sendUrl, OPEN_ASK_MS, WEB_WAIT_MS, AI_GAP_MS };

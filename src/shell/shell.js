@@ -3198,19 +3198,19 @@ function tipsPage(page) {
 // ---------- 设置 › AI 接口（MCP） ----------
 // MCP 不在安装包里：先下载（校验 sha512），下载后开关默认关，要自己打开。
 function mcpUninstallRow() {
-  return setRow('卸载 MCP', '断开所有 AI 客户端，删掉下载的文件，设置会留着。',
+  return setRow('卸载 MCP', '断开所有 AI 软件，删掉下载的文件。',
     h('button', { class: 'btn', onclick: () => window.wa.mcpUninstall() }, '卸载'));
 }
 function mcpPage(page, m) {
   page.append(h('div', { class: 'col', style: { gap: '6px' } }, h('h1', null, 'AI 接口'),
-    h('p', { class: 'lead' }, '让 Claude 这类 AI 助手连上 WAswitch。AI 不能自己发消息。')));
+    h('p', { class: 'lead' }, '让 AGY、Codex 这类 AI 软件连上 WAswitch。')));
   if (!m || m.status === 'unavailable') {
     page.append(h('div', { class: 'note warn' }, '这个版本没带 MCP 的下载信息。更新到新版后就能下载。'));
     return;
   }
   const rows = h('div', { class: m.status === 'downloading' ? '' : 'set-card' });
   let errNote = null;
-  if (m.legacy) page.append(h('div', { class: 'note warn' }, 'MCP 现在要单独下载。你之前开着 MCP：下载后在这里重新打开，AI 客户端里的连接命令或配置也要重新复制一次。'));
+  if (m.legacy) page.append(h('div', { class: 'note warn' }, 'MCP 现在要单独下载。你之前开着 MCP：下载后在这里重新打开，再连接一次 AI 软件。'));
   if (m.status === 'none' || m.status === 'error') {
     rows.append(setRow('下载 MCP', `约 ${m.sizeMB} MB`,
       h('button', { class: 'btn primary', onclick: () => window.wa.mcpDownload() }, m.status === 'error' ? '重试' : '下载')));
@@ -3229,7 +3229,7 @@ function mcpPage(page, m) {
     rows.append(...[
       setRow('开启 AI 接口', m.running ? `运行中：${m.url}` : '',
         sw(m.enabled, '开启 AI 接口', (v) => window.wa.mcpEnable(v))),
-      setRow('详细设置', '',
+      setRow('连接 AI 软件', '',
         h('button', { class: 'btn', onclick: () => window.wa.mcpOpen() }, '打开…')),
       m.status === 'dev' ? null : mcpUninstallRow(),
     ].filter(Boolean));

@@ -476,7 +476,7 @@ test('P0-4 + P2-1: 展开 (+CC)/(00CC)、拒绝中间 +、+86 11位手机号不�
 // =========================================================================
 // P0-5: 锁屏/退登/换人下 MCP 安全边界、customerHooks 纳管与 chatOpener 锁校验
 // =========================================================================
-test('P0-5: chatOpener 锁屏拒绝跳页、McpController 清理授权与换人清日志、main.js 接线完整', async () => {
+test('P0-5: chatOpener 锁屏拒绝跳页、McpController 锁屏停掉正在跑的、换人收回允许并清日志、main.js 接线完整', async () => {
   const { createChatOpener } = require('../src/chat-open');
   const { McpController } = require('../src/mcp/server');
 
@@ -503,7 +503,7 @@ test('P0-5: chatOpener 锁屏拒绝跳页、McpController 清理授权与换人�
     wait: async () => {},
   });
   const lockedRes = await opener.open({ accountId: 'w1', phone: '4915123456789', client: 'c' });
-  assert.equal(lockedRes.result, 'failed', '锁屏下 open_chat 必须拒绝');
+  assert.equal(lockedRes.result, 'failed', '锁屏下 AI 打开对话必须拒绝');
   assert.equal(lockedRes.reason, 'locked');
   assert.equal(navCount, 0);
 
@@ -512,30 +512,29 @@ test('P0-5: chatOpener 锁屏拒绝跳页、McpController 清理授权与换人�
   await opener.answer(true);
   assert.equal(navCount, 0, '锁屏下 answer(true) 不得跳转页面');
 
-  // 2) McpController.clearAuth() 与 clearForPersonChange()
+  // 2) McpController.halt() 与 clearForPersonChange()
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-p0-5-'));
   try {
     const port = await freePort();
     fs.writeFileSync(path.join(dir, 'mcp.json'), JSON.stringify({ enabled: true, port }));
-    const ctl = new McpController({ dataDir: dir, version: 'test', hooks: {} });
-    ctl.gate.allows.set('s1|a1|list|0', { session: 's1', client: 'c', accountId: 'a1', accountName: 'A', kind: 'list', preview: false, until: Date.now() + 60000 });
-    ctl.customerGate.allows.set('s1', { client: 'c', until: Date.now() + 60000 });
-    assert.equal(typeof ctl.clearAuth, 'function', 'McpController 需提供 clearAuth()');
-    ctl.clearAuth();
-    assert.equal(ctl.gate.allows.size, 0, 'clearAuth 应清空 ChatGate 授权');
-    assert.equal(ctl.customerGate.allows.size, 0, 'clearAuth 应清空 CustomerGate 授权');
+    // 跑到一半时锁屏：脚本停掉，已经读到的也不给 AI
+    const ctl = new McpController({ dataDir: dir, version: 'test', hooks: {},
+      runScript: (src, { signal }) => new Promise((resolve) => signal.addEventListener('abort', () => resolve('private text'))) });
+    ctl.allow({ id: 'codex', name: 'Codex' });
+    const running = ctl.callTool({ client: { id: 'codex', name: 'Codex' } }, 'look', { script: 'return 1' });
+    await new Promise((r) => setImmediate(r));
+    ctl.halt();
+    const halted = await running;
+    assert.equal(halted.isError, true, '锁屏时正在跑的脚本必须停掉');
+    assert.ok(!JSON.stringify(halted).includes('private text'), '锁屏后已读到的内容不得给出');
 
     // 换人：清空内存日志 + 磁盘 mcp-ai-log.json + 断开会话
-    ctl.gate.log.push({ at: Date.now(), client: 'c', account: 'A', count: 1, preview: false, kind: 'list' });
-    ctl.customerGate.log.push({ at: Date.now(), client: 'c', query: 'Anna', count: 1 });
-    ctl.drafts.log.push({ at: Date.now(), client: 'c', account: 'A', chat: 'Anna', chars: 5, result: 'placed' });
     ctl.aiLog.add({ op: 'update', client: 'c', accountName: 'A', customerId: 'c1', before: {}, after: { name: 'Anna' }, changed: ['name'] });
     assert.ok(fs.existsSync(path.join(dir, 'mcp-ai-log.json')));
     assert.equal(typeof ctl.clearForPersonChange, 'function', 'McpController 需提供 clearForPersonChange()');
     await ctl.clearForPersonChange();
-    assert.equal(ctl.gate.log.length, 0);
-    assert.equal(ctl.customerGate.log.length, 0);
-    assert.equal(ctl.drafts.log.length, 0);
+    assert.equal(ctl.allowed('codex'), false, '换人后必须收回 AI 软件的允许');
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'mcp.json'), 'utf8')).clients, [], '换人后磁盘上也要收回');
     assert.equal(ctl.aiLog.entries.length, 0);
     assert.ok(!fs.existsSync(path.join(dir, 'mcp-ai-log.json')), '换人后必须删除磁盘 mcp-ai-log.json');
   } finally {
@@ -546,7 +545,7 @@ test('P0-5: chatOpener 锁屏拒绝跳页、McpController 清理授权与换人�
   const mainSrc = fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8');
   assert.match(mainSrc, /Object\.assign\(mcpHooks,\s*guardMcp\(customerHooks\(/, 'customerHooks 必须并入 guardMcp');
   assert.match(mainSrc, /if\s*\(locked\)\s*throw\s+new\s+Error/, 'guardMcp 必须拦截 locked 态');
-  assert.match(mainSrc, /mcp\?\.controller\.clearAuth\(\)/, '锁屏/退登/token 失效需清空 MCP 授权');
+  assert.match(mainSrc, /mcp\?\.controller\.halt\(\)/, '锁屏/退登/token 失效需停掉 AI 正在跑的脚本');
   assert.match(mainSrc, /mcp\?\.controller\.clearForPersonChange\(\)/, '换人需调用 clearForPersonChange');
   assert.match(mainSrc, /mcp-ai-log\.json/, '换人时即使 MCP 未加载也需删磁盘 mcp-ai-log.json');
 });
@@ -854,74 +853,6 @@ test('P1-3: rename_account 改用 findAcc，确认框接入统一 activeConfirm 
   // 弹窗返回后二次复核账号是否仍可见
   const afterDialog = removeBlock.slice(removeBlock.indexOf('if (response !== 1'));
   assert.ok(afterDialog.includes('findAcc(id)'), 'removeAccount 确认后必须二次复核 findAcc(id)');
-});
-
-// =========================================================================
-// P1-4: ChatGate/CustomerGate 预占时间戳+读互斥 + 全局负向冷却/TranslateLimit/AiLog 不随换会话重置
-// =========================================================================
-test('P1-4: 放行预占防并发击穿 5s 限速，负向冷却/TranslateLimit/AiLog 全局跨会话持久', async () => {
-  const { ChatGate } = require('../src/mcp/chats');
-  const { CustomerGate } = require('../src/mcp/customers');
-  const { TranslateLimit, TR_PER_MIN } = require('../src/mcp/helpers');
-  const { AiLog, RATE_MAX } = require('../src/mcp/customer-edit');
-
-  let clock = 1_000_000;
-  // 1) ChatGate 并发读互斥 + 放行即预占时间戳
-  const cg = new ChatGate({ hooks: { confirmRead: async () => 'ten' }, now: () => clock });
-  const acc = { id: 'a1', name: 'DE' };
-  const c1 = await cg.check({ session: 's1', client: 'c', account: acc, preview: false, timeoutMs: 5000 });
-  assert.equal(c1, null);
-  // 未调用 record() 且未释放前，并发第二次 check 必须被立即拦下
-  const c2 = await cg.check({ session: 's1', client: 'c', account: acc, preview: false, timeoutMs: 5000 });
-  assert.ok(typeof c2 === 'string' && c2.length > 0, '放行即预占+读互斥必须拦截并发第二次读');
-  cg.release?.('a1', 'list');
-  // 即使已 release，5s 内再次 check 仍应被预占时间戳拦下（无需等 record）
-  const c3 = await cg.check({ session: 's1', client: 'c', account: acc, preview: false, timeoutMs: 5000 });
-  assert.ok(typeof c3 === 'string' && /5 秒/.test(c3), `5s 预占时间戳必须拦下，实际：${c3}`);
-
-  // 2) ChatGate 负向拒绝冷却跨会话不重置
-  clock += 10000;
-  let confirmCalls = 0;
-  const cgDeny = new ChatGate({ hooks: { confirmRead: async () => { confirmCalls += 1; return 'deny'; } }, now: () => clock });
-  await cgDeny.check({ session: 's1', client: 'c', account: acc, preview: false, timeoutMs: 5000 });
-  cgDeny.clearSession('s1');
-  const afterReconnect = await cgDeny.check({ session: 's2', client: 'c', account: acc, preview: false, timeoutMs: 5000 });
-  assert.ok(typeof afterReconnect === 'string' && /刚拒绝过/.test(afterReconnect), '换会话不得重置 ChatGate 拒绝冷却');
-  assert.equal(confirmCalls, 1);
-
-  // 3) CustomerGate 放行预占 + 跨会话拒绝冷却不重置
-  let custConfirm = 0;
-  const custGate = new CustomerGate({ hooks: { confirmCustomers: async () => { custConfirm += 1; return 'deny'; } }, now: () => clock });
-  await custGate.check({ session: 's1', client: 'c', query: 'Anna', timeoutMs: 5000 });
-  custGate.clearSession('s1');
-  const custAfter = await custGate.check({ session: 's2', client: 'c', query: 'Anna', timeoutMs: 5000 });
-  assert.ok(typeof custAfter === 'string' && /刚拒绝过/.test(custAfter), '换会话不得重置 CustomerGate 拒绝冷却');
-  assert.equal(custConfirm, 1);
-
-  const custAllow = new CustomerGate({ hooks: { confirmCustomers: async () => 'ten' }, now: () => clock });
-  assert.equal(await custAllow.check({ session: 's1', client: 'c', query: 'Anna', timeoutMs: 5000 }), null);
-  const custConcurrent = await custAllow.check({ session: 's1', client: 'c', query: 'Bob', timeoutMs: 5000 });
-  assert.ok(typeof custConcurrent === 'string', 'CustomerGate 放行即预占必须拦截并发二次搜索');
-
-  // 4) TranslateLimit 全局不随换会话重置
-  const tl = new TranslateLimit({ now: () => clock });
-  for (let i = 0; i < TR_PER_MIN; i += 1) {
-    assert.equal(tl.take('s1'), null);
-    tl.done('s1');
-  }
-  tl.clearSession('s1');
-  assert.ok(typeof tl.take('s2') === 'string', '换会话不得重置 TranslateLimit 每分钟限流');
-
-  // 5) AiLog 改客限流全局不随换会话重置
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-p1-4-'));
-  try {
-    const al = new AiLog({ dir, hooks: {}, now: () => clock });
-    for (let i = 0; i < RATE_MAX; i += 1) assert.equal(al.limit('s1'), null);
-    al.clearSession('s1');
-    assert.ok(typeof al.limit('s2') === 'string', '换会话不得重置 AiLog 改客限流');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 // =========================================================================
@@ -1647,24 +1578,4 @@ test('R1 Nit-1: datadir tightenAcl 空用户名不执行 icacls，resolve 拒绝
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-});
-
-// =========================================================================
-// R1 Nit-2: src/mcp/open-chat.js REASONS 补 locked 映射文案
-// =========================================================================
-test('R1 Nit-2: open-chat.js 遇到 locked 原因返回聊天已锁定文案而非 no_chat', async () => {
-  const { registerOpenChatTool } = require('../src/mcp/open-chat');
-  let handler = null;
-  const fakeServer = { registerTool: (_name, _meta, fn) => { handler = fn; return {}; } };
-  registerOpenChatTool(fakeServer, {
-    listAccounts: () => [{ id: 'w1', name: 'DE', mode: 'web' }],
-    checkLogin: async () => 'logged_in',
-    openChat: async () => ({ result: 'failed', reason: 'locked' }),
-  }, {
-    log: { record: () => {} },
-    sessionInfo: () => ({ session: 's1', client: 'c' }),
-  });
-  const res = await handler({ id: 'w1', phone: '+49 151 23456789' }, {});
-  assert.equal(res.isError, true);
-  assert.equal(res.content[0].text, 'WAswitch 聊天已锁定。', `locked 应返回专用提示而非 no_chat，实际：${res.content[0].text}`);
 });
