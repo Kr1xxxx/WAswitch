@@ -14,6 +14,7 @@ function table(rows) {
   const plain = rows.map((r) => JSON.stringify(r)).join('\n');
   if (rows.length < 3 || rows.some(Array.isArray)) return plain;
   const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  if (keys.length > 40) return plain; // 每个对象的字段都不一样，写不成表格
   const raw = (v) => (v === undefined ? '' : typeof v === 'string' && v && !/[|\n"]|^\s|\s$|^(null|true|false|[-\d.]+)$/.test(v) ? v : JSON.stringify(v));
   const same = keys.filter((k) => rows.every((r) => r[k] !== undefined && JSON.stringify(r[k]) === JSON.stringify(rows[0][k])));
   const vary = keys.filter((k) => !same.includes(k));

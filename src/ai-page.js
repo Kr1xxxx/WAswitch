@@ -268,7 +268,7 @@ function createAiPages(deps) {
     input(wc, { type: 'mouseMove', x, y });
     input(wc, { type: 'mouseDown', x, y, button, clickCount: 1 });
     try { await wait(deps.pace === 0 ? 0 : 40 + Math.random() * 50); } finally { if (!wc.isDestroyed()) input(wc, { type: 'mouseUp', x, y, button, clickCount: 1 }); }
-    if (!wc.isDestroyed()) input(wc, { type: 'mouseMove', x: x + 1, y }); // 见 ai-page-lib 的 landed
+    if (!wc.isDestroyed()) input(wc, { type: 'mouseMove', x: x + Math.ceil(zoom), y }); // 见 ai-page-lib 的 landed
     stateOf(wc).lastAt = Date.now();
   }
   function key(wc, name, modifiers = []) {

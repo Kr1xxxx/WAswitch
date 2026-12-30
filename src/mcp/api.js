@@ -482,7 +482,7 @@ class Api {
         if (!isObj(m)) throw new Error('要写成 { account, chat, text } 或 { account, chat, file }。');
         if (m.target) {
           const page = this.pageId(m.account);
-          return { i, lane: page, where: page ? this.account(m.account).name : 'WAswitch', who: '页面上准备好的内容', run: async () => { const r = await this.hooks.pageClick(page, String(m.target), { signal: this.signal, send: true }); return { r: 'pressed', open: r.open }; } };
+          return { i, lane: page, where: page ? this.account(m.account).name : 'WAswitch', who: '页面上准备好的内容', run: async () => { const r = await this.hooks.pageClick(page, String(m.target), { signal: this.signal, send: true }); return { r: 'pressed', open: r.open, note: r.note }; } };
         }
         const acc = this.account(m.account);
         const file = String(m.file || '').trim();
@@ -541,7 +541,8 @@ class Api {
       if (j.key) this.sent.delete(j.key);
       return { say: `没有发。${e.message}` };
     }
-    const how = SENT[done.r] || SENT.unknown;
+    // 点页面上的发送：没点中、点了没变化的照实说，不说成已经点了
+    const how = done.note ? { say: `不知道发出去没有。${done.note}不要重发，先用 wa.page 看一眼。` } : SENT[done.r] || SENT.unknown;
     if (j.key) this.sent.set(j.key, { at: this.now(), done: true, sure: how.ok });
     this.log.note({ op: 'send', client: this.client, text: j.key ? `发给「${j.who}」（${j.where}）：${j.body.replace(/\s+/g, ' ').slice(0, 200)}` : `点了页面上的发送（${j.where}${done.open ? `，开着「${done.open}」的对话` : ''}）` });
     return how;

@@ -326,6 +326,10 @@ async function main() {
     check(s.ok && eq(sends().at(-1), ['a1', '491555555555@c.us', 'whole']), '没写 +，但和列表里的整个一样：认得出');
     st.source = 'all';
     s = await send([{ account: 'a1', target: '@42' }]);
+    st.click = () => ({ name: 'Send', text: '', open: 'Done', note: '页面没收到点「Send」这一下。' });
+    const lost = await send([{ account: 'a1', target: '@42' }]);
+    st.click = null;
+    check(!lost.ok && /不知道发出去没有。页面没收到点「Send」这一下。不要重发/.test(lost.text), `点页面上的发送没点中：不说成发了（${lost.text}）`);
     check(s.ok && log.view()[0].text === '点了页面上的发送（Sales DE，开着「Done」的对话）', `点页面上的发送，记下是在哪个对话里（${log.view()[0].text}）`);
   }
   {
