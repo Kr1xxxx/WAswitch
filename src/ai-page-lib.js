@@ -314,6 +314,16 @@ module.exports = function pageLib(cfg) {
     const at = b && point(b);
     return at && !at.error ? at : null;
   }
+  // 文件拖到对话中间放下；放下后 WhatsApp 盖上一页预览，上面有自己的发送按钮
+  function dropAt() {
+    const r = document.querySelector(cfg.chatMain)?.getBoundingClientRect();
+    return r && r.width > 100 && r.height > 100 ? { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) } : null;
+  }
+  function previewSend() {
+    const b = [...document.querySelectorAll('button,[role="button"]')].find((x) => shown(x) && isSend(x) && !x.closest(`${cfg.chatMain} footer`) && !x.closest('#side'));
+    const at = b && point(b);
+    return at && !at.error ? at : null;
+  }
 
   // 画出来没有。没画过的页面收得到鼠标移动，点击和按键会被浏览器直接丢掉。
   // 窗口收在托盘里时没有「第一次画出来」的记录，看它是不是一帧一帧在画：卡住的页面最多跑两三帧就停
@@ -343,5 +353,5 @@ module.exports = function pageLib(cfg) {
     return performance.now() - watch.at;
   }
 
-  return { snapshot, aim, count: () => seq, focused, value, keySends, choose, scroll, has, blank, row, list, box, sendButton, drawn, state, quiet };
+  return { snapshot, aim, count: () => seq, focused, value, keySends, choose, scroll, has, blank, row, list, box, sendButton, dropAt, previewSend, drawn, state, quiet };
 };

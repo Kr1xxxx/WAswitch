@@ -1316,4 +1316,12 @@ const aiMsgs = (msgs) => (Array.isArray(msgs) ? msgs : [])
     return row;
   });
 
-module.exports = { FloatCore, aiMsgs, inlineEntry, inlineClicks, viaOf, fromLite, liteText, hashOf, chatOf, msgKey, msgHash, noWords, dropGist, PER_MINUTE, BACKFILL, AUTO_MAX_CHARS, VOICE_MAX_S, VOICE_TRIP };
+// 一条语音已经转出来的文字（AI 接口读聊天时用），没转过、没听出话是 ''
+function voiceText(store, accId, dataId) {
+  const ck = store.canon(accId, chatHash(accId, dataId));
+  const k = textKey(`voice:${msgKey(dataId)}`);
+  const saved = store.getKey(accId, ck, k);
+  return String((saved && saved.text) || store.getHeard(accId, ck, k) || '').trim();
+}
+
+module.exports = { FloatCore, voiceText, aiMsgs, inlineEntry, inlineClicks, viaOf, fromLite, liteText, hashOf, chatOf, msgKey, msgHash, noWords, dropGist, PER_MINUTE, BACKFILL, AUTO_MAX_CHARS, VOICE_MAX_S, VOICE_TRIP };

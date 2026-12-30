@@ -1,4 +1,4 @@
-// 修改客户资料（wa.saveCustomer）：AI 改客户名单里的名字、标签、备注、下次跟进时间，或者新建客户。
+// 修改客户资料（wa.saveCustomer）：AI 改本机客户名单里的名字、标签、备注、下次跟进时间，或者新建客户。
 //
 // 不弹窗确认（shen 2026-10-27 定的），换成：每次改动都记进「AI 操作记录」，在「连接 AI 软件」窗口里一键撤销。
 // 不能删除客户，不碰 WhatsApp 页面。
@@ -13,6 +13,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { writeJsonAtomic } = require('../atomic');
+const { parseFollowUp, cleanTag } = require('./helpers');
+const crm = require('./crm-edit');
 
 const LOG_FILE = 'mcp-ai-log.json';
 const LOG_MAX = 500;
@@ -20,8 +22,7 @@ const READS_MAX = 200;
 const SAME_MS = 10 * 60 * 1000; // 同一个 AI 十分钟内反复读同样的，只记一条
 const FIELDS = ['name', 'phone', 'tags', 'note', 'followUpAt'];
 const CREATE_FIELDS = [...FIELDS, 'lang', 'accountId', 'reminded', 'updatedAt'];
-const LABEL = { name: '名字', phone: '电话', tags: '标签', note: '备注', followUpAt: '下次跟进' };
-const MAX_FOLLOW_UP_MS = 5 * 366 * 24 * 3600 * 1000; // 跟进时间最多设到 5 年后
+const LABEL = { ...crm.LABEL, name: '名字', phone: '电话', tags: '标签', note: '备注', followUpAt: '下次跟进' };
 
 const same = (a, b) => JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
 const phoneDigits = (p) => String(p || '').replace(/\D/g, '');
@@ -100,16 +101,17 @@ class AiLog {
     }));
   }
 
-  // 撤销一条。返回 { ok, message }（message 给设置页显示）
+  // 撤销一条。返回 { ok, message }（message 给设置页显示），改来财客户的返回 Promise
   undo(id) {
     const e = this.entries.find((x) => x.id === id);
     if (!e || e.text !== undefined) return { ok: false, message: '找不到这条记录' };
     if (e.undone) return { ok: false, message: '这条已经撤销过了' };
-    const cur = this.hooks.customerGet(e.customerId);
     const done = (message, ok = true) => {
       if (ok) { e.undone = true; e.undoNote = message; this.save(); this.onChange(); }
       return { ok, message };
     };
+    if (e.op === 'crm') return crm.undoCrm(this.hooks, e).then((r) => done(r.message, r.ok)); // 来财的客户：要等来财回答
+    const cur = this.hooks.customerGet(e.customerId);
     if (!cur) return done('这个客户已经不在客户名单里了（被删除，或者它的账号停用了），没有可撤销的', false);
 
     if (e.op === 'create') {
@@ -141,20 +143,7 @@ class AiLog {
   }
 }
 
-// 跟进时间：ISO 8601，例如 2026-11-03T10:00:00+01:00；不带时区的按这台电脑的时区。空字符串 = 清除
-function parseFollowUp(v, now) {
-  if (v === '') return { at: 0 };
-  const s = String(v).trim();
-  if (!/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2})?$/i.test(s)) return { error: 'followUpAt 要用 ISO 8601 格式，例如 2026-11-03T10:00:00+01:00；清除跟进时间传空字符串' };
-  const at = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T09:00` : s.replace(' ', 'T'));
-  if (!Number.isFinite(at)) return { error: 'followUpAt 不是有效的时间' };
-  if (at > now + MAX_FOLLOW_UP_MS) return { error: '跟进时间不能超过 5 年后' };
-  return { at };
-}
-
-const cleanTag = (t) => String(t).replace(/\s+/g, ' ').trim().slice(0, 20);
-
-const tagList = (v) => (Array.isArray(v) ? v : v === undefined ? [] : [v]).map(cleanTag).filter(Boolean);
+const tagList = (v) => (Array.isArray(v) ? v : v === undefined ? [] : [v]).map((t) => cleanTag(t)).filter(Boolean);
 
 // hooks（main.js 提供，只能看到没停用的账号名下的客户）：
 //   listAccounts() -> [{ id, name }]
@@ -224,4 +213,4 @@ function editCustomer({ hooks, log, client, args: a }) {
   return { id: saved.id, created: !cur, changed: realChanged };
 }
 
-module.exports = { editCustomer, AiLog, parseFollowUp, LOG_FILE, LOG_MAX };
+module.exports = { editCustomer, AiLog, LOG_FILE, LOG_MAX };

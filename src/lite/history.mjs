@@ -62,6 +62,8 @@ export function readHistory(store, jid, limit) {
     if (size + text.length > MAX_TOTAL) break;
     size += text.length;
     const item = { from_me: !!m.me, time: stamp(m.ts), text };
+    // 客户发来的图片、语音：带上编号，好找识图的说明、转出来的文字
+    if (!m.me && m.id && (m.img === 1 || typeof m.voice === 'number')) Object.assign(item, { id: String(m.id), media: m.img === 1 ? 'image' : 'voice' });
     if (group && !m.me && m.from) item.sender = String(m.from).slice(0, 80);
     out.push(item);
   }

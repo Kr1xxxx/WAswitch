@@ -58,7 +58,8 @@ async function openApp({ accounts, mainFile = path.join(__dirname, 'mcp-app-main
     fingerprint: { version: 2, os: process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux', region: 'SG', seed: i + 1 },
   }))));
   fs.writeFileSync(path.join(dir, 'translate.json'), JSON.stringify({ autoDefaultOn: false }));
-  const env = { ...process.env, XDG_CONFIG_HOME: home, HOME: home, USERPROFILE: home, ...teamOn(dir, cloud.url), ...(testMain ? { WASWITCH_TEST_MAIN: testMain } : {}) };
+  // LC_ALL：Linux 上没设中文或 UTF-8 时，带中文的路径拖不进页面
+  const env = { ...process.env, XDG_CONFIG_HOME: home, HOME: home, USERPROFILE: home, LC_ALL: 'C.UTF-8', ...teamOn(dir, cloud.url), ...(testMain ? { WASWITCH_TEST_MAIN: testMain } : {}) };
   delete env.CODEX_HOME;
   for (const k of Object.keys(env)) if (/^(https?|all|no)_proxy$/i.test(k)) delete env[k];
   const app = { home, dir, hits, sent, env, child: null, port: 0 };

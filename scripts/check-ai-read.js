@@ -97,6 +97,36 @@ async function main() {
   check(gm.messages[0].sender === 'Lena', '群里写明是谁说的');
   check(!logs.some((l) => /Jürgen|Berlin|\d{8}/.test(l)) && logs.length === 1, `日志只写条数，不写名字和内容，来源没变不重复写：${logs.join('；')}`);
 
+  // ---------- 图片、语音：已经看过、转过的写出来 ----------
+  const { TrStore, textKey } = require('../src/trstore');
+  const { voiceText, hashOf, msgKey } = require('../src/floatcore');
+  const { imgKeyOf, imageLine } = require('../src/image-read');
+  const tr = new TrStore(path.join(dir, 'tr'));
+  const hex = (n) => `3EB0${String(n).padStart(28, 'A')}`;
+  // 和翻译那边记的一样：对话按页面上的名字（chat:名字）、按手机号、按轻量号的编号各一种
+  const heardAt = (acc, chat, n, text) => tr.putHeard(acc, hashOf(acc, `chat|${chat}`), textKey(`voice:${msgKey(`false_${chat}_${hex(n)}`)}`), text);
+  const images = { [hex(1)]: { kind: 'photo', desc: '一盒假睫毛的包装' }, [hex(11)]: { kind: 'payment', payment: { amount: '1,250.00', currency: 'USD', method: 'PayPal' } } };
+  const media = (id, kind, ids, cap) => {
+    if (kind === 'image') { const x = images[imgKeyOf(ids[0])]; return x ? imageLine(x, cap) : ''; }
+    const said = ids.map((x) => voiceText(tr, id, x)).find(Boolean);
+    return said ? `[语音] ${said}` : '';
+  };
+  const seer = createAiReader({ ...shared, openReader: createMessageReader({ ...shared, liteOpenChat: () => null }), media });
+  heardAt('w1', 'chat:Anna_Müller'.replace(/_/g, ' '), 2, 'Do you ship to Hamburg?');
+  heardAt('w1', '4915111110001@c.us', 3, 'I need fifty trays.');
+  tr.putKey('w1', hashOf('w1', 'chat|4915111110001@c.us'), textKey(`voice:${msgKey(`false_4915111110001@c.us_${hex(6)}`)}`), { tr: '周五前能到吗？', text: 'Can it arrive before Friday?' });
+  await page('wa-chatlist-real.html', { shape: 'fields', chats: [{
+    jid: '4915111110001@c.us', title: 'Anna_Müller', t: nowSec - 60, unread: 6,
+    msgs: [{ id: hex(1), type: 'image', t: nowSec - 600, body: '/9j/BASE64THUMB', caption: 'This one' }, { id: hex(2), type: 'ptt', t: nowSec - 500 }, { id: hex(3), type: 'ptt', t: nowSec - 400 },
+      { id: hex(4), type: 'image', t: nowSec - 300 }, { id: hex(5), type: 'ptt', t: nowSec - 200 }, { id: hex(6), type: 'ptt', t: nowSec - 60 }],
+  }] });
+  const seenAs = ['[图片：一盒假睫毛的包装] This one', '[语音] Do you ship to Hamburg?', '[语音] I need fifty trays.', '[图片]', '[语音]', '[语音] Can it arrive before Friday?'];
+  const sc = await seer.chats('w1', { fresh: true });
+  const sm = await seer.messages('w1', sc.chats[0], 20);
+  check(eq(sm.messages.map((x) => x.text), seenAs), `图片写出识图的说明，语音写出转好的文字，没看过、没转过的照旧：${sm.messages.map((x) => x.text).join(' / ')}`);
+  check(eq(sc.chats[0].recent.map((x) => x.text), seenAs) && sc.chats[0].text === seenAs[5], '「谁没回」里带的最后几条、最后一条也一样');
+  check(sm.messages.every((x) => Object.keys(x).join() === 'me,at,text'), '消息编号这些不给 AI');
+
   // ---------- 不卡：1000 个对话、2 万条消息 ----------
   await page('wa-chatlist-real.html', { shape: 'fields', chats: CHATS, contacts: CONTACTS, bulk: { chats: 1000, msgs: 20, t: nowSec } });
   const times = [];
@@ -140,6 +170,11 @@ async function main() {
   const lm = await reader.messages('l1', l.chats[1], 200);
   check(lm.ok && lm.messages.length === 200 && lm.messages[199].text === 'msg 249' && lm.messages[199].me === true && lm.more, '轻量号：一次能读 200 条');
   check(store.chats.get(ANNA).unread === liteUnread && liteUnread > 0, '轻量号：读完不标已读');
+  heardAt('l1', ANNA, 12, 'Can I get a sample?');
+  store.addMessage({ key: { remoteJid: ANNA, id: hex(11) }, message: { imageMessage: { caption: 'Paid', mimetype: 'image/jpeg', mediaKey: new Uint8Array(32), directPath: '/v/y' } }, messageTimestamp: nowSec - 90 }, {});
+  store.addMessage({ key: { remoteJid: ANNA, id: hex(12) }, message: { audioMessage: { ptt: true, seconds: 4, mimetype: 'audio/ogg', mediaKey: new Uint8Array(32), directPath: '/v/x' } }, messageTimestamp: nowSec - 80 }, {});
+  const li = (await seer.messages('l1', l.chats[1], 3)).messages.map((x) => x.text);
+  check(eq(li, ['msg 249', '[付款截图：PayPal 1,250.00 USD] Paid', '[语音] Can I get a sample?']), `轻量号的图片、语音也写出来：${li.join(' / ')}`);
 
   store.save.cancel();
   fs.rmSync(dir, { recursive: true, force: true });

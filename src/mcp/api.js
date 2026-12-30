@@ -7,12 +7,15 @@
 const { zoneOfNumber } = require('../customer-time');
 const { searchCustomers } = require('./customers');
 const { editCustomer } = require('./customer-edit');
+const { crmRow, editCrm } = require('./crm-edit');
 const { normLang, phoneDigits, localNow, daypart, LANG_NAMES, PLAIN_MODE } = require('./helpers');
 const { matcher, fold, digits, looksLikePhone, samePhone } = require('./match');
 
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 和软件的「待回复」一样：超过 7 天没回的不再列
 const REMOVE_TIMEOUT_MS = 2 * 60 * 1000;
 const MAX_TEXT = 4000;
+const CRM_WAIT_MS = 2500; // 看没回的客户时，来财这么久没回答就先不带客户资料
+const CRM_NUMBERS = 200; // 一次最多拿多少个号码去来财查
 
 const pad = (n) => String(n).padStart(2, '0');
 const stamp = (ms) => {
@@ -42,7 +45,7 @@ function cleanText(text) {
 
 // 带国家码的号码 → 数字；单个 0 开头（本国拨号，不知道国家码）不认。和 src/chat-open.js 的 normalizePhone 一致
 function normalizePhone(raw) {
-  const s = String(raw || '').trim();
+  const s = String(raw || '').trim().replace(/^((?:\+|00)[\s\d.-]*)\(0\)/, '$1'); // +49 (0)151：括号里的 0 只在本国拨
   if (!/^[+\d\s().-]+$/.test(s)) return '';
   let d = s.replace(/\D/g, '');
   if (s.startsWith('+')) d = d.replace(/^0+/, '');
@@ -171,8 +174,8 @@ class Api {
   // 没回的客户带上最后几条和客户资料，等得最久的在前
   async waitingRows(pairs, limit) {
     const t = this.now();
-    const cards = this.cards();
     const rows = pairs.sort((a, b) => (a.chat.since || a.chat.at) - (b.chat.since || b.chat.at)).slice(0, limit);
+    const cards = await this.cards(rows.map((r) => r.chat.number));
     return Promise.all(rows.map(async ({ acc, chat }) => {
       let recent = chat.recent;
       if (!recent) {
@@ -247,8 +250,20 @@ class Api {
     return r.messages.map((m) => ({ me: m.me, time: stamp(m.at), text: m.text, ...(m.sender ? { sender: m.sender } : {}), ...(ACKS[m.ack] ? { status: ACKS[m.ack] } : {}) }));
   }
 
-  // 按账号 + 号码找客户资料，返回 (accountId, number) => { tags?, note?, followUpAt? }
-  cards() {
+  // 按号码找客户资料，返回 (accountId, number) => { tags?, note?, followUpAt?, … }
+  async cards(numbers) {
+    if (this.hooks.crmOn()) {
+      const late = new Promise((r) => { setTimeout(r, CRM_WAIT_MS, { ok: false, text: '来财没及时回答' }).unref?.(); });
+      const r = await Promise.race([this.hooks.crmLookup(numbers.filter(Boolean)), late]).catch(() => ({ ok: false, text: '没读到客户资料' }));
+      this.noCards = r.ok ? '' : `这次没带来财的客户资料：${r.text}。`;
+      if (!r.ok) { this.warn?.(this.noCards); return () => ({}); }
+      return (_id, number) => {
+        const c = (r.by[number] || [])[0];
+        if (!c) return {};
+        const { name: customer, country, stage, level, tags, note, followUpAt } = crmRow(c);
+        return Object.fromEntries(Object.entries({ customer, country, stage, level, tags, note, followUpAt }).filter(([, v]) => v));
+      };
+    }
     const by = new Map();
     for (const c of this.hooks.listCustomers() || []) if (digits(c.phone)) by.set(`${c.accountId}|${digits(c.phone)}`, c);
     return (id, number) => {
@@ -258,12 +273,35 @@ class Api {
     };
   }
 
-  customers({ query, tag, account, limit }) {
+  async customers({ query, tag, account, limit }) {
     const acc = account ? this.account(account) : null;
+    if (this.hooks.crmOn()) return this.crmCustomers({ query, tag, account, max: count(limit, 50, CRM_NUMBERS) });
     const all = searchCustomers(this.hooks.listCustomers() || [], { query, tag, accountId: acc ? acc.id : '' });
     const max = count(limit, 50, 1000);
     if (all.length > max) this.warn?.(`对得上的有 ${all.length} 个客户，只给了前 ${max} 个。`);
     return all.slice(0, max).map((c) => ({ ...c, followUpAt: stamp(c.followUpAt) }));
+  }
+
+  // 来财的客户。来财不给整份名单：按名字、号码搜；不填 query 时，拿最近聊过的对话的号码去查
+  async crmCustomers({ query, tag, account, max }) {
+    const at = new Map(); // 客户 id -> 在哪个号的哪个对话里
+    let list;
+    if (query) {
+      const r = await this.hooks.crmSearch(String(query), max);
+      if (!r.ok) throw new Error('没读到来财的客户资料，过一会儿再试。');
+      if (r.cloudFailed || !r.cloudSearch) this.warn?.('来财这次没回答搜索，只找了最近见过的客户。');
+      list = r.customers;
+    } else {
+      const chats = (await this.chats({ account, limit: CRM_NUMBERS })).filter((c) => c.number && !c.group);
+      const r = await this.hooks.crmLookup(chats.map((c) => digits(c.number)));
+      if (!r.ok) throw new Error(`${r.text}。`);
+      for (const c of chats) for (const x of r.by[digits(c.number)] || []) if (!at.has(x.id)) at.set(x.id, { x, account: c.account, chat: c.chat });
+      list = [...at.values()].map((v) => v.x);
+    }
+    if (tag) list = list.filter((c) => (c.tags || []).some((t) => fold(t) === fold(tag)));
+    if (list.length > max) this.warn?.(`对得上的有 ${list.length} 个客户，只给了前 ${max} 个。`);
+    this.seen.lists.add('看了来财的客户资料');
+    return list.slice(0, max).map((c) => ({ ...crmRow(c), ...(at.has(c.id) ? { account: at.get(c.id).account, chat: at.get(c.id).chat } : {}) }));
   }
 
   time({ number }) {
@@ -411,25 +449,28 @@ class Api {
   // 先把每一条都核对好，有一条不对就一条都不发。返回 { ok, text }
   async send({ messages }) {
     const list = Array.isArray(messages) ? messages : isObj(messages) ? [messages] : [];
-    if (!list.length) throw new Error('messages 要填要发的消息：[{ account, chat, text }]。');
+    if (!list.length) throw new Error('messages 要填要发的消息：[{ account, chat, text }] 或 [{ account, chat, file }]。');
     if (list.length > SEND_MAX) throw new Error(`一次最多发 ${SEND_MAX} 条，这次有 ${list.length} 条。先让用户看过，再分几次。`);
     const t0 = this.now();
     for (const [k, v] of this.sent) if (t0 - v.at > RESEND_MS) this.sent.delete(k);
     const bad = [];
     const jobs = await Promise.all(list.map(async (m, i) => {
       try {
-        if (!isObj(m)) throw new Error('要写成 { account, chat, text }。');
+        if (!isObj(m)) throw new Error('要写成 { account, chat, text } 或 { account, chat, file }。');
         if (m.target) {
           const page = this.pageId(m.account);
           return { i, lane: page, where: page ? this.account(m.account).name : 'WAswitch', who: '页面上准备好的内容', run: async () => { const r = await this.hooks.pageClick(page, String(m.target), { signal: this.signal, send: true }); return { r: 'pressed', open: r.open }; } };
         }
         const acc = this.account(m.account);
-        const body = cleanText(m.text).trim();
+        const file = String(m.file || '').trim();
+        const body = file ? `[文件] ${file}` : cleanText(m.text).trim();
         if (!body) throw new Error('text 是空的。');
+        if (file && String(m.text || '').trim()) throw new Error('文件和文字分两条写，先后按你排的顺序发。');
+        const full = file ? await this.fileOf(file) : '';
         await this.ready(acc);
         const c = await this.recipient(acc, m.chat);
         const key = JSON.stringify([acc.id, c.number || c.key, body]); // 先用号码：没聊过的人发完才有 key，再叫一次时要认得出是同一条
-        return { i, lane: acc.id, where: acc.name, who: nameOf(c), body, key, run: async () => ({ r: await this.hooks.sendMessage(acc.id, c, body, { signal: this.signal }) }) };
+        return { i, lane: acc.id, where: acc.name, who: nameOf(c), body, key, run: async () => ({ r: await (file ? this.hooks.sendFile(acc.id, c, full, { signal: this.signal }) : this.hooks.sendMessage(acc.id, c, body, { signal: this.signal })) }) };
       } catch (e) { bad.push(`第 ${i + 1} 条：${e.message}`); return null; }
     }));
     jobs.forEach((j, i) => { if (j && j.key && jobs.findIndex((x) => x && x.key === j.key) !== i) bad.push(`第 ${i + 1} 条和前面的一模一样。`); });
@@ -449,6 +490,18 @@ class Api {
     if (left.length) rows.push(`时间到了，第 ${left.join('、')} 条还没轮到。接着发就把这几条再放进 send。`);
     return { ok: out.every((x) => x.ok), text: rows.join('\n') };
   }
+
+  // 「WAswitch 资料」里的文件：名字要和文件夹里的一样
+  async fileOf(name) {
+    const full = this.hooks.filePath(name);
+    if (full) return full;
+    const all = await this.files({});
+    if (!all.length) throw new Error('「文档」里的「WAswitch 资料」文件夹是空的。先把要发的文件放进去。');
+    const near = all.filter((f) => fold(f).includes(fold(name)) || fold(name).includes(fold(f)));
+    throw new Error(`「WAswitch 资料」里没有「${name}」。${near.length ? '相近的' : '现在有'}：${(near.length ? near : all).slice(0, 20).join('、')}。`);
+  }
+
+  files() { return this.hooks.listFiles(); }
 
   async sendOne(j, t0) {
     if (this.signal && this.signal.aborted) return { say: '没有发（已停止）。' };
@@ -471,8 +524,16 @@ class Api {
     return how;
   }
 
-  saveCustomer(a) {
+  async saveCustomer(args) {
+    const a = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== null)); // null 当没给，不是清空
     const acc = a.account ? this.account(a.account) : null;
+    if (this.hooks.crmOn()) {
+      const peer = a.phone ? normalizePhone(a.phone) : '';
+      if (a.phone && !peer) throw new Error(`「${a.phone}」要写全，带国家码，例如 +49 151 12345678。`);
+      return editCrm({ hooks: this.hooks, log: this.log, client: this.client, signal: this.signal, args: a, peer });
+    }
+    const only = ['contact', 'country', 'email', 'address'].filter((k) => a[k] !== undefined);
+    if (only.length) throw new Error(`本机的客户名单没有 ${only.join('、')} 这几项，登录团队、用来财的客户资料才有。`);
     return editCustomer({ hooks: this.hooks, log: this.log, client: this.client, args: { ...a, accountId: acc ? acc.id : '' } });
   }
 
@@ -523,10 +584,11 @@ function stateOf(a) {
 
 const METHODS = [
   { name: 'accounts', params: [], doc: '所有账号：id、name、state（在线 / 加载中 / 要重新扫码 / 没打开 / 有问题）、unreadChats' },
-  { name: 'waiting', params: ['account', 'limit'], doc: '没回的客户，等得最久的在前：account、chat、number、waitMinutes、since、unread、recent（最后几条 {me, time, text}）、tags、note。不填 account 看全部号' },
+  { name: 'waiting', params: ['account', 'limit'], doc: '没回的客户，等得最久的在前：account、chat、number、waitMinutes、since、unread、recent（最后几条 {me, time, text}），是客户的还有 customer、country、stage、level、tags、note、followUpAt。不填 account 看全部号' },
   { name: 'chats', params: ['account', 'query', 'unread', 'limit'], doc: '对话列表，最近的在前：account、chat、number、unread、lastTime、lastFromMe、lastText、group。query 按名字或号码找，unread 为 true 只要未读，不填 account 找全部号' },
   { name: 'messages', params: ['account', 'chat', 'limit'], doc: '一个对话的消息，从旧到新：{me, time, text, sender}。chat 填名字或手机号，limit 默认 30、最多 200' },
-  { name: 'customers', params: ['query', 'tag', 'account', 'limit'], doc: '客户资料：id、account、name、phone、tags、note、followUpAt' },
+  { name: 'customers', params: ['query', 'tag', 'account', 'limit'], doc: '客户资料，和软件右侧「客户资料」是同一份（来财）：id、name、contact、country、phone、email、address、stage、level、product、tags、note、followUpAt，空的不给。query 按名字、号码、邮箱找；不填 query 是最近聊过的那些客户，带着 account 和 chat' },
+  { name: 'files', params: [], doc: '能发给客户的图片和文件的名字：电脑「文档」里「WAswitch 资料」文件夹放着的，和软件顶栏「常用资料」是同一份。用 send 的 file 发' },
   { name: 'time', params: ['number'], doc: '按手机号算客户当地时间：place、localTime、weekday、part（night / morning / working_hours / evening）' },
   { name: 'replies', params: ['query', 'limit'], doc: '用户存的常用回复：title、text' },
   { name: 'translate', params: ['text', 'to', 'from', 'mode'], doc: '翻译一段文字，返回译文。to 如 en、de、中文' },
@@ -535,7 +597,7 @@ const METHODS = [
   { name: 'open', act: true, params: ['account', 'chat'], doc: '打开对话（客户可能会看到已读），不切换窗口。只是要看消息用 wa.messages，不用打开' },
   { name: 'draft', act: true, params: ['account', 'chat', 'text'], doc: '把写好的回复放进这个对话的输入框，不发送。可以给几个对话各放一条' },
   { name: 'show', act: true, params: ['account'], doc: '窗口切到这个账号' },
-  { name: 'saveCustomer', act: true, params: ['id', 'account', 'phone', 'name', 'tags', 'addTags', 'removeTags', 'note', 'appendNote', 'followUpAt'], doc: '新建或修改客户资料，给一个对象。给 id，或 account + phone；没有这个客户就新建。followUpAt 如 2026-11-03T10:00，空字符串清除。用户能撤销' },
+  { name: 'saveCustomer', act: true, params: ['id', 'account', 'phone', 'name', 'contact', 'country', 'email', 'address', 'tags', 'addTags', 'removeTags', 'note', 'appendNote', 'followUpAt'], doc: '新建或修改客户资料，给一个对象。给 id，或带国家码的 phone；没有这个客户就新建，要给 name。已有客户的 name 改不了。followUpAt 如 2026-11-03，空字符串清除。用户能撤销修改' },
   { name: 'addAccount', act: true, params: ['name'], doc: '打开「添加账号」，由用户保存和扫码' },
   { name: 'renameAccount', act: true, params: ['account', 'name'], doc: '改账号名字' },
   { name: 'removeAccount', act: true, params: ['account'], doc: '删除账号，软件会让用户点确认' },

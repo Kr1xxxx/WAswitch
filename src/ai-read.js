@@ -6,6 +6,7 @@
 //   WhatsApp 存在本机数据库里的文字是加密的，所以只有它已经载入的消息读得到文字：每个对话的最后几条，和打开软件以后收到的。
 //   内存读不到时（WhatsApp 改版）退回左侧列表上看得见的那些对话，和当前打开的那个对话。
 // 轻量号：读本机聊天缓存（lite/history.mjs），任意对话都有。
+// 客户发来的图片、语音：WAswitch 已经看过、转过文字的，把结果写进那一条（deps.media，见 main.js），没有的还是「[图片]」「[语音]」。这里不去下载、不去识别。
 const PAGE_TIMEOUT_MS = 4000;
 const CACHE_MS = 1500; // 一段脚本里连着看几个对话时，对话列表不用反复读
 const MAX_CHATS = 1000;
@@ -21,6 +22,8 @@ const LABELS = {
   image: '图片', video: '视频', gif: '动图', ptv: '视频', album: '图片', ptt: '语音', audio: '音频', document: '文件', sticker: '贴纸',
   vcard: '名片', multi_vcard: '名片', location: '位置', live_location: '位置', product: '商品', order: '订单', poll_creation: '投票',
 };
+
+const MEDIA = { image: 'image', ptt: 'voice', audio: 'voice' };
 
 // 在 WhatsApp 页面里跑的只读函数，转成文字送进去，返回 JSON 字符串。cfg.mode：'chats' 全部对话 | 'messages' 一个对话的消息 | 'active' 现在开着哪个对话
 /* eslint-disable no-undef */
@@ -90,6 +93,8 @@ function pageRead(cfg) {
     if (!type || skip.has(type) || !t) return null;
     const me = rd(rd(m, 'id'), 'fromMe') === true;
     const item = { me, at: t * 1000, text: textOf(m, type, max) };
+    const mid = rd(rd(m, 'id'), 'id');
+    if (!me && cfg.media[type] && typeof mid === 'string') Object.assign(item, { media: cfg.media[type], mid, cap: line(rd(m, 'caption'), max) });
     if (type === 'chat' && !item.text) return null;
     // 自己发的走到哪一步：-1 没发出去 | 0 还在排队 | 1 已发出 | 2 已送达 | 3、4 已读
     if (me && Number.isFinite(rd(m, 'ack'))) item.ack = rd(m, 'ack');
@@ -168,7 +173,7 @@ function pageRead(cfg) {
 }
 /* eslint-enable no-undef */
 
-const pageCode = (cfg) => `(${pageRead})(${JSON.stringify({ skip: SKIP_TYPES, labels: LABELS, recent: RECENT, textMax: 300, max: MAX_CHATS, ...cfg })})`;
+const pageCode = (cfg) => `(${pageRead})(${JSON.stringify({ skip: SKIP_TYPES, labels: LABELS, media: MEDIA, recent: RECENT, textMax: 300, max: MAX_CHATS, ...cfg })})`;
 
 const digits = (v) => String(v || '').replace(/\D/g, '');
 const phoneTitle = (v) => (/^\+[\d\s().-]+$/.test(String(v || '').trim()) && digits(v).length >= 7 ? digits(v) : '');
@@ -178,6 +183,7 @@ const parseStamp = (s) => { const t = s ? Date.parse(String(s).replace(' ', 'T')
 // deps：
 //   findAcc(id)、isLite(acc)、webContents(id) -> 已加载完的 webContents 或 null、waPage、lite() -> LiteHost 或 null
 //   openReader：read-messages.js 的 createMessageReader（内存读不到时，读当前打开的那个对话）
+//   media(accId, kind, ids, cap) -> 这张图片、这条语音已经有的文字，没有是 ''。kind：'image' | 'voice'；ids：这条消息可能的编号（false_对话_消息编号）；cap：图片的说明文字
 //   log(msg)：只写原因和条数，不写名字、号码、聊天内容
 function createAiReader(deps) {
   const now = deps.now || Date.now;
@@ -189,6 +195,15 @@ function createAiReader(deps) {
     said.set(id, text);
     deps.log?.(`AI 读聊天 ${id}：${text}`);
   }
+
+  // 图片、语音换成已经有的文字
+  const told = (id, chat, m) => {
+    if (!m.media) return m;
+    const { media, mid, cap, ...rest } = m;
+    // 译文记录里的对话可能按这几种记：内存里的编号、手机号、页面上的名字（chat:名字，见 wa-page.js）
+    const ids = [chat.key.replace(/_/g, ''), chat.number && `${chat.number}@c.us`, `chat:${chat.name.replace(/_/g, ' ')}`].filter(Boolean).map((j) => `false_${j}_${mid.replace(/_/g, '')}`);
+    return { ...rest, text: deps.media?.(id, media, ids, cap) || rest.text };
+  };
 
   async function page(wc, cfg) {
     const r = await deps.waPage.runMainReadonly(wc, pageCode(cfg), { timeout: PAGE_TIMEOUT_MS });
@@ -212,7 +227,11 @@ function createAiReader(deps) {
 
   async function readWeb(id, wc) {
     const r = await page(wc, { mode: 'chats' });
-    if (r.ok) { note(id, `内存 ${r.total} 个对话`); return { ok: true, source: 'all', chats: r.chats }; }
+    if (r.ok) { note(id, `内存 ${r.total} 个对话`); return { ok: true, source: 'all', chats: r.chats.map((c) => {
+      if (!c.recent) return c;
+      const recent = c.recent.map((m) => told(id, c, m));
+      return { ...c, recent, text: recent[recent.length - 1].text };
+    }) }; }
     if (r.reason === 'no_login' || r.reason === 'timeout') return { ok: false, reason: r.reason }; // 页面卡着时换一种读法也读不到
     // 退回左侧列表：只有画出来的十几二十个对话，有最后一条的预览
     const l = await deps.waPage.readChatList(wc, { reply: true });
@@ -256,7 +275,10 @@ function createAiReader(deps) {
     const fromOld = (r) => ({
       ok: true,
       more: r.messages.length >= n,
-      messages: r.messages.map((m) => ({ me: m.from_me === true, at: parseStamp(m.time), text: m.text, ...(m.sender ? { sender: m.sender } : {}) })),
+      messages: r.messages.map((m) => ({
+        me: m.from_me === true, at: parseStamp(m.time), ...(m.sender ? { sender: m.sender } : {}),
+        ...told(id, chat, { text: m.text, ...(m.media ? { media: m.media, mid: m.id, cap: m.text.replace(/^\[图片\]\s*/, '') } : {}) }),
+      })),
     });
     if (deps.isLite(acc)) {
       const host = deps.lite();
@@ -267,7 +289,8 @@ function createAiReader(deps) {
     if (!wc) return { ok: false, reason: 'loading' };
     if (chat.key) {
       const r = await page(wc, { mode: 'messages', chat: chat.key, limit: n });
-      if (r.ok || ['notfound', 'no_login', 'timeout'].includes(r.reason)) return r;
+      if (r.ok) return { ...r, messages: r.messages.map((m) => told(id, chat, m)) };
+      if (['notfound', 'no_login', 'timeout'].includes(r.reason)) return r;
     }
     // 内存读不到：只有正开着的那个对话读得到
     const at = await deps.openReader.locateChat(id, chat.number || chat.name);

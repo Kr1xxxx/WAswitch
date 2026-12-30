@@ -25,6 +25,7 @@ const TOUCHED_MS = 3000; // 点过、滚过
 const WAIT_USER_MS = 18 * 1000;
 const OPEN_MS = 5000; // 点了对话那一行，最多等这么久打开（一半的时候还没开就再点一次）
 const CONFIRM_MS = 8000; // 按了发送，最多等这么久看到它发出去
+const PREVIEW_MS = 10 * 1000; // 文件放进对话，最多等这么久看到预览
 const CALL_MS = 4000;
 const DRAW_MS = 8000; // 页面还没画出第一帧时，最多等这么久
 const KEYS = { enter: 'Enter', escape: 'Escape', esc: 'Escape', tab: 'Tab', arrowup: 'Up', arrowdown: 'Down', arrowleft: 'Left', arrowright: 'Right', up: 'Up', down: 'Down', left: 'Left', right: 'Right', pageup: 'PageUp', pagedown: 'PageDown', home: 'Home', end: 'End', backspace: 'Backspace', delete: 'Delete', space: 'Space' };
@@ -393,6 +394,12 @@ function createAiPages(deps) {
     if (chat.number && number) return chat.number === number;
     return same && !await twins(id, chat.name);
   }
+  // 同上，给拖文件、出预览时用：顶栏可能被盖住，读不到就只按内存里记的那个；两边都读不到，算不是
+  async function stillOpen(id, wc, chat) {
+    if (await current(id, wc)) return isOpen(id, wc, chat);
+    const at = await deps.reader.active(id).catch(() => null);
+    return !!at && !!chat.key && at.key === chat.key;
+  }
   // 只剩名字能对的时候：列表里还有同名的，就分不清是哪一个
   async function twins(id, name) {
     const r = await deps.reader.chats(id).catch(() => null);
@@ -512,21 +519,80 @@ function createAiPages(deps) {
     await hold(id, signal, async ({ wc, step }) => put(id, wc, chat, text, step));
   }
 
-  // 自己发过的、和这段一样的有几条，最新一条发出去没有
+  // 自己发过的、和这段一样的有几条，最新一条发出去没有。text 是 null：数自己发的图片、文件（读出来是「[文件] 名字」这样）
   async function mine(id, chat, text) {
     const r = await deps.reader.messages(id, chat, 30).catch(() => null);
     if (!r || !r.ok) return null;
-    const list = r.messages.filter((m) => m.me && squash(m.text) === squash(text));
+    const list = r.messages.filter((m) => m.me && (text === null ? /^\[(?:图片|视频|动图|音频|文件|其他消息)\]/.test(m.text) : squash(m.text) === squash(text)));
     const last = list[list.length - 1];
     return { n: list.length, at: last ? last.at : 0, ack: last ? last.ack : undefined };
   }
+  // 按了发送以后等它出现。没看到返回 ''
+  async function confirm(id, wc, chat, text, before) {
+    sentAt.set(id, Date.now());
+    const until = Date.now() + CONFIRM_MS;
+    let seenIt = false;
+    while (Date.now() < until && !wc.isDestroyed()) {
+      await wait(80);
+      const now = await mine(id, chat, text);
+      seenIt = !!now && !!before && (now.n > before.n || now.at > before.at);
+      if (seenIt && (now.ack === undefined || now.ack >= 1)) return 'sent';
+      if (seenIt && now.ack < 0) throw new Error('WhatsApp 说这条没发出去（消息上有红色感叹号），请用户看一眼。');
+    }
+    return seenIt ? 'queued' : '';
+  }
+  // 同一个号连着发几条，中间隔一会儿
+  const gap = async (id) => { const left = (sentAt.get(id) || 0) + random(BETWEEN_SENDS_MS) - Date.now(); if (left > 0) await wait(left); };
+  // 发「WAswitch 资料」里的一个文件：和用户从「常用资料」拖进对话一样，放下、等 WhatsApp 出预览、按预览上的发送。返回同 send
+  async function sendFile(id, chat0, file, { signal } = {}) {
+    if (deps.isLite(deps.findAcc(id))) throw new Error('轻量号还不能发文件，只能发文字。');
+    return hold(id, signal, async ({ wc, step }) => {
+      await gap(id);
+      const chat = await goto(id, wc, chat0, step);
+      const who = chat.name || `+${chat.number}`;
+      const b = await call(id, wc, 'box');
+      if (b && squash(b.text)) throw new Error(`「${who}」的输入框里有没发的字：「${squash(b.text).slice(0, 40)}」。放进文件会把它带上，先没动，请用户先处理。`);
+      if (await call(id, wc, 'previewSend')) throw new Error(`「${who}」上开着一页还没发的预览或转发，先没动。先看一眼 wa.page。`);
+      if (!wc.debugger.isAttached()) throw new Error('这个页面开着开发者工具，放不进文件。请用户先关掉。');
+      const before = await mine(id, chat, null);
+      await step(GAP_MS);
+      const at = await call(id, wc, 'dropAt');
+      if (!at || !await isOpen(id, wc, chat)) throw new Error('对话刚被切走了，没有发。');
+      // 这里的坐标是页面自己的，不用乘缩放（tap 用的 sendInputEvent 才要）
+      const drag = async (type, { x, y } = at) => { await Promise.race([wc.debugger.sendCommand('Input.dispatchDragEvent', { type, x, y, data: { items: [], files: [file], dragOperationsMask: 1 } }), wait(1500)]); };
+      try {
+        for (const type of ['dragEnter', 'dragOver']) { await drag(type); await wait(120); }
+        await step();
+        if (!await stillOpen(id, wc, chat)) throw new Error('对话刚被切走了，没有发。');
+      } catch (e) {
+        // 拖到一半不放了：先拖出对话区再取消。只取消的话页面收不到 dragleave，「放在这里」那一层会一直盖着
+        try { await drag('dragOver', { x: 1, y: 1 }); await drag('dragCancel'); } catch { /* 页面已经关了 */ }
+        throw e;
+      }
+      await drag('drop');
+      await wait(120);
+      stateOf(wc).lastAt = Date.now();
+      const until = Date.now() + PREVIEW_MS;
+      let btn = null;
+      while (!btn && Date.now() < until) { await step(); await wait(100); btn = await call(id, wc, 'previewSend'); }
+      if (!btn) throw new Error(`文件放进「${who}」的对话了，没等到预览，没有发。先看一眼 wa.page。`);
+      await step(BEFORE_SEND_MS);
+      btn = await call(id, wc, 'previewSend');
+      if (!btn || !await stillOpen(id, wc, chat)) throw new Error('发之前核对，对话或预览变了，没有发。先看一眼 wa.page。');
+      await step();
+      await tap(id, wc, btn);
+      const r = await confirm(id, wc, chat, null, before);
+      if (r) return r;
+      if (!wc.isDestroyed() && await call(id, wc, 'previewSend').catch(() => null)) throw new Error('按了发送，但预览还开着，没有发出去。请用户看一眼。');
+      return 'unknown';
+    });
+  }
   // 返回 'sent' | 'queued'（在 WhatsApp 里排着，网络好了自己会发）| 'unknown'（按了发送，没看到它出现）
   async function send(id, chat0, text, { signal } = {}) {
-    const gap = async () => { const left = (sentAt.get(id) || 0) + random(BETWEEN_SENDS_MS) - Date.now(); if (left > 0) await wait(left); };
     if (deps.isLite(deps.findAcc(id))) {
       const check = checker(signal);
       if (!chat0.key) await lite(id, chat0, null, check);
-      await gap();
+      await gap(id);
       check();
       const r = await deps.liteSend(id, chat0.key, text);
       sentAt.set(id, Date.now());
@@ -535,7 +601,7 @@ function createAiPages(deps) {
       throw new Error(r.error || '没发出去。');
     }
     return hold(id, signal, async ({ wc, step }) => {
-      await gap();
+      await gap(id);
       const chat = await put(id, wc, chat0, text, step);
       const before = await mine(id, chat, text);
       await step(BEFORE_SEND_MS);
@@ -545,17 +611,8 @@ function createAiPages(deps) {
       if (!btn && !b.focus && await deps.waPage.focusCompose(wc, 0) !== 'compose') throw new Error('找不到发送按钮，没有发。');
       await step();
       if (btn) await tap(id, wc, btn); else key(wc, 'Enter');
-      sentAt.set(id, Date.now());
-      const until = Date.now() + CONFIRM_MS;
-      let seenIt = false;
-      while (Date.now() < until && !wc.isDestroyed()) {
-        await wait(80);
-        const now = await mine(id, chat, text);
-        seenIt = !!now && !!before && (now.n > before.n || now.at > before.at);
-        if (seenIt && (now.ack === undefined || now.ack >= 1)) return 'sent';
-        if (seenIt && now.ack < 0) throw new Error('WhatsApp 说这条没发出去（消息上有红色感叹号），请用户看一眼。');
-      }
-      if (seenIt) return 'queued';
+      const r = await confirm(id, wc, chat, text, before);
+      if (r) return r;
       const left = wc.isDestroyed() ? null : await call(id, wc, 'box').catch(() => null);
       if (left && squash(left.text) === squash(text)) throw new Error('按了发送，但字还在输入框里，没有发出去。请用户看一眼。');
       return 'unknown';
@@ -565,7 +622,7 @@ function createAiPages(deps) {
   // AI 正在用这个页面：切号、收进托盘时不能让它睡（main.js 的 syncThrottling）
   const awake = (wc) => !!wc && !!states.get(wc)?.awake;
 
-  return { watch, awake, byAi, byAiNow, takeMenu, page, click, fill, press, scroll, waitFor, open, draft, send };
+  return { watch, awake, byAi, byAiNow, takeMenu, page, click, fill, press, scroll, waitFor, open, draft, send, sendFile };
 }
 
 module.exports = { createAiPages };

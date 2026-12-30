@@ -39,6 +39,7 @@ function fakeHooks() {
     checkLogin: async () => { guard(); return 'logged_in'; },
     readChats: async (id) => { guard(); state.reads += 1; if (state.slow) await wait(state.slow); return { ok: true, source: 'all', chats: state.chats[id] }; },
     readMessages: async (_id, c) => ({ ok: true, more: false, messages: c.recent || [] }),
+    crmOn: () => false,
     listCustomers: () => [{ id: 'c1', accountId: 'a1', accountName: 'Sales DE', name: 'Anna Müller', phone: '+49 151 2345678', tags: ['VIP'], note: 'Wants samples', followUpAt: 0 }],
     activate: (id) => { state.active = id; state.shown += 1; return 'done'; },
     openChat: async (_id, _c, o) => { state.signals.push(o.signal); },

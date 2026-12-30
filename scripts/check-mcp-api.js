@@ -54,6 +54,7 @@ async function main() {
     checkLogin: async (id) => findAcc(id).login,
     readChats: async (id) => ({ ok: true, source: st.source, chats: chats[id] || [] }),
     readMessages: async (id, c, limit) => { st.calls.push(['readMessages', id, c.key, limit]); return st.msgs || { ok: true, more: true, messages: [{ me: false, at: ago(60), text: 'Hello' }] }; },
+    crmOn: () => false,
     listCustomers: () => store.list().map((c) => ({ ...c, accountName: (findAcc(c.accountId) || {}).name || '' })),
     listQuickReplies: () => [
       { id: 'r1', title: 'Greeting', text: 'Hi, thanks for reaching out!', updatedAt: 100 },
@@ -80,6 +81,9 @@ async function main() {
       if (r instanceof Error) throw r;
       return r;
     },
+    listFiles: async () => ['Lash tray.png', 'Price list 2026.pdf'],
+    filePath: (name) => (['Lash tray.png', 'Price list 2026.pdf'].includes(name) ? `/docs/${name}` : null),
+    sendFile: async (id, c, file) => { st.calls.push(['sendFile', id, c.key || c.number, file]); return 'sent'; },
     pageSee: async (id) => { st.calls.push(['page', id]); return `页面 ${id}`; },
     pageWaitFor: async (id, text, s) => { st.calls.push(['waitFor', id, text, s]); return `页面 ${id}`; },
     pageClick: async (id, target, o) => { st.calls.push(['click', id, target, !!o.send]); return { name: '归档', text: '点完', open: o.send ? 'Done' : '' }; },
@@ -183,7 +187,7 @@ async function main() {
   // ---------- 动手 ----------
   const did = await wa.open('a1', 'Jürgen');
   check(eq(last(), ['openChat', 'a1', '491701234567@c.us']) && /已在「Sales DE」打开「Jürgen Müller」（\+491701234567）的对话/.test(did), `按名字打开对话，返回里写明打开的是谁（${did}）`);
-  await wa.open('a1', '+49 (0)151 999 88 77'.replace('(0)', ''));
+  await wa.open('a1', '+49 (0)151 999 88 77');
   check(eq(last(), ['openChat', 'a1', '491519998877']), '按号码打开，还没聊过的也行');
   await wa.open('a1', '+49 170 1234567');
   check(eq(last(), ['openChat', 'a1', '491701234567@c.us']), '号码聊过的，就是列表里那个对话');
@@ -228,6 +232,11 @@ async function main() {
   delete st.sent.E;
   s = await send(['U', 'E'].map((text) => ({ account: 'a1', chat: 'Done', text })));
   check(!s.ok && /1\. .*没有再发：1 秒前点过发送，没能确认发出去/.test(s.text) && /2\. .*已发送/.test(s.text) && sends().filter((x) => x[2] === 'U').length === 1, '没确认的不会再发一次，肯定没发的可以再发');
+  s = await send([{ account: 'a1', chat: 'Done', file: 'Price list 2026.pdf' }, { account: 'a1', chat: 'Done', text: 'Here is our price list.' }]);
+  check(s.ok && eq(st.calls.slice(-2), [['sendFile', 'a1', '491555555555@c.us', '/docs/Price list 2026.pdf'], ['send', 'a1', '491555555555@c.us', 'Here is our price list.']]) && log.view()[1].text === '发给「Done」（Sales DE）：[文件] Price list 2026.pdf', '发文件，再跟一句话，按写的顺序');
+  check(eq(await wa.files(), ['Lash tray.png', 'Price list 2026.pdf']), '看得到有哪些文件能发');
+  s = await err(send([{ account: 'a1', chat: 'Done', file: 'price list' }, { account: 'a1', chat: 'Done', file: '../../.ssh/id_rsa' }, { account: 'a1', chat: 'Done', file: 'Lash tray.png', text: 'x' }]));
+  check(/第 1 条：「WAswitch 资料」里没有「price list」。相近的：Price list 2026\.pdf/.test(s) && /第 2 条：.*没有「\.\.\/\.\.\/\.ssh\/id_rsa」。现在有：/.test(s) && /第 3 条：文件和文字分两条写/.test(s), `文件名不对、和文字写在一条里：一条都不发（${s.replace(/\n/g, ' | ')}）`);
   const one = async (m) => send([{ account: 'a1', text: 'Hi', ...m }]);
   await one({ chat: '+31 6 12345678' });
   chats.a1.push(chat('Pieter', '31612345678', { me: true, since: 0 }));
@@ -309,7 +318,7 @@ async function main() {
   // ---------- 记录：读了什么、放了什么草稿、改了什么账号 ----------
   const all = log.view().filter((e) => e.text).map((e) => e.text);
   const words = all.filter((x) => !/^(发给|在「|点了)/.test(x));
-  check(all.includes('发给「Claire Dubois」（Sales FR）：Bonjour') && all.filter((x) => /^发给/.test(x)).length === sends().length - 1, '发了什么都有记录，没发成的不记');
+  check(all.includes('发给「Claire Dubois」（Sales FR）：Bonjour') && all.filter((x) => /^发给/.test(x) && !/\[文件\]/.test(x)).length === sends().length - 1, '发了什么都有记录，没发成的不记');
   check(eq(words.slice().sort(), ['打开了「+491519998877」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Messe Berlin Team」（Sales DE）', '给「Jürgen Müller」放了草稿（Sales DE）', '账号「Sales FR」改名为「France」', '删除了账号「France」'].sort()), `打开对话、放草稿、改账号名、删账号都有记录（${words.join('；')}）`);
   {
     const one = new Api({ hooks, log, client: 'AGY', now: () => NOW });

@@ -27,6 +27,7 @@
 - 调试协议的 `Emulation.setFocusEmulationEnabled` 和 `Input.insertText` 会让页面的 `document.hasFocus()` 变成 true，后一个用完也不还原，WhatsApp 会把开着的对话标成已读。要藏着的页面照常画（窗口缩在托盘里也行）：`setBackgroundThrottling(false)` 加一路 `Page.startScreencast`，两个缺一不可，页面仍然没有焦点；放字用 `webContents.insertText`。
 - `setBackgroundThrottling(false)` 只管当时那个画面：藏着的页面整页重新加载后是新的画面，又睡着了，`visibilityState` 还是 visible，却一帧不画，鼠标点击全部丢掉。要在 `did-navigate` 里再设一次。刚加载完、还没画出第一帧的页面也会丢点击（只收得到鼠标移动），电脑慢时才碰得到：本机重现的办法是给显卡进程发 `SIGSTOP`，过几秒再 `SIGCONT`。
 - 同时跑几份真的软件（`fixtures/mcp-app.js`）会抢 AI 接口的端口，结果不可信：一份一份跑，或者每份放进自己的网络空间。
+- 用 CDP 的 `Input.dispatchDragEvent` 往页面里拖文件：坐标是页面自己的，不乘缩放（`sendInputEvent` 要乘），用 150% 缩放测才看得出来。`dragCancel` 不会让页面收到 dragleave，要先 `dragOver` 到别处再取消。鼠标下面换了东西时，页面先收到的是 dragenter，同一处再拖一次才有 dragover。
 - 测 `-webkit-app-region: drag`（按住能拖窗口）：开无边框窗口（`frame: false`），用 XTest 发真实点击，拖动区里页面收不到 mousedown。`sendInputEvent` 不经过系统，测不出来（`check-drag-top.js`）。
 - 主进程同步卡住约 15 秒以上（Mac 钥匙串弹窗、`Atomics.wait`），Chromium 的网络进程会被收掉重开，当时正在加载的页面永远停在 about:blank，`did-fail-load`、`did-stop-loading`、`child-process-gone` 都不来：靠事件发现不了，要自己看「卡过而且还没加载完」再重新加载（`check-shell-stall.js`，开发版 `WASWITCH_TEST_BOOT_STALL_MS`）。卡完后约 0.1 秒里发给网络进程的调用（`ses.closeAllConnections()` 等）是发给旧进程的，promise 永远不结束，`.catch` 也没用：要等结果的地方加超时再来一次（`proxy.js` 的 `closeConnections`）。重开后的网络进程仍带着各个会话的代理设置。Electron 44.9.3 和 44.11.4 都这样。
 - 自检里要证明请求走了代理：启动参数加 `--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1`，域名全部解析不了，只有经过本机代理才到得了假服务器（不加 EXCLUDE 连 127.0.0.1 的代理都连不上）。
