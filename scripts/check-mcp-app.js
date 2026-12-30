@@ -129,6 +129,16 @@ async function main() {
     r = await going;
     check(!r.isError && app.sent.slice(from).map((m) => m.to).join('、') === 'Customer 20、Customer 30、Customer 38' && app.hits.length === loads, `要翻列表才看得见的 3 个客户，发到一半用户切走、切回、再切走：都发出去，不重新加载页面（重新加载 ${app.hits.length - loads} 次；${text(r).split('\n').slice(0, 3).join('；')}）`);
 
+    // 发「WAswitch 资料」里的图片：不在屏幕上的号也能发
+    const shelf = path.join(app.home, 'WAswitch 资料'); // 没设过「文档」文件夹时，Linux 上就是主目录
+    fs.mkdirSync(shelf, { recursive: true });
+    fs.copyFileSync(path.join(__dirname, '..', 'assets', 'badge.png'), path.join(shelf, 'Volume lashes.png'));
+    from = app.sent.length;
+    r = await look(codex, { script: 'return wa.files()' });
+    check(/Volume lashes\.png/.test(text(r)), `看得到「WAswitch 资料」里有什么：${text(r).split('\n')[0]}`);
+    r = await send(codex, [{ account: 'Sales DE', chat: 'Lukas Weber', file: 'Volume lashes.png' }, { account: 'Sales DE', chat: 'Lukas Weber', text: 'Our volume lashes.' }]);
+    check(!r.isError && app.sent.slice(from).map((m) => `${m.to}:${m.body.replace(/ \(\d+\)$/, '')}`).join('|') === 'Lukas Weber:[文件] Volume lashes.png|Lukas Weber:Our volume lashes.', `发一张图片，再跟一句话（${text(r).split('\n').slice(0, 2).join('；')}；${JSON.stringify(app.sent.slice(from))}）`);
+
     // ---------- 操作每一页 ----------
     r = await operate(agy, `const out = [];
       for (const t of ['搜索', '翻译', '待回复', '开聊', '设置']) out.push(await wa.click('', t));
