@@ -22,7 +22,7 @@ const SWITCH_MS = [2000, 3500]; // 同一个号从一个对话换到另一个对
 const TYPED_MS = 15 * 1000; // 用户正看着这个页面，而且刚打过字：等这么久没再打才动
 const TOUCHED_MS = 3000; // 点过、滚过
 const WAIT_USER_MS = 18 * 1000;
-const OPEN_MS = 5000; // 点了对话那一行，最多等这么久打开
+const OPEN_MS = 5000; // 点了对话那一行，最多等这么久打开（一半的时候还没开就再点一次）
 const CONFIRM_MS = 8000; // 按了发送，最多等这么久看到它发出去
 const CALL_MS = 4000;
 const KEYS = { enter: 'Enter', escape: 'Escape', esc: 'Escape', tab: 'Tab', arrowup: 'Up', arrowdown: 'Down', arrowleft: 'Left', arrowright: 'Right', up: 'Up', down: 'Down', left: 'Left', right: 'Right', pageup: 'PageUp', pagedown: 'PageDown', home: 'Home', end: 'End', backspace: 'Backspace', delete: 'Delete', space: 'Space' };
@@ -92,12 +92,12 @@ function createAiPages(deps) {
 
   // ---- 让后台的页面照常画 ----
   const cdp = (wc, method, params) => Promise.race([wc.debugger.sendCommand(method, params), wait(1500)]).catch(() => {});
-  // 每次 wake 配一次 sleepSoon：几件事同时在做时，最后一件做完才还原
+  // 每次 wake 配一次 sleepSoon：几件事同时在做时，最后一件做完才还原。返回是不是刚叫醒的
   async function wake(wc) {
     const s = stateOf(wc);
     clearTimeout(s.rest);
     s.users += 1;
-    if (s.awake) return;
+    if (s.awake) return false;
     s.awake = true;
     if (!s.sized) { s.sized = true; deps.giveSize(wc); }
     try {
@@ -107,9 +107,10 @@ function createAiPages(deps) {
         wc.debugger.on('message', (_e, method, p) => { if (method === 'Page.screencastFrame' && !wc.isDestroyed()) wc.debugger.sendCommand('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => {}); });
         wc.debugger.on('detach', () => { s.awake = false; }); // 用户打开了开发者工具：下次再接
       }
-    } catch { return; } // 开着开发者工具时接不上：在前台照样能用
+    } catch { return false; } // 开着开发者工具时接不上：在前台照样能用
     await cdp(wc, 'Emulation.setFocusEmulationEnabled', { enabled: true });
     await cdp(wc, 'Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 16, maxHeight: 16, everyNthFrame: 1 });
+    return true;
   }
   function sleepSoon(wc) {
     const s = stateOf(wc);
@@ -182,8 +183,12 @@ function createAiPages(deps) {
         check();
         if (near(id, wc).some((x) => x.touchedAt >= from)) throw new Error(`用户开始用${nameOf(id)}了，已停手。先看一眼页面到哪了再决定。`);
       };
-      await wake(wc);
-      try { return await fn({ wc, step }); } finally { sleepSoon(wc); }
+      const woke = await wake(wc);
+      try {
+        // 刚醒的页面第一帧会按新的大小重排，点早了会落空：等它画完两帧
+        if (woke && id) await deps.waPage.runIsolated(wc, 'new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(() => r(1))); })', { timeout: 1000, caller: 'aiPage', observe: false });
+        return await fn({ wc, step });
+      } finally { sleepSoon(wc); }
     };
     const next = s.queue.then(run, run);
     s.queue = next.catch(() => {});
@@ -389,14 +394,16 @@ function createAiPages(deps) {
         if (at.n === 1 || !(await call(id, wc, 'list', 'next')).moved) break;
       }
     }
-    if (at.n === 1) {
+    // 点下去那一刻列表正好重画，这一下会落空：再点一次。走号码要重新加载整个页面，慢得多
+    let ok = false;
+    for (let i = 0; i < 2 && !ok && at.n === 1; i += 1) {
       await step(GAP_MS);
       const now = await call(id, wc, 'row', chat.name); // 等的这一会儿来了新消息，那一行可能换了位置
-      if (now.n !== 1) return false;
+      if (now.n !== 1) break;
       await step();
       await tap(id, wc, now);
+      ok = await waitOpen(id, wc, chat, step, OPEN_MS / 2);
     }
-    const ok = at.n === 1 && await waitOpen(id, wc, chat, step);
     if (home !== null) await call(id, wc, 'list', home);
     return ok;
   }

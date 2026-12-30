@@ -229,6 +229,12 @@ async function main() {
   await bad('lost', (g, n) => g === 'unknown' && n === 1, '发了但读不到');
   await bad('stuck', (g, n) => /没有发出去/.test(g) && n === 0, '按发送没反应');
 
+  // 点下去那一刻列表正好重画，这一下落空：再点一下，不去重新加载页面
+  await reset('b', { fault: 'miss' });
+  const navs0 = navs;
+  await ai.open('b', await chat('b', 'Lukas Weber'));
+  check(navs === navs0 && JSON.stringify(await js(b, 'window.__opened')) === '["Lukas Weber"]', `点空了会再点一下，不重新加载页面（重新加载 ${navs - navs0} 次）`);
+
   // WhatsApp 改版、看不出现在开着哪个对话时：名字不重复的照常发，有重名的不发
   await reset('b', { fault: 'blind' });
   r = await ai.send('b', await chat('b', 'Lukas Weber'), 'Hi Lukas');

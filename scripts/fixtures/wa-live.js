@@ -3,6 +3,7 @@
 // 照真的页面：左侧列表只画看得见的那几行，在 requestAnimationFrame 里重画（后台页面平时不画，见 ai-page.js）；有字才有发送按钮；每个对话各留各的草稿。
 //   chats：[{ name, phone, unread, msgs: [{ min（几分钟前）, me, body }] }]；openPhone：/send?phone= 打开的那个
 //   fault（测出错）：'stuck' 按发送没反应 | 'queue' 发出去一直排队 | 'fail' 发失败 | 'jump' 一打字就跳到别的对话 | 'slow' 点了对话 600 毫秒才打开 | 'lost' 发了但内存里读不到
+//     | 'miss' 第一次按下那一刻列表重画，这一下落空
 //     | 'blind' 看不出现在开着哪个对话：内存里没标，消息编号是新版的，不带号码
 // 发出去的记在 window.__sent；打开过的对话（客户会看到已读）记在 window.__opened
 const installMemory = require('./wa-memory');
@@ -61,6 +62,7 @@ function run({ chats, openPhone, fault, isNew }) {
   pane.addEventListener('scroll', redraw);
   addEventListener('resize', redraw);
   grid.addEventListener('click', (e) => { const r = e.target.closest('[data-i]'); if (r) setTimeout(() => show(chats[r.dataset.i]), window.__fault === 'slow' ? 600 : 20); });
+  grid.addEventListener('mousedown', () => { if (window.__fault === 'miss') { window.__fault = ''; drawList(); } });
   document.querySelector('#archived').onclick = () => { archived = !archived; document.querySelector('#archived').setAttribute('aria-pressed', archived); redraw(); };
 
   // ---- 右侧对话 ----
