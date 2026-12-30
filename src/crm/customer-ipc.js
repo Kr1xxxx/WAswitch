@@ -43,6 +43,7 @@ function setupCustomerIpc(ctx, opts = {}) {
   let pushedFor = null;
   const views = new Map(); // accountId -> { chat, peer, jid, chatKey, title, phase, error, notice, timer }
   const live = new Map(); // 成员|号码 -> 卡没发全（card_cut）、不进缓存的那次回答
+  const brief = new Map(); // 成员|号码 -> { at, customers }：AI 接口一次查一批的回答（卡多半没发全），只给 AI 接口用，也留 10 分钟
   const inflight = new Map(); // 成员|号码 -> 正在查的 Promise
   const quiet = new Set(); // 成员|号码：工作台没开时为客户头像查的，见 customerState
   const taken = new Map(); // 成员|号码 -> { taken, until }：新建时号码或邮箱被占用，10 分钟内记住
@@ -147,6 +148,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     watch.invalidate({ clearSession: true });
     lastChats.clear();
     live.clear();
+    brief.clear();
     inflight.clear();
     quiet.clear();
     taken.clear();
@@ -484,11 +486,13 @@ function setupCustomerIpc(ctx, opts = {}) {
     for (const [k, { at, entry: e }] of live) {
       if (e.customers.some((c) => c.id === customer.id)) liveSet(k, { ...e, customers: e.customers.map((c) => (c.id === customer.id ? customer : c)) }, at);
     }
+    for (const hit of brief.values()) hit.customers = hit.customers.map((c) => (c.id === customer.id ? customer : c));
     for (const [k, hit] of manualBinds.entries()) {
       if (hit && hit.customer && hit.customer.id === customer.id) manualBinds.set(k, { ...hit, customer });
     }
     if (!peer || !PEER.test(peer)) return;
-    const phones = [customer.phone, ...(Array.isArray(customer.additional_phones) ? customer.additional_phones : [])].map((x) => String(x || '').replace(/\D/g, ''));
+    brief.delete(cache.key(peer)); // 刚新建、刚加上这个号码的：下次重新查
+    const phones = phonesOf(customer);
     const entry = cache.get(peer);
     if (entry && !entry.customers.some((c) => c.id === customer.id) && phones.includes(peer)) {
       cache.set(peer, { ...entry, customers: [customer, ...entry.customers] });
@@ -504,6 +508,7 @@ function setupCustomerIpc(ctx, opts = {}) {
   }
   const setNotice = (peer, text) => forPeer(peer, (v) => { v.notice = text; });
 
+  const phonesOf = (c) => [c.phone, ...(Array.isArray(c.additional_phones) ? c.additional_phones : [])].map((x) => String(x || '').replace(/\D/g, ''));
   const pick = (obj, keys) => Object.fromEntries(keys.map((k) => [k, obj ? obj[k] : undefined]).filter(([, x]) => x !== undefined));
 
   // 保存一次（悄悄合并 stale）。返回 { ok, customer } | { conflicts, customer } | { gone, text } | { taken } | { error }
@@ -657,6 +662,7 @@ function setupCustomerIpc(ctx, opts = {}) {
       const customer = cleanCustomer(r.json.customer);
       if (!customer) return { error: errOf(classify(200, { ok: false })) };
       inflight.delete(cache.key(peer)); // 丢弃新建期间在途的慢查询旧回包
+      brief.delete(cache.key(peer));
       rememberCustomer(customer);
       cache.set(peer, { ...found.entry, customers: [customer] });
       setNotice(peer, '');
@@ -689,8 +695,7 @@ function setupCustomerIpc(ctx, opts = {}) {
       if (typeof f === 'string' && f.toLowerCase().includes(qLower)) return true;
     }
     if (qDigits.length >= 4) {
-      const nums = [c.phone, ...(Array.isArray(c.additional_phones) ? c.additional_phones : [])].map((x) => String(x || '').replace(/\D/g, ''));
-      if (nums.some((n) => n.includes(qDigits))) return true;
+      if (phonesOf(c).some((n) => n.includes(qDigits))) return true;
     }
     return false;
   }
@@ -810,11 +815,56 @@ function setupCustomerIpc(ctx, opts = {}) {
     if (cache.memberKey !== snapMember || ctx.locked) return { ok: false, stale: true, customers: [] };
     const list = [...byId.values()]
       .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
-      .slice(0, q ? MAX_SEARCH_RESULTS : 8);
+      .slice(0, req.max || (q ? MAX_SEARCH_RESULTS : 8));
     const out = { ok: true, customers: list, cloudSearch: now() >= searchRetryAt };
     if (cloudFailed) out.cloudFailed = true;
     return out;
   }
+
+  // ---- AI 接口（src/mcp）读写来财的客户 ----
+  // 同一套查询、保存和限流，但不管现在开着哪个对话，也不动客户卡的显示。
+  // 一次查一批号码（来财一次最多收 50 个）。fresh：不用记着的。返回 { ok: true, by: { 号码: [客户] } } | { ok: false, text }
+  async function aiLookup(list, { fresh = false } = {}) {
+    sync();
+    const by = {};
+    const ask = [];
+    for (const peer of new Set(list.map(String).filter((x) => PEER.test(x)))) {
+      const hit = fresh ? null : brief.get(cache.key(peer));
+      const had = hit && now() - hit.at < TTL_MS ? hit.customers : fresh ? null : entryOf(peer)?.customers;
+      if (had) by[peer] = had; else ask.push(peer);
+    }
+    const member = cache.memberKey;
+    for (let i = 0; i < ask.length; i += 50) {
+      if (!gate() || ctx.locked) return { ok: false, text: '现在用不了来财' };
+      if (limited('lookup')) return { ok: false, text: limitErr('lookup').text };
+      const peers = ask.slice(i, i + 50);
+      const r = await client.lookup(peers);
+      if (cache.memberKey !== member) return { ok: false, text: '刚换了人登录' };
+      const c = classify(r.status, r.json, r.retryAfter, now(), 'lookup');
+      const entry = c.kind === 'ok' ? readLookup(r.json) : null;
+      if (c.kind === 'rate') until.lookup = c.until;
+      if (!entry) return { ok: false, text: c.text || '没读到客户资料' };
+      rememberEntry(entry);
+      for (const peer of peers) {
+        // 一批号码的回答里，每位客户带着是按哪个号码查到的
+        by[peer] = entry.customers.filter((x) => (x.peer ? x.peer === peer : phonesOf(x).includes(peer)));
+        if (brief.size >= 1000) brief.delete(brief.keys().next().value);
+        brief.set(cache.key(peer), { at: now(), customers: by[peer] });
+      }
+    }
+    return { ok: true, by };
+  }
+  // 改之前重新查一次这位客户，连同能改哪几项。给号码，或者给 id（要是这次登录以后见过的）
+  async function aiGet({ id = '', peer = '' }) {
+    sync();
+    const known = id ? searchPool.get(poolKeyOf(id)) : null;
+    const num = peer || (known ? phonesOf(known).find((x) => PEER.test(x)) : '') || '';
+    if (!num) return { ok: true, peer: '', customers: known ? [known] : [], can: cloneCan(lastCan) };
+    const r = await aiLookup([num], { fresh: true });
+    if (!r.ok) return r;
+    return { ok: true, peer: num, customers: id ? r.by[num].filter((c) => c.id === id) : r.by[num], can: cloneCan(lastCan) };
+  }
+  const ai = { on: () => { sync(); return gate() && !ctx.locked; }, lookup: (peers) => aiLookup(peers), get: aiGet, search: (query, max) => searchCustomers({ query, max }), save, create };
 
   // 会话级手动关联（仅限无号码 / 群聊状态 C，绝不改写来财电话字段）
   function bindChat(data) {
@@ -1124,6 +1174,7 @@ function setupCustomerIpc(ctx, opts = {}) {
     lastChats.clear();
     cache.clear();
     live.clear();
+    brief.clear();
     inflight.clear();
     quiet.clear();
     taken.clear();
@@ -1235,7 +1286,7 @@ function setupCustomerIpc(ctx, opts = {}) {
   }
 
   return {
-    onPeer, onChat, onChatSwitch, onAccountChange, onLock, abortExtract, push, reset, stateFor, matchedOf, lookup, customerState, save, create, extract, searchCustomers, bindChat, unbindChat, openNewOrder, watch, cache,
+    onPeer, onChat, onChatSwitch, onAccountChange, onLock, abortExtract, push, reset, stateFor, matchedOf, lookup, customerState, save, create, extract, searchCustomers, bindChat, unbindChat, openNewOrder, watch, cache, ai,
     settle: async () => { await Promise.all([...inflight.values()]); await watch.settle(); },
   };
 }

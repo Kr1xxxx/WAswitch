@@ -39,11 +39,12 @@ async function overview(api, { account } = {}) {
   const rows = await api.waitingRows(pairs, MAX_ROWS);
   const out = [`现在 ${stamp(t)}`, '', `账号 ${accs.length} 个`, ...lines, '', total ? `没回的客户 ${total} 个，等得最久的在前` : '没有没回的客户。'];
   rows.forEach((r, i) => {
-    const facts = [r.account, r.number, waited(r.waitMinutes), r.unread ? `未读 ${r.unread}` : '', r.tags ? `标签 ${r.tags.join('、')}` : '', r.followUpAt ? `跟进 ${r.followUpAt}` : ''].filter(Boolean);
+    const facts = [r.account, r.number, waited(r.waitMinutes), r.unread ? `未读 ${r.unread}` : '', r.customer && r.customer !== r.chat ? `客户 ${r.customer}` : '', r.country, r.stage ? `阶段 ${r.stage}` : '', r.level ? `等级 ${r.level}` : '', r.tags ? `标签 ${r.tags.join('、')}` : '', r.followUpAt ? `跟进 ${r.followUpAt}` : ''].filter(Boolean);
     out.push(`${i + 1}. ${r.chat}（${facts.join('，')}）`);
     if (r.note) out.push(`   备注：${cut(r.note)}`);
     for (const m of r.recent) out.push(`   ${m.me ? '我' : '客户'} ${short(m.time, today)}：${cut(m.text)}`);
   });
+  if (api.noCards) out.push(api.noCards);
   if (total > rows.length) out.push(`还有 ${total - rows.length} 个没列，用脚本 return wa.waiting() 看全部。`);
   const left = [[skipped.archived, '归档的'], [skipped.muted, '静音的'], [skipped.done, '用户点过办完的'], [skipped.old, '超过 7 天的']].filter(([n]) => n).map(([n, s]) => `${s} ${n} 个`);
   if (left.length) out.push(`没算进去：${left.join('，')}。`);

@@ -54,6 +54,7 @@ async function main() {
     checkLogin: async (id) => findAcc(id).login,
     readChats: async (id) => ({ ok: true, source: st.source, chats: chats[id] || [] }),
     readMessages: async (id, c, limit) => { st.calls.push(['readMessages', id, c.key, limit]); return st.msgs || { ok: true, more: true, messages: [{ me: false, at: ago(60), text: 'Hello' }] }; },
+    crmOn: () => false,
     listCustomers: () => store.list().map((c) => ({ ...c, accountName: (findAcc(c.accountId) || {}).name || '' })),
     listQuickReplies: () => [
       { id: 'r1', title: 'Greeting', text: 'Hi, thanks for reaching out!', updatedAt: 100 },
@@ -183,7 +184,7 @@ async function main() {
   // ---------- 动手 ----------
   const did = await wa.open('a1', 'Jürgen');
   check(eq(last(), ['openChat', 'a1', '491701234567@c.us']) && /已在「Sales DE」打开「Jürgen Müller」（\+491701234567）的对话/.test(did), `按名字打开对话，返回里写明打开的是谁（${did}）`);
-  await wa.open('a1', '+49 (0)151 999 88 77'.replace('(0)', ''));
+  await wa.open('a1', '+49 (0)151 999 88 77');
   check(eq(last(), ['openChat', 'a1', '491519998877']), '按号码打开，还没聊过的也行');
   await wa.open('a1', '+49 170 1234567');
   check(eq(last(), ['openChat', 'a1', '491701234567@c.us']), '号码聊过的，就是列表里那个对话');

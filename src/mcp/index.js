@@ -98,8 +98,8 @@ function setupMcp({ hooks, lockLocalPage, uiDir = __dirname, bridgeArgs, onStatu
   });
   handle('mcp:revoke', (id) => { controller.revoke(String(id)); return view(); });
   // 撤销一条 AI 操作，返回 { view, ok, message }
-  handle('mcp:undo', (id) => {
-    const r = typeof id === 'string' ? controller.aiLog.undo(id) : { ok: false, message: '找不到这条记录' };
+  handle('mcp:undo', async (id) => {
+    const r = typeof id === 'string' ? await controller.aiLog.undo(id) : { ok: false, message: '找不到这条记录' };
     return { view: view(), ...r };
   });
   // 返回有没有真的写进剪贴板：窗口只在成功时打对勾。还没开就先开，不然复制出去的连不上

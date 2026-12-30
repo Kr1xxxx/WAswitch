@@ -70,4 +70,18 @@ function daypart(hour) {
   return 'evening';
 }
 
-module.exports = { normLang, phoneDigits, localNow, daypart, LANG_NAMES, PLAIN_MODE };
+const MAX_FOLLOW_UP_MS = 5 * 366 * 24 * 3600 * 1000; // 跟进时间最多设到 5 年后
+// 跟进时间：ISO 8601，例如 2026-11-03T10:00:00+01:00；不带时区的按这台电脑的时区。空字符串 = 清除
+function parseFollowUp(v, now) {
+  if (v === '') return { at: 0 };
+  const s = String(v).trim();
+  if (!/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2})?$/i.test(s)) return { error: 'followUpAt 要用 ISO 8601 格式，例如 2026-11-03T10:00:00+01:00；清除跟进时间传空字符串' };
+  const at = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T09:00` : s.replace(' ', 'T'));
+  if (!Number.isFinite(at)) return { error: 'followUpAt 不是有效的时间' };
+  if (at > now + MAX_FOLLOW_UP_MS) return { error: '跟进时间不能超过 5 年后' };
+  return { at };
+}
+
+const cleanTag = (t, n = 20) => String(t).replace(/\s+/g, ' ').trim().slice(0, n);
+
+module.exports = { normLang, phoneDigits, localNow, daypart, LANG_NAMES, PLAIN_MODE, parseFollowUp, cleanTag };

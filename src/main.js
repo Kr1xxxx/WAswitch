@@ -1364,8 +1364,14 @@ const mcpHooks = guardMcp({
   pagePress: (id, key, o) => aiPages.press(id, key, o),
   pageScroll: (id, dir, target, o) => aiPages.scroll(id, dir, target, o),
 
-  // ---- 客户资料：搜索本机客户名单（见 mcp/customers.js），只读 ----
-  // 和面板一样不含停着的号名下的客户；账号名只给看得见的号
+  // ---- 客户资料：登录了团队用来财的，和右侧「客户资料」是同一份（见 crm/customer-ipc.js 的 ai、mcp/crm-edit.js） ----
+  crmOn: () => !!crmIpc && crmIpc.ai.on(),
+  crmLookup: (peers) => crmIpc.ai.lookup(peers),
+  crmSearch: (query, max) => crmIpc.ai.search(query, max),
+  crmGet: (o) => crmIpc.ai.get(o),
+  crmSave: (data) => crmIpc.ai.save(data),
+  crmCreate: (data) => crmIpc.ai.create(data),
+  // 没有来财时用本机客户名单（见 mcp/customers.js）：不含停着的号名下的客户；账号名只给看得见的号
   listCustomers: () => (customerStore ? panelData().customers : []),
   // ---- 辅助工具：话术、翻译（客户时间在 mcp/helpers.js 里按号码算，不用 hooks） ----
   listQuickReplies: () => (replyStore ? replyStore.list().map(({ id, title, text, updatedAt }) => ({ id, title, text, updatedAt })) : []),
