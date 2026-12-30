@@ -5,7 +5,8 @@
 //   fault（测出错）：'stuck' 按发送没反应 | 'queue' 发出去一直排队 | 'fail' 发失败 | 'jump' 一打字就跳到别的对话 | 'slow' 点了对话 600 毫秒才打开 | 'lost' 发了但内存里读不到
 //     | 'miss' 第一次按下那一刻列表重画，这一下落空
 //     | 'blind' 看不出现在开着哪个对话：内存里没标，消息编号是新版的，不带号码
-// 发出去的记在 window.__sent；打开过的对话（客户会看到已读）记在 window.__opened
+// 发出去的记在 window.__sent；打开过的对话记在 window.__opened
+// 看得见又有焦点时，开着的对话算已读（照 WhatsApp 的做法），记在 window.__read；window.__receive(号码, 文字) 是客户又发来一条
 const installMemory = require('./wa-memory');
 
 /* eslint-disable no-undef */
@@ -18,6 +19,7 @@ function run({ chats, openPhone, fault, isNew }) {
   const box = () => document.querySelector('#main footer [contenteditable="true"]');
   const sent = window.__sent = [];
   const opened = window.__opened = [];
+  const read = window.__read = [];
   window.__fault = fault || '';
   const drafts = new Map();
   let open = null;
@@ -77,14 +79,21 @@ function run({ chats, openPhone, fault, isNew }) {
     act.innerHTML = has ? '<button aria-label="Send"><span data-icon="wds-ic-send-filled"><svg width="24" height="24"></svg></span></button>' : '<button aria-label="Voice message"><span data-icon="mic-outlined"><svg width="24" height="24"></svg></span></button>';
     if (has) act.firstChild.onclick = send;
   }
+  function markRead() {
+    if (!open || !document.hasFocus() || document.visibilityState !== 'visible') return;
+    open.unread = 0;
+    modelOf(open).__x_unreadCount = 0;
+    if (!read.includes(open.name)) read.push(open.name);
+  }
+  addEventListener('focus', markRead);
+  document.addEventListener('visibilitychange', markRead);
   function show(c) {
     if (!c) return;
     if (open && box()) drafts.set(open.jid, text());
     if (window.__fault !== 'blind') for (const m of models()) m.__x_active = m === modelOf(c);
     open = c;
     if (!opened.includes(c.name)) opened.push(c.name);
-    c.unread = 0;
-    modelOf(c).__x_unreadCount = 0;
+    markRead();
     document.querySelector('#main')?.remove();
     document.querySelector('#app').insertAdjacentHTML('beforeend', `<div id="main"><header><div role="button" tabindex="0"><span dir="auto" title="${esc(c.name)}">${c.html || esc(c.name)}</span><span title="online">online</span></div><button aria-label="Menu"><span data-icon="more-refreshed"><svg width="24" height="24"></svg></span></button></header>
 <div class="scroll"><div role="application">${c.msgs.map((m) => bubble(c, m)).join('')}</div></div>

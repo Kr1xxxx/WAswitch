@@ -77,7 +77,7 @@ async function main() {
     pages: () => Object.values(views).map((v) => v.webContents), showing: (wc) => wc !== c.webContents && (bShown || wc !== b.webContents),
     navigate: async (id, phone) => { navs += 1; await load(id, { ...now[id], openPhone: phone }); return !!await until(() => js(views[id], "!!document.querySelector('#main')"), 1500); },
     show: () => 'switched', dialog: () => boxText,
-    giveSize: (wc) => { const v = Object.values(views).find((x) => x.webContents === wc); if (v && !v.getVisible()) { v.setVisible(true); v.setVisible(false); } }, liteOpen: (id, jid) => liteLog.push(['open', jid]), liteFill: async (id, jid, text) => { liteLog.push(['fill', jid, text]); return 'ok'; }, liteSend: async (id, jid, text) => { liteLog.push(['send', jid, text]); return { ok: true }; },
+    giveSize: (wc) => { const v = Object.values(views).find((x) => x.webContents === wc); if (v && !v.getVisible()) { v.setVisible(true); v.setVisible(false); } }, rest: (wc) => wc.setBackgroundThrottling(true), liteOpen: (id, jid) => liteLog.push(['open', jid]), liteFill: async (id, jid, text) => { liteLog.push(['fill', jid, text]); return 'ok'; }, liteSend: async (id, jid, text) => { liteLog.push(['send', jid, text]); return { ok: true }; },
     pace: 0,
   };
   const ai = createAiPages(deps);
@@ -164,7 +164,7 @@ async function main() {
   check(await js(c, 'innerWidth') === 0, '从来没显示过的号，页面大小是 0（Electron 就是这样）');
   const seen0 = await Promise.all([ai.page('c'), ai.page('c'), ai.page('c')]);
   check(seen0.every((x) => /row Anna Müller/.test(x)), '几个一起看，都看得到对话列表');
-  await until(() => !c.webContents.debugger.isAttached(), 3000);
+  await until(async () => await js(c, 'document.visibilityState') === 'hidden', 3000);
   check(await js(c, 'document.visibilityState') === 'hidden' && !c.webContents.debugger.isAttached() && !c.getVisible(), '看完还原成后台，没有显示出来');
   await ai.open('c', await chat('c', 'Anna Müller'));
   check(await js(c, "document.querySelector('#main header [title]').title") === 'Anna Müller', '点得开它的对话');
@@ -178,6 +178,16 @@ async function main() {
   check(await js(b, "document.querySelector('#main header [title]').title") === 'Customer 55' && navs === 0, `要翻很远才看得见的也点得到，不重新加载页面（${Date.now() - t} 毫秒）`);
   await until(() => js(b, "document.querySelector('#pane-side').scrollTop === 0"), 1000);
   check(await js(b, "document.querySelector('#pane-side').scrollTop") === 0, '翻完把列表放回原来的位置');
+  // 窗口缩在托盘里：页面照常画，列表照样翻得动
+  await until(async () => await js(b, 'document.visibilityState') === 'hidden', 3000);
+  win.hide();
+  await wait(300);
+  t = Date.now();
+  await ai.open('b', await chat('b', 'Customer 52'));
+  check(await js(b, "document.querySelector('#main header [title]').title") === 'Customer 52' && navs === 0, `窗口缩在托盘里也翻得到、点得到，不重新加载页面（${Date.now() - t} 毫秒）`);
+  await until(async () => await js(b, 'document.visibilityState') === 'hidden', 3000);
+  check(await js(b, 'document.visibilityState') === 'hidden', '在托盘里停手后也还原成后台');
+  win.show();
   const text = 'Hi Anna,\nyes, we ship to Berlin 🙂 (3–5 days).\n\nPrice: €120 "net" & <b>no</b> VAT\nhttps://example.com/a?b=1';
   await ai.draft('b', await chat('b', 'Anna Müller'), text);
   check(await box(b) === text, '草稿一字不差：换行、表情、符号、链接');
@@ -228,6 +238,24 @@ async function main() {
   await bad('fail', (g, n) => /没发出去/.test(g) && n === 1, 'WhatsApp 说发失败');
   await bad('lost', (g, n) => g === 'unknown' && n === 1, '发了但读不到');
   await bad('stuck', (g, n) => /没有发出去/.test(g) && n === 0, '按发送没反应');
+
+  // 用户上次在这个号里开着 Emma，现在这个号藏着。Emma 又来了消息，AI 去这个号里做别的：Emma 那条不能变成已读
+  await reset('b');
+  a.webContents.focus(); // 页面一加载就抢走焦点，软件里由 focus-guard.js 还回去
+  await until(() => js(b, '!document.hasFocus()'), 2000);
+  await ai.open('b', await chat('b', 'Emma 🌸 Schneider'));
+  await js(b, "window.__receive('4915111110003', 'Are you there?')");
+  await wait(100);
+  await ai.click('b', 'Archived');
+  await ai.press('b', 'Escape');
+  await ai.click('b', 'Archived');
+  await ai.open('b', await chat('b', 'Lukas Weber'));
+  await ai.draft('b', await chat('b', 'Anna Müller'), 'Hi Anna');
+  s = await js(b, 'JSON.stringify(window.__read)');
+  check(!s.includes('Emma') && (await chat('b', 'Emma 🌸 Schneider')).unread === 1, `藏着的号里，AI 做别的事不会把正开着的对话标成已读（标了：${s}）`);
+  b.webContents.focus();
+  check(await until(() => js(b, "window.__read.includes('Anna Müller')"), 2000), '对照：页面看得见又有焦点时，自检的页面会标已读');
+  a.webContents.focus();
 
   // 点下去那一刻列表正好重画，这一下落空：再点一下，不去重新加载页面
   await reset('b', { fault: 'miss' });

@@ -4,7 +4,8 @@
 // 能操作的页面：WAswitch 自己的窗口（id 填 ''）、每个网页号的 WhatsApp 页面（id 填账号 id）。轻量号的聊天在软件自己的窗口里。
 // 怎么点：和人一样，用浏览器自己的鼠标、键盘输入（sendInputEvent），打字用浏览器自己的「插入文字」，不改 WhatsApp 的代码、不替它发事件。
 //   藏在后台的号也能操作，不切过去、不抢键盘焦点、不碰剪贴板（2026-12-29 用真的 Lexical 输入框试过，WhatsApp 用的就是它）。
-//   后台的页面平时不画，列表翻不动：操作这一会儿用调试协议让它当自己在前台（模拟焦点 + 极小的截屏流），停手 1.5 秒后还原。
+//   后台的页面平时不画，列表翻不动：操作这一会儿不让它节流，再开一路极小的截屏流，它就照常画（缩在托盘里也行），停手 1.5 秒后还原。
+//   这时页面看得见，但一直没有焦点：正开着的对话不会因为 AI 在这个号里做别的事变成已读。所以不模拟焦点。
 // 封号风险（shen 2026-12-29「正常在可接受范围内的点击就行了」）：同一个号一次一下，两下之间像人一样隔零点几秒，
 //   连着发几条中间停一两秒；不做群发功能。
 // 和用户抢：用户在这个页面上点了、按了键，AI 马上停手；用户刚打过字的页面先不动。
@@ -39,6 +40,7 @@ const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 //   waPage、reader（ai-read.js）、navigate(id, 号码) -> Promise<bool>  网页号打开没在列表里的号码
 //   liteOpen(id, jid)、liteFill(id, jid, text)、liteSend(id, jid, text) -> { ok } | { error }、show(id) 切到这个号，不抢焦点
 //   giveSize(wc)：从来没显示过的页面大小是 0，什么都不画：先让它有大小
+//   rest(wc)：停手了，后台节流还原成这个页面该有的样子
 //   dialog() -> 软件正弹着的系统窗口（确认、选文件）上的话，没有是 ''
 //   pace：自检里换成 0，不等
 function createAiPages(deps) {
@@ -91,12 +93,13 @@ function createAiPages(deps) {
   }
 
   // ---- 让后台的页面照常画 ----
-  const cdp = (wc, method, params) => Promise.race([wc.debugger.sendCommand(method, params), wait(1500)]).catch(() => {});
+  const cdp = async (wc, method, params) => { try { await Promise.race([wc.debugger.sendCommand(method, params), wait(1500)]); } catch { /* 刚断开 */ } };
   // 每次 wake 配一次 sleepSoon：几件事同时在做时，最后一件做完才还原。返回是不是刚叫醒的
   async function wake(wc) {
     const s = stateOf(wc);
     clearTimeout(s.rest);
     s.users += 1;
+    wc.setBackgroundThrottling(false); // 每次都设：用户切号时会改回去
     if (s.awake) return false;
     s.awake = true;
     if (!s.sized) { s.sized = true; deps.giveSize(wc); }
@@ -108,7 +111,6 @@ function createAiPages(deps) {
         wc.debugger.on('detach', () => { s.awake = false; }); // 用户打开了开发者工具：下次再接
       }
     } catch { return false; } // 开着开发者工具时接不上：在前台照样能用
-    await cdp(wc, 'Emulation.setFocusEmulationEnabled', { enabled: true });
     await cdp(wc, 'Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 16, maxHeight: 16, everyNthFrame: 1 });
     return true;
   }
@@ -118,12 +120,13 @@ function createAiPages(deps) {
     if (s.users > 0) return;
     clearTimeout(s.rest);
     s.rest = setTimeout(async () => {
-      if (wc.isDestroyed() || !s.awake) return;
+      if (wc.isDestroyed()) return;
+      const drawing = s.awake;
       s.awake = false;
-      await cdp(wc, 'Page.stopScreencast');
-      if (s.awake) return; // 这一会儿又开始操作了
-      await cdp(wc, 'Emulation.setFocusEmulationEnabled', { enabled: false });
-      if (!s.awake && s.detach && !wc.isDestroyed()) { s.detach = false; try { wc.debugger.detach(); } catch { /* 已经断开 */ } }
+      if (drawing) await cdp(wc, 'Page.stopScreencast');
+      if (s.awake || wc.isDestroyed()) return; // 这一会儿又开始操作了
+      deps.rest(wc);
+      if (s.detach) { s.detach = false; try { wc.debugger.detach(); } catch { /* 已经断开 */ } }
     }, deps.pace === 0 ? 50 : REST_MS);
     s.rest.unref?.();
   }
@@ -213,8 +216,7 @@ function createAiPages(deps) {
     stateOf(wc).lastAt = Date.now();
   }
   async function type(wc, text) {
-    if (wc.debugger.isAttached()) await cdp(wc, 'Input.insertText', { text });
-    else await wc.insertText(text);
+    await Promise.race([wc.insertText(text), wait(1500)]); // 调试协议的 Input.insertText 会让页面一直以为自己有焦点，不用它
     stateOf(wc).lastAt = Date.now();
   }
   async function clear(wc) {
@@ -439,7 +441,7 @@ function createAiPages(deps) {
     if (squash(b.text) === squash(text)) return chat; // 之前放好的草稿
     if (squash(b.text)) throw new Error(`「${who}」的输入框里已经有没发的字：「${squash(b.text).slice(0, 40)}」。没有动它，请用户先处理。`);
     await step(GAP_MS);
-    if (await deps.waPage.focusCompose(wc) !== 'compose') throw new Error(`光标放不进「${who}」的输入框，可能有弹窗挡着。先看一眼 wa.page。`);
+    if (await deps.waPage.focusCompose(wc, 0) !== 'compose') throw new Error(`光标放不进「${who}」的输入框，可能有弹窗挡着。先看一眼 wa.page。`);
     if (!await isOpen(id, wc, chat)) throw new Error('对话刚被切走了，没有放。');
     await step();
     await type(wc, text);
@@ -507,7 +509,7 @@ function createAiPages(deps) {
       const b = await call(id, wc, 'box');
       const btn = await call(id, wc, 'sendButton');
       if (!b || squash(b.text) !== squash(text) || !await isOpen(id, wc, chat)) throw new Error('发之前核对，对话或输入框里的字变了，没有发。');
-      if (!btn && !b.focus && await deps.waPage.focusCompose(wc) !== 'compose') throw new Error('找不到发送按钮，没有发。');
+      if (!btn && !b.focus && await deps.waPage.focusCompose(wc, 0) !== 'compose') throw new Error('找不到发送按钮，没有发。');
       await step();
       if (btn) await tap(id, wc, btn); else key(wc, 'Enter');
       sentAt.set(id, Date.now());

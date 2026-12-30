@@ -1476,6 +1476,13 @@ const aiPages = createAiPages({
     const v = views.get(id);
     if (v?.webContents === wc && !viewShown(id)) { v.setVisible(true); v.setVisible(false); }
   },
+  rest: (wc) => {
+    const id = wcAccount.get(wc);
+    const v = views.get(id);
+    if (v?.webContents !== wc) { wc.setBackgroundThrottling(true); return; }
+    throttled.delete(v);
+    memory.syncBackgroundThrottling([[id, v]], { isVisible: viewVisible, throttled });
+  },
   liteOpen: (id, jid) => { liteOpen.set(id, jid); syncLiteWatch(); pushState(); },
   liteFill,
   liteSend: async (id, jid, text) => {
