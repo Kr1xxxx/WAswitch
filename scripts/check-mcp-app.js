@@ -90,7 +90,8 @@ async function main() {
     r = await act(codex, "const a = await wa.accounts(); const b = await wa.show('Sales FR'); return [a.length, b]");
     check(!r.isError && /已切到「Sales FR」/.test(text(r)), `Codex 能切账号：${text(r).split('\n').slice(0, 2).join(' ')}`);
     r = await act(codex, "return wa.open('Sales DE', 'Emma Schneider')");
-    check(!r.isError && /已在「Sales DE」打开/.test(text(r)) && app.hits.length === pages0, `Codex 能按名字打开对话，页面不用重新加载：${text(r).split('\n')[0]}${app.log.split('\n').filter((l) => /AI 点了对话没打开/.test(l)).map((l) => `\n  ${l}`).join('')}`);
+    check(!r.isError && /已在「Sales DE」打开/.test(text(r)) && app.hits.length === pages0, `Codex 能按名字打开对话，页面不用重新加载：${text(r).split('\n')[0]}`);
+    if (app.hits.length !== pages0) console.log(`  多打开的页面：${JSON.stringify(app.hits.slice(pages0))}\n  软件的日志：\n${app.log.split('\n').slice(-40).join('\n')}`);
     r = await look(codex, { script: "return (await wa.messages('Sales DE', 'Emma Schneider')).map((m) => m.text)" });
     check(/discount for 50 trays/.test(text(r)), '打开以后接着读得到');
 

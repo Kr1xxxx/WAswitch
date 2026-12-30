@@ -45,7 +45,7 @@ async function openApp({ accounts, mainFile = path.join(__dirname, 'mcp-app-main
     const who = had ? Number(had[1]) : new Set(hits.map((h) => h.who)).size % accounts.length;
     if (req.url.startsWith('/favicon')) { res.writeHead(404); res.end(); return; }
     if (req.url === '/sent') { let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { sent.push({ from: accounts[who].name, ...JSON.parse(b) }); res.writeHead(204); res.end(); }); return; }
-    hits.push({ who, url: req.url });
+    hits.push({ who, url: req.url, at: new Date().toISOString() });
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': `who=${who}; Max-Age=86400; Secure` });
     res.end(page({ chats: accounts[who].chats, openPhone: new URL(req.url, 'https://x').searchParams.get('phone') || '' }));
   });
@@ -72,7 +72,7 @@ async function openApp({ accounts, mainFile = path.join(__dirname, 'mcp-app-main
     app.port = await freePort();
     app.child = spawn(electron, ['--no-sandbox', `--remote-debugging-port=${app.port}`, '--ignore-certificate-errors', `--host-resolver-rules=MAP web.whatsapp.com:443 127.0.0.1:${waPort}`, mainFile], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     app.log = '';
-    for (const s of [app.child.stdout, app.child.stderr]) s.on('data', (d) => { app.log += d; });
+    for (const s of [app.child.stdout, app.child.stderr]) s.on('data', (d) => { app.log += String(d).replace(/^(?=.)/gm, `${new Date().toISOString().slice(11, 23)} `); });
     await app.until(async () => (await app.targets()).filter((t) => t.url.includes('web.whatsapp.com')).length >= accounts.length, 40000);
   };
   app.stop = async () => {
