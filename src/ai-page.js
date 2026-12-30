@@ -244,7 +244,7 @@ function createAiPages(deps) {
     return wc;
   }
   const S = deps.waPage.SELECTORS;
-  const cfg = (id) => ({ wa: !!id, from: counts.get(id) || 0, composeBox: S.composeBox, chatMain: S.chatMain, msgIn: S.messageIn, msgOut: S.messageOut, msgTick: S.messageTick, msgSkip: S.messageSkip });
+  const cfg = (id) => ({ wa: !!id, from: counts.get(id) || 0, composeBox: S.composeBox, chatMain: S.chatMain, chatTitle: S.chatTitle, msgIn: S.messageIn, msgOut: S.messageOut, msgTick: S.messageTick, msgSkip: S.messageSkip });
   async function call(id, wc, fn, ...args) {
     const code = `(() => { const A = globalThis.__waswAi || (globalThis.__waswAi = (${pageLib})(${JSON.stringify(cfg(id))})); const v = A.${fn}(${args.map((a) => JSON.stringify(a ?? null)).join(',')}); return { v, n: A.count() }; })()`;
     const r = await deps.waPage.runIsolated(wc, code, { timeout: CALL_MS, caller: 'aiPage', observe: false });
@@ -408,25 +408,34 @@ function createAiPages(deps) {
       r = await tapped(id, wc, at.ref, was, step, right);
     }
     const name = at.name || String(target);
+    // 点下去以后才出的错（页面忙、正在重新加载）：不能说成没点，不然 AI 会再点一次
+    if (r.broke) {
+      const note = `点了「${name}」，还没看到结果：${r.broke}`;
+      if (send) return { name: at.name, open, note, text: '' };
+      throw new Error(`${note}先看一眼现在是什么样，不要直接再点。`);
+    }
     const other = [r.click, r.down].find((x) => x && x !== true);
     let note = '';
-    if (other) note = `点到的是「${other}」，不是「${name}」：页面正好动了。先看清楚现在是什么样再接着做。`;
+    if (other) note = other === name ? `点下去那一刻页面换了，点到的是另一个「${name}」。先看清楚现在是什么样再接着做。` : `点到的是「${other}」，不是「${name}」：页面正好动了。先看清楚现在是什么样再接着做。`;
     else if (!r.click) note = r.down ? `按下了「${name}」，松开前页面正好动了，不一定算点中。看清楚现在是什么样再接着做。` : `页面没收到点「${name}」这一下。`;
     else if (r.same) note = `点了「${name}」，页面没有变化。`;
+    else if (send && r.fresh) note = `点了「${name}」，页面跟着重新加载了。`;
     return { name: at.name, open, note, text: r.text };
   });
-  // 点一下，等页面不动了，看点中没有。返回 { text, same（和点之前一样）, down、click、lost（见 ai-page-lib 的 landed） }
+  // 点一下，等页面不动了，看点中没有。返回 { text, same（和点之前一样）, down、click、lost（见 ai-page-lib 的 landed） }，点完以后读不到页面是 { broke 原因 }
   async function tapped(id, wc, ref, was, step, right) {
     await step();
     const at = await locate(id, wc, 'aim', ref); // 点之前最后再量一次：列表随时会往下挪
     if (at.error) throw await notFound(id, wc, at);
     await tap(id, wc, at, right ? 'right' : 'left');
-    await settle(id, wc);
-    const until = Date.now() + (id ? LATE_MS : 300);
-    let text = await seen(id, wc);
-    const hit = await call(id, wc, 'landed').catch(() => null) || { down: true, click: true }; // 页面刚换过：读不到，不算没点中
-    while (hit.click === true && text === was && Date.now() < until) { await wait(100); text = await seen(id, wc); }
-    return { ...hit, text, same: text === was };
+    try {
+      await settle(id, wc);
+      const until = Date.now() + (id ? LATE_MS : 300);
+      let text = await seen(id, wc);
+      const hit = await call(id, wc, 'landed').catch(() => null) || { down: true, click: true, fresh: true }; // 页面刚换过：读不到，不算没点中
+      while (hit.click === true && text === was && Date.now() < until) { await wait(100); text = await seen(id, wc); }
+      return { ...hit, text, same: text === was };
+    } catch (e) { return { broke: e.message.replace('，过几秒再试', '') }; }
   }
 
   const fill = (id, target, text, { signal } = {}) => hold(id, signal, async ({ wc, step }) => {

@@ -1,6 +1,7 @@
 // AI 点得准不准、省不省的自检（src/ai-page.js、ai-page-lib.js），在 Electron 里跑真的点击。查：
 //   编号只认一样东西：列表重画后照旧，换成别人、翻过页、弹窗里的同名行都不会指错；
 //   点完核对：点中、没变化、点到别的、按下以后重画、被浏览器丢掉的，各说各的；只有确实丢了的才再点一次；
+//   换了对话，发送按钮的旧编号不能用；点了发送以后页面卡住，不说成没有发；
 //   少给字：弹窗挡住整页时只列弹窗，不给译文，开着对话时列表预览给短的，消息标明谁发的，没找到时列名字相近的；
 //   省电：看得见的页面不开截屏流，做到一半藏起来就开，换对话前的等待里停掉。
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-ai-exact.js
@@ -119,6 +120,9 @@ async function main() {
   check(/menuitem 叠在弹窗上的菜单/.test(await ai.page('')), '叠在弹窗上面的菜单也看得到');
   await js(shell, "document.querySelector('#pop').remove(); document.querySelector('#hole').innerHTML = '<div role=\"dialog\" style=\"position:fixed;right:0;bottom:0;width:80px;height:40px\">提示</div>'");
   check(/没反应的/.test(await ai.page('')), '只占一角的弹窗不算挡住：整页都给');
+  await js(shell, `document.querySelector('#hole').innerHTML = '<div role="dialog" style="position:fixed;inset:0;background:white"><button>取消</button></div><div role="status" style="position:fixed;left:10px;bottom:10px">消息没发出去，请检查网络</div>'`);
+  s = await ai.page('');
+  check(/提示：消息没发出去，请检查网络/.test(s) && !/没反应的/.test(s), '弹窗外面冒出来的提示照给');
   await js(shell, "document.querySelector('#hole').innerHTML = ''");
 
   // ---------- 点完核对 ----------
@@ -142,6 +146,31 @@ async function main() {
   l = await log();
   check(!c.note && l === 'mousedown 会丢的，click 会丢的' && /丢了又点/.test(c.text), `按下被浏览器丢掉：再点一次，页面只收到一次（${l}）`);
   delete shell.webContents.sendInputEvent;
+  // 同一个元素在按下前一刻换了人、换了字；按下以后、松开以前换了人
+  await js(shell, `rows(['Anna', 'Lukas']); window.flip = (on) => { const [x, y] = document.querySelectorAll('#list [role=row]'); x.addEventListener(on, () => { for (const [r, n] of [[x, 'Lukas'], [y, 'Anna']]) { r.firstChild.title = n; r.firstChild.textContent = n; } }, { once: true }); }; flip('mousemove')`);
+  await log();
+  c = await ai.click('', 'Anna');
+  l = await log();
+  check(/点到的是「Lukas」，不是「Anna」/.test(c.note) && l.match(/mousedown/g).length === 1 && !/Anna/.test(l), `按下前一刻那一行换成了别人：说出点到了谁，不再点第二下（${l}；${c.note}）`);
+  await js(shell, "rows(['Anna', 'Lukas']); flip('mousedown')");
+  await log();
+  c = await ai.click('', 'Anna');
+  l = await log();
+  check(/点到的是「Lukas」，不是「Anna」/.test(c.note) && l.match(/mousedown/g).length === 1, `松开以前那一行换成了别人：也说（${l}；${c.note}）`);
+  await js(shell, "{ const b = document.querySelector('#dead'); b.textContent = '打开通知'; b.addEventListener('mousemove', () => { b.textContent = '关闭通知'; }, { once: true }); }");
+  c = await ai.click('', '打开通知');
+  l = await log();
+  check(/点到的是「关闭通知」，不是「打开通知」/.test(c.note) && l.match(/mousedown/g).length === 1, `按下前一刻按钮换了字：说清楚，不再点第二下（${l}；${c.note}）`);
+  await js(shell, "{ const b = document.querySelector('#dead'); b.addEventListener('mousedown', () => { b.textContent = '打开通知'; }, { once: true }); }");
+  c = await ai.click('', '关闭通知');
+  check(!c.note && /打开通知/.test(c.text), '按下以后按钮自己换了字：算点中了');
+
+  await js(shell, `document.querySelector('#hole').innerHTML = '<div data-ai-chat="1"><textarea aria-label="输入消息"></textarea><button data-ai-send>发送</button></div>'; log.length = 0`);
+  const lite = ref(await ai.page(''), 'button 发送');
+  await js(shell, "document.querySelector('[data-ai-chat]').dataset.aiChat = '2'");
+  r = await fails(ai.click('', lite, { send: true }));
+  check(/已经不在了/.test(r.message) && !await log(), '轻量号换了对话：旧的发送编号不能用');
+  await js(shell, "document.querySelector('#hole').innerHTML = ''");
 
   // ---------- 没找到 ----------
   r = await fails(ai.click('b', 'Anna Muller'));
@@ -179,13 +208,37 @@ async function main() {
   casts.length = 0;
   await ai.open('b', await chat('b', 'Lukas Weber'));
   const go = ai.open('b', await chat('b', 'Emma Schneider'));
-  const nap = await until(() => casts.at(-1)?.[1] === 'stop' && casts.at(-1)[0] === b, 3000);
+  const nap = await until(() => casts.findLast((x) => x[0] === b)?.[1] === 'stop', 3000); // 另一个号这时也在停，只看这个号的
   const awake = ai.awake(b.webContents);
   await go;
   const [stop, again] = [casts.findLast((x) => x[0] === b && x[1] === 'stop'), casts.filter((x) => x[0] === b && x[1] === 'start').at(-1)];
   check(nap && awake && await js(b, "document.querySelector('#main header [title]').title") === 'Emma Schneider', `换对话前等的时候先不画，等完接着画（停了 ${again[2] - stop[2] > 0 ? again[2] - stop[2] : '?'} 毫秒）`);
   await until(() => logs.some((x) => /AI 操作完/.test(x)), 4000);
   check(logs.some((x) => /页面醒着 [\d.]+ 秒，藏着时画了 \d+ 帧/.test(x)), `日志里记下醒了多久、画了几帧（${logs.findLast((x) => /AI 操作完/.test(x))}）`);
+
+  // ---------- 换了对话、点了发送以后出错 ----------
+  deps.pace = 0;
+  await load('b');
+  const { Api } = require('../src/mcp/api');
+  const send = async (target) => {
+    const api = new Api({ hooks: { listAccounts: () => accounts, accounts: () => accounts, isLocked: () => false, pageClick: (id, t, o) => ai.click(id, t, o) }, log: { note: () => {} }, client: 'AGY', sent: new Map() });
+    return (await api.send({ messages: [{ account: 'Sales FR', target }] })).text;
+  };
+  const sent = () => js(b, 'window.__sent.map((x) => x.body)');
+  for (const [name, text] of [['Lukas Weber', 'Draft for Lukas'], ['Anna Müller', 'Hi Anna']]) { await ai.open('b', await chat('b', name)); await js(b, `window.__draft(${JSON.stringify(text)})`); }
+  s = await ai.page('b');
+  const [sendRef, menuRef, archived] = ['button Send', 'button Menu', 'button Archived'].map((x) => ref(s, x));
+  await js(b, "window.__show('Lukas Weber')");
+  await wait(200);
+  r = [await send(sendRef), (await fails(ai.click('b', menuRef))).message];
+  check(sendRef && menuRef && r.every((x) => /已经不在了/.test(x)) && !(await sent()).length, `用户换了对话：发送、菜单的旧编号都不能用，别人的草稿没发出去（${r[0]}）`);
+  s = await ai.page('b');
+  check(archived && ref(s, 'button Archived') === archived && ref(s, 'button Send') !== sendRef, '左侧列表这边的编号不受影响');
+
+  await js(b, "document.querySelector('#main [aria-label=\"Send\"]').addEventListener('click', () => setTimeout(() => { const t = Date.now(); while (Date.now() - t < 6500); }, 30));0");
+  r = await send(ref(s, 'button Send'));
+  await until(() => sent().catch(() => null), 8000);
+  check(/不知道发出去没有。开着「Lukas Weber」的对话，点了「Send」/.test(r) && /不要重发/.test(r) && !/没有发|再试/.test(r) && (await sent()).join() === 'Draft for Lukas', `点了发送、页面就卡住：说不知道，不说没有发（${r}）`);
 
   say(failures ? `\n${failures} 项失败` : '\n全部通过');
   fs.rmSync(dir, { recursive: true, force: true });

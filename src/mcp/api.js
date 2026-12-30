@@ -542,7 +542,8 @@ class Api {
       return { say: `没有发。${e.message}` };
     }
     // 点页面上的发送：没点中、点了没变化的照实说，不说成已经点了
-    const how = done.note ? { say: `不知道发出去没有。${done.note}不要重发，先用 wa.page 看一眼。` } : SENT[done.r] || SENT.unknown;
+    const at = !j.key && done.open ? `开着「${done.open}」的对话，` : '';
+    const how = done.note ? { say: `不知道发出去没有。${at}${done.note}不要重发，先用 wa.page 看一眼。` } : done.r === 'pressed' ? { ...SENT.pressed, say: `${at}${SENT.pressed.say}` } : SENT[done.r] || SENT.unknown;
     if (j.key) this.sent.set(j.key, { at: this.now(), done: true, sure: how.ok });
     this.log.note({ op: 'send', client: this.client, text: j.key ? `发给「${j.who}」（${j.where}）：${j.body.replace(/\s+/g, ' ').slice(0, 200)}` : `点了页面上的发送（${j.where}${done.open ? `，开着「${done.open}」的对话` : ''}）` });
     return how;
