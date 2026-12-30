@@ -53,7 +53,7 @@ const memory = require('./memory');
 const waPage = require('./wa-page');
 const { createAiPages } = require('./ai-page');
 const { makeInsert } = require('./compose-insert');
-const { fromLite } = require('./floatcore');
+const { fromLite, voiceText } = require('./floatcore');
 const { createChatOpener } = require('./chat-open');
 const { parsePhone, ccOf } = require('./phone-parse');
 const { cleanDetected, ownNumber } = require('./own-phone');
@@ -71,7 +71,7 @@ const cloudNet = require('./cloud-net');
 const { CrmQueue, keepQueue } = require('./crm/queue');
 const crmWeb = require('./crm/web');
 const webImage = require('./web-image');
-const { ImageStore, ImageReader, makeShrink, imgKeyOf } = require('./image-read');
+const { ImageStore, ImageReader, makeShrink, imgKeyOf, imageLine } = require('./image-read');
 const { AvatarSync, SHRINK: AVATAR_SHRINK } = require('./crm/avatar');
 const { CrmUploader } = require('./crm/upload');
 const { canEncrypt } = require('./secure-storage');
@@ -1354,7 +1354,8 @@ const mcpHooks = guardMcp({
   },
 
   // ---- 打开对话、放草稿、发消息、看页面、点页面（见 ai-page.js） ----
-  openChat: (id, chat, o) => aiPages.open(id, chat, o),
+  // 打开以后马上读一遍这个对话，里面的图片才会排去识图（藏着的号平时一分钟才读一次）
+  openChat: async (id, chat, o) => { const r = await aiPages.open(id, chat, o); crmReadWeb(id).catch(() => {}); return r; },
   placeDraft: (id, chat, text, o) => aiPages.draft(id, chat, text, o),
   sendMessage: (id, chat, text, o) => aiPages.send(id, chat, text, o),
   // 发文件只认「文档/WAswitch 资料」里的（和顶栏「常用资料」一样由 shelf.js 查）：AI 被聊天里的话带偏时，发不出电脑上别的文件
@@ -1441,6 +1442,12 @@ const aiReader = createAiReader({
   waPage,
   lite: () => liteHost,
   openReader: messageReader,
+  media: (id, kind, ids, cap) => {
+    if (kind === 'image') { const r = imageReader?.result(id, imgKeyOf(ids[0])); return r ? imageLine(r, cap) : ''; }
+    const store = trIpc.trStore;
+    const said = store && ids.map((x) => voiceText(store, id, x)).find(Boolean);
+    return said ? `[语音] ${said}` : '';
+  },
   log: (msg) => console.log(msg),
 });
 
