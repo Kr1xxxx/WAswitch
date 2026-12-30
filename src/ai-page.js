@@ -16,6 +16,9 @@ const { jidNumber, looksLikePhone } = require('./chat-match');
 
 const MENU_MS = 2000; // AI 点了以后，这么久以内弹出来的菜单算它点出来的
 const REST_MS = 1500; // 停手多久以后把页面还原成后台
+const DIM_MS = 300; // 停手多久以后不再画。最费电的就是藏着的页面一直在画（页面上有动画时占一个核的三成）
+const NAP_MS = 800; // 换对话前、连着发之间按人的速度等，等得比这久就先不画，动手前再接着画
+const LATE_MS = 800; // 点中了但页面没变：再等这么久，还没变才说没变化。软件自己的窗口画得快，等 300
 const GAP_MS = [300, 700]; // WhatsApp 页面上两下之间
 const BEFORE_SEND_MS = [500, 1000]; // 字放好到按发送
 const BETWEEN_SENDS_MS = [1200, 2500]; // 同一个号连着发
@@ -54,7 +57,7 @@ function createAiPages(deps) {
 
   function stateOf(wc) {
     let s = states.get(wc);
-    if (!s) { s = { queue: Promise.resolve(), mine: false, typedAt: 0, touchedAt: 0, awake: false, users: 0, rest: null, lastAt: 0, menu: null, sized: false }; states.set(wc, s); }
+    if (!s) { s = { queue: Promise.resolve(), mine: false, typedAt: 0, touchedAt: 0, awake: false, cast: false, users: 0, rest: null, dim: null, since: 0, frames: 0, lastAt: 0, menu: null, sized: false }; states.set(wc, s); }
     return s;
   }
   // 建页面时调用：记下用户自己的鼠标、键盘。AI 发的输入在同一次调用里就触发这些事件，用 mine 分开
@@ -97,50 +100,66 @@ function createAiPages(deps) {
 
   // ---- 让后台的页面照常画 ----
   const cdp = async (wc, method, params) => { try { await Promise.race([wc.debugger.sendCommand(method, params), wait(1500)]); } catch { /* 刚断开 */ } };
+  // 截屏流：开着时藏着的页面照常画
+  async function cast(wc, on) {
+    const s = stateOf(wc);
+    if (s.cast === on) return;
+    s.cast = on;
+    await (on ? cdp(wc, 'Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 16, maxHeight: 16, everyNthFrame: 1 }) : cdp(wc, 'Page.stopScreencast'));
+  }
+  // 真的在画的页面不用截屏流。不能只看窗口显示着没有：整个窗口被别的软件挡住时，系统也会让它停画。
+  // 停画的页面刚叫醒时也会带出两三帧，所以刚叫醒时多看几帧
+  const draws = async (wc, first) => deps.showing(wc) && (await frames(wc, first ? 400 : 250, first ? 8 : 2)).ok;
   // 每次 wake 配一次 sleepSoon：几件事同时在做时，最后一件做完才还原。返回是不是刚叫醒的
   async function wake(wc) {
     const s = stateOf(wc);
     clearTimeout(s.rest);
+    clearTimeout(s.dim);
     s.users += 1;
     wc.setBackgroundThrottling(false); // 每次都设：用户切号时会改回去
-    if (s.awake) return false;
-    s.awake = true;
-    if (!s.sized) {
-      s.sized = true;
-      deps.giveSize(wc);
-      // 整页重新加载后换了一个新的画面，它又是睡着的：再叫醒一次，不然什么都不画，点了也没反应
-      wc.on('did-navigate', () => { if (s.awake && !wc.isDestroyed()) wc.setBackgroundThrottling(false); });
-    }
-    try {
-      if (!wc.debugger.isAttached()) { wc.debugger.attach('1.3'); s.detach = true; }
-      if (!s.ack) {
-        s.ack = true;
-        wc.debugger.on('message', (_e, method, p) => { if (method === 'Page.screencastFrame' && !wc.isDestroyed()) wc.debugger.sendCommand('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => {}); });
-        wc.debugger.on('detach', () => { s.awake = false; }); // 用户打开了开发者工具：下次再接
+    const first = !s.awake;
+    if (first) {
+      Object.assign(s, { awake: true, since: Date.now(), frames: 0 });
+      if (!s.sized) {
+        s.sized = true;
+        deps.giveSize(wc);
+        // 整页重新加载后换了一个新的画面，它又是睡着的：再叫醒一次，不然什么都不画，点了也没反应
+        wc.on('did-navigate', () => { if (s.awake && !wc.isDestroyed()) wc.setBackgroundThrottling(false); });
       }
-    } catch { return false; } // 开着开发者工具时接不上：在前台照样能用
-    await cdp(wc, 'Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 16, maxHeight: 16, everyNthFrame: 1 });
-    return true;
+      try {
+        if (!wc.debugger.isAttached()) { wc.debugger.attach('1.3'); s.detach = true; }
+        if (!s.ack) {
+          s.ack = true;
+          wc.debugger.on('message', (_e, method, p) => { if (method === 'Page.screencastFrame' && !wc.isDestroyed()) { s.frames += 1; wc.debugger.sendCommand('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => {}); } });
+          wc.debugger.on('detach', () => { s.awake = false; s.cast = false; }); // 用户打开了开发者工具：下次再接
+        }
+      } catch { return false; } // 开着开发者工具时接不上：在前台照样能用
+    }
+    if (!s.cast && !await draws(wc, first)) await cast(wc, true);
+    return first;
   }
   function sleepSoon(wc) {
     const s = stateOf(wc);
     s.users -= 1;
     if (s.users > 0) return;
     clearTimeout(s.rest);
+    clearTimeout(s.dim);
+    s.dim = setTimeout(() => { if (!wc.isDestroyed()) cast(wc, false); }, deps.pace === 0 ? 20 : DIM_MS);
     s.rest = setTimeout(async () => {
       if (wc.isDestroyed()) return;
-      const drawing = s.awake;
       s.awake = false;
-      if (drawing) await cdp(wc, 'Page.stopScreencast');
+      await cast(wc, false);
       if (s.awake || wc.isDestroyed()) return; // 这一会儿又开始操作了
+      deps.log?.(`AI 操作完：页面醒着 ${((Date.now() - s.since) / 1000).toFixed(1)} 秒，藏着时画了 ${s.frames} 帧`);
       deps.rest(wc);
       if (s.detach) { s.detach = false; try { wc.debugger.detach(); } catch { /* 已经断开 */ } }
     }, deps.pace === 0 ? 50 : REST_MS);
+    s.dim.unref?.();
     s.rest.unref?.();
   }
 
-  // 等页面画完两帧
-  const frames = (wc) => deps.waPage.runIsolated(wc, 'new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(() => r(1))); })', { timeout: 1000, caller: 'aiPage', observe: false });
+  // 等页面画完几帧。返回的 ok 是 false：到时间还没画够
+  const frames = (wc, ms = 1000, n = 2) => deps.waPage.runIsolated(wc, `new Promise((r) => { let n = ${n}; const next = () => { n -= 1; if (n < 0) r(1); else requestAnimationFrame(next); }; next(); })`, { timeout: ms, caller: 'aiPage', observe: false });
   // 等页面画出第一帧：在这之前点击和按键会被浏览器直接丢掉（刚加载完、电脑慢的时候）
   async function drawn(id, wc, step) {
     const until = Date.now() + DRAW_MS;
@@ -175,7 +194,8 @@ function createAiPages(deps) {
     if (!wc) throw new Error(deps.problem(id) ? `「${acc.name}」的页面有问题（例如代理连不上），请用户先处理好。` : `「${acc.name}」的页面还没加载好，过几秒再试。`);
     return wc;
   }
-  const cfg = (id) => ({ wa: !!id, from: counts.get(id) || 0, composeBox: deps.waPage.SELECTORS.composeBox, chatMain: deps.waPage.SELECTORS.chatMain });
+  const S = deps.waPage.SELECTORS;
+  const cfg = (id) => ({ wa: !!id, from: counts.get(id) || 0, composeBox: S.composeBox, chatMain: S.chatMain, chatTitle: S.chatTitle, msgIn: S.messageIn, msgOut: S.messageOut, msgTick: S.messageTick, msgSkip: S.messageSkip });
   async function call(id, wc, fn, ...args) {
     const code = `(() => { const A = globalThis.__waswAi || (globalThis.__waswAi = (${pageLib})(${JSON.stringify(cfg(id))})); const v = A.${fn}(${args.map((a) => JSON.stringify(a ?? null)).join(',')}); return { v, n: A.count() }; })()`;
     const r = await deps.waPage.runIsolated(wc, code, { timeout: CALL_MS, caller: 'aiPage', observe: false });
@@ -210,10 +230,23 @@ function createAiPages(deps) {
       };
       await free(id, wc, check);
       const from = Date.now();
-      const step = async (gap = null) => {
-        if (gap) await wait(Math.max(0, s.lastAt + random(gap) - Date.now()));
+      const guard = () => {
         check();
         if (near(id, wc).some((x) => x.touchedAt >= from)) throw new Error(`用户开始用${nameOf(id)}了，已停手。先看一眼页面到哪了再决定。`);
+      };
+      const step = async (gap = null) => {
+        if (gap) await step.rest(s.lastAt + random(gap) - Date.now());
+        guard();
+        if (!s.cast && !deps.showing(wc)) { await cast(wc, true); await frames(wc, 1000, 8); } // 做到一半用户切走了，页面藏了起来
+      };
+      // 按人的速度等。等得久就先不画，等完接着画
+      step.rest = async (ms) => {
+        const until = Date.now() + ms;
+        const nap = ms > NAP_MS && s.cast && s.users === 1;
+        if (nap) await cast(wc, false);
+        while (Date.now() < until) { guard(); await wait(Math.max(0, Math.min(200, until - Date.now()))); }
+        guard();
+        if (nap && !wc.isDestroyed()) { await cast(wc, true); await frames(wc, 1000, 8); }
       };
       const woke = await wake(wc);
       try {
@@ -235,6 +268,7 @@ function createAiPages(deps) {
     input(wc, { type: 'mouseMove', x, y });
     input(wc, { type: 'mouseDown', x, y, button, clickCount: 1 });
     try { await wait(deps.pace === 0 ? 0 : 40 + Math.random() * 50); } finally { if (!wc.isDestroyed()) input(wc, { type: 'mouseUp', x, y, button, clickCount: 1 }); }
+    if (!wc.isDestroyed()) input(wc, { type: 'mouseMove', x: x + Math.ceil(zoom), y }); // 见 ai-page-lib 的 landed
     stateOf(wc).lastAt = Date.now();
   }
   function key(wc, name, modifiers = []) {
@@ -278,8 +312,8 @@ function createAiPages(deps) {
     return `页面：${nameOf(id)}${at ? `，开着「${at.title || `+${at.number}`}」的对话` : '，没打开对话'}\n${text}`;
   }
 
-  // 没找到、或者有几个对得上：把页面现在的样子一起给它，省得它再来看一次
-  const notFound = async (id, wc, at) => new Error(at.look ? `${at.error}。现在是这样：\n${await seen(id, wc)}` : `${at.error}。`);
+  // 没找到，连名字相近的也没有：把页面现在的样子一起给它（e.page），省得它再来看一次
+  const notFound = async (id, wc, at) => Object.assign(new Error(`${at.error}。`), at.look ? { page: await seen(id, wc) } : {});
 
   async function page(id) {
     const wc = pageOf(id);
@@ -307,11 +341,44 @@ function createAiPages(deps) {
     if (at.send && !send) throw new Error(`「${at.name || target}」是发送按钮。发消息用 send 工具：文字写明 account、chat、text；转发、图片这类已经准备好的，写 account 和 target: '${at.ref}'。`);
     if (send && !at.send) throw new Error(`「${at.name || target}」不是发送按钮。点别的用 operate。`);
     const open = send && id ? (await current(id, wc))?.title : ''; // 记到操作记录里
-    await step();
-    await tap(id, wc, at, right ? 'right' : 'left');
-    await settle(id, wc);
-    return { name: at.name, open, text: await seen(id, wc) };
+    const was = await seen(id, wc);
+    let r = await tapped(id, wc, at.ref, was, step, right);
+    // 确实被浏览器丢了（没在画的页面会这样）：让它画起来，再点一次。发送按钮不再点
+    if (r.lost && !send) {
+      await cast(wc, true);
+      await step(id ? GAP_MS : null);
+      r = await tapped(id, wc, at.ref, was, step, right);
+    }
+    const name = at.name || String(target);
+    // 点下去以后才出的错（页面忙、正在重新加载）：不能说成没点，不然 AI 会再点一次
+    if (r.broke) {
+      const note = `点了「${name}」，还没看到结果：${r.broke}`;
+      if (send) return { name: at.name, open, note, text: '' };
+      throw new Error(`${note}先看一眼现在是什么样，不要直接再点。`);
+    }
+    const other = [r.click, r.down].find((x) => x && x !== true);
+    let note = '';
+    if (other) note = other === name ? `点下去那一刻页面换了，点到的是另一个「${name}」。先看清楚现在是什么样再接着做。` : `点到的是「${other}」，不是「${name}」：页面正好动了。先看清楚现在是什么样再接着做。`;
+    else if (!r.click) note = r.down ? `按下了「${name}」，松开前页面正好动了，不一定算点中。看清楚现在是什么样再接着做。` : `页面没收到点「${name}」这一下。`;
+    else if (r.same) note = `点了「${name}」，页面没有变化。`;
+    else if (send && r.fresh) note = `点了「${name}」，页面跟着重新加载了。`;
+    return { name: at.name, open, note, text: r.text };
   });
+  // 点一下，等页面不动了，看点中没有。返回 { text, same（和点之前一样）, down、click、lost（见 ai-page-lib 的 landed） }，点完以后读不到页面是 { broke 原因 }
+  async function tapped(id, wc, ref, was, step, right) {
+    await step();
+    const at = await locate(id, wc, 'aim', ref); // 点之前最后再量一次：列表随时会往下挪
+    if (at.error) throw await notFound(id, wc, at);
+    await tap(id, wc, at, right ? 'right' : 'left');
+    try {
+      await settle(id, wc);
+      const until = Date.now() + (id ? LATE_MS : 300);
+      let text = await seen(id, wc);
+      const hit = await call(id, wc, 'landed').catch(() => null) || { down: true, click: true, fresh: true }; // 页面刚换过：读不到，不算没点中
+      while (hit.click === true && text === was && Date.now() < until) { await wait(100); text = await seen(id, wc); }
+      return { ...hit, text, same: text === was };
+    } catch (e) { return { broke: e.message.replace('，过几秒再试', '') }; }
+  }
 
   const fill = (id, target, text, { signal } = {}) => hold(id, signal, async ({ wc, step }) => {
     await step(id ? GAP_MS : null);
@@ -358,9 +425,9 @@ function createAiPages(deps) {
     const r = await call(id, wc, 'scroll', dir === 'up' ? 'up' : 'down', target ? String(target) : null);
     if (r.error) throw new Error(`${r.error}。`);
     stateOf(wc).lastAt = Date.now();
-    if (!r.moved) return `已经到${dir === 'up' ? '最上面' : '最下面'}了。\n${await seen(id, wc)}`;
+    if (!r.moved) return { note: `已经到${dir === 'up' ? '最上面' : '最下面'}了。`, text: await seen(id, wc) };
     await settle(id, wc);
-    return seen(id, wc);
+    return { text: await seen(id, wc) };
   });
 
   async function waitFor(id, text, seconds, { signal } = {}) {
@@ -452,8 +519,7 @@ function createAiPages(deps) {
   async function goto(id, wc, chat0, step) {
     if (await isOpen(id, wc, chat0) && await call(id, wc, 'box')) return withKey(id, wc, chat0);
     const s = stateOf(wc);
-    const until = (s.switchedAt || 0) + random(SWITCH_MS);
-    while (Date.now() < until) { await step(); await wait(Math.max(0, Math.min(200, until - Date.now()))); }
+    await step.rest((s.switchedAt || 0) + random(SWITCH_MS) - Date.now());
     s.switchedAt = Date.now();
     const chat = { ...chat0, was: (await current(id, wc))?.title };
     try {
@@ -542,12 +608,12 @@ function createAiPages(deps) {
     return seenIt ? 'queued' : '';
   }
   // 同一个号连着发几条，中间隔一会儿
-  const gap = async (id) => { const left = (sentAt.get(id) || 0) + random(BETWEEN_SENDS_MS) - Date.now(); if (left > 0) await wait(left); };
+  const gap = async (id, rest = wait) => { const left = (sentAt.get(id) || 0) + random(BETWEEN_SENDS_MS) - Date.now(); if (left > 0) await rest(left); };
   // 发「WAswitch 资料」里的一个文件：和用户从「常用资料」拖进对话一样，放下、等 WhatsApp 出预览、按预览上的发送。返回同 send
   async function sendFile(id, chat0, file, { signal } = {}) {
     if (deps.isLite(deps.findAcc(id))) throw new Error('轻量号还不能发文件，只能发文字。');
     return hold(id, signal, async ({ wc, step }) => {
-      await gap(id);
+      await gap(id, step.rest);
       const chat = await goto(id, wc, chat0, step);
       const who = chat.name || `+${chat.number}`;
       const b = await call(id, wc, 'box');
@@ -601,7 +667,7 @@ function createAiPages(deps) {
       throw new Error(r.error || '没发出去。');
     }
     return hold(id, signal, async ({ wc, step }) => {
-      await gap(id);
+      await gap(id, step.rest);
       const chat = await put(id, wc, chat0, text, step);
       const before = await mine(id, chat, text);
       await step(BEFORE_SEND_MS);

@@ -10,6 +10,7 @@ const { editCustomer } = require('./customer-edit');
 const { crmRow, editCrm } = require('./crm-edit');
 const { normLang, phoneDigits, localNow, daypart, LANG_NAMES, PLAIN_MODE } = require('./helpers');
 const { matcher, fold, digits, looksLikePhone, samePhone } = require('./match');
+const { Views } = require('./views');
 
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 和软件的「待回复」一样：超过 7 天没回的不再列
 const REMOVE_TIMEOUT_MS = 2 * 60 * 1000;
@@ -73,8 +74,8 @@ const RESEND_MS = 2 * 60 * 1000; // AI 软件等超时会原样再叫一次：�
 
 // ctx：{ hooks, log（AiLog）, client（AI 软件的名字）, signal（停了就不再往下做）, sent（最近发过的，几次调用共用） }
 class Api {
-  constructor({ hooks, log, client, signal, sent = new Map(), now = Date.now }) {
-    Object.assign(this, { hooks, log, client, signal, sent, now, seen: { chats: new Map(), lists: new Set() }, steps: new Map() });
+  constructor({ hooks, log, client, signal, sent = new Map(), views = new Views(), now = Date.now }) {
+    Object.assign(this, { hooks, log, client, signal, sent, views, now, seen: { chats: new Map(), lists: new Set() }, steps: new Map() });
   }
 
   // 这次读了什么，一句话，给「AI 操作记录」
@@ -411,37 +412,59 @@ class Api {
     throw new Error(`「${acc.name}」是轻量号，它的聊天在 WAswitch 自己的窗口里：先 wa.show('${acc.name}') 切过去，再看。`);
   }
 
-  page({ page }) { return this.hooks.pageSee(this.pageId(page)); }
+  async page({ page }) {
+    const id = this.pageId(page);
+    return this.views.whole(id, await this.hooks.pageSee(id));
+  }
 
-  waitFor({ page, text, seconds }) {
+  // 做一步，返回页面哪里变了（views.js）。出错时带着页面的（e.page），也只说哪里变了
+  async step(id, run) {
+    try {
+      const r = await run();
+      return this.views.after(id, r.text, r.note);
+    } catch (e) {
+      if (!e.page) throw e;
+      throw new Error(this.views.after(id, e.page, e.message));
+    }
+  }
+
+  async waitFor({ page, text, seconds }) {
     if (!String(text || '').trim()) throw new Error('要写明等什么字出现。');
-    return this.hooks.pageWaitFor(this.pageId(page), text, seconds, { signal: this.signal });
+    const id = this.pageId(page);
+    return this.step(id, async () => ({ text: await this.hooks.pageWaitFor(id, text, seconds, { signal: this.signal }) }));
   }
 
   async click({ page, target, right }) {
     const id = this.pageId(page);
-    const r = await this.hooks.pageClick(id, needTarget(target), { signal: this.signal, right: right === true });
-    this.did(id, `点了「${r.name || target}」`);
-    return r.text;
+    return this.step(id, async () => {
+      const r = await this.hooks.pageClick(id, needTarget(target), { signal: this.signal, right: right === true });
+      this.did(id, `点了「${r.name || target}」`);
+      return r;
+    });
   }
 
   async fill({ page, target, text }) {
     const id = this.pageId(page);
-    const r = await this.hooks.pageFill(id, needTarget(target), cleanText(text), { signal: this.signal });
-    this.did(id, `填了「${r.name || target}」`);
-    return r.text;
+    return this.step(id, async () => {
+      const r = await this.hooks.pageFill(id, needTarget(target), cleanText(text), { signal: this.signal });
+      this.did(id, `填了「${r.name || target}」`);
+      return r;
+    });
   }
 
   async press({ page, key }) {
     const id = this.pageId(page);
-    const text = await this.hooks.pagePress(id, key, { signal: this.signal });
-    this.did(id, `按了 ${key}`);
-    return text;
+    return this.step(id, async () => {
+      const text = await this.hooks.pagePress(id, key, { signal: this.signal });
+      this.did(id, `按了 ${key}`);
+      return { text };
+    });
   }
 
-  scroll({ page, direction, target }) {
+  async scroll({ page, direction, target }) {
     if (direction !== undefined && !['up', 'down'].includes(direction)) throw new Error("direction 填 'up' 或 'down'。");
-    return this.hooks.pageScroll(this.pageId(page), direction || 'down', target, { signal: this.signal });
+    const id = this.pageId(page);
+    return this.step(id, () => this.hooks.pageScroll(id, direction || 'down', target, { signal: this.signal }));
   }
 
   // ---- 发消息（send 工具） ----
@@ -459,7 +482,7 @@ class Api {
         if (!isObj(m)) throw new Error('要写成 { account, chat, text } 或 { account, chat, file }。');
         if (m.target) {
           const page = this.pageId(m.account);
-          return { i, lane: page, where: page ? this.account(m.account).name : 'WAswitch', who: '页面上准备好的内容', run: async () => { const r = await this.hooks.pageClick(page, String(m.target), { signal: this.signal, send: true }); return { r: 'pressed', open: r.open }; } };
+          return { i, lane: page, where: page ? this.account(m.account).name : 'WAswitch', who: '页面上准备好的内容', run: async () => { const r = await this.hooks.pageClick(page, String(m.target), { signal: this.signal, send: true }); return { r: 'pressed', open: r.open, note: r.note }; } };
         }
         const acc = this.account(m.account);
         const file = String(m.file || '').trim();
@@ -518,7 +541,9 @@ class Api {
       if (j.key) this.sent.delete(j.key);
       return { say: `没有发。${e.message}` };
     }
-    const how = SENT[done.r] || SENT.unknown;
+    // 点页面上的发送：没点中、点了没变化的照实说，不说成已经点了
+    const at = !j.key && done.open ? `开着「${done.open}」的对话，` : '';
+    const how = done.note ? { say: `不知道发出去没有。${at}${done.note}不要重发，先用 wa.page 看一眼。` } : done.r === 'pressed' ? { ...SENT.pressed, say: `${at}${SENT.pressed.say}` } : SENT[done.r] || SENT.unknown;
     if (j.key) this.sent.set(j.key, { at: this.now(), done: true, sure: how.ok });
     this.log.note({ op: 'send', client: this.client, text: j.key ? `发给「${j.who}」（${j.where}）：${j.body.replace(/\s+/g, ' ').slice(0, 200)}` : `点了页面上的发送（${j.where}${done.open ? `，开着「${done.open}」的对话` : ''}）` });
     return how;

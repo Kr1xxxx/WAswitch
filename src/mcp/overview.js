@@ -1,9 +1,11 @@
-// look 不填脚本时给的总览：每个账号一行，加上没回的客户（带最后几条和客户资料）。
+// look 不填脚本时给的总览：每个账号一行，加上没回的客户（带还没回的那几句和客户资料）。
 // 「谁没回」「有什么新消息」这一次就答得完，不用再调用第二次。
 const { stateOf, stamp } = require('./api');
 
 const MAX_ROWS = 25;
 const MAX_LINE = 240;
+const MAX_MINE = 80; // 我们自己那一句只要看得出说到哪了
+const MAX_THEIRS = 5;
 
 const cut = (s, n = MAX_LINE) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n)}…` : t; };
 function waited(min) {
@@ -42,7 +44,12 @@ async function overview(api, { account } = {}) {
     const facts = [r.account, r.number, waited(r.waitMinutes), r.unread ? `未读 ${r.unread}` : '', r.customer && r.customer !== r.chat ? `客户 ${r.customer}` : '', r.country, r.stage ? `阶段 ${r.stage}` : '', r.level ? `等级 ${r.level}` : '', r.tags ? `标签 ${r.tags.join('、')}` : '', r.followUpAt ? `跟进 ${r.followUpAt}` : ''].filter(Boolean);
     out.push(`${i + 1}. ${r.chat}（${facts.join('，')}）`);
     if (r.note) out.push(`   备注：${cut(r.note)}`);
-    for (const m of r.recent) out.push(`   ${m.me ? '我' : '客户'} ${short(m.time, today)}：${cut(m.text)}`);
+    // 我们最后一句，加上客户之后说的
+    const mine = r.recent.findLastIndex((m) => m.me);
+    const theirs = r.recent.slice(mine + 1);
+    if (mine >= 0) out.push(`   我 ${short(r.recent[mine].time, today)}：${cut(r.recent[mine].text, MAX_MINE)}`);
+    if (theirs.length > MAX_THEIRS) out.push('   （前面还有，用 wa.messages 看）');
+    for (const m of theirs.slice(-MAX_THEIRS)) out.push(`   客户 ${short(m.time, today)}：${cut(m.text)}`);
   });
   if (api.noCards) out.push(api.noCards);
   if (total > rows.length) out.push(`还有 ${total - rows.length} 个没列，用脚本 return wa.waiting() 看全部。`);

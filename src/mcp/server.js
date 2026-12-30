@@ -15,8 +15,9 @@ const cfg = require('./config');
 const { AiLog } = require('./customer-edit');
 const { Api, METHODS, callApi } = require('./api');
 const { overview } = require('./overview');
-const { TOOLS, INSTRUCTIONS, GUIDE, DATA } = require('./text');
+const { TOOLS, INSTRUCTIONS, GUIDE, DATA, DATA_NOTE } = require('./text');
 const { target } = require('./connect');
+const { Views } = require('./views');
 
 const CONFIRM_TIMEOUT_MS = 2 * 60 * 1000;
 const SCRIPT_TIMEOUT_MS = 50 * 1000; // 多数 AI 软件一次调用最多等 60 秒
@@ -87,7 +88,7 @@ class McpController {
     this.settings = cfg.loadSettings(dataDir);
     this.token = null;
     this.httpServer = null;
-    this.sessions = new Map(); // sessionId -> { transport, server, client, connectedAt, lastSeen, calls }
+    this.sessions = new Map(); // sessionId -> { transport, server, client, connectedAt, lastSeen, calls, had（见 views.js） }
     this.asking = new Map(); // AI 软件 id -> 正在等用户点的那个确认框
     this.denied = new Map(); // AI 软件 id -> 名字：这次打开 WAswitch 后拒绝过的，重新连上也不再弹
     this.error = '';
@@ -204,7 +205,8 @@ class McpController {
 
     const stop = new AbortController();
     const both = AbortSignal.any([stop.signal, signal].filter(Boolean));
-    const api = new Api({ hooks: this.hooks, log: this.aiLog, client: entry.client.name, signal: both, sent: this.sent });
+    const views = new Views(entry.had);
+    const api = new Api({ hooks: this.hooks, log: this.aiLog, client: entry.client.name, signal: both, sent: this.sent, views });
     const mine = { client: entry.client.id, name: entry.client.name, tool: name, stop, acting: false };
     const began = () => { if (!mine.acting) this.acting(mine, mine.name); };
     const work = name === 'send' ? (began(), api.send(args).then((r) => (r.ok ? ok(r.text) : fail(r.text)))) : source
@@ -216,6 +218,7 @@ class McpController {
       const r = await Promise.race([work, stopped]);
       if (stop.signal.aborted) return fail([stop.signal.reason, stop.signal.reason === STOPPED && api.progress ? api.progress() : ''].filter(Boolean).join('\n'));
       if (!both.aborted) this.aiLog.note({ op: 'read', client: entry.client.name, text: api.readText() });
+      views.delivered(r.content[0].text);
       return r;
     } finally {
       this.running.delete(mine);
@@ -267,7 +270,7 @@ class McpController {
       tail.push('脚本跑完了，没有返回内容。用 return 或 console.log 给出结果。');
     }
     for (const n of notes) tail.push(`注意：${n}`);
-    tail.push(`${error ? '没跑完' : '完成'}：调用 ${calls} 次，用时 ${Date.now() - t} 毫秒。${body || error.includes('\n') ? DATA : ''}`);
+    tail.push(`${error ? '没跑完' : '完成'}：调用 ${calls} 次，用时 ${Date.now() - t} 毫秒。${body || error.includes('\n') ? DATA_NOTE : ''}`);
     const text = [body, tail.join('\n')].filter(Boolean).join('\n\n');
     return error ? fail(text) : ok(text);
   }
@@ -422,7 +425,7 @@ class McpController {
       await this.dropSession(oldest[0]);
     }
 
-    const entry = { transport: null, server: null, client: clientOf(req.headers, body), connectedAt: Date.now(), lastSeen: Date.now(), calls: 0 };
+    const entry = { transport: null, server: null, client: clientOf(req.headers, body), connectedAt: Date.now(), lastSeen: Date.now(), calls: 0, had: new Map() };
     const server = new this.sdk.Server({ name: 'waswitch', title: 'WAswitch', version: this.version }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
     server.setRequestHandler(this.sdk.ListToolsRequestSchema, async () => ({ tools: TOOLS }));
     server.setRequestHandler(this.sdk.CallToolRequestSchema, async (r, extra) => {

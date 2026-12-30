@@ -254,6 +254,8 @@ jobs:
         run: xvfb-run -a node scripts/check-blank-view.js
       - name: 没打开对话时点开一个对话，翻译页 1 秒内显示消息
         run: xvfb-run -a -s "-screen 0 1920x1200x24" node scripts/check-tr-nochat.js
+      - name: AI 点得准、给得少、省电自检（编号不指错人、点完核对、丢了的才再点、只列弹窗、看得见的页面不开截屏流）
+        run: xvfb-run -a npx electron --no-sandbox scripts/check-ai-exact.js
       - name: 译文显示在 WhatsApp 消息下面（失败重试、换回右侧工作台）
         run: xvfb-run -a -s "-screen 0 1920x1200x24" node scripts/check-tr-inline.js
       - name: 往上翻聊天记录，更早的客户消息下面也有译文或「翻译」按钮

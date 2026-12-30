@@ -41,6 +41,8 @@
 - 截图里选形变按钮用 `[data-morph^=key]`，morphBtn 的 key 保存前后不能变，不然忙、成功、失败的状态会丢。原生菜单截图：替换 Menu.buildFromTemplate，或者 CDP 加 `import -window root`。
 - 新调用了 `window.wa.X`，用替身 preload 的自检就会坏：可选的 wa 接口先判断有没有。
 - 建的时候就藏着（`setVisible(false)`）的 WebContentsView，大小一直是 0，只调 `setBounds` 没用，页面什么都不画、点击也落不进去；先显示过一次再藏的不会。测后台的号要两种都测（`scripts/check-ai-page.js` 的 c）。
+- 列表整个重画时，AI 点下去会「按下到了、点击没有」：按下和松开之间那一行换成了新元素，浏览器不算点击。这时不能再点一次，WhatsApp 的对话列表按下就有反应，再点就是第二下。真的被浏览器丢掉的才再点：点完再挪一下鼠标，页面听到了后面这一下、没听到前面的按下，才算丢了（`scripts/check-ai-exact.js`）。
+- `Page.startScreencast` 只在画面有变化时出帧：页面静止时开着也不费电，页面上有一样东西在动就占一个核的三成（没有显卡的机器上量的）。看得见的页面不用开。
 
 **WhatsApp 页面的 fixture**
 

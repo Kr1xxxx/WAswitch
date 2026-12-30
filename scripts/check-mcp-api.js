@@ -86,10 +86,10 @@ async function main() {
     sendFile: async (id, c, file) => { st.calls.push(['sendFile', id, c.key || c.number, file]); return 'sent'; },
     pageSee: async (id) => { st.calls.push(['page', id]); return `页面 ${id}`; },
     pageWaitFor: async (id, text, s) => { st.calls.push(['waitFor', id, text, s]); return `页面 ${id}`; },
-    pageClick: async (id, target, o) => { st.calls.push(['click', id, target, !!o.send]); return { name: '归档', text: '点完', open: o.send ? 'Done' : '' }; },
+    pageClick: async (id, target, o) => { st.calls.push(['click', id, target, !!o.send]); if (st.click) return st.click(); return { name: '归档', text: '点完', open: o.send ? 'Done' : '' }; },
     pageFill: async (id, target, text) => { st.calls.push(['fill', id, target, text]); return { name: '搜索', text: '填完' }; },
     pagePress: async (id, key) => { st.calls.push(['press', id, key]); return '按完'; },
-    pageScroll: async (id, dir, target) => { st.calls.push(['scroll', id, dir, target]); return '翻完'; },
+    pageScroll: async (id, dir, target) => { st.calls.push(['scroll', id, dir, target]); return { note: '到底了。', text: '翻完' }; },
     openAddAccount: (a) => { st.calls.push(['openAddAccount', a.name]); return st.act; },
     renameAccount: (id, name) => { findAcc(id).name = name; return true; },
     removeAccount: async (id, o) => { st.calls.push(['removeAccount', id, o.timeoutMs]); return st.remove; },
@@ -208,10 +208,76 @@ async function main() {
   findAcc('a2').active = true;
   check(await wa.page('Sales FR') === '页面 ', '正显示着的轻量号：就是软件自己的窗口');
   findAcc('a2').active = false;
-  check(await wa.click('a1', '@12') === '点完' && await wa.fill('a1', '搜索', 'Anna\u202E') === '填完' && eq(last(), ['fill', 'a1', '搜索', 'Anna']) && await wa.press('a1', 'Enter') === '按完' && await wa.scroll('a1') === '翻完' && eq(last().slice(0, 3), ['scroll', 'a1', 'down']), '点、填、按键、翻页');
+  check(await wa.click('a1', '@12') === '点完' && await wa.fill('a1', '搜索', 'Anna\u202E') === '填完' && eq(last(), ['fill', 'a1', '搜索', 'Anna']) && await wa.press('a1', 'Enter') === '按完' && await wa.scroll('a1') === '到底了。\n翻完' && eq(last().slice(0, 3), ['scroll', 'a1', 'down']), '点、填、按键、翻页');
   check(/要写明点什么/.test(await err(wa.click('a1'))) && /'up' 或 'down'/.test(await err(wa.scroll('a1', 'left'))) && /等什么字/.test(await err(wa.waitFor('a1'))), '参数不对时说明');
   api.logSteps();
   check(log.view()[0].text === '在「Sales DE」里点了「归档」、填了「搜索」、按了 Enter', `点了什么记成一条（${log.view()[0].text}）`);
+
+  // ---------- 只给变化 ----------
+  const { Views } = require('../src/mcp/views');
+  const P = (...l) => ['页面：「Sales DE」的 WhatsApp 页面，开着「Anna」的对话', ...l].join('\n');
+  const rows = Array.from({ length: 12 }, (_, i) => `@${i + 10} row Customer ${i} 09:00 Question ${i}`);
+  const p0 = P('@1 button Menu', ...rows, 'Today', '@40 row 对方：Hi');
+  const had = new Map();
+  // 一次调用：里面点几下，最后只把 give 选中的给 AI
+  const run = async (texts, give = (outs) => outs.join('\n')) => {
+    const one = new Api({ hooks, log, client: 'AGY', views: new Views(had) });
+    const outs = [];
+    for (const x of texts) { st.click = () => { if (x instanceof Error) throw x; return typeof x === 'string' ? { name: 'x', text: x } : x; }; outs.push(await one.click({ page: 'a1', target: '@1' }).catch((e) => `出错：${e.message}`)); }
+    st.click = null;
+    const out = give(outs);
+    one.views.delivered(out);
+    return out;
+  };
+  check(await run([p0]) === p0, '第一次：给整页');
+  let d = await run([P('@1 button Menu（展开着）', ...rows, 'Today', '@40 row 对方：Hi', '@41 menuitem Archive')]);
+  check(d === P('和这次调用前给你的比，变了：', '@1 button Menu（展开着）', '多了：', '@41 menuitem Archive'), `只说哪里变了（${d.length} 字，整页 ${p0.length} 字）`);
+  d = await run([P('@1 button Menu', ...rows, 'Today', '@40 row 对方：Hi', '@42 row 对方：Are you there?')]);
+  check(/没了：@41/.test(d) && /@42 row 对方：Are you there\?/.test(d), '两次调用之间客户又说了一句：下一次的结果里有它');
+  const p1 = P('@1 button Menu', ...rows, 'Today', '@40 row 对方：Hi', '@42 row 对方：Are you there?', '@43 row 我：Yes');
+  const p2 = `${p1}\n@44 row 我：Sorry`;
+  d = await run([p1, p2], (o) => o[1]);
+  check(/@43 row 我：Yes/.test(d) && /@44/.test(d), '一次点两下、只把第二下给 AI：第一下的变化也在里面');
+  await run([P('@1 button Menu')], () => '没给它看');
+  check(/和这次调用前给你的一样/.test(await run([p2])), '算好了但没给 AI 的不算给过');
+  d = await run([p2, `${p2}\n@50 row 我：Bye`], (o) => JSON.stringify({ a: o[1] }));
+  check(/和这次调用前给你的一样/.test(await run([`${p2}\n@50 row 我：Bye`])), '放在对象里返回的也算给过');
+  const box = P('[弹窗]', 'Delete chat?', '@60 button Cancel', '（弹窗后面的点不到，没列）');
+  check(await run([box]) === box, '开了弹窗：给弹窗整个');
+  d = await run([`${p2}\n@51 row 对方：Ok`]);
+  check(/弹窗关了。和弹窗打开前比，/.test(d) && /没了：@50/.test(d) && /@51 row 对方：Ok/.test(d) && !/Cancel|Customer 3/.test(d), `弹窗关了：和打开前比，不用再给整页（${d.replace(/\n/g, ' | ')}）`);
+  d = await run([Object.assign(new Error('页面上没有「x」。'), { page: `${p2}\n@51 row 对方：Ok` })]);
+  check(/^出错：页面上没有「x」。\n.*\n页面和这次调用前给你的一样。$/.test(d), '出错时带的页面，给过的就不再给');
+  d = await run([{ name: 'x', text: P(...rows.map((x) => x.replace('Customer', 'Kunde')), 'Today'), note: '点到的是「A」，不是「B」。' }]);
+  check(/^点到的是「A」/.test(d) && /Kunde 11/.test(d) && !/和这次调用前/.test(d), '变得多：给整页，要说明的写在最前面');
+  d = await run([P('Today', 'Today', ...rows.map((x) => x.replace('Customer', 'Kunde')))]);
+  check(/多了：\nToday$/.test(d), '两行一样的字，多一行也看得出');
+  const two = [new Api({ hooks, views: new Views(had) }), new Api({ hooks, views: new Views(had) })];
+  const pages = [P('@1 button A', ...rows, 'x'), P('@1 button B', ...rows, 'x')];
+  await run([P('@1 button 0', ...rows, 'x')]);
+  const outs = pages.map((x, i) => two[i].views.after('a1', x));
+  outs.forEach((o, i) => two[i].views.delivered(o));
+  check(await run([pages[1]]) === pages[1], '同一个连接两次调用交错着给过：说不准它看到哪了，下一次给整页');
+  d = await run([P('@1 button B', rows[3], ...rows.filter((_x, i) => i !== 3), 'x')]);
+  check(d === P('和这次调用前给你的比，有的换了先后'), `列表只是换了先后：不说成没变（${d.split('\n')[1]}）`);
+  had.get('a1').at -= 4 * 60 * 1000;
+  check(await run([pages[1]]) === pages[1], '隔了几分钟没用：给整页，可能是另一段对话了');
+
+  // ---------- 总览里带哪几句 ----------
+  const said = (...l) => l.map(([me, text]) => ({ me, time: '2026-10-27 11:40', text }));
+  const row = (recent) => ({ account: 'Sales DE', chat: 'Anna', number: '+49', waitMinutes: 5, unread: 0, recent });
+  const fake = { now: () => NOW, hooks: { listAccounts: () => [findAcc('a1')] }, waitingOf: async () => ({ list: [{}], total: 1, source: 'store', skipped: {} }), waitingRows: async () => [row(said([false, 'Hello'], [true, `We ship on Monday. ${'x'.repeat(200)}`], [false, 'What about Berlin?'], [false, 'And the price?'], [false, '?']))] };
+  let o = await overview(fake, {});
+  check(!/Hello/.test(o) && /我 11:40：We ship on Monday\. x+…/.test(o) && !/x{70}/.test(o) && /What about Berlin/.test(o) && /And the price/.test(o) && /客户 11:40：\?/.test(o), '总览：客户还没被回的每一句都在，我们自己那句给短的，更早的不给');
+  fake.waitingRows = async () => [row(said(...Array.from({ length: 6 }, (_, i) => [false, `Q${i}`])))];
+  o = await overview(fake, {});
+  check(!/Q0/.test(o) && /Q1/.test(o) && /Q5/.test(o) && /前面还有，用 wa\.messages 看/.test(o), '一口气说了很多：留最后 5 句，写明前面还有');
+
+  // ---------- 一串对象 ----------
+  const { table } = require('../src/mcp/script');
+  const list = Array.from({ length: 5 }, (_, i) => ({ account: 'Sales DE', chat: `Customer ${i}`, number: `+4915100000${i}`, unread: i, ...(i === 2 ? { note: 'a | b\nc' } : {}), at: i === 3 ? null : '2026-10-28 11:40' }));
+  check(table(list).startsWith('每行都是：account=Sales DE\n每行依次是：chat | number | unread | at | note\nCustomer 0 | +49151000000 | 0 | 2026-10-28 11:40 | \n') && table(list).includes('Customer 2 | +49151000002 | 2 | 2026-10-28 11:40 | "a | b\\nc"') && table(list).includes('| 3 | null |') && table(list).length < list.map((x) => JSON.stringify(x)).join('\n').length, `一串对象：字段名、每行一样的只写一次（${table(list).length} 字，原来 ${list.map((x) => JSON.stringify(x)).join('\n').length} 字）`);
+  check(table([{ a: 'null' }, { a: null }, { a: '12' }, { a: 12 }, { b: 1 }]) !== '' && table([{ a: 1 }, { b: 2 }]) === '{"a":1}\n{"b":2}', '两行以下照旧一行一个对象');
 
   // ---------- 发消息 ----------
   const send = (messages) => api.send({ messages });
@@ -264,6 +330,10 @@ async function main() {
     check(s.ok && eq(sends().at(-1), ['a1', '491555555555@c.us', 'whole']), '没写 +，但和列表里的整个一样：认得出');
     st.source = 'all';
     s = await send([{ account: 'a1', target: '@42' }]);
+    st.click = () => ({ name: 'Send', text: '', open: 'Done', note: '页面没收到点「Send」这一下。' });
+    const lost = await send([{ account: 'a1', target: '@42' }]);
+    st.click = null;
+    check(!lost.ok && /不知道发出去没有。开着「Done」的对话，页面没收到点「Send」这一下。不要重发/.test(lost.text), `点页面上的发送没点中：不说成发了（${lost.text}）`);
     check(s.ok && log.view()[0].text === '点了页面上的发送（Sales DE，开着「Done」的对话）', `点页面上的发送，记下是在哪个对话里（${log.view()[0].text}）`);
   }
   {
