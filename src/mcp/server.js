@@ -23,6 +23,9 @@ const SCRIPT_TIMEOUT_MS = 50 * 1000; // 多数 AI 软件一次调用最多等 60
 const MAX_OUTPUT = 40000; // 一次最多给这么多字，太长 AI 读得慢还费钱
 const HALTED = 'WAswitch 锁定了或退出了登录，已停止。';
 const CLOSED = '用户关掉了 AI 接口，已停止。';
+const STOPPED = '用户点了「停止」。先问用户要怎么做，再接着操作。';
+const STOP_MS = 15 * 1000; // 点了停止以后，这么久以内不再动手（AI 软件会马上再试一次）
+const RUNS = ['look', 'act', 'operate']; // 跑脚本的工具；send 直接给消息
 const REPLY_MS = 100; // 断开之前等一下，让停下的调用把话回给 AI，不然它要干等到自己超时
 const MAX_BODY = 1024 * 1024;
 const MAX_SESSIONS = 8;
@@ -92,7 +95,9 @@ class McpController {
     this._op = Promise.resolve(); // 启停/换 token/换人清理严格异步串行化
     // AI 操作记录（改客户资料），存在本机，可撤销
     this.aiLog = new AiLog({ dir: dataDir, hooks, onChange: () => this.onChange() });
-    this.running = new Set(); // 正在跑的调用 { client, stop: AbortController }
+    this.running = new Set(); // 正在跑的调用 { client, tool, stop: AbortController, acting }
+    this.sent = new Map(); // 最近发过的消息 -> { at, done }，免得 AI 软件等超时再叫一次时发成两条
+    this.stoppedAt = 0;
   }
 
   status() {
@@ -125,7 +130,7 @@ class McpController {
 
   allow({ id, name }) {
     if (!this.allowed(id)) {
-      this.settings.clients.push({ id, name, at: Date.now() });
+      this.settings.clients.push({ id, name, at: Date.now(), v: cfg.CONSENT });
       cfg.saveSettings(this.dataDir, this.settings);
     }
     this.denied.delete(id);
@@ -165,6 +170,19 @@ class McpController {
     for (const { client, stop } of this.running) if (!clientId || client === clientId) stop.abort(why);
   }
 
+  // 用户在 WAswitch 顶部点了「停止」：正在动手的都停，只是看的不管
+  stopActing() {
+    this.stoppedAt = Date.now();
+    for (const run of this.running) if (run.tool !== 'look') run.stop.abort(STOPPED);
+  }
+
+  // 动手了：告诉主程序在窗口顶部写明是谁在操作。做完了再说一声（空的）
+  acting(run, name) {
+    run.acting = !!name;
+    const others = [...this.running].find((x) => x !== run && x.acting);
+    this.hooks.aiActing?.(name || (others ? others.name : ''));
+  }
+
   async dropAll(why) {
     if (this.running.size) {
       this.halt(why);
@@ -173,43 +191,46 @@ class McpController {
     for (const id of [...this.sessions.keys()]) await this.dropSession(id);
   }
 
-  // ---- 三个工具 ----
+  // ---- 五个工具 ----
   async callTool(entry, name, args, signal) {
     if (name === 'guide') return ok(GUIDE);
-    const act = name === 'act';
-    if (!act && name !== 'look') return fail(`没有 ${name} 这个工具。能用的：look、act、guide`);
+    if (!TOOLS.some((t) => t.name === name)) return fail(`没有 ${name} 这个工具。能用的：${TOOLS.map((t) => t.name).join('、')}`);
     const no = await this.ensureAllowed(entry);
     if (no) return fail(no);
     if (signal && signal.aborted) return fail('已停止');
     const source = typeof args.script === 'string' ? args.script.trim() : '';
-    if (!source && act) return fail('act 要填 script。能用的函数见 act 的说明，或调用 guide。');
+    if (!source && RUNS.includes(name) && name !== 'look') return fail(`${name} 要填 script。能用的函数见 ${name} 的说明，或调用 guide。`);
+    if (name !== 'look' && Date.now() - this.stoppedAt < STOP_MS) return fail(STOPPED);
 
     const stop = new AbortController();
     const both = AbortSignal.any([stop.signal, signal].filter(Boolean));
-    const api = new Api({ hooks: this.hooks, log: this.aiLog, client: entry.client.name, signal: both });
-    const work = source
-      ? this.runTool(api, source, act, both)
+    const api = new Api({ hooks: this.hooks, log: this.aiLog, client: entry.client.name, signal: both, sent: this.sent });
+    const mine = { client: entry.client.id, name: entry.client.name, tool: name, stop, acting: false };
+    const began = () => { if (!mine.acting) this.acting(mine, mine.name); };
+    const work = name === 'send' ? (began(), api.send(args).then((r) => (r.ok ? ok(r.text) : fail(r.text)))) : source
+      ? this.runTool(api, source, { canAct: name !== 'look', canOperate: name === 'operate' }, both, began)
       : overview(api, { account: args.account }).then((text) => ok(`${text}\n\n${DATA}`));
-    const mine = { client: entry.client.id, stop };
     this.running.add(mine);
     try {
       const stopped = new Promise((r) => { stop.signal.addEventListener('abort', r, { once: true }); });
       const r = await Promise.race([work, stopped]);
-      if (stop.signal.aborted) return fail(String(stop.signal.reason));
+      if (stop.signal.aborted) return fail([stop.signal.reason, stop.signal.reason === STOPPED && api.progress ? api.progress() : ''].filter(Boolean).join('\n'));
       if (!both.aborted) this.aiLog.note({ op: 'read', client: entry.client.name, text: api.readText() });
       return r;
     } finally {
       this.running.delete(mine);
+      api.logSteps(); // 停下来的也记：已经点过的就是点过了
+      if (mine.acting) this.acting(mine, '');
       stop.abort(); // 到时间停掉、没等就返回的：还在排队的（打开对话、翻译）不再做
     }
   }
 
   // signal：AI 软件那边按了停止，脚本跟着停
-  async runTool(api, source, canAct, signal) {
+  async runTool(api, source, can, signal, began) {
     const t = Date.now();
     const lines = [];
     const notes = [];
-    const done = []; // 已经做完的动作：出错时告诉 AI，免得重做
+    const done = []; // 已经做完的动作
     const doing = new Set();
     let size = 0;
     let calls = 0;
@@ -220,13 +241,18 @@ class McpController {
       calls += 1;
       const step = `wa.${name}(${(args || []).map((a) => JSON.stringify(a)).join(', ')})`.slice(0, 160);
       const acting = isAct(name);
-      if (acting) doing.add(step);
+      if (acting) { began(); doing.add(step); }
       try {
-        const v = await callApi(api, name, args, { canAct });
+        const v = await callApi(api, name, args, can);
         if (acting) done.push(step);
         return v === undefined ? null : v;
       } finally { doing.delete(step); }
     };
+    // 停下、出错时告诉 AI 做到哪了，免得重做
+    api.progress = () => [
+      done.length ? `这几步已经做完，不要重做：${done.join('；')}` : '',
+      doing.size ? `这几步还没返回，不知道成没成，先看一眼再决定：${[...doing].join('；')}` : '',
+    ].filter(Boolean).join('\n');
     let error = '';
     let value;
     try { value = await this.runScript(source, { call, log, signal, timeoutMs: SCRIPT_TIMEOUT_MS }); } catch (e) { error = e.message; }
@@ -236,13 +262,12 @@ class McpController {
     const tail = [];
     if (error) {
       tail.push(`出错：${error}`);
-      if (done.length) tail.push(`这几步已经做完，不要重做：${done.join('；')}`);
-      if (doing.size) tail.push(`这几步还没返回，不知道成没成，先看一眼再决定：${[...doing].join('；')}`);
+      if (api.progress()) tail.push(api.progress());
     } else if (!body) {
       tail.push('脚本跑完了，没有返回内容。用 return 或 console.log 给出结果。');
     }
     for (const n of notes) tail.push(`注意：${n}`);
-    tail.push(`${error ? '没跑完' : '完成'}：调用 ${calls} 次，用时 ${Date.now() - t} 毫秒。${body ? DATA : ''}`);
+    tail.push(`${error ? '没跑完' : '完成'}：调用 ${calls} 次，用时 ${Date.now() - t} 毫秒。${body || error.includes('\n') ? DATA : ''}`);
     const text = [body, tail.join('\n')].filter(Boolean).join('\n\n');
     return error ? fail(text) : ok(text);
   }

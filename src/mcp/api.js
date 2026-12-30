@@ -1,6 +1,7 @@
 // 给 AI 的脚本用的函数表（wa.xxx）：名字、参数、说明、做什么都在这一处。
 // 工具说明（text.js）从这里生成，脚本调用（server.js → sandbox.js）也从这里分发，所以说明和实际不会对不上。
-//   act: true 的只有 act 工具能用；其余只读，look 和 act 都能用。
+//   act: true 的会改东西，act 和 operate 工具能用；op: true 的直接点页面，只有 operate 能用；其余只读，都能用。
+//   发消息不在这里：是单独的 send 工具（send()），这样 AI 软件可以只在发消息时问用户。
 // 参数按顺序给，或者给一个对象都行：wa.messages('Sales DE', 'Anna', 50)、wa.messages({ account: 'Sales DE', chat: 'Anna', limit: 50 })。
 // 出错时抛出的话直接给 AI 看：写清为什么、下一步怎么办。
 const { zoneOfNumber } = require('../customer-time');
@@ -29,13 +30,14 @@ const wordIn = (q, name) => {
 };
 const count = (v, dflt, max) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n > 0 ? Math.min(n, max) : dflt; };
 
+// 太长就不做，不悄悄截断：截了客户会收到半句话
+const fits = (s) => { if (s.length > MAX_TEXT) throw new Error(`文字有 ${s.length} 个字，一次最多 ${MAX_TEXT} 个。请分成几段。`); return s; };
 // 去掉控制字符（换行、制表符保留）和改变文字方向的隐藏字符，统一换行符。AI 给的文字只当普通文字
 function cleanText(text) {
-  return String(text || '')
+  return fits(String(text || '')
     .replace(/\r\n?/g, '\n')
     // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u0008\u000B-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, '')
-    .slice(0, MAX_TEXT);
+    .replace(/[\u0000-\u0008\u000B-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, ''));
 }
 
 // 带国家码的号码 → 数字；单个 0 开头（本国拨号，不知道国家码）不认。和 src/chat-open.js 的 normalizePhone 一致
@@ -59,19 +61,17 @@ const READ_FAIL = {
 const readFail = (reason) => READ_FAIL[reason] || '读不到对话列表，WhatsApp 页面可能改版了，请告诉用户';
 const LOGIN_FAIL = { needs_qr: '要重新扫码登录，请用户在 WAswitch 里扫码', unknown: '页面还没加载好，过几秒再试；一直这样就请用户在 WAswitch 里点开这个号看一眼' };
 
-const OPEN_FAIL = {
-  not_loaded: '这个账号的页面还没加载好，过几秒再试，或请用户先点开这个账号。',
-  problem: '这个账号的页面有问题（例如代理连不上），请用户先在 WAswitch 里处理好。',
-  no_chat: '页面已经跳到这个号码，但 40 秒内没看到对话打开。可能这个号码没有注册 WhatsApp，或者网络慢。请用户看一下 WAswitch 窗口。',
-  gone: '这个账号在打开过程中被删除或重新加载了。',
-  locked: 'WAswitch 聊天已锁定。',
-  stopped: '已停止。',
-};
+const GONE = '这个账号刚被删除或停用。';
+const ACKS = { '-1': 'failed', 0: 'queued', 1: 'sent', 2: 'delivered', 3: 'read', 4: 'read' };
 
-// ctx：{ hooks, log（AiLog）, client（AI 软件的名字）, signal（停了就不再往下做） }
+const SEND_MAX = 20; // 一次最多几条：再多就分几次，用户看得过来
+const SEND_BUDGET_MS = 42 * 1000; // 多数 AI 软件一次最多等 60 秒：到点没轮到的退回去，让它再叫一次
+const RESEND_MS = 2 * 60 * 1000; // AI 软件等超时会原样再叫一次：这么久以内发过一模一样的不再发
+
+// ctx：{ hooks, log（AiLog）, client（AI 软件的名字）, signal（停了就不再往下做）, sent（最近发过的，几次调用共用） }
 class Api {
-  constructor({ hooks, log, client, signal, now = Date.now }) {
-    Object.assign(this, { hooks, log, client, signal, now, seen: { chats: new Map(), lists: new Set() } });
+  constructor({ hooks, log, client, signal, sent = new Map(), now = Date.now }) {
+    Object.assign(this, { hooks, log, client, signal, sent, now, seen: { chats: new Map(), lists: new Set() }, steps: new Map() });
   }
 
   // 这次读了什么，一句话，给「AI 操作记录」
@@ -83,6 +83,18 @@ class Api {
     ].filter(Boolean).join('，');
   }
 
+
+  // 在页面上点了、填了什么：一次调用记一条
+  did(id, what) {
+    const at = id ? `「${this.hooks.listAccounts().find((a) => a.id === id)?.name || id}」` : ' WAswitch 的窗口';
+    this.steps.set(at, [...(this.steps.get(at) || []), what]);
+    if (this.signal && this.signal.aborted) this.logSteps(); // 停下来以后才做完的那一下，单独记
+  }
+
+  logSteps() {
+    for (const [at, list] of this.steps) this.log.note({ op: 'operate', client: this.client, text: `在${at}里${list.slice(0, 20).join('、')}${list.length > 20 ? `……一共 ${list.length} 下` : ''}` });
+    this.steps.clear();
+  }
 
   // ---- 找账号、找对话 ----
   account(q) {
@@ -225,14 +237,14 @@ class Api {
     const r = await this.hooks.readMessages(acc.id, c, n);
     if (!r || !r.ok) {
       throw new Error(r && r.reason === 'not_open'
-        ? `「${acc.name}」这次读不到「${c.name}」的消息：WhatsApp 页面可能改版了，只能读正开着的那个对话。可以在 act 里用 wa.open 打开它再读，打开后客户会看到已读。`
+        ? `「${acc.name}」这次读不到「${c.name}」的消息：WhatsApp 页面可能改版了，只能读正开着的那个对话。可以在 act 里用 wa.open 打开它再读，打开后客户可能会看到已读。`
         : `「${acc.name}」读「${c.name}」失败：${readFail(r && r.reason)}。`);
     }
     this.seen.chats.set(`${acc.id}|${c.name}`, `「${c.name}」（${acc.name}）`);
     if (r.more && r.messages.length < n) {
-      this.warn?.(`「${c.name}」只读到 ${r.messages.length} 条，更早的 WhatsApp 还没载入。真的需要时在 act 里用 wa.open 打开它再读，打开后客户会看到已读。`);
+      this.warn?.(`「${c.name}」只读到 ${r.messages.length} 条，更早的 WhatsApp 还没载入。真的需要时在 act 里用 wa.open 打开它再读，打开后客户可能会看到已读。`);
     }
-    return r.messages.map((m) => ({ me: m.me, time: stamp(m.at), text: m.text, ...(m.sender ? { sender: m.sender } : {}) }));
+    return r.messages.map((m) => ({ me: m.me, time: stamp(m.at), text: m.text, ...(m.sender ? { sender: m.sender } : {}), ...(ACKS[m.ack] ? { status: ACKS[m.ack] } : {}) }));
   }
 
   // 按账号 + 号码找客户资料，返回 (accountId, number) => { tags?, note?, followUpAt? }
@@ -272,7 +284,7 @@ class Api {
   }
 
   async translate({ text, to, from, mode }) {
-    const body = String(text || '').slice(0, MAX_TEXT);
+    const body = fits(String(text || ''));
     if (!body.trim()) throw new Error('要翻译的文字是空的。');
     const target = normLang(to);
     if (!target) throw new Error(`不认识目标语言「${to || ''}」。可以用：${LANG_NAMES.join('、')}，或 en、de、fr 这类代码。`);
@@ -303,27 +315,41 @@ class Api {
     return `已切到「${acc.name}」。`;
   }
 
+  // 要打开、写草稿的那个对话。号码可以是还没聊过的（key 空着）
+  async target(acc, chat) {
+    const phone = looksLikePhone(chat) ? normalizePhone(chat) : '';
+    if (!phone) return this.chat(acc, chat);
+    const known = (await this.read(acc)).chats.filter((c) => !c.group && c.number === phone);
+    return known.length === 1 ? known[0] : { key: '', name: '', number: phone };
+  }
+
+  // 发给谁。发出去就收不回，所以不猜：名字要正好一样；号码要带国家码，没带的要和列表里的整个一样
+  async recipient(acc, chat) {
+    const r = await this.read(acc);
+    if (!looksLikePhone(chat)) {
+      if (r.source === 'visible') throw new Error(`「${acc.name}」这次只读得到列表最上面的对话，不知道有没有重名的，不能按名字发。请写手机号，带国家码。`);
+      const c = await this.chat(acc, chat);
+      if (fold(c.name) !== fold(chat)) throw new Error(`「${acc.name}」里没有名字正好是「${chat}」的对话，最像的是「${c.name}」${c.number ? `（+${c.number}）` : ''}。确认是这个人就写全名或手机号。`);
+      const same = r.chats.filter((x) => fold(x.name) === fold(c.name)); // 归档的也算：打开、放草稿时会先挑没归档的
+      if (same.length > 1) throw new Error(`「${acc.name}」里有 ${same.length} 个对话叫「${c.name}」${same.some((x) => x.archived) ? '（有归档的）' : ''}：${same.map((x) => plus(x.number) || (x.group ? '群' : '没有号码')).join('、')}。请写手机号，带国家码。`);
+      return c;
+    }
+    const full = /^[\s(]*(\+|00)[\s(]*[1-9]/.test(chat) && normalizePhone(chat);
+    const number = full || digits(chat);
+    const known = r.chats.filter((c) => !c.group && (c.number || (looksLikePhone(c.name) ? digits(c.name) : '')) === number);
+    if (known.length === 1) return full ? { ...known[0], number } : known[0];
+    if (!full) throw new Error(`「${chat}」要写全，带国家码，例如 +49 151 12345678。`);
+    return { key: '', name: '', number };
+  }
+
   async open({ account, chat }) {
     const acc = this.account(account);
     await this.ready(acc);
-    let phone = looksLikePhone(chat) ? normalizePhone(chat) : '';
-    let name = '';
-    if (!phone) {
-      const c = await this.chat(acc, chat);
-      if (!c.number) throw new Error(c.group ? '群暂时打不开，请用户自己点开。' : `「${c.name}」看不到手机号，打不开。请用户自己点开，或者填带国家码的手机号。`);
-      phone = c.number;
-      name = c.name;
-    }
-    const who = name ? `「${name}」（+${phone}）` : ` +${phone} `;
-    const r = await this.hooks.openChat({ accountId: acc.id, phone, client: this.client, signal: this.signal });
-    if (r.result === 'busy') throw new Error('窗口顶部还有一个请求在等用户处理，等用户处理完再试。');
-    if (r.result === 'gone' || r.result === 'failed') throw new Error(OPEN_FAIL[r.result === 'gone' ? 'gone' : r.reason] || OPEN_FAIL.no_chat);
-    if (r.result === 'pending') return `${r.why || '用户正在使用 WAswitch'}，已在窗口顶部问要不要打开。不用再调一次。`;
+    const c = await this.target(acc, chat);
+    await this.hooks.openChat(acc.id, c, { signal: this.signal });
     // 打开了客户就看到已读：做完马上记，脚本后来被停掉也有
-    this.log.note({ op: 'open', client: this.client, text: `打开了「${name || `+${phone}`}」（${acc.name}）` });
-    if (r.result === 'already') return `「${acc.name}」里${who}的对话本来就开着。`;
-    if (r.unconfirmed) return '已打开一个对话，但看不出号码，请用户看一眼是不是这个客户。';
-    return `已在「${acc.name}」打开${who}的对话${acc.mode === 'lite' && !r.found ? '（本机还没有聊天记录）' : ''}。`;
+    this.log.note({ op: 'open', client: this.client, text: `打开了「${nameOf(c)}」（${acc.name}）` });
+    return `已在「${acc.name}」打开${whoOf(c)}的对话。`;
   }
 
   async draft({ account, chat, text }) {
@@ -331,13 +357,118 @@ class Api {
     const body = cleanText(text);
     if (!body.trim()) throw new Error('草稿是空的。');
     await this.ready(acc);
-    const c = looksLikePhone(chat) ? { name: String(chat) } : await this.chat(acc, chat);
-    const r = await this.hooks.placeDraft({ accountId: acc.id, chat: c.name, text: body, client: this.client });
-    if (r.result === 'gone') throw new Error(OPEN_FAIL.gone);
-    if (r.result === 'busy') throw new Error('上一条草稿还在窗口顶部等用户处理，等用户处理完再放下一条。');
-    if (r.result === 'placed') this.log.note({ op: 'draft', client: this.client, text: `给「${c.name}」放了草稿（${acc.name}）` });
-    if (r.result === 'placed') return r.unconfirmed ? '草稿已粘贴，但没能确认它出现在输入框里，请用户看一眼。没有发送。' : `草稿已放进「${c.name}」的输入框，没有发送。`;
-    return `草稿在窗口顶部等用户点「放进输入框」${r.why ? `（${r.why}）` : ''}。没有发送，不用再调一次。`;
+    const c = await this.target(acc, chat);
+    await this.hooks.placeDraft(acc.id, c, body, { signal: this.signal });
+    this.log.note({ op: 'draft', client: this.client, text: `给「${nameOf(c)}」放了草稿（${acc.name}）` });
+    return `草稿已放进${whoOf(c)}的输入框（${acc.name}），没有发送。`;
+  }
+
+  // ---- 看页面、点页面 ----
+  // page 填账号就是它的 WhatsApp 页面；不填或 'WAswitch' 是软件自己的窗口
+  pageId(page) {
+    if (page === undefined || page === null || page === '' || fold(page) === 'waswitch') return '';
+    const acc = this.account(page);
+    if (acc.mode !== 'lite') return acc.id;
+    if (acc.active) return '';
+    throw new Error(`「${acc.name}」是轻量号，它的聊天在 WAswitch 自己的窗口里：先 wa.show('${acc.name}') 切过去，再看。`);
+  }
+
+  page({ page }) { return this.hooks.pageSee(this.pageId(page)); }
+
+  waitFor({ page, text, seconds }) {
+    if (!String(text || '').trim()) throw new Error('要写明等什么字出现。');
+    return this.hooks.pageWaitFor(this.pageId(page), text, seconds, { signal: this.signal });
+  }
+
+  async click({ page, target, right }) {
+    const id = this.pageId(page);
+    const r = await this.hooks.pageClick(id, needTarget(target), { signal: this.signal, right: right === true });
+    this.did(id, `点了「${r.name || target}」`);
+    return r.text;
+  }
+
+  async fill({ page, target, text }) {
+    const id = this.pageId(page);
+    const r = await this.hooks.pageFill(id, needTarget(target), cleanText(text), { signal: this.signal });
+    this.did(id, `填了「${r.name || target}」`);
+    return r.text;
+  }
+
+  async press({ page, key }) {
+    const id = this.pageId(page);
+    const text = await this.hooks.pagePress(id, key, { signal: this.signal });
+    this.did(id, `按了 ${key}`);
+    return text;
+  }
+
+  scroll({ page, direction, target }) {
+    if (direction !== undefined && !['up', 'down'].includes(direction)) throw new Error("direction 填 'up' 或 'down'。");
+    return this.hooks.pageScroll(this.pageId(page), direction || 'down', target, { signal: this.signal });
+  }
+
+  // ---- 发消息（send 工具） ----
+  // messages：[{ account, chat, text }]，或 { account, target }：点页面上已经准备好的发送按钮（转发、图片）
+  // 先把每一条都核对好，有一条不对就一条都不发。返回 { ok, text }
+  async send({ messages }) {
+    const list = Array.isArray(messages) ? messages : isObj(messages) ? [messages] : [];
+    if (!list.length) throw new Error('messages 要填要发的消息：[{ account, chat, text }]。');
+    if (list.length > SEND_MAX) throw new Error(`一次最多发 ${SEND_MAX} 条，这次有 ${list.length} 条。先让用户看过，再分几次。`);
+    const t0 = this.now();
+    for (const [k, v] of this.sent) if (t0 - v.at > RESEND_MS) this.sent.delete(k);
+    const bad = [];
+    const jobs = await Promise.all(list.map(async (m, i) => {
+      try {
+        if (!isObj(m)) throw new Error('要写成 { account, chat, text }。');
+        if (m.target) {
+          const page = this.pageId(m.account);
+          return { i, lane: page, where: page ? this.account(m.account).name : 'WAswitch', who: '页面上准备好的内容', run: async () => { const r = await this.hooks.pageClick(page, String(m.target), { signal: this.signal, send: true }); return { r: 'pressed', open: r.open }; } };
+        }
+        const acc = this.account(m.account);
+        const body = cleanText(m.text).trim();
+        if (!body) throw new Error('text 是空的。');
+        await this.ready(acc);
+        const c = await this.recipient(acc, m.chat);
+        const key = JSON.stringify([acc.id, c.number || c.key, body]); // 先用号码：没聊过的人发完才有 key，再叫一次时要认得出是同一条
+        return { i, lane: acc.id, where: acc.name, who: nameOf(c), body, key, run: async () => ({ r: await this.hooks.sendMessage(acc.id, c, body, { signal: this.signal }) }) };
+      } catch (e) { bad.push(`第 ${i + 1} 条：${e.message}`); return null; }
+    }));
+    jobs.forEach((j, i) => { if (j && j.key && jobs.findIndex((x) => x && x.key === j.key) !== i) bad.push(`第 ${i + 1} 条和前面的一模一样。`); });
+    if (bad.length) throw new Error(`一条都没发。\n${bad.join('\n')}`);
+
+    const lanes = new Map();
+    for (const j of jobs) lanes.set(j.lane, [...(lanes.get(j.lane) || []), j]);
+    const out = [];
+    const row = (j) => `${j.i + 1}. ${j.where}，${j.who}：${out[j.i] ? out[j.i].say : '正在发，不知道成没成，先用 wa.messages 看一眼。'}`;
+    const going = new Set();
+    this.progress = () => jobs.filter((j) => out[j.i] || going.has(j)).map(row).join('\n');
+    await Promise.all([...lanes.values()].map(async (lane) => {
+      for (const j of lane) { going.add(j); out[j.i] = await this.sendOne(j, t0); }
+    }));
+    const rows = jobs.map(row);
+    const left = jobs.filter((_j, i) => out[i].later).map((j) => j.i + 1);
+    if (left.length) rows.push(`时间到了，第 ${left.join('、')} 条还没轮到。接着发就把这几条再放进 send。`);
+    return { ok: out.every((x) => x.ok), text: rows.join('\n') };
+  }
+
+  async sendOne(j, t0) {
+    if (this.signal && this.signal.aborted) return { say: '没有发（已停止）。' };
+    const before = j.key && this.sent.get(j.key);
+    if (before && !before.done) return { say: '没有再发：上一次调用正在发这一条。过几秒用 wa.messages 看一眼。' };
+    if (before) {
+      const ago = `${Math.max(1, Math.round((this.now() - before.at) / 1000))} 秒前`;
+      return before.sure ? { ok: true, say: `没有再发：${ago}刚发过一模一样的。` } : { say: `没有再发：${ago}点过发送，没能确认发出去。先用 wa.messages 看一眼。` };
+    }
+    if (this.now() - t0 > SEND_BUDGET_MS) return { later: true, say: '还没发。' };
+    if (j.key) this.sent.set(j.key, { at: this.now(), done: false });
+    let done;
+    try { done = await j.run(); } catch (e) {
+      if (j.key) this.sent.delete(j.key);
+      return { say: `没有发。${e.message}` };
+    }
+    const how = SENT[done.r] || SENT.unknown;
+    if (j.key) this.sent.set(j.key, { at: this.now(), done: true, sure: how.ok });
+    this.log.note({ op: 'send', client: this.client, text: j.key ? `发给「${j.who}」（${j.where}）：${j.body.replace(/\s+/g, ' ').slice(0, 200)}` : `点了页面上的发送（${j.where}${done.open ? `，开着「${done.open}」的对话` : ''}）` });
+    return how;
   }
 
   saveCustomer(a) {
@@ -355,7 +486,7 @@ class Api {
     const acc = this.account(account);
     const to = String(name || '').trim().slice(0, 40);
     if (!to) throw new Error('新名字是空的。');
-    if (!this.hooks.renameAccount(acc.id, to)) throw new Error(OPEN_FAIL.gone);
+    if (!this.hooks.renameAccount(acc.id, to)) throw new Error(GONE);
     this.log.note({ op: 'account', client: this.client, text: `账号「${acc.name}」改名为「${to}」` });
     return `「${acc.name}」已改名为「${to}」。`;
   }
@@ -368,10 +499,20 @@ class Api {
       return `已删除「${acc.name}」。`;
     }
     if (r === 'busy') throw new Error('已经有一个确认框在等用户处理。');
-    if (r === 'not_found') throw new Error(OPEN_FAIL.gone);
+    if (r === 'not_found') throw new Error(GONE);
     throw new Error('用户没有点确认，账号保留。');
   }
 }
+
+const SENT = {
+  sent: { ok: true, say: '已发送。' },
+  pressed: { ok: true, say: '已点发送。用 wa.page 看一眼结果。' },
+  queued: { ok: true, say: '已点发送，消息在 WhatsApp 里排队，网络好了会自己发出去。不要重发。' },
+  unknown: { ok: false, say: '已点发送，但没能确认发出去。不要重发，先用 wa.messages 看一眼。' },
+};
+const nameOf = (c) => c.name || `+${c.number}`;
+const whoOf = (c) => (c.name ? `「${c.name}」${c.number && !looksLikePhone(c.name) ? `（+${c.number}）` : ''}` : ` +${c.number} `);
+const needTarget = (t) => { if (!String(t || '').trim()) throw new Error("要写明点什么：编号（如 '@12'），或上面的字。"); return String(t); };
 
 function stateOf(a) {
   if (a.status === 'error') return '有问题';
@@ -389,13 +530,19 @@ const METHODS = [
   { name: 'time', params: ['number'], doc: '按手机号算客户当地时间：place、localTime、weekday、part（night / morning / working_hours / evening）' },
   { name: 'replies', params: ['query', 'limit'], doc: '用户存的常用回复：title、text' },
   { name: 'translate', params: ['text', 'to', 'from', 'mode'], doc: '翻译一段文字，返回译文。to 如 en、de、中文' },
-  { name: 'open', act: true, params: ['account', 'chat'], doc: '打开对话（客户会看到已读，网页号会刷新一次页面）。连着开几个时一个一个来，中间隔几秒；只是要看消息用 wa.messages，不用打开' },
-  { name: 'draft', act: true, params: ['account', 'chat', 'text'], doc: '把写好的回复放进这个对话的输入框，不发送' },
+  { name: 'page', params: ['page'], doc: '页面现在的样子：一行一样东西，能点能填的前面有编号 @12。page 填账号是它的 WhatsApp 页面，不填是 WAswitch 自己的窗口' },
+  { name: 'waitFor', params: ['page', 'text', 'seconds'], doc: '等页面上出现这些字（默认最多 10 秒），返回那时的样子' },
+  { name: 'open', act: true, params: ['account', 'chat'], doc: '打开对话（客户可能会看到已读），不切换窗口。只是要看消息用 wa.messages，不用打开' },
+  { name: 'draft', act: true, params: ['account', 'chat', 'text'], doc: '把写好的回复放进这个对话的输入框，不发送。可以给几个对话各放一条' },
   { name: 'show', act: true, params: ['account'], doc: '窗口切到这个账号' },
   { name: 'saveCustomer', act: true, params: ['id', 'account', 'phone', 'name', 'tags', 'addTags', 'removeTags', 'note', 'appendNote', 'followUpAt'], doc: '新建或修改客户资料，给一个对象。给 id，或 account + phone；没有这个客户就新建。followUpAt 如 2026-11-03T10:00，空字符串清除。用户能撤销' },
   { name: 'addAccount', act: true, params: ['name'], doc: '打开「添加账号」，由用户保存和扫码' },
   { name: 'renameAccount', act: true, params: ['account', 'name'], doc: '改账号名字' },
   { name: 'removeAccount', act: true, params: ['account'], doc: '删除账号，软件会让用户点确认' },
+  { name: 'click', act: true, op: true, params: ['page', 'target', 'right'], doc: '点一下。target 填编号（@12）或上面的字；right 为 true 是右键' },
+  { name: 'fill', act: true, op: true, params: ['page', 'target', 'text'], doc: '把输入框里的字换成 text；下拉框填要选的那一项' },
+  { name: 'press', act: true, op: true, params: ['page', 'key'], doc: '按键：Enter、Escape、Tab、ArrowDown、PageDown、Backspace 等' },
+  { name: 'scroll', act: true, op: true, params: ['page', 'direction', 'target'], doc: "翻一屏：'down' 或 'up'。target 是要翻的那一块里的任何东西，不填翻最大的一块" },
 ];
 const BY_NAME = new Map(METHODS.map((m) => [m.name, m]));
 
@@ -416,9 +563,11 @@ function bind(method, args) {
 const signature = (m) => (m.name === 'saveCustomer' ? `wa.saveCustomer({ ${m.params.join(', ')} })` : `wa.${m.name}(${m.params.join(', ')})`);
 
 // 脚本里每次 wa.xxx(...) 都走这里
-async function callApi(api, name, args, { canAct }) {
+async function callApi(api, name, args, { canAct, canOperate }) {
   const m = BY_NAME.get(name);
-  if (!m) throw new Error(`没有 wa.${name}。能用的：${METHODS.filter((x) => canAct || !x.act).map((x) => x.name).join('、')}`);
+  if (!m && /^send/.test(name)) throw new Error('发消息用 send 工具，不能写在脚本里。');
+  if (!m) throw new Error(`没有 wa.${name}。能用的：${METHODS.filter((x) => (x.op ? canOperate : canAct || !x.act)).map((x) => x.name).join('、')}`);
+  if (m.op && !canOperate) throw new Error(`wa.${name} 直接点页面，要用 operate 工具。`);
   if (m.act && !canAct) throw new Error(`wa.${name} 会改东西，要用 act 工具。`);
   return api[name](bind(m, args));
 }

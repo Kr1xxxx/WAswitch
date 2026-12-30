@@ -48,7 +48,7 @@ async function checkBundle(bundle, tmp) {
   const client = new Client({ name: 'check-module', version: '1.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(st.url), { requestInit: { headers: { Authorization: `Bearer ${st.token}` } } }));
   const tools = await client.listTools();
-  check(tools.tools.map((t) => t.name).join() === 'look,act,guide', `打包文件的工具列表（${tools.tools.length} 个）`);
+  check(tools.tools.map((t) => t.name).join() === 'look,act,operate,send,guide', `打包文件的工具列表（${tools.tools.length} 个）`);
   await client.close();
   // 像 Claude Desktop 那样用打包文件 + 桥接参数启动
   const bridge = new Client({ name: 'check-bridge', version: '1.0.0' });
@@ -58,7 +58,7 @@ async function checkBundle(bundle, tmp) {
     env: { ...process.env, WASWITCH_TOKEN_FILE: st.tokenFile },
   }));
   const bt = await bridge.listTools();
-  check(bt.tools.map((t) => t.name).join() === 'look,act,guide', `打包文件当 stdio 桥接用（${bt.tools.length} 个工具）`);
+  check(bt.tools.map((t) => t.name).join() === 'look,act,operate,send,guide', `打包文件当 stdio 桥接用（${bt.tools.length} 个工具）`);
   await bridge.close();
   await ctl.close();
 }

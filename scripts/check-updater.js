@@ -49,6 +49,7 @@ check(/lastTypedAt/.test(busyFn) && /liteHost\.busy\(\)/.test(busyFn) && !/idleS
   check(away && !/idleSeconds\(/.test(away + work), 'main.js：自己装不用 idleSeconds()（它把窗口没焦点也算空闲）');
   check(away && !/notifier\.total\(\)|lastNewAt/.test(away + work), 'main.js：自己装不看未读、不看最近的新消息');
   check(/updateWorkReason\(\)/.test(away) && /page === 'editor'/.test(away) && /liteHost\.busy\(\)/.test(work) && /rebuilding\.size/.test(work) && /isLoading\(\)/.test(work), 'main.js：自己装要等发消息、扫码、加载、重建、编辑账号');
+  check(/if \(aiBusy\(\)\) return/.test(work) && /if \(aiDoing\) return/.test(busyFn) && /const aiBusy = \(\) => !!aiDoing \|\| Date\.now\(\) - aiAt < AI_QUIET_MS;/.test(mainSrc) && /const AI_QUIET_MS = 2 \* 60 \* 1000;/.test(mainSrc), 'main.js：AI 正在操作、或两分钟内操作过，不自己重启');
   check(/notifier\.total\(\) > 0/.test(idleFn) && /lastNewAt/.test(idleFn) && /updateIdleReason\(\)/.test(moveFn), 'main.js：搬数据还用 updateIdleReason（时机不变）');
   check(/idleReason: updateAwayReason,/.test(setup) && !/idleReason: updateIdleReason/.test(setup), 'main.js：Updater 的 idleReason 接 updateAwayReason');
 }

@@ -480,37 +480,23 @@ test('P0-5: chatOpener 锁屏拒绝跳页、McpController 锁屏停掉正在跑�
   const { createChatOpener } = require('../src/chat-open');
   const { McpController } = require('../src/mcp/server');
 
-  // 1) chatOpener 锁屏下拒绝 open 与 answer
+  // 1) chatOpener 锁屏下拒绝打开
   let navCount = 0;
-  let isLocked = true;
-  let req = null;
   const opener = createChatOpener({
     findAcc: () => ({ id: 'w1', name: 'A', mode: 'web' }),
     isLite: () => false,
-    locked: () => isLocked,
-    userBusy: () => false,
+    locked: () => true,
     problem: () => false,
     activate: () => {},
-    activateForUser: async () => {},
     webContents: () => ({}),
     waPage: { readChatPeer: async () => null, composeState: async () => ({ box: true, empty: true }) },
     navigate: () => { navCount += 1; return true; },
-    liteChats: () => [],
-    liteOpen: () => {},
-    request: () => req,
-    setRequest: (r) => { req = r; },
-    clearRequest: () => { req = null; },
     wait: async () => {},
   });
-  const lockedRes = await opener.open({ accountId: 'w1', phone: '4915123456789', client: 'c' });
-  assert.equal(lockedRes.result, 'failed', '锁屏下 AI 打开对话必须拒绝');
+  const lockedRes = await opener.openForUser({ accountId: 'w1', phone: '4915123456789', quiet: true });
+  assert.equal(lockedRes.result, 'failed', '锁屏下打开对话必须拒绝');
   assert.equal(lockedRes.reason, 'locked');
   assert.equal(navCount, 0);
-
-  // answer 在锁屏时也拒绝跳页
-  req = { kind: 'open', id: 'w1', phone: '4915123456789', warn: false };
-  await opener.answer(true);
-  assert.equal(navCount, 0, '锁屏下 answer(true) 不得跳转页面');
 
   // 2) McpController.halt() 与 clearForPersonChange()
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-p0-5-'));
@@ -1016,25 +1002,18 @@ test('P1-11: openWeb 拒绝异客/群聊/未跳转旧 DOM 误报 opened，editor
     const opener = createChatOpener({
       findAcc: () => ({ id: 'w1', name: 'A', mode: 'web' }),
       isLite: () => false,
-      userBusy: () => false,
       problem: () => false,
       activate: () => {},
-      activateForUser: async () => {},
       webContents: () => ({}),
       waPage: {
         readChatPeer: async () => (navDone ? afterPeer : beforePeer),
         composeState: async () => ({ box: true, empty: true }),
       },
       navigate: () => { navDone = true; return true; },
-      liteChats: () => [],
-      liteOpen: () => {},
-      request: () => null,
-      setRequest: () => {},
-      clearRequest: () => {},
       wait: async (ms) => { t += ms; },
       now: () => t,
     });
-    return opener.open({ accountId: 'w1', phone: '4915199999999', client: 'c' });
+    return opener.openForUser({ accountId: 'w1', phone: '4915199999999' });
   };
 
   const rOther = await runOpenWeb(null, { title: 'Bob', chat: '447700900001@c.us', msgIds: [] });

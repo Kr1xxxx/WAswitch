@@ -6,7 +6,7 @@
 //   - 主进程确认双采样位置稳定、缩放换算与视图边界一致、账号可见未锁后，通过原生输入管道（wc.sendInputEvent）发一次 mouseMove→mouseDown→mouseUp。
 //   - 点后轮询验真右侧顶栏（含非群与号码校验），绝不点第二次；任何前置不满足或验真失败回退旧跳转路径，被打断（锁屏/切号/新点击）立即中止不回退。
 const { quickKeyOf, withTimeout } = require('./unreplied');
-const { jidNumber } = require('./draft-place');
+const { jidNumber } = require('./chat-match');
 
 const QUICK_SCAN_MS = 800; // 单次隔离世界扫描超时
 const QUICK_SHOW_MS = 300; // 激活后等页面变可见（hidden 时每 100ms 重扫，最多 3 次）

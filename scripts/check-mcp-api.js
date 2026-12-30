@@ -1,5 +1,5 @@
 // AI 脚本里能用的每个函数（wa.xxx，src/mcp/api.js）的自检：不需要 Electron，用假的聊天、话术、翻译，和真的客户名单存储。
-// 检查：参数两种写法、找账号和对话（重名、号码写法）、没回的客户算得对不对、客户时间、话术、翻译、打开对话、草稿、
+// 检查：参数两种写法、找账号和对话（重名、号码写法）、没回的客户算得对不对、客户时间、话术、翻译、打开对话、草稿、点页面、发消息、
 // 客户资料的新建和修改、AI 操作记录的撤销。
 // 运行：node scripts/check-mcp-api.js（npm run check:mcp 里也会跑）
 const fs = require('fs');
@@ -33,7 +33,7 @@ async function main() {
   ];
   const store = new Records(dir, 'customers');
   const findAcc = (id) => accounts.find((a) => a.id === id && !a.parked);
-  const st = { calls: [], tr: [], trBusy: 0, trMax: 0, open: { result: 'opened' }, draft: { result: 'placed' }, remove: 'removed', act: 'done', source: 'all', msgs: null };
+  const st = { calls: [], tr: [], trBusy: 0, trMax: 0, fail: '', sent: {}, remove: 'removed', act: 'done', source: 'all', msgs: null };
   const chats = {
     a1: [
       chat('Jürgen Müller', '491701234567', { text: 'Preis?', at: ago(5), since: ago(200), unread: 3, recent: [{ me: true, at: ago(300), text: 'Hi' }, { me: false, at: ago(200), text: 'Hallo' }, { me: false, at: ago(5), text: 'Preis?' }] }),
@@ -68,8 +68,24 @@ async function main() {
       return st.trAnswer || { text: `[${a.target}] ${a.text}`, warn: [] };
     },
     activate: (id) => { st.calls.push(['activate', id]); return st.act; },
-    openChat: async (a) => { st.calls.push(['openChat', a.accountId, a.phone]); return st.open; },
-    placeDraft: async (a) => { st.calls.push(['placeDraft', a.accountId, a.chat, a.text]); return st.draft; },
+    openChat: async (id, c) => { if (st.fail) throw new Error(st.fail); st.calls.push(['openChat', id, c.key || c.number]); },
+    placeDraft: async (id, c, text) => { st.calls.push(['placeDraft', id, c.name, text]); },
+    sendMessage: async (id, c, text) => {
+      const r = st.sent[text] || 'sent';
+      st.calls.push(['send', id, c.key || c.number, text]);
+      st.busy = (st.busy || new Map()).set(id, (st.busy?.get(id) || 0) + 1);
+      st.most = Math.max(st.most || 0, st.busy.get(id));
+      await new Promise((x) => setTimeout(x, 5));
+      st.busy.set(id, st.busy.get(id) - 1);
+      if (r instanceof Error) throw r;
+      return r;
+    },
+    pageSee: async (id) => { st.calls.push(['page', id]); return `页面 ${id}`; },
+    pageWaitFor: async (id, text, s) => { st.calls.push(['waitFor', id, text, s]); return `页面 ${id}`; },
+    pageClick: async (id, target, o) => { st.calls.push(['click', id, target, !!o.send]); return { name: '归档', text: '点完', open: o.send ? 'Done' : '' }; },
+    pageFill: async (id, target, text) => { st.calls.push(['fill', id, target, text]); return { name: '搜索', text: '填完' }; },
+    pagePress: async (id, key) => { st.calls.push(['press', id, key]); return '按完'; },
+    pageScroll: async (id, dir, target) => { st.calls.push(['scroll', id, dir, target]); return '翻完'; },
     openAddAccount: (a) => { st.calls.push(['openAddAccount', a.name]); return st.act; },
     renameAccount: (id, name) => { findAcc(id).name = name; return true; },
     removeAccount: async (id, o) => { st.calls.push(['removeAccount', id, o.timeoutMs]); return st.remove; },
@@ -79,7 +95,7 @@ async function main() {
   const api = new Api({ hooks, log, client: 'AGY', now: () => NOW });
   let notes = [];
   api.warn = (m) => notes.push(m);
-  const wa = Object.fromEntries(METHODS.map((m) => [m.name, (...args) => { notes = []; return callApi(api, m.name, JSON.parse(JSON.stringify(args)), { canAct: true }); }]));
+  const wa = Object.fromEntries(METHODS.map((m) => [m.name, (...args) => { notes = []; return callApi(api, m.name, JSON.parse(JSON.stringify(args)), { canAct: true, canOperate: true }); }]));
   const err = async (p) => { try { await p; return ''; } catch (e) { return e.message; } };
   const last = () => st.calls[st.calls.length - 1];
 
@@ -87,7 +103,7 @@ async function main() {
   check(METHODS.every((m) => typeof Api.prototype[m.name] === 'function'), '表里每个函数都做好了');
   check(eq(await wa.chats('Sales DE', 'Jürgen'), await wa.chats({ account: 'Sales DE', query: 'Jürgen' })) && eq(await wa.chats('Sales DE', { query: 'Jürgen' }), await wa.chats('a1', 'jurgen')), '参数按顺序给、给对象、混着给都一样；账号填名字或 id');
   check(/没有「acount」这个参数。写法：wa\.chats/.test(await err(wa.chats({ acount: 'x' }))) && /参数太多/.test(await err(wa.show('a', 'b'))), '参数写错时给出正确写法');
-  check(/没有 wa\.send/.test(await err(callApi(api, 'send', [], { canAct: true }))), '没有的函数：列出能用的');
+  check(/没有 wa\.reply。能用的：accounts/.test(await err(callApi(api, 'reply', [], { canAct: true }))) && /用 send 工具/.test(await err(callApi(api, 'send', [], { canAct: true, canOperate: true }))) && /要用 operate 工具/.test(await err(callApi(api, 'click', ['', '@1'], { canAct: true }))), '没有的函数：列出能用的；发消息、点页面说明用哪个工具');
   check((await wa.accounts()).map((a) => a.state).join() === '在线,在线,要重新扫码', '账号状态');
   check((await wa.messages('sales de', 'Jürgen Müller')).length === 1, '「Sales DE」和「Sales DE 2」都有时，名字完全一样的算');
   check(/有 3 个账号对得上「sales」/.test(await err(wa.show('sales'))) && /没有叫「x」/.test(await err(wa.show('x'))) && /要写明哪个账号/.test(await err(wa.show())), '账号对不准时列出来');
@@ -166,21 +182,87 @@ async function main() {
 
   // ---------- 动手 ----------
   const did = await wa.open('a1', 'Jürgen');
-  check(eq(last(), ['openChat', 'a1', '491701234567']) && /已在「Sales DE」打开「Jürgen Müller」（\+491701234567）的对话/.test(did), `按名字打开对话，换成号码，返回里写明打开的是谁（${did}）`);
+  check(eq(last(), ['openChat', 'a1', '491701234567@c.us']) && /已在「Sales DE」打开「Jürgen Müller」（\+491701234567）的对话/.test(did), `按名字打开对话，返回里写明打开的是谁（${did}）`);
   await wa.open('a1', '+49 (0)151 999 88 77'.replace('(0)', ''));
   check(eq(last(), ['openChat', 'a1', '491519998877']), '按号码打开，还没聊过的也行');
-  check(/看不到手机号/.test(await err(wa.open('a1', 'Hidden number'))) && /群暂时打不开/.test(await err(wa.open('a1', 'Messe Berlin Team'))), '没有号码的、群：说明请用户自己点开');
-  st.open = { result: 'pending', why: '用户正在打字' };
-  check(/已在窗口顶部问要不要打开。不用再调一次/.test(await wa.open('a1', 'Done')), '用户在忙时改为窗口顶部问，叫 AI 不要重复调');
-  st.open = { result: 'failed', reason: 'no_chat' };
-  check(/没有注册 WhatsApp/.test(await err(wa.open('a1', 'Done'))), '打不开时说明原因');
-  st.open = { result: 'failed', reason: 'locked' };
-  check(/聊天已锁定/.test(await err(wa.open('a1', 'Done'))), '锁着时说明是锁定了，不说成没注册 WhatsApp');
+  await wa.open('a1', '+49 170 1234567');
+  check(eq(last(), ['openChat', 'a1', '491701234567@c.us']), '号码聊过的，就是列表里那个对话');
+  await wa.open('a1', 'Messe Berlin Team');
+  check(eq(last(), ['openChat', 'a1', 'Messe Berlin Team']), '群也打得开');
+  st.fail = '用户正在用「Sales DE」的 WhatsApp 页面，先没动。';
+  check(await err(wa.open('a1', 'Done')) === st.fail, '打不开时把原因原样告诉 AI');
+  st.fail = '';
   check(['+49 151 2345678', '0049 (151) 234-5678', '49.151.2345678'].every((x) => normalizePhone(x) === '491512345678')
     && ['0151 2345678', '+49 151 abc', '49151&text=hi', '+1 23'].every((x) => normalizePhone(x) === ''), '号码整理：带国家码的几种写法都认，0 开头的本地写法、带字母符号的、太短的不认');
   check(/没有发送/.test(await wa.draft('a1', 'Jürgen Müller', 'Hi\r\nthere\u202E')) && eq(last(), ['placeDraft', 'a1', 'Jürgen Müller', 'Hi\nthere']), '草稿放进输入框、没有发送；去掉隐藏字符，换行统一');
-  st.draft = { result: 'busy' };
-  check(/等用户处理完再放下一条/.test(await err(wa.draft('a1', 'Done', 'x'))) && /草稿是空的/.test(await err(wa.draft('a1', 'Done', ' '))), '上一条还没处理、草稿是空的：说明');
+  check(/草稿是空的/.test(await err(wa.draft('a1', 'Done', ' '))), '草稿是空的：说明');
+
+  // ---------- 看页面、点页面 ----------
+  await wa.page();
+  check(eq(last(), ['page', '']) && await wa.page('WAswitch') === '页面 ' && await wa.page('Sales DE') === '页面 a1', '不填或填 WAswitch 是软件自己的窗口，填账号是它的 WhatsApp 页面');
+  check(/先 wa\.show\('Sales FR'\) 切过去/.test(await err(wa.page('Sales FR'))), '轻量号的聊天在软件自己的窗口里：说明先切过去');
+  findAcc('a2').active = true;
+  check(await wa.page('Sales FR') === '页面 ', '正显示着的轻量号：就是软件自己的窗口');
+  findAcc('a2').active = false;
+  check(await wa.click('a1', '@12') === '点完' && await wa.fill('a1', '搜索', 'Anna\u202E') === '填完' && eq(last(), ['fill', 'a1', '搜索', 'Anna']) && await wa.press('a1', 'Enter') === '按完' && await wa.scroll('a1') === '翻完' && eq(last().slice(0, 3), ['scroll', 'a1', 'down']), '点、填、按键、翻页');
+  check(/要写明点什么/.test(await err(wa.click('a1'))) && /'up' 或 'down'/.test(await err(wa.scroll('a1', 'left'))) && /等什么字/.test(await err(wa.waitFor('a1'))), '参数不对时说明');
+  api.logSteps();
+  check(log.view()[0].text === '在「Sales DE」里点了「归档」、填了「搜索」、按了 Enter', `点了什么记成一条（${log.view()[0].text}）`);
+
+  // ---------- 发消息 ----------
+  const send = (messages) => api.send({ messages });
+  const sends = () => st.calls.filter((c) => c[0] === 'send').map((c) => c.slice(1));
+  let s = await send([{ account: 'a1', chat: 'Jürgen Müller', text: 'Hallo\u202E\r\nJürgen ' }, { account: 'a1', chat: '+49 151 999 88 77', text: 'Hi' }, { account: 'Sales FR', chat: 'Claire Dubois', text: 'Bonjour' }]);
+  check(s.ok && eq(sends().sort(), [['a1', '491701234567@c.us', 'Hallo\nJürgen'], ['a1', '491519998877', 'Hi'], ['a2', '33612345678@c.us', 'Bonjour']].sort()) && st.most === 1, `几条一起发：同一个号一条一条来，不同的号同时发（${s.text.replace(/\n/g, ' | ')}）`);
+  const n0 = sends().length;
+  const none = async (list, want, what) => { const m = await err(send(list)); check(/一条都没发/.test(m) && want.test(m) && sends().length === n0, `${what}（${m.replace(/\n/g, ' | ')}）`); };
+  await none([{ account: 'a1', chat: 'Done', text: 'x' }, { account: 'a1', chat: 'Jürgen', text: 'x' }], /第 2 条：.*没有名字正好是「Jürgen」的对话，最像的是「Jürgen Müller」/, '名字只写了一部分：不猜，一条都不发');
+  await none([{ account: 'a1', chat: 'Anna Weber', text: 'x' }], /有 2 个对话/, '重名：不猜');
+  await none([{ account: 'Sales DE 2', chat: 'Done', text: 'x' }], /要重新扫码/, '掉线的号');
+  await none([{ account: 'a1', chat: 'Done', text: ' ' }], /text 是空的/, '没有字');
+  await none([{ account: 'a1', chat: 'Done', text: 'x' }, { account: 'a1', chat: '+49 155 5555555', text: 'x' }], /第 2 条和前面的一模一样/, '同一个人同一段写了两遍');
+  check(/最多发 20 条，这次有 21 条/.test(await err(send(Array.from({ length: 21 }, (_, i) => ({ account: 'a1', chat: 'Done', text: `${i}` }))))) && /messages 要填/.test(await err(send([]))) && sends().length === n0, '一次太多、没填：说明');
+  Object.assign(st.sent, { Q: 'queued', U: 'unknown', E: new Error('找不到发送按钮，没有发。') });
+  s = await send(['Q', 'U', 'E', 'ok'].map((text) => ({ account: 'a1', chat: 'Done', text })));
+  check(!s.ok && /1\. .*排队.*不要重发/.test(s.text) && /2\. .*没能确认发出去。不要重发/.test(s.text) && /3\. .*没有发。找不到发送按钮/.test(s.text) && /4\. .*已发送/.test(s.text), `有的没成也接着发后面的，逐条说清（${s.text.replace(/\n/g, ' | ')}）`);
+  delete st.sent.E;
+  s = await send(['U', 'E'].map((text) => ({ account: 'a1', chat: 'Done', text })));
+  check(!s.ok && /1\. .*没有再发：1 秒前点过发送，没能确认发出去/.test(s.text) && /2\. .*已发送/.test(s.text) && sends().filter((x) => x[2] === 'U').length === 1, '没确认的不会再发一次，肯定没发的可以再发');
+  const one = async (m) => send([{ account: 'a1', text: 'Hi', ...m }]);
+  await one({ chat: '+31 6 12345678' });
+  chats.a1.push(chat('Pieter', '31612345678', { me: true, since: 0 }));
+  s = await one({ chat: '+31 6 12345678' });
+  const s2 = await one({ chat: 'Pieter' });
+  check(/没有再发/.test(s.text) && /没有再发/.test(s2.text) && sends().filter((x) => x[1].startsWith('31612345678')).length === 1, `没聊过的号码发完就有了对话，再叫一次认得出是同一条（${s.text}）`);
+  // 新对话记成了隐私编号，内存里查不到号码，只有名字是号码
+  await one({ chat: '+31 6 87654321' });
+  chats.a1.push({ ...chat('+31 6 87654321', '', { me: true, since: 0 }), key: '99887766@lid' });
+  s = await one({ chat: '+31 6 87654321' });
+  check(/没有再发/.test(s.text) && sends().filter((x) => /31687654321|99887766/.test(x[1])).length === 1, `新对话查不到号码也认得出是同一条（${s.text}）`);
+  {
+    const n = sends().length;
+    const no = async (list, want, what) => { const m = await err(send(list)); check(/一条都没发/.test(m) && want.test(m) && sends().length === n, `${what}（${m.replace(/\n/g, ' | ')}）`); };
+    chats.a1.push(chat('Pieter', '31699999999', { archived: true, me: true, since: 0 }));
+    await no([{ account: 'a1', chat: 'Pieter', text: 'x' }], /有 2 个对话叫「Pieter」（有归档的）：\+31612345678、\+31699999999/, '重名的那个已归档：也不猜');
+    await no([{ account: 'a1', chat: '0170 1234567', text: 'x' }], /带国家码/, '0 开头的本地写法，末尾和列表里的人一样：不猜，不发');
+    await no([{ account: 'a1', chat: '(479) 912-34567', text: 'x' }], /带国家码/, '没写 + 的号码，列表里也没有：不当成国家码 47 发给陌生人');
+    await no([{ account: 'a1', chat: '+0170 1234567', text: 'x' }], /带国家码/, '+ 后面是 0：不发');
+    await no([{ account: 'a1', chat: 'Done', text: 'a'.repeat(4001) }], /有 4001 个字，一次最多 4000 个/, '太长：不发，不悄悄截断');
+    check(/有 4001 个字/.test(await err(wa.draft('a1', 'Done', 'a'.repeat(4001)))) && /有 4001 个字/.test(await err(wa.translate('a'.repeat(4001), 'en'))), '草稿、翻译太长也说明');
+    st.source = 'visible';
+    await no([{ account: 'a1', chat: 'Done', text: 'x' }], /不能按名字发。请写手机号/, '只读得到看得见的对话：不按名字发');
+    s = await one({ chat: '49 155 5555555', text: 'whole' });
+    check(s.ok && eq(sends().at(-1), ['a1', '491555555555@c.us', 'whole']), '没写 +，但和列表里的整个一样：认得出');
+    st.source = 'all';
+    s = await send([{ account: 'a1', target: '@42' }]);
+    check(s.ok && log.view()[0].text === '点了页面上的发送（Sales DE，开着「Done」的对话）', `点页面上的发送，记下是在哪个对话里（${log.view()[0].text}）`);
+  }
+  {
+    let clock = NOW;
+    const slow = new Api({ hooks: { ...hooks, sendMessage: async (...a) => { clock += 15000; return hooks.sendMessage(...a); } }, log, client: 'AGY', now: () => clock });
+    s = await slow.send({ messages: ['1', '2', '3', '4', '5'].map((text) => ({ account: 'a1', chat: 'Done', text: `slow ${text}` })) });
+    check(!s.ok && /第 4、5 条还没轮到。接着发就把这几条再放进 send/.test(s.text) && sends().filter((x) => /^slow/.test(x[2])).length === 3, 'AI 软件等不了太久：到点没轮到的退回去，说明接着发哪几条');
+  }
   check(/已切到「Sales FR」/.test(await wa.show('Sales FR')) && eq(last(), ['activate', 'a2']), '切换账号');
   st.act = 'pending';
   check(/用户正在打字/.test(await wa.show('a1')) && /用户正在打字/.test(await wa.addAccount('New')), '用户在打字时不抢，改成问');
@@ -225,8 +307,10 @@ async function main() {
   check(!wrong.length && JSON.stringify(store.list()) === before, `${errs.length} 种错误写法都说明原因，客户名单没变 ${wrong.join('；')}`);
 
   // ---------- 记录：读了什么、放了什么草稿、改了什么账号 ----------
-  const words = log.view().filter((e) => e.text).map((e) => e.text);
-  check(eq(words.slice().sort(), ['打开了「+491519998877」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '给「Jürgen Müller」放了草稿（Sales DE）', '账号「Sales FR」改名为「France」', '删除了账号「France」'].sort()), `打开对话、放草稿、改账号名、删账号都有记录（${words.join('；')}）`);
+  const all = log.view().filter((e) => e.text).map((e) => e.text);
+  const words = all.filter((x) => !/^(发给|在「|点了)/.test(x));
+  check(all.includes('发给「Claire Dubois」（Sales FR）：Bonjour') && all.filter((x) => /^发给/.test(x)).length === sends().length - 1, '发了什么都有记录，没发成的不记');
+  check(eq(words.slice().sort(), ['打开了「+491519998877」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Messe Berlin Team」（Sales DE）', '给「Jürgen Müller」放了草稿（Sales DE）', '账号「Sales FR」改名为「France」', '删除了账号「France」'].sort()), `打开对话、放草稿、改账号名、删账号都有记录（${words.join('；')}）`);
   {
     const one = new Api({ hooks, log, client: 'AGY', now: () => NOW });
     for (const c of ['Jürgen Müller', 'Archived', 'Muted', 'Done', 'Done']) await one.messages({ account: 'a1', chat: c });

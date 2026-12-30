@@ -2270,8 +2270,8 @@ async function readOwnNumber(wc) {
 // 只移动焦点和光标，不打字、不按键、不改页面内容。调用前先 wc.focus()：页面没有焦点时 focus() 的焦点事件要等页面拿到焦点才发，
 // 弹窗把焦点拉回去这种情况就查不出来，所以先等页面真的有了焦点（最多约 300 毫秒）。
 // 返回 'compose'（光标在输入框里了）| 'none'（没有打开对话，或输入框看不见）| 'other'（放不进去，比如被弹窗挡住）| 'unknown'（页面在加载或读不到）
-const FOCUS_COMPOSE_CODE = `(async () => {
-  for (let i = 0; i < 20 && !document.hasFocus(); i += 1) await new Promise((r) => setTimeout(r, 15));
+const FOCUS_COMPOSE_CODE = (wait) => `(async () => {
+  for (let i = 0; i < ${wait} && !document.hasFocus(); i += 1) await new Promise((r) => setTimeout(r, 15));
   let box = null;
   for (const s of ${JSON.stringify(SELECTORS.composeBox)}) {
     for (const el of document.querySelectorAll(s)) {
@@ -2300,9 +2300,10 @@ const FOCUS_COMPOSE_CODE = `(async () => {
   return 'compose';
 })()`;
 
-async function focusCompose(wc) {
+// wait：最多等页面拿到焦点等几轮（每轮 15 毫秒）。AI 在后台打字时页面一直没有焦点，不等
+async function focusCompose(wc, wait = 20) {
   if (!wc || wc.isDestroyed() || wc.isLoading()) return 'unknown';
-  const res = await runIsolated(wc, FOCUS_COMPOSE_CODE, { timeout: TIMEOUTS.short, caller: 'focusCompose' });
+  const res = await runIsolated(wc, FOCUS_COMPOSE_CODE(wait), { timeout: TIMEOUTS.short, caller: 'focusCompose' });
   return res.ok && ['compose', 'none', 'other'].includes(res.value) ? res.value : 'unknown';
 }
 

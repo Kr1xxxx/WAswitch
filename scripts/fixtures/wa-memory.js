@@ -24,7 +24,7 @@ module.exports = function install({ shape, chats, contacts = [], bulk = null }) 
   const msgModel = (jid, m) => {
     seq += 1;
     const id = { id: m.id || `MSG${String(seq).padStart(6, '0')}`, fromMe: !!m.me, remote: wid(jid) };
-    return model({ id, type: m.type || 'chat', t: m.t, body: m.body, caption: m.caption, filename: m.filename, author: m.author ? wid(m.author) : undefined, notifyName: m.notifyName });
+    return model({ id, type: m.type || 'chat', t: m.t, body: m.body, caption: m.caption, filename: m.filename, author: m.author ? wid(m.author) : undefined, notifyName: m.notifyName, ack: m.ack });
   };
   const chatModels = chats.map((c) => {
     const inChat = (c.msgs || []).map((m) => msgModel(c.jid, m));

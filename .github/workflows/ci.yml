@@ -43,15 +43,17 @@ jobs:
       - run: bash scripts/ci-xvfb.sh
       - name: MCP 自检
         run: npm run check:mcp
-      - name: MCP 起草回复自检（真粘贴，确认不发送）
+      - name: 往输入框里放字自检（真粘贴，确认不发送）
         run: xvfb-run -a npx electron --no-sandbox scripts/check-draft.js
       - name: AI 不点开对话读聊天自检（仿的 WhatsApp 页面，只读、不点不滚、读不到时退回看得见的）
         run: xvfb-run -a npx electron --no-sandbox scripts/check-ai-read.js
+      - name: AI 点页面、放草稿、发消息自检（会动的仿 WhatsApp 页面，发给对的人、只发一次、用户一动就停）
+        run: xvfb-run -a npx electron --no-sandbox scripts/check-ai-page.js
       - name: AI 脚本隔离自检（没有 Node、没有网络、卡住能停）
         run: xvfb-run -a npx electron --no-sandbox scripts/check-mcp-sandbox.js
       - name: 「连接 AI 软件」窗口自检（开关、连接、允许、不溢出）
         run: xvfb-run -a -s "-screen 0 1920x1200x24" npx electron --no-sandbox scripts/check-mcp-settings-ui.js
-      - name: 真的软件连 AGY、Codex 走一遍（连接、谁没回、锁屏、重启、断开）
+      - name: 真的软件连 AGY、Codex 走一遍（连接、谁没回、发消息、操作每一页、停止、锁屏、重启、断开）
         run: xvfb-run -a -s "-screen 0 1920x1200x24" node scripts/check-mcp-app.js
       - name: 翻译自检
         run: npm run check:translate

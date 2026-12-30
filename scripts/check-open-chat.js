@@ -1,17 +1,14 @@
 // 按号码打开对话（src/chat-open.js）自检：不需要 Electron、不需要 WhatsApp 账号，用假的数据跑一遍。
-// AI 那边（act 里的 wa.open）的参数和说明在 check-mcp-api.js 里查。
 // 检查：
-//   AI 打开（open）：用户在打字时只在顶部问、不切号不跳转；网页版已经开着不刷新；
-//            输入框里有没发的字先问；正常时切号 + 跳到 /send?phone=号码（网址里没有文字）并确认对话出现；
-//            看不出号码时算“没确认”；等不到对话时报失败；轻量模式选中已有对话、没有时开空对话、不选群；
-//            连着打开几个时排队，同一个号隔几秒；横幅里点“打开”/“忽略”；起草草稿在等时不覆盖；页面有问题时不开；代码里没有注入、按键、发送。
-//   客户资料页的「开聊」（openForUser + normalizePhone）：用户在打字也直接开、输入框有字先停下、force 才跳、
-//            轻量号不开、号码整理认 wa.me 链接和 (0)。
+//   AI 接口用的（quiet）：已经开着不刷新；跳到 /send?phone=号码（网址里没有文字）并确认对话出现；不切号；
+//            看不出号码时算“没确认”；等不到对话时报失败；同一个号一次一个；页面有问题时不开；代码里没有注入、按键、发送。
+//            AI 在左侧列表里点开对话、核对是谁，在 check-ai-page.js 里查。
+//   「开聊」（openForUser + normalizePhone）：输入框有字先停下、force 才跳、轻量号不开、号码整理认 wa.me 链接和 (0)。
 // 运行：node scripts/check-open-chat.js（npm run check:mcp 会一起跑）
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createChatOpener, sendUrl, WEB_WAIT_MS, AI_GAP_MS, normalizePhone: userPhone } = require('../src/chat-open');
+const { createChatOpener, sendUrl, WEB_WAIT_MS, normalizePhone: userPhone } = require('../src/chat-open');
 const { parsePhone, ccOf } = require('../src/phone-parse');
 const { createOpenHistory, shownOpens, KEEP: OPEN_KEEP } = require('../src/open-history');
 
@@ -20,18 +17,15 @@ const check = (ok, text) => { console.log(`${ok ? '通过' : '失败'}：${text}
 
 // ---------- 主进程这边：chat-open.js ----------
 
-// 假的 main.js：记录切号、跳转、选中、横幅；页面读到的“当前对话”和“输入框”由测试设置
+// 假的 main.js：记录切号、跳转；页面读到的“当前对话”和“输入框”由测试设置
 function fakeDeps(opts = {}) {
   const st = {
     accounts: { w1: { id: 'w1', mode: 'web' }, l1: { id: 'l1', mode: 'lite' } },
-    busy: false,
     problems: new Set(),
     peer: null, // 网页版当前打开的对话 { title, chat }
     peerAfterNav: null, // 跳转后出现的对话
     compose: { box: true, empty: true },
-    liteChats: [],
-    activated: [], userActivated: [], navigated: [], liteOpened: [], reads: 0,
-    request: null, requestMs: 0,
+    activated: [], navigated: [], reads: 0,
     clock: 1_000_000,
     loaded: true,
     ...opts,
@@ -40,10 +34,8 @@ function fakeDeps(opts = {}) {
   const deps = {
     findAcc: (id) => st.accounts[id] || null,
     isLite: (acc) => acc.mode === 'lite',
-    userBusy: () => st.busy,
     problem: (id) => st.problems.has(id),
     activate: (id) => st.activated.push(id),
-    activateForUser: async (id) => { st.userActivated.push(id); },
     webContents: () => (st.loaded ? wc : null),
     waPage: {
       readChatPeer: async () => { st.reads += 1; return st.peer; },
@@ -55,11 +47,6 @@ function fakeDeps(opts = {}) {
       setImmediate(() => { st.peer = st.peerAfterNav; });
       return true;
     },
-    liteChats: () => st.liteChats,
-    liteOpen: (id, jid) => st.liteOpened.push({ id, jid }),
-    request: () => st.request,
-    setRequest: (req, ms) => { st.request = req; st.requestMs = ms; },
-    clearRequest: () => { st.request = null; },
     wait: async (ms) => { st.clock += ms; await new Promise((r) => setImmediate(r)); },
     now: () => st.clock,
   };
@@ -69,121 +56,59 @@ function fakeDeps(opts = {}) {
 const NUM = '4915123456789';
 
 async function checkOpener() {
-  // 用户在打字：只在顶部问
-  {
-    const { st, opener } = fakeDeps({ busy: true });
-    const r = await opener.open({ accountId: 'w1', phone: NUM, client: 'Claude' });
-    check(r.result === 'pending' && /打字/.test(r.why), '用户在打字：返回 pending，说明原因');
-    check(st.request && st.request.kind === 'open' && st.request.phone === NUM && !st.request.warn, '用户在打字：窗口顶部出现“AI 想打开对话”');
-    check(!st.activated.length && !st.navigated.length && st.reads === 0, '用户在打字：不切号、不跳转、不读页面');
-    const r2 = await opener.open({ accountId: 'w1', phone: NUM, client: 'Claude' });
-    check(r2.result === 'busy', '顶部已有打开请求在等：新的直接拒绝，不覆盖');
-    // 用户点“打开”：输入框是空的 → 切号（给焦点）+ 跳转
-    st.peerAfterNav = { title: '+49 151 23456789', chat: `${NUM}@c.us` };
-    await opener.answer(true);
-    check(st.userActivated[0] === 'w1' && st.navigated.length === 1 && st.request === null, '用户点“打开”：切到这个号并跳转，横幅消失');
-  }
-  // 用户点“忽略”
-  {
-    const { st, opener } = fakeDeps({ busy: true });
-    await opener.open({ accountId: 'w1', phone: NUM });
-    await opener.answer(false);
-    check(st.request === null && !st.userActivated.length && !st.navigated.length, '用户点“忽略”：什么都不做');
-  }
-  // 因为打字才问的，点“打开”时输入框有字：再问一次，提醒会丢字
-  {
-    const { st, opener } = fakeDeps({ busy: true });
-    await opener.open({ accountId: 'w1', phone: NUM });
-    st.compose = { box: true, empty: false };
-    await opener.answer(true);
-    check(!st.navigated.length && st.request && st.request.warn === true, '点“打开”时输入框有字：不跳转，横幅改成提醒会丢字');
-    st.peerAfterNav = { title: 'Anna', chat: `${NUM}@c.us` };
-    await opener.answer(true);
-    check(st.navigated.length === 1 && st.request === null, '提醒后用户再点“打开”：跳转');
-  }
-  // 起草回复的横幅在等：不覆盖
-  {
-    const { st, opener } = fakeDeps({ request: { kind: 'draft', id: 'w1' } });
-    const r = await opener.open({ accountId: 'w1', phone: NUM });
-    check(r.result === 'busy' && st.request.kind === 'draft' && !st.navigated.length, '起草草稿在顶部等着：不覆盖，返回 busy');
-  }
-  // 切换账号的横幅可以被换掉
-  {
-    const { st, opener } = fakeDeps({ request: { kind: 'switch', id: 'w1' }, peerAfterNav: { title: 'x', chat: `${NUM}@c.us` } });
-    const r = await opener.open({ accountId: 'w1', phone: NUM });
-    check(r.result === 'opened' && st.navigated.length === 1, '顶部只有切换账号的询问时照常打开');
-  }
-  // 账号不存在、页面有问题、页面没加载、号码不对
+  const open = (opener, accountId, phone) => opener.openForUser({ accountId, phone, quiet: true });
+  // 账号不存在、轻量号、页面有问题、页面没加载、号码不对
   {
     const { st, opener } = fakeDeps();
     st.problems.add('w1');
-    check((await opener.open({ accountId: 'nope', phone: NUM })).result === 'gone', '账号不存在：gone');
-    const r = await opener.open({ accountId: 'w1', phone: NUM });
-    check(r.result === 'failed' && r.reason === 'problem' && !st.navigated.length && !st.activated.length, '页面有问题（代理连不上等）：不开');
+    check((await open(opener, 'nope', NUM)).result === 'gone', '账号不存在：gone');
+    const r = await open(opener, 'w1', NUM);
+    check(r.result === 'failed' && r.reason === 'problem' && !st.navigated.length, '页面有问题（代理连不上等）：不开');
     st.problems.clear();
     st.loaded = false;
-    const r2 = await opener.open({ accountId: 'w1', phone: NUM });
+    const r2 = await open(opener, 'w1', NUM);
     check(r2.result === 'failed' && r2.reason === 'not_loaded' && !st.navigated.length, '页面还没加载：不开');
     st.loaded = true;
-    const r3 = await opener.open({ accountId: 'w1', phone: '49&text=hi' });
+    const r3 = await open(opener, 'w1', '49&text=hi');
     check(r3.result === 'failed' && r3.reason === 'bad_phone' && !st.navigated.length, '号码里有别的字符：主进程这边也拒绝');
   }
-  // 网页版已经开着这个对话：不刷新
+  // 已经开着这个对话：不刷新
   {
     const { st, opener } = fakeDeps({ peer: { title: 'Anna Müller', chat: `${NUM}@c.us` } });
-    const r = await opener.open({ accountId: 'w1', phone: NUM });
-    check(r.result === 'already' && !st.navigated.length && st.activated[0] === 'w1', '对话已经开着：不刷新页面，只切到这个号');
-    // AI 少写了开头的国家码也认
+    const r = await open(opener, 'w1', NUM);
+    check(r.result === 'already' && !st.navigated.length && !st.activated.length, '对话已经开着：不刷新页面；AI 打开时不切到这个号');
     const { st: st2, opener: o2 } = fakeDeps({ peer: { title: '+49 151 23456789', chat: '' } });
-    const r2 = await o2.open({ accountId: 'w1', phone: NUM });
-    check(r2.result === 'already' && !st2.navigated.length, '标题是号码时也能认出已经开着');
-  }
-  // 输入框里有没发的字：先问，不刷新
-  {
-    const { st, opener } = fakeDeps({ peer: { title: 'Bob', chat: '4930111111@c.us' }, compose: { box: true, empty: false } });
-    const r = await opener.open({ accountId: 'w1', phone: NUM });
-    check(r.result === 'pending' && /没发的字/.test(r.why) && st.request.warn === true, '输入框有字：在顶部问，提醒会丢字');
-    check(!st.navigated.length && !st.activated.length, '输入框有字：不切号、不跳转');
+    check((await open(o2, 'w1', NUM)).result === 'already' && !st2.navigated.length, '标题是号码时也能认出已经开着');
   }
   // 正常打开
   {
     const { st, opener } = fakeDeps({ peer: { title: 'Bob', chat: '4930111111@c.us' }, peerAfterNav: { title: 'Anna', chat: `${NUM}@c.us` } });
-    const r = await opener.open({ accountId: 'w1', phone: NUM });
-    check(r.result === 'opened' && !r.unconfirmed, '正常：打开并确认是这个号码');
-    check(st.activated[0] === 'w1' && st.navigated.length === 1, '正常：切到这个号（不抢焦点）并跳转一次');
+    const r = await open(opener, 'w1', NUM);
+    check(r.result === 'opened' && !r.unconfirmed && st.navigated.length === 1 && !st.activated.length, '正常：跳转一次，确认是这个号码，AI 打开时不切号');
     const url = st.navigated[0].url;
     check(url === `https://web.whatsapp.com/send?phone=${NUM}` && url === sendUrl(NUM), `跳转的是 WhatsApp 自己的打开对话网址（${url}）`);
     const u = new URL(url);
     check(u.hostname === 'web.whatsapp.com' && [...u.searchParams.keys()].join() === 'phone', '网址里只有号码，没有 text（不会预填或发送文字）');
   }
+  // 同一个号正在打开时，不再开第二个；别的号照常
+  {
+    const { st, opener } = fakeDeps({ peerAfterNav: { title: 'Anna', chat: `${NUM}@c.us` } });
+    st.accounts.w2 = { id: 'w2', mode: 'web' };
+    const rs = await Promise.all([open(opener, 'w1', NUM), open(opener, 'w1', '4930111111'), open(opener, 'w2', NUM)]);
+    check(rs.map((r) => r.result).join() === 'opened,busy,opened', `同一个号一次只开一个（${rs.map((r) => r.result).join('、')}）`);
+  }
   // 看不出号码（已存成联系人、隐藏号码 id）：算打开了，但没确认
   {
     const { opener } = fakeDeps({ peerAfterNav: { title: 'Anna Müller', chat: '123456789012345@lid' } });
-    const r = await opener.open({ accountId: 'w1', phone: NUM });
+    const r = await open(opener, 'w1', NUM);
     check(r.result === 'opened' && r.unconfirmed === true && r.title === 'Anna Müller', '对话开了但看不出号码：opened + unconfirmed');
   }
   // 等不到对话（号码没注册 WhatsApp 等）
   {
     const { st, opener } = fakeDeps({ peerAfterNav: null });
     const t0 = st.clock;
-    const r = await opener.open({ accountId: 'w1', phone: NUM });
+    const r = await open(opener, 'w1', NUM);
     check(r.result === 'failed' && r.reason === 'no_chat' && st.clock - t0 >= WEB_WAIT_MS, `等 ${WEB_WAIT_MS / 1000} 秒没看到对话：报失败`);
-  }
-  // 轻量模式
-  {
-    const chats = [
-      { jid: '4930999999@s.whatsapp.net', name: 'Bob' },
-      { jid: `${NUM}@g.us`, name: '同号的群' },
-      { jid: `${NUM}@s.whatsapp.net`, name: 'Anna Müller' },
-    ];
-    const { st, opener } = fakeDeps({ liteChats: chats });
-    const r = await opener.open({ accountId: 'l1', phone: NUM });
-    check(r.result === 'opened' && r.found === true && r.title === 'Anna Müller', '轻量模式：找到本机已有的对话');
-    check(st.liteOpened.length === 1 && st.liteOpened[0].jid === `${NUM}@s.whatsapp.net` && st.activated[0] === 'l1', '轻量模式：切到这个号并选中这个对话（不选同号的群）');
-    check(!st.navigated.length && st.reads === 0, '轻量模式：不碰网页');
-    const { st: st2, opener: o2 } = fakeDeps({ liteChats: [] });
-    const r2 = await o2.open({ accountId: 'l1', phone: '4930123456' });
-    check(r2.result === 'opened' && r2.found === false && st2.liteOpened[0].jid === '4930123456@s.whatsapp.net', '轻量模式：本机没有这个号码的对话时开一个空对话');
   }
 
   // 代码里没有注入、按键、粘贴、发送
@@ -193,28 +118,6 @@ async function checkOpener() {
   const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
   const nav = main.slice(main.indexOf('const chatOpener = createChatOpener'), main.indexOf('const regionName'));
   check(/isWhatsAppUrl\(url\)/.test(nav) && /loadURL\(url\)/.test(nav), 'main.js 只让页面跳到 WhatsApp 的网址');
-}
-
-// ---------- AI 连着打开几个：排队，同一个网页号隔几秒 ----------
-async function checkLine() {
-  const { st, opener } = fakeDeps({ peerAfterNav: null });
-  st.accounts.w2 = { id: 'w2', mode: 'web' };
-  const at = [];
-  const nav = st.navigated;
-  const push = nav.push.bind(nav);
-  nav.push = (x) => { at.push([x.id, st.clock]); st.peerAfterNav = { title: '', chat: `${x.url.split('=')[1]}@c.us` }; return push(x); };
-  const nums = ['4915100000001', '4915100000002', '4915100000003'];
-  const res = await Promise.all(nums.map((phone) => opener.open({ accountId: 'w1', phone })));
-  const gaps = at.slice(1).map((x, i) => x[1] - at[i][1]);
-  check(res.every((r) => r.result === 'opened') && at.length === 3 && gaps.every((g) => g >= AI_GAP_MS), `同时叫开 3 个：一个一个开，都打得开，中间隔 ${gaps.join('、')} 毫秒`);
-  const t = st.clock;
-  check((await opener.open({ accountId: 'w1', phone: nums[2] })).result === 'already' && (await opener.open({ accountId: 'w2', phone: nums[0] })).result === 'opened', '已经开着的、别的号');
-  check(at[3][0] === 'w2' && at[3][1] - t < 2 * AI_GAP_MS, '换一个号不用再等一轮');
-  const ac = new AbortController();
-  const n = at.length;
-  const two = [opener.open({ accountId: 'w1', phone: nums[0], signal: ac.signal }), opener.open({ accountId: 'w1', phone: nums[1], signal: ac.signal })];
-  ac.abort();
-  check((await Promise.all(two)).every((r) => r.reason === 'stopped') && at.length === n, 'AI 那边停了，还在排队的不再打开');
 }
 
 // ---------- 客户资料页的「开聊」：chat-open.js 的 openForUser 和 normalizePhone ----------
@@ -272,18 +175,17 @@ async function checkUserOpen() {
     check(shownOpens(Array.from({ length: 20 }, () => ({ accountId: 'a' })), () => true).length === 8, '开聊历史：页面上最多 8 条');
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  // 用户在打字（就在我们的面板里输入号码）也直接开，不问
   {
-    const { st, opener } = fakeDeps({ busy: true, peerAfterNav: { title: '+49 151 23456789', chat: '' } });
+    const { st, opener } = fakeDeps({ peerAfterNav: { title: '+49 151 23456789', chat: '' } });
     const r = await opener.openForUser({ accountId: 'w1', phone: NUM });
-    check(r.result === 'opened' && st.navigated.length === 1 && st.navigated[0].url === sendUrl(NUM) && !st.request, '开聊：用户刚在打字也直接跳到 /send?phone=号码，不在顶部问');
+    check(r.result === 'opened' && st.navigated.length === 1 && st.navigated[0].url === sendUrl(NUM), '开聊：直接跳到 /send?phone=号码');
     check(st.activated[0] === 'w1', '开聊：先切到这个号');
   }
   // 输入框里有没发的字：停下，不跳；force 后才跳
   {
     const { st, opener } = fakeDeps({ compose: { box: true, empty: false }, peerAfterNav: { title: 'x', chat: `${NUM}@c.us` } });
     const r = await opener.openForUser({ accountId: 'w1', phone: NUM });
-    check(r.result === 'failed' && r.reason === 'not_empty' && !st.navigated.length && !st.request, '开聊：输入框有字时返回 not_empty，不跳转、不弹横幅');
+    check(r.result === 'failed' && r.reason === 'not_empty' && !st.navigated.length, '开聊：输入框有字时返回 not_empty，不跳转');
     const r2 = await opener.openForUser({ accountId: 'w1', phone: NUM, force: true });
     check(r2.result === 'opened' && st.navigated.length === 1, '开聊：用户点「仍然打开」（force）才跳转');
   }
@@ -293,20 +195,17 @@ async function checkUserOpen() {
     const r = await opener.openForUser({ accountId: 'w1', phone: NUM });
     check(r.result === 'already' && !st.navigated.length, '开聊：已经开着这个号码的对话时不刷新');
   }
-  // 轻量号、页面有问题、号码不对、横幅在等
+  // 轻量号、页面有问题、号码不对
   {
-    const { st, opener } = fakeDeps({ problems: new Set(['w1']), request: null });
+    const { st, opener } = fakeDeps({ problems: new Set(['w1']) });
     const lite = await opener.openForUser({ accountId: 'l1', phone: NUM });
-    check(lite.result === 'failed' && lite.reason === 'lite' && !st.liteOpened.length && !st.activated.length, '开聊：轻量号不开（不能给没聊过的号码发消息）');
+    check(lite.result === 'failed' && lite.reason === 'lite' && !st.activated.length, '开聊：轻量号不开（不能给没聊过的号码发消息）');
     const pr = await opener.openForUser({ accountId: 'w1', phone: NUM });
     check(pr.result === 'failed' && pr.reason === 'problem', '开聊：页面有问题时不开');
     const bad = await opener.openForUser({ accountId: 'w1', phone: '+49 151' });
     check(bad.result === 'failed' && bad.reason === 'bad_phone', '开聊：没整理过的号码不开');
     const gone = await opener.openForUser({ accountId: 'zz', phone: NUM });
     check(gone.result === 'gone', '开聊：账号不在了');
-    const { st: st2, opener: o2 } = fakeDeps({ request: { kind: 'draft', id: 'w1' } });
-    const busy = await o2.openForUser({ accountId: 'w1', phone: NUM });
-    check(busy.result === 'busy' && !st2.navigated.length, '开聊：AI 起草的横幅在等时不开，返回 busy');
   }
   // main.js：开聊只记号码和名字，不碰 WhatsApp 的通讯录
   const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
@@ -316,7 +215,6 @@ async function checkUserOpen() {
 
 (async () => {
   await checkOpener();
-  await checkLine();
   await checkUserOpen();
   console.log(failures ? `\n${failures} 项失败` : '\n全部通过');
   process.exit(failures ? 1 : 0);

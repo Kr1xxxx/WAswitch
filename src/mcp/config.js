@@ -9,11 +9,12 @@ const { writeJsonAtomic } = require('../atomic');
 
 const DEFAULT_PORT = 39393;
 const TOKEN_FILE = 'mcp-token.json';
+const CONSENT = 2; // 确认框里写的范围变了就加 1：以前允许的重新问一次（2：能操作页面、能发消息）
 
 function settingsPath(dir) { return path.join(dir, 'mcp.json'); }
 function tokenPath(dir) { return path.join(dir, TOKEN_FILE); }
 
-// clients：用户允许过的 AI 软件 [{ id, name, at }]。允许一次一直有效，在设置里收回（shen 2026-12-29）
+// clients：用户允许过的 AI 软件 [{ id, name, at, v }]。允许一次一直有效，在设置里收回（shen 2026-12-29）
 function loadSettings(dir) {
   let s = {};
   try { s = JSON.parse(fs.readFileSync(settingsPath(dir), 'utf8')) || {}; } catch { /* 还没有，或坏了：从头来 */ }
@@ -21,8 +22,8 @@ function loadSettings(dir) {
     enabled: s.enabled === true,
     port: Number.isInteger(s.port) && s.port > 1024 && s.port < 65536 ? s.port : DEFAULT_PORT,
     clients: (Array.isArray(s.clients) ? s.clients : [])
-      .filter((c) => c && typeof c.id === 'string' && c.id && typeof c.name === 'string')
-      .map((c) => ({ id: c.id, name: c.name, at: Number(c.at) || 0 })),
+      .filter((c) => c && typeof c.id === 'string' && c.id && typeof c.name === 'string' && c.v === CONSENT)
+      .map((c) => ({ id: c.id, name: c.name, at: Number(c.at) || 0, v: CONSENT })),
   };
 }
 
@@ -55,4 +56,4 @@ function removeTokenFile(dir) {
   try { fs.unlinkSync(tokenPath(dir)); } catch { /* 本来就没有 */ }
 }
 
-module.exports = { DEFAULT_PORT, TOKEN_FILE, tokenPath, loadSettings, saveSettings, newToken, writeTokenFile, readTokenFile, removeTokenFile };
+module.exports = { CONSENT, DEFAULT_PORT, TOKEN_FILE, tokenPath, loadSettings, saveSettings, newToken, writeTokenFile, readTokenFile, removeTokenFile };
