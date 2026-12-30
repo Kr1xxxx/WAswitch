@@ -449,25 +449,28 @@ class Api {
   // 先把每一条都核对好，有一条不对就一条都不发。返回 { ok, text }
   async send({ messages }) {
     const list = Array.isArray(messages) ? messages : isObj(messages) ? [messages] : [];
-    if (!list.length) throw new Error('messages 要填要发的消息：[{ account, chat, text }]。');
+    if (!list.length) throw new Error('messages 要填要发的消息：[{ account, chat, text }] 或 [{ account, chat, file }]。');
     if (list.length > SEND_MAX) throw new Error(`一次最多发 ${SEND_MAX} 条，这次有 ${list.length} 条。先让用户看过，再分几次。`);
     const t0 = this.now();
     for (const [k, v] of this.sent) if (t0 - v.at > RESEND_MS) this.sent.delete(k);
     const bad = [];
     const jobs = await Promise.all(list.map(async (m, i) => {
       try {
-        if (!isObj(m)) throw new Error('要写成 { account, chat, text }。');
+        if (!isObj(m)) throw new Error('要写成 { account, chat, text } 或 { account, chat, file }。');
         if (m.target) {
           const page = this.pageId(m.account);
           return { i, lane: page, where: page ? this.account(m.account).name : 'WAswitch', who: '页面上准备好的内容', run: async () => { const r = await this.hooks.pageClick(page, String(m.target), { signal: this.signal, send: true }); return { r: 'pressed', open: r.open }; } };
         }
         const acc = this.account(m.account);
-        const body = cleanText(m.text).trim();
+        const file = String(m.file || '').trim();
+        const body = file ? `[文件] ${file}` : cleanText(m.text).trim();
         if (!body) throw new Error('text 是空的。');
+        if (file && String(m.text || '').trim()) throw new Error('文件和文字分两条写，先后按你排的顺序发。');
+        const full = file ? await this.fileOf(file) : '';
         await this.ready(acc);
         const c = await this.recipient(acc, m.chat);
         const key = JSON.stringify([acc.id, c.number || c.key, body]); // 先用号码：没聊过的人发完才有 key，再叫一次时要认得出是同一条
-        return { i, lane: acc.id, where: acc.name, who: nameOf(c), body, key, run: async () => ({ r: await this.hooks.sendMessage(acc.id, c, body, { signal: this.signal }) }) };
+        return { i, lane: acc.id, where: acc.name, who: nameOf(c), body, key, run: async () => ({ r: await (file ? this.hooks.sendFile(acc.id, c, full, { signal: this.signal }) : this.hooks.sendMessage(acc.id, c, body, { signal: this.signal })) }) };
       } catch (e) { bad.push(`第 ${i + 1} 条：${e.message}`); return null; }
     }));
     jobs.forEach((j, i) => { if (j && j.key && jobs.findIndex((x) => x && x.key === j.key) !== i) bad.push(`第 ${i + 1} 条和前面的一模一样。`); });
@@ -487,6 +490,18 @@ class Api {
     if (left.length) rows.push(`时间到了，第 ${left.join('、')} 条还没轮到。接着发就把这几条再放进 send。`);
     return { ok: out.every((x) => x.ok), text: rows.join('\n') };
   }
+
+  // 「WAswitch 资料」里的文件：名字要和文件夹里的一样
+  async fileOf(name) {
+    const full = this.hooks.filePath(name);
+    if (full) return full;
+    const all = await this.files({});
+    if (!all.length) throw new Error('「文档」里的「WAswitch 资料」文件夹是空的。先把要发的文件放进去。');
+    const near = all.filter((f) => fold(f).includes(fold(name)) || fold(name).includes(fold(f)));
+    throw new Error(`「WAswitch 资料」里没有「${name}」。${near.length ? '相近的' : '现在有'}：${(near.length ? near : all).slice(0, 20).join('、')}。`);
+  }
+
+  files() { return this.hooks.listFiles(); }
 
   async sendOne(j, t0) {
     if (this.signal && this.signal.aborted) return { say: '没有发（已停止）。' };
@@ -572,6 +587,7 @@ const METHODS = [
   { name: 'chats', params: ['account', 'query', 'unread', 'limit'], doc: '对话列表，最近的在前：account、chat、number、unread、lastTime、lastFromMe、lastText、group。query 按名字或号码找，unread 为 true 只要未读，不填 account 找全部号' },
   { name: 'messages', params: ['account', 'chat', 'limit'], doc: '一个对话的消息，从旧到新：{me, time, text, sender}。chat 填名字或手机号，limit 默认 30、最多 200' },
   { name: 'customers', params: ['query', 'tag', 'account', 'limit'], doc: '客户资料，和软件右侧「客户资料」是同一份（来财）：id、name、contact、country、phone、email、address、stage、level、product、tags、note、followUpAt，空的不给。query 按名字、号码、邮箱找；不填 query 是最近聊过的那些客户，带着 account 和 chat' },
+  { name: 'files', params: [], doc: '能发给客户的图片和文件的名字：电脑「文档」里「WAswitch 资料」文件夹放着的，和软件顶栏「常用资料」是同一份。用 send 的 file 发' },
   { name: 'time', params: ['number'], doc: '按手机号算客户当地时间：place、localTime、weekday、part（night / morning / working_hours / evening）' },
   { name: 'replies', params: ['query', 'limit'], doc: '用户存的常用回复：title、text' },
   { name: 'translate', params: ['text', 'to', 'from', 'mode'], doc: '翻译一段文字，返回译文。to 如 en、de、中文' },

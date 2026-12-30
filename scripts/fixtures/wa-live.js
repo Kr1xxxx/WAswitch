@@ -30,7 +30,7 @@ function run({ chats, openPhone, fault, isNew }) {
   const modelOf = (c) => models().find((m) => m.__x_id._serialized === c.jid);
   function remember(c, m) {
     const x = modelOf(c);
-    const model = { __x_id: { id: m.id, fromMe: !!m.me, remote: x.__x_id }, __x_type: 'chat', __x_t: m.t, __x_body: m.body, __x_ack: m.ack };
+    const model = { __x_id: { id: m.id, fromMe: !!m.me, remote: x.__x_id }, __x_type: m.type || 'chat', __x_t: m.t, __x_body: m.body, __x_filename: m.filename, __x_ack: m.ack };
     x.msgs._models.push(model);
     window.require('WAWebCollections').Msg._models.push(model);
     x.__x_t = m.t;
@@ -106,8 +106,8 @@ function run({ chats, openPhone, fault, isNew }) {
     document.querySelector('#main .scroll').scrollTop = 1e6;
     redraw();
   }
-  function add(c, body) {
-    const m = { id: `3EB0${Math.random().toString(16).slice(2, 14).toUpperCase()}`, me: true, t: Math.floor(Date.now() / 1000), body, ack: 0 };
+  function add(c, body, more = {}) {
+    const m = { id: `3EB0${Math.random().toString(16).slice(2, 14).toUpperCase()}`, me: true, t: Math.floor(Date.now() / 1000), body, ack: 0, ...more };
     c.msgs.push(m);
     c.t = m.t;
     sent.push({ to: c.name, phone: c.phone, body, at: Date.now() });
@@ -123,6 +123,31 @@ function run({ chats, openPhone, fault, isNew }) {
     setText('');
     foot();
   }
+  // 文件拖进对话：先盖一层「放在这里」，放下以后出预览，按预览上的发送才发出去。发了的记在 window.__sent：[文件] 名字 (大小)
+  let over = null;
+  addEventListener('dragenter', (e) => {
+    e.preventDefault();
+    if (over || !e.target.closest?.('#main') || !e.dataTransfer.types.includes('Files')) return;
+    document.querySelector('#main').insertAdjacentHTML('beforeend', '<div id="over" style="position:absolute;inset:0 0 0 300px;background:white">Drag file here</div>');
+    over = document.querySelector('#over');
+  });
+  addEventListener('dragover', (e) => e.preventDefault());
+  addEventListener('drop', async (e) => {
+    e.preventDefault();
+    const f = e.target === over && e.dataTransfer.files[0];
+    over?.remove();
+    over = null;
+    if (!f || window.__fault === 'nofile') return;
+    const c = open;
+    const body = await f.text();
+    document.querySelector('#app').insertAdjacentHTML('beforeend', `<div id="preview" style="position:absolute;inset:0 0 0 300px;background:white"><button aria-label="Close">x</button><span>${esc(f.name)}</span><div role="button" tabindex="0" aria-label="Send" style="position:absolute;right:20px;bottom:20px"><span data-icon="wds-ic-send-filled"><svg width="24" height="24"></svg></span></div></div>`);
+    document.querySelector('#preview [aria-label="Close"]').onclick = () => document.querySelector('#preview').remove();
+    document.querySelector('#preview [aria-label="Send"]').onclick = () => {
+      if (window.__fault === 'stuck') return;
+      document.querySelector('#preview').remove();
+      add(c, `[文件] ${f.name} (${body.length})`, { type: /^image\//.test(f.type) ? 'image' : 'document', filename: f.name });
+    };
+  });
   // 右上角菜单：归档、转发最后一条（弹窗里选人，再按发送）
   function menu(c) {
     document.querySelector('#menu')?.remove();

@@ -46,7 +46,8 @@ const OPERATE = [
 ].join('\n');
 
 const SEND = [
-  '发 WhatsApp 消息。messages 里每条写明 account（哪个号）、chat（对话全名，或带国家码的手机号）、text（要发的原文），一次可以发几条给不同的人。',
+  '发 WhatsApp 消息。messages 里每条写明 account（哪个号）、chat（对话全名，或带国家码的手机号）、text（要发的原文）或 file（要发的图片、文件），一次可以发几条给不同的人。',
+  'file 填「WAswitch 资料」文件夹里的文件名，有哪些用 look 里的 wa.files() 看。文件和文字分两条写。',
   '发之前软件会逐条核对号和人，有一条对不上就一条都不发；发完逐条写明结果。写着「不要重发」的不要再发。',
   '页面上已经准备好的（例如转发），用 operate 准备好，再填 { account, target }，target 是发送按钮的编号。',
 ].join('\n');
@@ -90,6 +91,10 @@ const GUIDE = [
   '```json',
   '[{ "account": "Sales DE", "chat": "Anna Müller", "text": "Hi Anna, …" }, { "account": "Sales FR", "chat": "+33 6 12345678", "text": "Bonjour, …" }]',
   '```',
+  '发报价单，再跟一句话（文件先放在「文档」的「WAswitch 资料」里，名字用 wa.files() 看）：',
+  '```json',
+  '[{ "account": "Sales DE", "chat": "Anna Müller", "file": "Price list.pdf" }, { "account": "Sales DE", "chat": "Anna Müller", "text": "Here is our price list." }]',
+  '```',
   '把一条消息转发给另一个人：用 operate 点开转发、选好人，停在发送之前；再用 send 点发送按钮：',
   '```json',
   '[{ "account": "Sales DE", "target": "@42" }]',
@@ -106,7 +111,7 @@ const GUIDE = [
   '- 用户在用同一个页面时会先等一等，还在用就报错；用户中途自己动了，AI 就停手。',
   '- 编号（@12）跟着那样东西走，页面变了会报错，报错时会带上现在的页面。',
   '- 点「账号菜单」「添加」弹出来的菜单，列在页面最后的 [菜单] 里，用 @m1 这样的编号点。',
-  '- 删除账号的确认、选本机文件，会弹出系统窗口，只有用户能点。',
+  '- 删除账号的确认、选本机文件，会弹出系统窗口，只有用户能点。要发文件用 send 的 file，不用点「添加附件」。',
   '- 自己发的消息带 status：queued（在排队）、sent、delivered、read、failed。',
   '- 没回：最后一条是客户说的、不是群、没归档没静音、没被用户点过办完、7 天以内。',
   '- 时间是用户这台电脑的时间。',
@@ -166,6 +171,7 @@ const TOOLS = [
               account: { type: 'string', description: '哪个账号（名字或 id）' },
               chat: { type: 'string', description: '发给谁：对话全名，或带国家码的手机号' },
               text: { type: 'string', description: '要发的原文' },
+              file: { type: 'string', description: '不写 text 时用：要发的图片或文件，填「WAswitch 资料」里的文件名，带后缀' },
               target: { type: 'string', description: '不写 chat 和 text 时用：页面上已经准备好的发送按钮的编号' },
             },
             required: ['account'],

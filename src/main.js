@@ -42,7 +42,7 @@ const { Unreplied, createUnrepliedOpener, createManualFollowupController, withTi
 const trSearch = require('./tr-search');
 const { ChatNames } = require('./chat-names');
 const { createSearchIpc } = require('./search-ipc');
-const { createShelf, folderPath: shelfFolderPath } = require('./shelf');
+const { createShelf, folderPath: shelfFolderPath, list: shelfList, resolve: shelfResolve } = require('./shelf');
 const { createQuickOpen } = require('./quick-open');
 const { UnrepliedTr, zoneForEntry } = require('./unreplied-tr');
 const { Followup, chatOf } = require('./followup');
@@ -1357,6 +1357,10 @@ const mcpHooks = guardMcp({
   openChat: (id, chat, o) => aiPages.open(id, chat, o),
   placeDraft: (id, chat, text, o) => aiPages.draft(id, chat, text, o),
   sendMessage: (id, chat, text, o) => aiPages.send(id, chat, text, o),
+  // 发文件只认「文档/WAswitch 资料」里的（和顶栏「常用资料」一样由 shelf.js 查）：AI 被聊天里的话带偏时，发不出电脑上别的文件
+  sendFile: (id, chat, file, o) => aiPages.sendFile(id, chat, file, o),
+  listFiles: async () => (await shelfList(shelfFolderPath(app.getPath('documents'))).catch(() => [])).map((f) => f.name),
+  filePath: (name) => shelfResolve(shelfFolderPath(app.getPath('documents')), name),
   pageSee: (id) => aiPages.page(id),
   pageWaitFor: (id, text, seconds, o) => aiPages.waitFor(id, text, seconds, o),
   pageClick: (id, target, o) => aiPages.click(id, target, o),

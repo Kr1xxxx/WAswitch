@@ -239,6 +239,32 @@ async function main() {
   await bad('lost', (g, n) => g === 'unknown' && n === 1, '发了但读不到');
   await bad('stuck', (g, n) => /没有发出去/.test(g) && n === 0, '按发送没反应');
 
+  // ---------- 发文件 ----------
+  await reset('b');
+  a.webContents.focus();
+  await until(() => js(b, '!document.hasFocus()'), 2000);
+  const pdf = file('Price list 2026.pdf', '%PDF-1.4 test');
+  const png = file('Lash tray.png', 'png');
+  const how = [await ai.sendFile('b', await chat('b', 'Lukas Weber'), pdf), await ai.sendFile('b', await chat('b', 'Emma 🌸 Schneider'), png)];
+  s = JSON.stringify(await sent(b));
+  check(how.join() === 'sent,sent' && s === JSON.stringify([['Lukas Weber', '[文件] Price list 2026.pdf (13)'], ['Emma 🌸 Schneider', '[文件] Lash tray.png (3)']]), `文件放进对的对话、看到预览再发，内容没变（${s}）`);
+  check(!(await js(b, 'document.hasFocus()')), '发文件也没有让藏着的页面拿到焦点');
+  r = await deps.reader.messages('b', await chat('b', 'Lukas Weber'), 5);
+  check(r.messages.at(-1).text === '[文件] Price list 2026.pdf', '发出去的文件读得到名字');
+  await ai.draft('b', await chat('b', 'Anna Müller'), 'half');
+  r = await fails(ai.sendFile('b', await chat('b', 'Anna Müller'), pdf));
+  check(r.ok && /输入框里有没发的字/.test(r.text) && (await sent(b)).length === 2, `输入框里有没发的字：先不发文件（${r.text}）`);
+  await reset('b', { fault: 'stuck' });
+  r = await fails(ai.sendFile('b', await chat('b', 'Anna Müller'), pdf));
+  check(r.ok && /预览还开着，没有发出去/.test(r.text) && !(await sent(b)).length, `按发送没反应：${r.text}`);
+  r = await fails(ai.sendFile('b', await chat('b', 'Anna Müller'), pdf));
+  check(r.ok && /还没发的预览/.test(r.text), `已经开着一页预览：不再叠一份（${r.text}）`);
+  await reset('b', { fault: 'nofile' });
+  r = await fails(ai.sendFile('b', await chat('b', 'Anna Müller'), pdf));
+  check(r.ok && /没等到预览，没有发/.test(r.text) && !(await sent(b)).length, `文件没放进去：${r.text}`);
+  r = await fails(ai.sendFile('l', { key: 'x', name: 'Jonas' }, pdf));
+  check(r.ok && /轻量号还不能发文件/.test(r.text), '轻量号：说明只能发文字');
+
   // 用户上次在这个号里开着 Emma，现在这个号藏着。Emma 又来了消息，AI 去这个号里做别的：Emma 那条不能变成已读
   await reset('b');
   a.webContents.focus(); // 页面一加载就抢走焦点，软件里由 focus-guard.js 还回去
