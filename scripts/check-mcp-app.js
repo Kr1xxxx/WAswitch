@@ -171,10 +171,11 @@ async function main() {
     check(!r.isError && /已发送/.test(text(r)) && /没有再发/.test(text(again)) && app.sent.length === before + 1 && app.sent.at(-1).phone === '31612345678', `没聊过的号码也能发；AI 软件等不及、原样再叫一次，不会发成两条（${text(again).split('\n')[0]}）`);
 
     // ---------- 「停止」 ----------
-    // 两件事并排做（一件点软件自己的窗口，一件点 WhatsApp），用真的鼠标点一下「停止」
+    // 两件事并排做（一件点软件自己的窗口，一件点 WhatsApp），AI 刚点下会换页的按钮就用真的鼠标点「停止」：换页的重画正好在按下和松开之间
     const pillShown = () => shell.evaluate("[...document.querySelectorAll('.ai-doing')].filter((x) => x.checkVisibility()).map((x) => x.innerText.replace(/\\s+/g, ' ')).find((x) => x.startsWith('AGY')) || ''");
-    const pressStop = async () => { // 像真的鼠标：按下，过 100 毫秒再松开
+    const pressStop = async (when = null) => { // 像真的鼠标：按下，过 100 毫秒再松开。when：先量好位置，等到那一刻马上按
       const at = await shell.evaluate("(() => { const r = [...document.querySelectorAll('.ai-doing button')].find((x) => x.checkVisibility()).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()");
+      await when?.();
       const mouse = (type) => shell.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
       mouse('mousePressed');
       await sleep(100);
@@ -187,7 +188,7 @@ async function main() {
     const busy2 = act(agy, "for (;;) for (const c of ['Camille Laurent', 'Hugo Martin']) await wa.open('Sales FR', c)");
     const pill = await app.until(pillShown, 5000);
     await sleep(1500);
-    t = await pressStop();
+    t = await pressStop(() => shell.evaluate("new Promise((r) => { const on = (e) => { if (e.target.closest('.ai-doing')) return; removeEventListener('pointerdown', on, true); r(1); }; addEventListener('pointerdown', on, true); })"));
     const left = await app.until(async () => !await pillShown(), 800);
     const took = Date.now() - t;
     r = await busy;

@@ -821,9 +821,9 @@ function refreshPanelHead() {
   if (old) old.replaceWith(panelHead());
 }
 
-// AI 正在操作：写明是哪个软件，点「停止」马上停。账号页在顶栏里（WhatsApp 页面盖不到，也不用挪它的位置），别的页面浮在右上角
+// AI 正在操作：写明是哪个软件，按下「停止」马上停，不等松手：AI 正好点了会换页的按钮时，换页的重画会把按钮换掉，等松手就丢了这一下（onclick 留给键盘）。账号页在顶栏里（WhatsApp 页面盖不到，也不用挪它的位置），别的页面浮在右上角
 const aiDoing = () => h('span', { class: 'ai-doing', role: 'status', 'data-ai-skip': '' }, h('span', { class: 'ai-doing-who', title: s.aiDoing }, s.aiDoing), h('span', null, '正在操作'),
-  h('button', { class: 'btn', onclick: () => window.wa.aiStop() }, '停止'));
+  h('button', { class: 'btn', onpointerdown: (e) => { if (e.button === 0) window.wa.aiStop(); }, onclick: () => window.wa.aiStop() }, '停止'));
 function renderAiDoing() {
   const float = !!s.aiDoing && $top.hidden;
   $aiDoing.hidden = !float;
