@@ -258,6 +258,10 @@ async function main() {
   const outs = pages.map((x, i) => two[i].views.after('a1', x));
   outs.forEach((o, i) => two[i].views.delivered(o));
   check(await run([pages[1]]) === pages[1], '同一个连接两次调用交错着给过：说不准它看到哪了，下一次给整页');
+  d = await run([P('@1 button B', rows[3], ...rows.filter((_x, i) => i !== 3), 'x')]);
+  check(d === P('和这次调用前给你的比，有的换了先后'), `列表只是换了先后：不说成没变（${d.split('\n')[1]}）`);
+  had.get('a1').at -= 4 * 60 * 1000;
+  check(await run([pages[1]]) === pages[1], '隔了几分钟没用：给整页，可能是另一段对话了');
 
   // ---------- 总览里带哪几句 ----------
   const said = (...l) => l.map(([me, text]) => ({ me, time: '2026-10-27 11:40', text }));
@@ -329,7 +333,7 @@ async function main() {
     st.click = () => ({ name: 'Send', text: '', open: 'Done', note: '页面没收到点「Send」这一下。' });
     const lost = await send([{ account: 'a1', target: '@42' }]);
     st.click = null;
-    check(!lost.ok && /不知道发出去没有。页面没收到点「Send」这一下。不要重发/.test(lost.text), `点页面上的发送没点中：不说成发了（${lost.text}）`);
+    check(!lost.ok && /不知道发出去没有。开着「Done」的对话，页面没收到点「Send」这一下。不要重发/.test(lost.text), `点页面上的发送没点中：不说成发了（${lost.text}）`);
     check(s.ok && log.view()[0].text === '点了页面上的发送（Sales DE，开着「Done」的对话）', `点页面上的发送，记下是在哪个对话里（${log.view()[0].text}）`);
   }
   {

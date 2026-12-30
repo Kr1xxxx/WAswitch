@@ -101,6 +101,7 @@ function makeLitePage(id) {
   function switchChat(jid) {
     if (jid === openJid) return;
     openJid = jid;
+    conv.dataset.aiChat = jid || ''; // AI 手里的编号连同开着谁一起认（ai-page-lib.js 的 chatOf）
     clearMsgHold();
     input.value = drafts.get(jid)?.text || '';
     input.style.height = '';

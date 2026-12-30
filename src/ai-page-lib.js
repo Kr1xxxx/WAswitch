@@ -61,7 +61,17 @@ module.exports = function pageLib(cfg) {
     if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return fold(labelOf(el));
     return fold(el.getAttribute('aria-label') || texts(el)[0] || labelOf(el));
   };
-  // 一个编号只认一样东西：角色、字、在哪一块哪一行都一样。列表会拿同一个元素换着放别的对话：那时就换编号，AI 手里的旧编号不会指到别人身上
+  // 开着谁的对话。换了对话，顶栏、输入框、发送按钮常常还是原来那几个元素：编号要连同开着谁一起认，不然会把别人的草稿发出去。
+  // 左侧列表和最左边那一排不跟着对话走。软件自己窗口里的轻量号标在 data-ai-chat 上
+  const SIDE = '#side,#pane-side';
+  const chatOf = (el) => {
+    const own = el.closest('[data-ai-chat]');
+    if (own) return own.getAttribute('data-ai-chat');
+    if (!cfg.wa || el.closest(SIDE) || el.closest('header')?.parentElement?.querySelector(SIDE)) return '';
+    for (const s of cfg.chatTitle) { const t = document.querySelector(s); if (t) return fold(t.getAttribute('title') || texts(t).join(' ')); }
+    return '';
+  };
+  // 一个编号只认一样东西：角色、字、在哪一块哪一行、开着谁都一样。列表会拿同一个元素换着放别的对话：那时就换编号，AI 手里的旧编号不会指到别人身上
   const zoneOf = (el) => {
     const z = el.closest(`[role="dialog"],[role="alertdialog"],dialog,[role="menu"],#pane-side,${cfg.chatMain}`);
     if (!z) return '';
@@ -77,7 +87,7 @@ module.exports = function pageLib(cfg) {
     const line = el.parentElement && el.parentElement.closest('[role="row"],[role="listitem"],[role="option"],li,tr');
     return line ? sigOf(line, 'row') : '';
   };
-  const lookOf = (el, role, sig = sigOf(el, role)) => [role, sig, homeOf(el), zoneOf(el)].join('|');
+  const lookOf = (el, role, sig = sigOf(el, role)) => [role, sig, homeOf(el), zoneOf(el), chatOf(el)].join('|');
   // 元素换掉了、还是那样东西的，编号照旧。只认上一次看的时候有、之后没翻过页、那时和现在都只有它一个是这样的：
   // 同名的两个人，翻一页就是另一个；弹窗里的同名行也不是列表里那一行
   let turn = 0; // 看了几次
@@ -220,6 +230,8 @@ module.exports = function pageLib(cfg) {
     if (top) put('[弹窗]');
     walk(top || document.body, view(), false, '');
     flush();
+    // 弹窗外面冒出来的提示照列，例如「消息没发出去」
+    if (top) for (const n of document.querySelectorAll('[role="alert"],[role="status"]')) { const r = meet(view(), n.getBoundingClientRect()); if (!top.contains(n) && !n.contains(top) && !n.closest('[data-ai-skip]') && shown(n) && r.right - r.left > 8 && r.bottom - r.top > 8) { const t = texts(n).join(' '); if (t) put(`提示：${cut(safe(t), 300)}`); } }
     if (top) lines.push('（弹窗后面的点不到，没列）');
     if (size > MAX) lines.push('……（这一屏太长，后面的没给）');
     return lines.join('\n');
@@ -435,20 +447,22 @@ module.exports = function pageLib(cfg) {
 
   // 点中没有：瞄准时记住要点的那样，看浏览器把按下和点击给了谁。页面自己的监听一跑就可能把它换掉，所以在最外面、最先听
   let aimed = null;
-  const target = (el, role, { x, y }) => { aimed = { el: new WeakRef(el), at: new WeakRef(document.elementFromPoint(x, y) || el), role, look: lookOf(el, role), x, y, down: '', click: '', from: null, after: false }; };
+  const target = (el, role, { x, y }) => { const sig = sigOf(el, role); aimed = { el: new WeakRef(el), at: new WeakRef(document.elementFromPoint(x, y) || el), role, sig, look: lookOf(el, role, sig), x, y, heard: false, down: '', click: '', from: null, after: false }; };
+  // 按下时要和瞄准时完全一样。按下以后页面自己会改按钮上的字、换对话，松开时不管这些；列表那一行还是要看：可能正好换成了别人
+  const kept = (el) => (aimed.down === true ? !/^(row|listitem)$/.test(aimed.role) || sigOf(el, aimed.role) === aimed.sig : lookOf(el, aimed.role) === aimed.look);
   const hitBy = (e) => {
     const t = e.composedPath()[0];
     const el = aimed.el.deref();
     if (!(t instanceof Element)) return '空白处';
-    if (el && (el.contains(t) || aimed.at.deref() === t || [...(el.labels || [])].some((l) => l.contains(t))) && (aimed.down === true || lookOf(el, aimed.role) === aimed.look)) return true;
+    if (el && (el.contains(t) || aimed.at.deref() === t || [...(el.labels || [])].some((l) => l.contains(t))) && kept(el)) return true;
     // 按下和松开落在两样东西上时，浏览器把点击给了包着它们的那一块：谁都没点中
-    if (el && t.contains(el)) return '';
+    if (el && t !== el && t.contains(el)) return '';
     // 正好重画过：换了元素，还是那样东西
     for (let x = t; x && x !== document.body; x = x.parentElement) if (kindOf(x, false) === aimed.role && lookOf(x, aimed.role) === aimed.look) return true;
     const up = t.closest(CAND) || t;
     return cut(clean(labelOf(up) || texts(up)[0]) || up.tagName.toLowerCase(), 40);
   };
-  for (const [type, k] of [['mousedown', 'down'], ['click', 'click'], ['contextmenu', 'click']]) addEventListener(type, (e) => { if (aimed && e.isTrusted && !aimed[k]) aimed[k] = hitBy(e); }, true);
+  for (const [type, k] of [['mousedown', 'down'], ['click', 'click'], ['contextmenu', 'click']]) addEventListener(type, (e) => { if (!aimed || !e.isTrusted) return; aimed.heard = true; if (!aimed[k]) aimed[k] = hitBy(e); }, true);
   // 点完再挪一下鼠标：输入按先后排队，听到了后面这一下、没听到前面的按下，才算真的丢了，不是还没到
   // 用 pointermove：挨得近的几下移动，浏览器会并成一次给页面，从它那里才拿得到每一下
   addEventListener('pointermove', (e) => {
@@ -459,8 +473,8 @@ module.exports = function pageLib(cfg) {
       else if (m.clientX !== aimed.from) aimed.after = true;
     }
   }, true);
-  // { down, click, lost }。down、click：true 点中了，'' 没收到，别的是点到了什么。没瞄准过（页面刚换）是 null
-  const landed = () => aimed && { down: aimed.down, click: aimed.click, lost: aimed.after && !aimed.down && !aimed.click };
+  // { down, click, lost }。down、click：true 点中了，'' 谁都没点中，别的是点到了什么。lost：一下按下、点击都没听到，才能再点一次。没瞄准过（页面刚换）是 null
+  const landed = () => aimed && { down: aimed.down, click: aimed.click, lost: aimed.after && !aimed.heard };
 
   // 点了没反应时写进日志的：页面收到几次按下、几次点击，多大，有没有开着对话。不含名字和聊天
   const heard = { mousedown: 0, click: 0 };
