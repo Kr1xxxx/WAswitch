@@ -312,6 +312,11 @@ module.exports = function pageLib(cfg) {
     return at && !at.error ? at : null;
   }
 
+  // 点了没反应时写进日志的：页面收到几次按下、几次点击，多大，有没有开着对话。不含名字和聊天
+  const heard = { mousedown: 0, click: 0 };
+  for (const t of Object.keys(heard)) document.addEventListener(t, () => { heard[t] += 1; }, true);
+  const state = () => ({ ...heard, size: `${innerWidth}x${innerHeight}`, visible: document.visibilityState === 'visible', main: !!document.querySelector(cfg.chatMain), box: !!box() });
+
   // 页面多久没再变了（毫秒）。第一次调用开始看，off 停掉
   let watch = null;
   function quiet(off) {
@@ -325,5 +330,5 @@ module.exports = function pageLib(cfg) {
     return performance.now() - watch.at;
   }
 
-  return { snapshot, aim, count: () => seq, focused, value, keySends, choose, scroll, has, blank, row, list, box, sendButton, quiet };
+  return { snapshot, aim, count: () => seq, focused, value, keySends, choose, scroll, has, blank, row, list, box, sendButton, state, quiet };
 };

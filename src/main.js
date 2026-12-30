@@ -1470,6 +1470,7 @@ const aiPages = createAiPages({
   navigate: async (id, phone) => ['opened', 'already'].includes((await chatOpener.openForUser({ accountId: id, phone, quiet: true })).result),
   show: (id) => aiAsk({ kind: 'switch', id }),
   dialog: () => boxText,
+  log: (msg) => console.log(msg),
   // 藏着建的页面，要显示过一下才有大小（只设 setBounds 没用）。马上又藏起来，屏幕上看不到
   giveSize: (wc) => {
     const id = wcAccount.get(wc);

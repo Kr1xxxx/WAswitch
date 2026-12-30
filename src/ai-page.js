@@ -41,6 +41,7 @@ const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 //   liteOpen(id, jid)、liteFill(id, jid, text)、liteSend(id, jid, text) -> { ok } | { error }、show(id) 切到这个号，不抢焦点
 //   giveSize(wc)：从来没显示过的页面大小是 0，什么都不画：先让它有大小
 //   rest(wc)：停手了，后台节流还原成这个页面该有的样子
+//   log(msg)：只写原因，不写名字、号码、聊天内容
 //   dialog() -> 软件正弹着的系统窗口（确认、选文件）上的话，没有是 ''
 //   pace：自检里换成 0，不等
 function createAiPages(deps) {
@@ -405,6 +406,10 @@ function createAiPages(deps) {
       await step();
       await tap(id, wc, now);
       ok = await waitOpen(id, wc, chat, step, OPEN_MS / 2);
+      if (!ok) {
+        const [s, open] = [await call(id, wc, 'state'), await current(id, wc)];
+        deps.log?.(`AI 点了对话没打开（第 ${i + 1} 次，点在 ${Math.round(now.x)},${Math.round(now.y)}）：${JSON.stringify({ ...s, name: open ? sameName(open.title, chat.name) : null, key: open && chat.key ? open.key === chat.key : null })}`);
+      }
     }
     if (home !== null) await call(id, wc, 'list', home);
     return ok;
