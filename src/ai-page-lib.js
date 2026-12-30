@@ -435,7 +435,7 @@ module.exports = function pageLib(cfg) {
 
   // 点中没有：瞄准时记住要点的那样，看浏览器把按下和点击给了谁。页面自己的监听一跑就可能把它换掉，所以在最外面、最先听
   let aimed = null;
-  const target = (el, role, { x, y }) => { aimed = { el: new WeakRef(el), at: new WeakRef(document.elementFromPoint(x, y) || el), role, look: lookOf(el, role), down: '', click: '', from: null, after: false }; };
+  const target = (el, role, { x, y }) => { aimed = { el: new WeakRef(el), at: new WeakRef(document.elementFromPoint(x, y) || el), role, look: lookOf(el, role), x, y, down: '', click: '', from: null, after: false }; };
   const hitBy = (e) => {
     const t = e.composedPath()[0];
     const el = aimed.el.deref();
@@ -450,10 +450,14 @@ module.exports = function pageLib(cfg) {
   };
   for (const [type, k] of [['mousedown', 'down'], ['click', 'click'], ['contextmenu', 'click']]) addEventListener(type, (e) => { if (aimed && e.isTrusted && !aimed[k]) aimed[k] = hitBy(e); }, true);
   // 点完再挪一下鼠标：输入按先后排队，听到了后面这一下、没听到前面的按下，才算真的丢了，不是还没到
-  addEventListener('mousemove', (e) => {
+  // 用 pointermove：挨得近的几下移动，浏览器会并成一次给页面，从它那里才拿得到每一下
+  addEventListener('pointermove', (e) => {
     if (!aimed || !e.isTrusted) return;
-    if (!aimed.from) aimed.from = [e.clientX, e.clientY];
-    else if (Math.abs(e.clientX - aimed.from[0]) + Math.abs(e.clientY - aimed.from[1]) <= 3 && e.clientX !== aimed.from[0]) aimed.after = true;
+    for (const m of [...e.getCoalescedEvents(), e]) {
+      if (Math.abs(m.clientX - aimed.x) + Math.abs(m.clientY - aimed.y) > 4) continue; // 页面一变，浏览器会照鼠标原来停的地方补一个移动，不算
+      if (aimed.from === null) aimed.from = m.clientX;
+      else if (m.clientX !== aimed.from) aimed.after = true;
+    }
   }, true);
   // { down, click, lost }。down、click：true 点中了，'' 没收到，别的是点到了什么。没瞄准过（页面刚换）是 null
   const landed = () => aimed && { down: aimed.down, click: aimed.click, lost: aimed.after && !aimed.down && !aimed.click };
