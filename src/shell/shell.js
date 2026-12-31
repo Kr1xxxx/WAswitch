@@ -1936,6 +1936,31 @@ function trWigBox(c, apply) {
     row('假发词汇', c.wigTerms !== false, c.wigList, (v) => window.wa.trWig(v)),
     row('睫毛词汇', c.lashTerms !== false, c.lashList, (v) => window.wa.trLash(v)));
 }
+// 设置 › 翻译 › 语音转文字：每个语言包一行，点「下载」当场下（进度推过来，见 asr-packs.js）。常用的在前，别的收在「更多语言」里
+let asrList = null;
+let asrMore = false;
+function asrLoad() {
+  if (asrList) return;
+  asrList = [];
+  window.wa.asrPacks().then((l) => { asrList = Array.isArray(l) ? l : []; if (s.page === 'settings' && settingsTab === 'translate') render(true); }, () => {});
+}
+if (window.wa.onAsrPacks) window.wa.onAsrPacks((l) => { asrList = Array.isArray(l) ? l : []; if (s.page === 'settings' && settingsTab === 'translate') render(true); });
+function asrBox() {
+  asrLoad();
+  const set = (l) => { if (Array.isArray(l)) asrList = l; render(true); };
+  // 下载中：大小那里换成进度，右边是「取消」
+  const row = (p) => setRow(p.name, p.state === 'none' && p.error ? h('span', { class: 'bad' }, p.error) : p.state === 'downloading' ? h('span', { class: 'asr-pct' }, `下载中 ${p.pct || 0}%`) : p.size,
+    p.state === 'builtin' ? h('span', { class: 'desc' }, '内置')
+      : p.state === 'downloading' ? h('button', { class: 'btn', onclick: async () => set(await window.wa.asrRemove(p.file)) }, '取消')
+        : p.state === 'ready' ? h('button', { class: 'btn', onclick: async () => set(await window.wa.asrRemove(p.file)) }, '删除')
+          : h('button', { class: 'btn', onclick: async () => set(await window.wa.asrDownload(p.file)) }, '下载'));
+  const list = asrList || [];
+  const rest = list.filter((p) => !p.common);
+  const shown = list.filter((p) => p.common || asrMore || p.state !== 'none');
+  return h('div', { class: 'set-sec' },
+    secHead('语音转文字', rest.length ? h('button', { class: 'btn sm', 'aria-expanded': String(asrMore), onclick: () => { asrMore = !asrMore; render(true); } }, asrMore ? '收起' : '更多语言') : null),
+    h('div', { class: 'set-card' }, shown.map(row)));
+}
 function translatePage(page) {
   if (!tr.cfg) { trLoad(); page.append(h('h1', null, '翻译'), h('p', { class: 'lead' }, '加载中…')); return; }
   trCloudLoad();
@@ -1959,7 +1984,8 @@ function translatePage(page) {
       h('div', { class: 'set-card' }, trPlaceRow(c, apply)),
       h('div', { class: 'set-sec' },
         secHead('行业词汇'),
-        trWigBox(c, apply))));
+        trWigBox(c, apply)),
+      asrBox()));
     return;
   }
   page.append(...kids(...head,
@@ -1977,6 +2003,7 @@ function translatePage(page) {
     h('div', { class: 'set-sec' },
       secHead('行业词汇'),
       trWigBox(c, apply)),
+    asrBox(),
     h('div', { class: 'set-sec' },
       secHead('翻译模式'),
       h('p', { class: 'hint' }, '工作台的回复用排第一个的「发出」模式。'),

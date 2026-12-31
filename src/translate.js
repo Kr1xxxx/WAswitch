@@ -7,7 +7,6 @@
 const fs = require('fs');
 const path = require('path');
 const { writeJsonAtomic, readJsonRetry } = require('./atomic');
-const asr = require('./asr');
 const { cleanReplyModels, cleanReplyModelId, cleanServerNote, cleanThinking, cleanThinkingLevels, cleanThinkingByModel } = require('./cloud-caps');
 const { replyBody } = require('./reply-ai');
 
@@ -407,15 +406,6 @@ function replyCloudErrorBase(status, j, after) {
   if (status === 502) return { kind: 'server', text: `来财连不上${who}，请稍后再试` };
   return cloudError(status, j, after);
 }
-// 语音转文字的错误：大部分和翻译一样，语音专有的几种单独说
-function asrError(status, j, after = null) {
-  const code = j && typeof j.error === 'string' ? j.error : '';
-  if (status === 503 || code === 'no_ai') return { kind: 'overload', text: '语音转文字暂时用不了，请稍后再试', noRetry: true };
-  if (status === 502) return { kind: 'server', text: '语音转文字失败，请稍后再试' };
-  if (status === 413) return { kind: 'bad', text: '这段语音太大，转不了' };
-  if (status === 400) return { kind: 'bad', text: '来财那边拒绝了这段语音' };
-  return cloudError(status, j, after);
-}
 const parseJson = (t) => { try { const j = JSON.parse(t); return j && typeof j === 'object' ? j : null; } catch { return null; } };
 
 // max：回答最多多大（默认 256 KB；客户资料的查询回答最多约 1 MB，由 callCloud 的 { max } 放大）
@@ -724,7 +714,7 @@ class Translator {
     }
   }
 
-  // 发给来财的一个接口（ai/chat、ai/transcribe、ai/status、customers/*）。没登录团队抛出 NO_LOGIN
+  // 发给来财的一个接口（ai/chat、ai/status、customers/*）。没登录团队抛出 NO_LOGIN
   // max：回答最多读多少字节（客户资料的查询最多约 1 MB，见 crm/customer-ipc.js），默认 256 KB
   // silentUpgrade、silentAuth：426、401 / 403 只当这次没成，不弹更新、不退出登录
   async callCloud(route, body, signal, { max, silentUpgrade, silentAuth } = {}) {
@@ -942,48 +932,6 @@ class Translator {
       this.busy = null;
     }
   }
-
-  // 语音转文字：pcm 是 16 kHz 单声道 16 位（Int16Array）。超过 15 秒切段，一段段发给来财转完拼起来（见 asr.js）。
-  // 返回 { text, seconds } 或 { error, kind }。不占翻译的通道（this.busy），翻译照常
-  async transcribe(pcm) {
-    if (!this.cloud()) return { error: NO_LOGIN.text, kind: NO_LOGIN.kind };
-    if (!(pcm instanceof Int16Array) || !pcm.length) return { error: '语音是空的', kind: 'input' };
-    const rand = this.deps.random || Math.random;
-    const base = this.deps.retryMs ?? RETRY_MS;
-    const once = async (wav) => {
-      // 这一段的真实长度（可以带小数，来财按 max(1, 向上取整) 计）
-      const seconds = Math.min(30, Math.max(0.01, Math.round(((wav.length - 44) / 2 / asr.RATE) * 100) / 100));
-      const body = { audio: wav.toString('base64'), seconds };
-      let netTried = false; // 网络断了就地重试这一段一次：前面转好的段已经用过额度，不能让整条重来。超时不重试（来财可能已经处理）
-      for (let n = 0; ; n += 1) {
-        const ac = new AbortController();
-        const timer = setTimeout(() => ac.abort('timeout'), TIMEOUT_MS);
-        let res;
-        try { res = await this.callCloud('ai/transcribe', body, ac.signal); } catch (e) {
-          if (!e || e.kind !== 'network' || netTried) throw e;
-          netTried = true;
-          n -= 1; // 不占 429 的重试次数
-          await new Promise((ok) => setTimeout(ok, Math.min(backoffMs(0, null, base, rand), RETRY_WAIT_MAX)));
-          continue;
-        } finally { clearTimeout(timer); }
-        if (res.ok) return asr.textOf(res.text);
-        const err = asrError(res.status, res.json, res.retryAfter);
-        if (err.kind === 'overload' && !err.noRetry && n < 2) {
-          const ms = backoffMs(n, err.retryAfter, base, rand);
-          if (ms <= RETRY_WAIT_MAX) { await new Promise((ok) => setTimeout(ok, ms)); continue; }
-        }
-        throw { kind: err.kind, text: err.text };
-      }
-    };
-    try {
-      const text = await asr.transcribeChunks(asr.splitPcm(pcm), once);
-      if (!text) return { error: '没听出说的话', kind: 'empty' };
-      return { text, seconds: Math.round(pcm.length / asr.RATE) };
-    } catch (e) {
-      const err = e && e.kind ? e : { kind: 'other', text: '转文字失败' };
-      return { error: err.text, kind: err.kind, ...(err.detail ? { detail: err.detail } : {}) };
-    }
-  }
 }
 
-module.exports = { CLOUD_BODY_MAX, queuedWait, QUEUED_MAX, retryAfterMs, backoffMs, RETRY_MAX, RETRY_WAIT_MAX, WIG_TERMS, LASH_TERMS, roleWithTerms, roleWithWig, DAILY_CAPS, Translator, CLOUD, LANGS, DEFAULT_MODES, RETIRED_MODES, retireModes, UPDATED_MODES, updateModes, fillPrompt, buildMessages, buildMtMessages, glossaryPairs, DEEPL_LANGS, deeplBody, chatBody, contextBlock, cleanOutput, extraContacts, cloudError, replyCloudError, asrError, serviceRows, serviceText, SERVICE_MAX };
+module.exports = { CLOUD_BODY_MAX, queuedWait, QUEUED_MAX, retryAfterMs, backoffMs, RETRY_MAX, RETRY_WAIT_MAX, WIG_TERMS, LASH_TERMS, roleWithTerms, roleWithWig, DAILY_CAPS, Translator, CLOUD, LANGS, DEFAULT_MODES, RETIRED_MODES, retireModes, UPDATED_MODES, updateModes, fillPrompt, buildMessages, buildMtMessages, glossaryPairs, DEEPL_LANGS, deeplBody, chatBody, contextBlock, cleanOutput, extraContacts, cloudError, replyCloudError, serviceRows, serviceText, SERVICE_MAX };

@@ -233,6 +233,52 @@ async function testNoProxy(mode) {
 const testDirect = () => testNoProxy('direct');
 const testSystem = () => testNoProxy('system');
 
+// 借某个号的代理下载一个文件（语音转文字的语言包：系统代理和直连都连不上 GitHub 时用，见 asr-packs.js）。
+// 用一个单独的内存会话，不碰号自己的会话、Cookie 和登录状态；只认代理要的密码，网站要的不给。
+// 返回和 fetch 差不多的 { ok, status, body }（body 是 ReadableStream），init.signal 能中途断开。
+// key：每个号一个会话（asr-download-<key>），两个号同时下载时互不改对方的代理
+async function fetchVia(key, raw, password, url, init = {}) {
+  const p = parse(raw);
+  if (!p || p.error) throw new Error('bad_proxy');
+  const ses = session.fromPartition(`asr-download-${String(key).replace(/[^\w-]/g, '')}`, { cache: false });
+  await ses.setProxy({ mode: 'fixed_servers', proxyRules: p.rules, proxyBypassRules: '<local>' });
+  const signal = init.signal;
+  if (signal && signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+  let finish;
+  const done = new Promise((r) => { finish = r; });
+  return new Promise((resolve, reject) => {
+    const req = net.request({ url, session: ses, useSessionCookies: false, redirect: 'follow', cache: 'no-store' });
+    let ctrl = null;
+    const stop = () => {
+      try { req.abort(); } catch {}
+      const e = Object.assign(new Error('aborted'), { name: 'AbortError' });
+      if (ctrl) { try { ctrl.error(e); } catch {} } else reject(e);
+      finish();
+    };
+    if (signal) signal.addEventListener('abort', stop, { once: true });
+    req.on('login', (authInfo, callback) => { if (authInfo.isProxy && p.username) callback(p.username, password || p.password); else callback(); });
+    req.on('response', (res) => {
+      const ok = res.statusCode >= 200 && res.statusCode < 300;
+      if (!ok) { try { req.abort(); } catch {} finish(); resolve({ ok, status: res.statusCode, body: null }); return; }
+      const body = new ReadableStream({
+        start(c) {
+          ctrl = c;
+          res.on('data', (chunk) => { try { c.enqueue(new Uint8Array(chunk)); } catch {} });
+          res.on('end', () => { try { c.close(); } catch {} finish(); });
+          res.on('error', (e) => { try { c.error(e); } catch {} finish(); });
+        },
+        cancel() { try { req.abort(); } catch {} finish(); },
+      });
+      resolve({ ok, status: res.statusCode, body });
+    });
+    req.on('error', (e) => { if (ctrl) { try { ctrl.error(e); } catch {} } else reject(e); finish(); });
+    req.end();
+  }).finally(() => {
+    // 下完再清这个会话（连接、缓存）
+    done.then(() => { ses.closeAllConnections().catch(() => {}); });
+  });
+}
+
 // 测试/连接时实际要用的明文密码：按 passwordPlan 决定，沿用旧密码时才解密已保存的那份
 function passwordFor(oldRaw, oldEnc, newRaw, typed) {
   const plan = passwordPlan(oldRaw, newRaw, typed);
@@ -241,5 +287,5 @@ function passwordFor(oldRaw, oldEnc, newRaw, typed) {
   return '';
 }
 
-module.exports = { parse, normHost, isSensitiveAuthTarget, createSwAuthTracker, passwordPlan, keepOldPassword, passwordFor, apply, test, testDirect, testSystem, encryptPassword, decryptPassword, credentialsFor };
+module.exports = { parse, normHost, isSensitiveAuthTarget, createSwAuthTracker, passwordPlan, keepOldPassword, passwordFor, apply, test, testDirect, testSystem, fetchVia, encryptPassword, decryptPassword, credentialsFor };
 

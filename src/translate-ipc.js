@@ -11,6 +11,8 @@ const { FloatCore, inlineEntry, inlineClicks, fromLite, msgHash, VOICE_MAX_S, ai
 const RADIX = require('./colors/radix');
 const { cssVar } = require('./css-var');
 const webVoice = require('./web-voice');
+const { LocalAsr, asrDir } = require('./local-asr');
+const asrPacks = require('./asr-packs');
 const { detectLang } = require('./langdetect');
 const { makeOutTranslate } = require('./outcache');
 const { DraftStore } = require('./drafts');
@@ -314,8 +316,45 @@ function setupTranslateIpc(ctx) {
   };
   // ---- 语音转文字（客户发来的语音） ----
   // 轻量号：后台进程下载语音；网页号：读 WhatsApp 本机存储里的下载信息，用这个号自己的会话下载解密（见 web-voice.js）。
-  // 都只走这个号自己的代理 → 界面进程解码成 16 kHz 单声道（主进程没有 Opus 解码器，Chromium 自带）→ 来财转文字。
-  // 音频只在内存里，不写盘
+  // 都只走这个号自己的代理 → 界面进程解码成 16 kHz 单声道（主进程没有 Opus 解码器，Chromium 自带）→ 在本机转文字
+  // （TinyASR，见 local-asr.js），不发到任何地方。音频只在内存里，不写盘
+  const builtinAsr = asrDir({ packaged: app.isPackaged, resources: process.resourcesPath });
+  const userAsr = path.join(app.getPath('userData'), 'asr');
+  const localAsr = new LocalAsr({ dirs: [builtinAsr, userAsr], known: asrPacks.PACKS.flatMap(([f]) => asrPacks.langsOf(f)), log: (t) => console.log(t) });
+  const packs = new asrPacks.AsrPacks({
+    builtinDir: builtinAsr,
+    userDir: userAsr,
+    fetch: (url, init) => ctx.cloudFetch(url, init),
+    fallback: ctx.proxyFetch ? (url, init) => ctx.proxyFetch(url, init) : undefined,
+    log: (t) => console.warn(t),
+    onChange: () => { const wc = ctx.shellView && ctx.shellView.webContents; if (wc && !wc.isDestroyed()) wc.send('asr:packs', packs.list()); },
+    // 下好一个语言包：转文字的线程重新看有哪些语言；之前因为这种语言「暂不支持」的语音重转一次
+    onReady: () => {
+      localAsr.reload();
+      if (!floatCore) return;
+      const now = (kind, code) => !!code && packs.has(asrPacks.packOf(code));
+      if (floatCore.retryKeyErrors({ kinds: ['lang'], match: now, dailyCap: ctx.translator.load().dailyCap }).length) { pushFloat(); inlineSoon(); }
+    },
+  });
+  handleShell('asr:packs', () => packs.list());
+  // 点「下载」：马上开始下，不等下完就回（进度从 asr:packs 推过去）
+  handleShell('asr:download', (file) => { if (typeof file === 'string') packs.download(file); return packs.list(); });
+  handleShell('asr:remove', (file) => { if (typeof file === 'string' && packs.remove(file)) localAsr.reload(); return packs.list(); });
+  // 用户点了「下载××」：下这种语言的语言包（已经有了马上好）。-> { ok } 或 { error }
+  function prepareLang(code) {
+    const file = asrPacks.packOf(code);
+    if (!file) return Promise.resolve({ error: '暂不支持这种语言' });
+    return packs.download(file);
+  }
+  // 转文字：听出是没装的语言时，告诉界面是哪种、给「下载××」（code 是语言代码）
+  async function hear(pcm) {
+    const r = await localAsr.transcribe(pcm);
+    if (r.kind !== 'lang') return r;
+    const name = asrPacks.nameOf(r.lang);
+    const pack = asrPacks.packOf(r.lang);
+    if (!name || !pack) return { error: '暂不支持这种语言', kind: 'lang' };
+    return { error: `暂不支持${name}`, kind: 'lang', code: r.lang, btn: `下载${name}` };
+  }
   let decodeN = 0;
   const decodes = new Map(); // n -> { resolve, reject, timer }
   function decodeVoice(bytes) {
@@ -371,7 +410,7 @@ function setupTranslateIpc(ctx) {
     }
     let pcm;
     try { pcm = await decodeVoice(bytes); } catch { return { error: acc && !isLite(acc) ? '这条语音打不开，请在 WhatsApp 里听' : '这条语音打不开，请在手机上听', kind: 'other', seconds }; } finally { if (Buffer.isBuffer(bytes)) bytes.fill(0); }
-    const r = await ctx.translator.transcribe(pcm);
+    const r = await hear(pcm);
     pcm.fill(0);
     return seconds ? { ...r, seconds } : r;
   }
@@ -395,6 +434,7 @@ function setupTranslateIpc(ctx) {
       store: trStore,
       keepGist: () => { const m = floatInMode(); return !!m && m.prompt.includes('要点'); },
       transcribe: (accId, src, _seconds, opts) => transcribeVoice(accId, src, opts),
+      prepare: (code) => prepareLang(code),
       translate: (text, { fix, context, prev, slow, signal, voice, queuedMs } = {}) => {
         // 纠错：不用平时的模式，用内置的校对提示词，对照现在的译文和上下文改
         const draft = fix && typeof prev === 'string' ? prev : '';

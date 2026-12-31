@@ -5438,6 +5438,14 @@ const ctx = {
   get win() { return win; },
   get shellView() { return shellView; },
   get translator() { return translator; },
+  cloudFetch: (url, init) => cloudNet.fetch(url, init), // 来财以外也走这条路的下载（语音转文字的语言包，见 asr-packs.js）
+  // 语言包下载连不上时借一个号的代理再下（shen 2026-12-31）：挑设了代理、最近测过能用的号；一个都没有就抛 no_proxy
+  proxyFetch: (url, init) => {
+    const ok = accounts.filter((a) => a.proxy && !isParked(a) && !(proxyHealth.get(a.id) && proxyHealth.get(a.id).ok === false));
+    const acc = ok.find((a) => proxyHealth.get(a.id) && proxyHealth.get(a.id).ok) || ok[0];
+    if (!acc) return Promise.reject(new Error('no_proxy'));
+    return proxy.fetchVia(acc.id, acc.proxy, proxy.decryptPassword(acc.proxyPassword), url, init);
+  },
   get modeStore() { return modeStore; },
   get customerStore() { return customerStore; },
   aiReplyReady,
