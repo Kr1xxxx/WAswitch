@@ -4,7 +4,7 @@
 //   3. 快捷设置的「翻译」格子跟着变，没登录时「登录」打开登录页
 //   4. 「翻译服务」：每个选用的服务一行（正常带用时、或坏在哪）；来财没给 services、没登录时没有这一块；重新检查；晚到的旧回答不盖新的
 //   5. 900×600 下文字不裁、不挤成一字一行（设置页不和右侧工作台同时显示）
-//   6. 语音转文字：英语内置，别的语言一行一个，下载中、没下成、已下载、「更多语言」展开，点「下载」「删除」交给主进程
+//   6. 语音转文字：英语内置，别的语言一行一个，下载中（可取消）、没下成、已下载、「更多语言」展开，点「下载」「删除」「取消」交给主进程
 // 用真的 shell 页面 + 假的主进程（fixtures/trsettings-fake-preload.js）。用法：xvfb-run -a npx electron --no-sandbox scripts/check-tr-settings.js
 const path = require('path');
 const fs = require('fs');
@@ -237,7 +237,7 @@ app.whenReady().then(async () => {
     });
     let rows = await asrRows();
     assert.strictEqual(rows[0], '英语、西班牙语、意大利语、葡萄牙语 31 MB 内置', rows[0]);
-    assert(rows.includes('法语、德语 31 MB 下载中 45%'), rows.join('\n'));
+    assert(rows.includes('法语、德语 下载中 45% 取消'), rows.join('\n'));
     assert(rows.includes('中文 下载的文件不完整，请重试 下载'), rows.join('\n'));
     assert(rows.some((r) => /^荷兰语.* 删除$/.test(r)), rows.join('\n'));
     assert(rows.length >= 8 && rows.length < 20, `常用的先列出来：${rows.length} 行`);
@@ -256,6 +256,9 @@ app.whenReady().then(async () => {
     await js(() => { const sec = [...document.querySelectorAll('.set-sec')].find((x) => /语音转文字/.test(x.innerText)); [...sec.querySelectorAll('.setrow')].find((r) => r.innerText.startsWith('荷兰语')).querySelector('button').click(); });
     await until(() => window.__calls.some((c) => c[0] === 'asrRemove'));
     assert(await js(() => window.__calls.some((c) => c[0] === 'asrRemove' && c[1] === 'nl-sv-no-da-is-af.tzf.gz')), '点「删除」交给主进程');
+    await js(() => { const sec = [...document.querySelectorAll('.set-sec')].find((x) => /语音转文字/.test(x.innerText)); [...sec.querySelectorAll('.setrow')].find((r) => r.innerText.startsWith('法语')).querySelector('button').click(); });
+    await until(() => window.__calls.some((c) => c[0] === 'asrRemove' && c[1] === 'fr-de.tzf.gz'));
+    assert(await js(() => window.__calls.some((c) => c[0] === 'asrRemove' && c[1] === 'fr-de.tzf.gz')), '下载中点「取消」交给主进程');
 
     assert.deepStrictEqual(errs, [], `页面报错：${errs.join('\n')}`);
     console.log('设置 › 翻译自检通过（只走来财，没有密钥框；黄条；翻译服务；快捷设置；语音转文字的语言包；900×600 不裁）');

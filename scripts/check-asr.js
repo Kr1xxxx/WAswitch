@@ -1,10 +1,10 @@
 // 语音转文字自检（不发真实请求）：
 // 1) asr-packs.js：语言清单（38 个包，每种语言找得到包和中文名）、下载（假的网络，流式写盘，核对大小和 sha256，
-//    对不上不留文件、同一个包不重复下、下着点删除就取消）、设置页列表（内置、下载中、已下载、没下）、删除
-// 2) local-asr.js：本机转文字的线程（空的语音、没有说话的声音 → 没听出说的话；一次一条；关掉后再转会重起）
+//    对不上不留文件、同一个包不重复下、下着点删除就取消、半路卡住 30 秒没数据就断开）、设置页列表（内置、下载中、已下载、没下）、删除
+// 2) local-asr.js：本机转文字的线程（空的语音、没有说话的声音 → 没听出说的话；一次一条；关掉后再转会重起；起到一半被关掉马上重起）
 // 3) FloatCore：轻量号语音行显示、自动转写后翻译、按「voice:+消息编号」存（重开不再转）、没开自动只给按钮、失败可重试、
-//    超过 5 分钟不自动转、更早的语音不在后台补、自己发的语音不显示；听出没装的语言给「下载××」，点了带上要下的语言
-//    再转，下好后只重转这种语言的
+//    超过 5 分钟不自动转、更早的语音不在后台补、自己发的语音不显示；听出没装的语言给「下载××」，点了先下语言包
+//    （下载不占转文字的道），下好再转，没下成可以再点；下好后只重转这种语言的
 // 4) FloatCore 网页号语音：按 data-id 去拿、时长回填、重开不再转、连续 3 条读不到就不再自动读（成功一次恢复）、
 //    超过 5 分钟退回按钮并退额度、一条慢语音不挡后面的文字翻译
 // 真的录音转得对不对见 scripts/check-voice.js（要 Electron 界面解码 OGG）。
@@ -131,6 +131,28 @@ async function packs() {
   assert.deepStrictEqual(await p3, { error: '已取消下载' });
   assert.deepStrictEqual([row().state, row().error], ['none', undefined]);
   assert.deepStrictEqual(fs.readdirSync(user), []);
+  // 半路卡住（发了一点就不再发）：一段时间没收到数据就断开，算网络不通，不留文件，不会一直「下载中」
+  let gotSignal = null;
+  const hang = async (url, init) => {
+    gotSignal = init.signal;
+    let sent = false;
+    return { ok: true, status: 200, body: { getReader: () => ({ read: () => new Promise((ok, no) => {
+      if (!sent) { sent = true; ok({ done: false, value: real.subarray(0, 1048576) }); return; }
+      init.signal.addEventListener('abort', () => no(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+    }) }) } };
+  };
+  const stuck = new P.AsrPacks({ builtinDir: empty, userDir: user, fetch: hang, stallMs: 200 });
+  const t0 = Date.now();
+  assert.deepStrictEqual(await stuck.download(P.BUILTIN), { error: '网络不通，请检查网络后重试' });
+  assert(Date.now() - t0 < 3000, `卡住后很快放弃：${Date.now() - t0} 毫秒`);
+  assert.strictEqual(gotSignal.aborted, true);
+  assert.deepStrictEqual([stuck.list().find((r) => r.file === P.BUILTIN).state, stuck.list().find((r) => r.file === P.BUILTIN).error], ['none', '网络不通，请检查网络后重试']);
+  assert.deepStrictEqual(fs.readdirSync(user), []);
+  // 连上就没回应（拿不到响应头）也一样
+  const silent = new P.AsrPacks({ builtinDir: empty, userDir: user, stallMs: 200,
+    fetch: (url, init) => new Promise((ok, no) => init.signal.addEventListener('abort', () => no(Object.assign(new Error('aborted'), { name: 'AbortError' })))) });
+  assert.deepStrictEqual(await silent.download(P.BUILTIN), { error: '网络不通，请检查网络后重试' });
+  assert.strictEqual(P.STALL_MS, 30000);
   // 磁盘满了
   const full = new P.AsrPacks({ builtinDir: empty, userDir: user, fetch: async () => { throw Object.assign(new Error('nospace'), { code: 'ENOSPC' }); } });
   assert.deepStrictEqual(await full.download('zh.tzf.gz'), { error: '磁盘空间不足' });
@@ -151,6 +173,16 @@ async function localAsr() {
   asr.reload();
   assert.strictEqual(asr.worker, null);
   assert.strictEqual((await asr.transcribe(tone(1))).kind, 'empty');
+  // 线程起到一半被关掉（刚下好语言包）：马上重起，不用干等 30 秒
+  asr.stop();
+  const t0 = Date.now();
+  const p = asr.transcribe(tone(1));
+  await new Promise((r) => setImmediate(r));
+  assert(asr.worker && asr.abortStart, '在起线程');
+  asr.reload();
+  const r0 = await p;
+  assert.strictEqual(r0.kind, 'empty', JSON.stringify(r0));
+  assert(Date.now() - t0 < 15000, `没有干等：${Date.now() - t0} 毫秒`);
   asr.stop();
   // 模型文件夹不对：报「转文字失败」，不卡住
   const none = new LocalAsr({ dirs: [fs.mkdtempSync(path.join(os.tmpdir(), 'asr-none-'))], log: (t) => logs.push(t) });
@@ -160,13 +192,16 @@ async function localAsr() {
   assert(logs.some((t) => t.startsWith('本机转文字起不来')), logs.join('\n'));
 }
 
-// 听出没装的语言：显示「暂不支持德语」和「下载德语」；点了带上 want 去转（先下再转），转好照常翻
+// 听出没装的语言：显示「暂不支持德语」和「下载德语」；点了先下语言包（不占转文字的道），下好再转，转好照常翻
 async function langFlow() {
   const jid = '4915112345678@s.whatsapp.net';
   const calls = [];
+  const asked = [];
   let answer = () => ({ error: '暂不支持德语', kind: 'lang', code: 'de', btn: '下载德语' });
+  let ready = () => ({ ok: true });
   const core = new FloatCore({
     transcribe: async (acc, src, voice, opts) => { calls.push({ id: src.id, want: opts.want || '' }); return answer(src, opts); },
+    prepare: (code) => { asked.push(code); return ready(code); },
     translate: async (text) => ({ text: `中:${text}`, warn: [] }),
   });
   const now = Math.floor(Date.now() / 1000);
@@ -180,19 +215,39 @@ async function langFlow() {
   // 气泡里也是这个按钮
   const item = core.accs.get('a1').items.get(v.items[0].h);
   assert.deepStrictEqual(inlineEntry(item), { k: 'error', t: '暂不支持德语', b: '下载德语' });
-  // 点「下载德语」：转的时候带上 want=de，显示「下载德语中…」
+  // 点「下载德语」：先下德语包，显示「下载德语中…」；下载没下完时，别的语音照常转（不排在它后面）
   let release;
-  answer = (src, opts) => new Promise((r) => { release = () => r(opts.want === 'de' ? { text: 'Guten Tag, ist die Farbe noch da?' } : { error: '暂不支持中文', kind: 'lang', code: 'zh', btn: '下载中文' }); });
+  ready = () => new Promise((r) => { release = r; });
+  answer = (src) => (src.id === 'D1' ? { text: 'Guten Tag, ist die Farbe noch da?' } : src.id === 'N1' ? { text: 'Hello, any news?' } : { error: '暂不支持中文', kind: 'lang', code: 'zh', btn: '下载中文' });
   assert.strictEqual(core.manual('a1', v.items[0].h), true);
   for (let i = 0; i < 20 && !release; i += 1) await tick();
+  assert.deepStrictEqual(asked, ['de']);
   v = core.viewOf('a1');
   assert.deepStrictEqual([v.items[0].state, v.items[0].busy], ['running', '下载德语中…']);
   assert.deepStrictEqual(inlineEntry(item), { k: 'busy', t: '下载德语中…' });
-  release();
+  msgs.push({ id: 'N1', me: false, ts: now - 1.5, text: '[语音]', voice: 2 });
+  core.ingest('a1', fromLite(liteView(jid, msgs), jid), { auto: true, dailyCap: 100 });
+  await settle(core);
+  v = core.viewOf('a1');
+  assert.deepStrictEqual([v.items[0].state, v.items[2].tr], ['running', '中:Hello, any news?'], '下载时别的语音照常转');
+  assert(!calls.some((c) => c.id === 'D1' && c.want), '下载不经过转文字');
+  release({ ok: true });
+  await tick();
   await settle(core);
   v = core.viewOf('a1');
   assert.deepStrictEqual([v.items[0].state, v.items[0].tr, v.items[0].btn, v.items[0].busy], ['done', '中:Guten Tag, ist die Farbe noch da?', '', '']);
-  assert.deepStrictEqual(calls.slice(-1)[0], { id: 'D1', want: 'de' });
+  assert.deepStrictEqual(calls.slice(-1)[0], { id: 'D1', want: '' }, '下好后再转');
+  msgs.splice(2, 1); // N1 不再参与后面的
+  core.ingest('a1', fromLite(liteView(jid, msgs), jid), { auto: true, dailyCap: 100 });
+  await settle(core);
+  // 没下成（卡住、断网、取消）：显示原因，按钮还是「下载中文」，可以再点
+  ready = () => ({ error: '网络不通，请检查网络后重试' });
+  assert.strictEqual(core.manual('a1', core.viewOf('a1').items[1].h), true);
+  await settle(core);
+  for (let i = 0; i < 5; i += 1) await tick();
+  v = core.viewOf('a1');
+  assert.deepStrictEqual([v.items[1].state, v.items[1].err, v.items[1].btn, v.items[1].busy], ['error', '网络不通，请检查网络后重试', '下载中文', '']);
+  assert.deepStrictEqual(asked, ['de', 'zh']);
   // 下好一个包后只重转这种语言的：这里只认德语，中文那条不动
   const n = calls.length;
   assert.deepStrictEqual(core.retryKeyErrors({ kinds: ['lang'], dailyCap: 100, match: (k, code) => code === 'de' }), []);

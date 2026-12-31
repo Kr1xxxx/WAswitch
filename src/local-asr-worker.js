@@ -86,6 +86,8 @@ function init(dirs, all) {
 
 function model(file) {
   if (models.has(file)) return models.get(file);
+  // 一次只留一个语言包：换语言时先放掉上一个，线程的内存不会随语言越来越大
+  for (const [f, m] of models) { ex.tinyasr_free(m); models.delete(f); }
   const a = put(zlib.gunzipSync(fs.readFileSync(path.join(packDir.get(file), file))));
   const v = put(vad);
   const err = ex.tinyasr_alloc(512);

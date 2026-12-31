@@ -1948,9 +1948,10 @@ if (window.wa.onAsrPacks) window.wa.onAsrPacks((l) => { asrList = Array.isArray(
 function asrBox() {
   asrLoad();
   const set = (l) => { if (Array.isArray(l)) asrList = l; render(true); };
-  const row = (p) => setRow(p.name, p.state === 'none' && p.error ? h('span', { class: 'bad' }, p.error) : p.size,
+  // 下载中：大小那里换成进度，右边是「取消」
+  const row = (p) => setRow(p.name, p.state === 'none' && p.error ? h('span', { class: 'bad' }, p.error) : p.state === 'downloading' ? h('span', { class: 'asr-pct' }, `下载中 ${p.pct || 0}%`) : p.size,
     p.state === 'builtin' ? h('span', { class: 'desc' }, '内置')
-      : p.state === 'downloading' ? h('span', { class: 'desc asr-pct' }, `下载中 ${p.pct || 0}%`)
+      : p.state === 'downloading' ? h('button', { class: 'btn', onclick: async () => set(await window.wa.asrRemove(p.file)) }, '取消')
         : p.state === 'ready' ? h('button', { class: 'btn', onclick: async () => set(await window.wa.asrRemove(p.file)) }, '删除')
           : h('button', { class: 'btn', onclick: async () => set(await window.wa.asrDownload(p.file)) }, '下载'));
   const list = asrList || [];

@@ -32,6 +32,7 @@ class LocalAsr {
     this.idle = null;
     this.code = null;
     this.stale = false;
+    this.abortStart = null;
   }
 
   start() {
@@ -42,9 +43,11 @@ class LocalAsr {
     w.unref();
     this.ready = new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('start_timeout')), START_MS);
+      this.abortStart = () => { clearTimeout(timer); reject(new Error('stopped')); }; // 起到一半被关掉（下好了新语言包）：不用等满 30 秒
       const first = (m) => {
         if (!m || (m.type !== 'ready' && m.type !== 'fail')) return;
         clearTimeout(timer);
+        this.abortStart = null;
         w.off('message', first);
         if (m.type === 'ready') { this.langs = m.langs || []; resolve(this.langs); } else reject(new Error(m.error || 'start_failed'));
       };
@@ -68,13 +71,16 @@ class LocalAsr {
     };
     w.on('error', (e) => { this.log(`本机转文字的线程出错：${e && e.message}`); gone('worker_error'); });
     w.on('exit', () => gone('worker_exit'));
-    this.ready.catch(() => { this.stop(); });
+    this.ready.catch(() => { if (this.worker === w) this.stop(); });
     return this.ready;
   }
 
   stop() {
     clearTimeout(this.idle);
     this.idle = null;
+    const abort = this.abortStart;
+    this.abortStart = null;
+    if (abort) abort();
     const w = this.worker;
     this.worker = null;
     this.ready = null;
@@ -103,7 +109,8 @@ class LocalAsr {
     clearTimeout(this.idle);
     this.idle = null;
     try {
-      try { await this.start(); } catch (e) {
+      // 起到一半被关掉的，马上再起一次
+      try { await this.start().catch((e) => (e && e.message === 'stopped' ? this.start() : Promise.reject(e))); } catch (e) {
         this.log(`本机转文字起不来：${e && e.message}`);
         return { error: '转文字失败', kind: 'other', detail: String((e && e.message) || e).slice(0, 200) };
       }

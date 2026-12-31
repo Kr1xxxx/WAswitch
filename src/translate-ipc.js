@@ -339,13 +339,14 @@ function setupTranslateIpc(ctx) {
   // 点「下载」：马上开始下，不等下完就回（进度从 asr:packs 推过去）
   handleShell('asr:download', (file) => { if (typeof file === 'string') packs.download(file); return packs.list(); });
   handleShell('asr:remove', (file) => { if (typeof file === 'string' && packs.remove(file)) localAsr.reload(); return packs.list(); });
-  // 转文字：听出是没装的语言时，告诉界面是哪种、给「下载××」（code 是语言代码）；want：用户点了「下载××」，先下再转
-  async function hear(pcm, want) {
-    const file = want ? asrPacks.packOf(want) : null;
-    if (file && !packs.has(file)) {
-      const d = await packs.download(file);
-      if (d.error) return { error: d.error, kind: 'lang', code: want, btn: `下载${asrPacks.nameOf(want)}` };
-    }
+  // 用户点了「下载××」：下这种语言的语言包（已经有了马上好）。-> { ok } 或 { error }
+  function prepareLang(code) {
+    const file = asrPacks.packOf(code);
+    if (!file) return Promise.resolve({ error: '暂不支持这种语言' });
+    return packs.download(file);
+  }
+  // 转文字：听出是没装的语言时，告诉界面是哪种、给「下载××」（code 是语言代码）
+  async function hear(pcm) {
     const r = await localAsr.transcribe(pcm);
     if (r.kind !== 'lang') return r;
     const name = asrPacks.nameOf(r.lang);
@@ -408,7 +409,7 @@ function setupTranslateIpc(ctx) {
     }
     let pcm;
     try { pcm = await decodeVoice(bytes); } catch { return { error: acc && !isLite(acc) ? '这条语音打不开，请在 WhatsApp 里听' : '这条语音打不开，请在手机上听', kind: 'other', seconds }; } finally { if (Buffer.isBuffer(bytes)) bytes.fill(0); }
-    const r = await hear(pcm, opts.want);
+    const r = await hear(pcm);
     pcm.fill(0);
     return seconds ? { ...r, seconds } : r;
   }
@@ -432,6 +433,7 @@ function setupTranslateIpc(ctx) {
       store: trStore,
       keepGist: () => { const m = floatInMode(); return !!m && m.prompt.includes('要点'); },
       transcribe: (accId, src, _seconds, opts) => transcribeVoice(accId, src, opts),
+      prepare: (code) => prepareLang(code),
       translate: (text, { fix, context, prev, slow, signal, voice, queuedMs } = {}) => {
         // 纠错：不用平时的模式，用内置的校对提示词，对照现在的译文和上下文改
         const draft = fix && typeof prev === 'string' ? prev : '';

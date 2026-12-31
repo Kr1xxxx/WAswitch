@@ -10,6 +10,7 @@ const crypto = require('crypto');
 const COMMIT = 'c2e03f26442ab2e4b9e14c3919a85eede2f86d84'; // github.com/dkaraush/tinyasr，2026-12-29
 const BASE = `https://raw.githubusercontent.com/dkaraush/tinyasr/${COMMIT}/models/`;
 const BUILTIN = 'en-es-it-pt.tzf.gz';
+const STALL_MS = 30000; // 这么久没收到新数据就断开，算没下成（网络半路卡住时不会一直「下载中」）
 
 // [文件名, 字节数, sha256]
 const PACKS = [
@@ -152,8 +153,9 @@ function packOf(code) {
 const infoOf = (file) => PACKS.find((p) => p[0] === file) || null;
 
 class AsrPacks {
-  // opts: { builtinDir, userDir, fetch(url, init) -> Response, onChange?(), onReady?(file), log? }
-  constructor({ builtinDir, userDir, fetch, onChange, onReady, log } = {}) {
+  // opts: { builtinDir, userDir, fetch(url, init) -> Response, onChange?(), onReady?(file), log?, stallMs? }
+  constructor({ builtinDir, userDir, fetch, onChange, onReady, log, stallMs = STALL_MS } = {}) {
+    this.stallMs = stallMs;
     this.builtinDir = builtinDir;
     this.userDir = userDir;
     this.fetch = fetch;
@@ -197,8 +199,9 @@ class AsrPacks {
       () => { this.jobs.delete(file); this.onChange(); this.onReady(file); return { ok: true }; },
       (e) => {
         this.jobs.delete(file);
-        const error = job.ctl.signal.aborted ? '已取消下载' : downloadText(e);
-        if (!job.ctl.signal.aborted) this.errors.set(file, error);
+        const cancelled = job.ctl.signal.aborted && !job.stalled;
+        const error = cancelled ? '已取消下载' : downloadText(job.stalled ? new Error('stalled') : e);
+        if (!cancelled) this.errors.set(file, error);
         this.log(`语言包 ${file} 没下成：${(e && e.message) || e}`);
         this.onChange();
         return { error };
@@ -211,8 +214,12 @@ class AsrPacks {
   async fetchOne(file, [, size, sha], job) {
     fs.mkdirSync(this.userDir, { recursive: true });
     const part = path.join(this.userDir, `${file}.part`);
-    const res = await this.fetch(BASE + file, { signal: job.ctl.signal, redirect: 'follow', cache: 'no-store' });
-    if (!res || !res.ok || !res.body) throw Object.assign(new Error(`HTTP ${res && res.status}`), { http: res && res.status });
+    let timer = null;
+    const kick = () => { clearTimeout(timer); timer = setTimeout(() => { job.stalled = true; job.ctl.abort(); }, this.stallMs); };
+    kick();
+    let res;
+    try { res = await this.fetch(BASE + file, { signal: job.ctl.signal, redirect: 'follow', cache: 'no-store' }); } catch (e) { clearTimeout(timer); throw e; }
+    if (!res || !res.ok || !res.body) { clearTimeout(timer); throw Object.assign(new Error(`HTTP ${res && res.status}`), { http: res && res.status }); }
     const hash = crypto.createHash('sha256');
     const out = fs.openSync(part, 'w');
     let open = true;
@@ -220,7 +227,9 @@ class AsrPacks {
     try {
       const reader = res.body.getReader();
       for (;;) {
+        kick();
         const { done, value } = await reader.read();
+        if (job.ctl.signal.aborted) throw new Error('aborted');
         if (done) break;
         job.got += value.length;
         if (job.got > size) throw new Error('too_big');
@@ -236,7 +245,8 @@ class AsrPacks {
       fs.renameSync(part, path.join(this.userDir, file));
       kept = true;
     } finally {
-      // 没下完、对不上、被删掉：不留半个文件
+      clearTimeout(timer);
+      // 没下完、对不上、被删掉、卡住：不留半个文件
       if (open) { try { fs.closeSync(out); } catch {} }
       if (!kept) { try { fs.unlinkSync(part); } catch {} }
     }
@@ -262,4 +272,4 @@ function downloadText(e) {
   return '网络不通，请检查网络后重试';
 }
 
-module.exports = { AsrPacks, PACKS, NAMES, COMMON, BUILTIN, BASE, COMMIT, packOf, packName, nameOf, langsOf, mb };
+module.exports = { AsrPacks, STALL_MS, PACKS, NAMES, COMMON, BUILTIN, BASE, COMMIT, packOf, packName, nameOf, langsOf, mb };

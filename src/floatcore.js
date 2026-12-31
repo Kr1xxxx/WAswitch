@@ -235,7 +235,7 @@ function inlineEntry(it) {
   if (it.state === 'done') return it.tr ? { k: 'done', t: it.tr, ...(w ? { w } : {}) } : null;
   // 已经有译文、正在纠错或纠错失败：气泡里照旧显示原来的译文（纠错的进度和报错在编辑小窗里）
   if (it.tr && ['queued', 'running', 'error', 'wait'].includes(it.state)) return { k: 'done', t: it.tr, ...(w ? { w } : {}) };
-  // skip（不翻）：语音转出来的是中文时，直接显示转出来的字（花了转写的钱，不能看不到）；别的不显示
+  // skip（不翻）：语音转出来的是中文时，直接显示转出来的字（不能看不到）；别的不显示
   if (it.state === 'skip') return typeof it.voice === 'number' && String(it.text || '').trim() ? { k: 'done', t: it.text } : null;
   if (it.state === 'queued' || it.state === 'running') return { k: 'busy', t: busyText(it) };
   // 听出是没装的语言：按钮是「下载××」，点了就下，下完接着转（见 manual 的 want）
@@ -1044,10 +1044,11 @@ class FloatCore {
         if (!item || item.state !== 'queued' || item.text) continue;
         item.state = 'running';
         this.onChange(job.accId);
-        let v;
-        const want = job.manual && item.want ? item.want : '';
-        try { v = await this.deps.transcribe(job.accId, item.src, item.voice, { auto: !job.manual, ...(want ? { want } : {}) }); } catch { v = { error: '转文字失败', kind: 'other' }; }
+        // 点了「下载××」：先下语言包。下载不占这条道（几十 MB 要一会儿，别的语音照常转），下好再排回来转
+        if (job.manual && item.want && this.deps.prepare) { this.prepare(job, st, item); continue; }
         item.want = ''; item.wantBtn = '';
+        let v;
+        try { v = await this.deps.transcribe(job.accId, item.src, item.voice, { auto: !job.manual }); } catch { v = { error: '转文字失败', kind: 'other' }; }
         if (this.accs.get(job.accId) !== st || this.itemOf(st, job.h) !== item) continue; // 号被删了或重建了
         if (v && Number.isFinite(v.seconds) && v.seconds > 0) item.voice = Math.round(v.seconds); // 网页号：WhatsApp 存的时长
         const kind = v && v.kind;
@@ -1066,7 +1067,7 @@ class FloatCore {
         }
         const heard = (t) => { if (this.deps.store && this.deps.store.putHeard && item.ck) this.deps.store.putHeard(job.accId, item.ck, item.k, t); };
         if (!(v && typeof v.text === 'string' && v.text.trim())) {
-          if (kind === 'empty') heard(''); // 没听出话也付了钱：记下来，重启后不再自动转
+          if (kind === 'empty') heard(''); // 没听出话：记下来，重启后不再自动转
           Object.assign(item, { state: 'error', err: (v && v.error) || '转文字失败', errKind: kind || 'other', errCode: (v && typeof v.code === 'string' && v.code) || '', errBtn: (v && typeof v.btn === 'string' && v.btn) || '' });
           this.onChange(job.accId);
           continue;
@@ -1083,6 +1084,27 @@ class FloatCore {
     } finally {
       this.vrunning = false;
     }
+  }
+
+  // 下语言包（deps.prepare(语言代码) -> { ok } 或 { error }），这时语音行显示「下载××中…」；
+  // 下好了排到转文字的道最前面，没下成显示原因，按钮还是「下载××」
+  prepare(job, st, item) {
+    const code = item.want;
+    const btn = item.wantBtn;
+    const same = () => this.accs.get(job.accId) === st && this.itemOf(st, job.h) === item && item.state === 'running' && item.want === code;
+    Promise.resolve().then(() => this.deps.prepare(code)).catch(() => ({ error: '下载失败，请重试' })).then((r) => {
+      if (!same()) return;
+      item.want = ''; item.wantBtn = '';
+      if (r && r.ok) {
+        item.state = 'queued';
+        this.vq.unshift(job);
+        this.onChange(job.accId);
+        this.vpump();
+        return;
+      }
+      Object.assign(item, { state: 'error', err: (r && r.error) || '下载失败，请重试', errKind: 'lang', errCode: code, errBtn: btn });
+      this.onChange(job.accId);
+    });
   }
 
   start(job) {
