@@ -130,10 +130,12 @@ function named(src) {
   }
   return out + src.slice(from);
 }
+// 引号里的是要发的话、要找的字，不改
+const outside = (re, to) => (s) => s.replace(new RegExp(`'(?:\\\\.|[^'\\\\\n])*'|"(?:\\\\.|[^"\\\\\n])*"|${re.source}`, 'g'), (x) => (/^['"]/.test(x) ? x : to(x)));
 const FIXES = [
-  (s) => s.replace(/(?<=[(,[:]\s*)@m?\d+(?=\s*[,)\]}])/g, "'$&'"),
+  outside(/`(?:\\.|[^`\\])*`|(?<=[(,[:]\s*)@m?\d+(?=\s*[,)\]}])/, (x) => (x[0] === '@' ? `'${x}'` : x)),
   named,
-  (s) => s.replace(/\bawait\s+wa\s*\./g, 'waNow.'),
+  outside(/\bawait\s+wa\s*\./, () => 'waNow.'),
 ];
 
 // AI 有时给一个表达式（await wa.waiting()），有时给几行带 return 的语句，有时给一个函数：都认。跑不了的返回 { bad }
@@ -173,7 +175,7 @@ function compile(source) {
   const wa = new Proxy(Object.create(null), { get: (_t, name) => (typeof name !== 'string' || name === 'then' ? undefined : (...args) => {
     const at = n += 1;
     let got = null; // 只认第一次拿到的，同一次调用的结果是同一个
-    const open = (r) => { got ||= r.ok ? { v: watch(r.value, name) } : { e: new Error(r.error) }; if (got.e) throw got.e; if (at >= last.at) last = { at, v: got.v }; return got.v; };
+    const open = (r) => { got ||= r.ok ? { v: watch(r.value, name) } : { e: new Error(r.error) }; if (got.e) throw got.e; if (at >= last.at) last = { at, name, v: got.v }; return got.v; };
     const raw = box.call(at, name, JSON.stringify(args));
     const p = raw.then(open);
     if (name !== 'waitFor') { busy.add(raw); raw.then(() => busy.delete(raw)); } // 等两样东西、先到的算（race）：另一样不用等
@@ -194,7 +196,11 @@ function compile(source) {
     if (left || lost.size) await new Promise((r) => { setTimeout(r, 20); }); // 浏览器过一会儿才说哪个错没人接、后来又接了
     if (lost.size) throw [...lost.values()][0];
     if (left && v !== undefined) print('注意：脚本返回时还有 wa 调用没做完，返回的结果里可能少了它们的。forEach 不等 async，改用 for…of。');
-    if (v === undefined && !printed) v = last.v; // 忘了 return 也没打印：给最后一步的结果，不用再问一次
+    // 忘了 return 也没打印：给最后一步的结果，不用再问一次。只做了一步、结果是一句话的不会弄错；别的要说明，不然 AI 把 find 没找到的当成找到了
+    if (v === undefined && !printed && last.v !== undefined) {
+      v = last.v;
+      if (n > 1 || typeof v !== 'string') print('注意：脚本没有返回东西（忘了 return，或者要找的没找到），下面只是最后一步 wa.' + last.name + ' 的结果。');
+    }
     const seen = notes(); // 下面写成文字时也会读字段，那时的不算
     v = await settle(v);
     return { ok: true, missed: seen, value: v === undefined ? undefined : Array.isArray(v) && v.length && v.every((x) => x && typeof x === 'object') ? cut(table(v)) : cut(show(v)) };

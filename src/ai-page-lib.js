@@ -285,6 +285,7 @@ module.exports = function pageLib(cfg) {
     const want = fold(t);
     if (!want) return { error: '要写明点什么：编号（如 @12），或上面的字' };
     let best = 0;
+    let cutTail = false;
     let found = [];
     const seen = [];
     const add = (el, role, rank) => { if (rank < best) return; if (rank > best) { best = rank; found = []; } found.push({ el, role }); };
@@ -309,6 +310,7 @@ module.exports = function pageLib(cfg) {
       const [line, short] = [want.replace(/…$/, ''), bare(want)];
       const whole = (x) => { const n = fold(nameOf(x.el, x.role)); return n === line || (line.length > 20 && n.startsWith(line)); };
       found = seen.filter((x) => x.names.some((n) => short.includes(n)));
+      cutTail = found.length > 0 && !want.endsWith(found[0].names.find((n) => short.includes(n))); // 「删除对话」点到了「删除」
       if (!found.length) found = seen.filter((x) => whole(x) || short.some((y) => fold(nameOf(x.el, x.role)) === y.replace(/…$/, '')));
       const name = t.replace(/\s*[（(](?:(?:不能点|选中|开|关|展开着|光标在这里)[，,]?\s*)+[）)]$/, ''); // 连后面写的「（开）」一起抄来的
       if (!found.length && name && name !== t) return find(name);
@@ -327,7 +329,7 @@ module.exports = function pageLib(cfg) {
       return { look: !close.length, missing: t, error: `页面上没有「${cut(t, 40)}」${close.length ? `，${tip}：${close.map((f) => lineOf(f.el, f.role)).join('；')}。都不是就先翻一翻（wa.scroll）或看整页（wa.page）` : '，可能要先翻一翻（wa.scroll）'}${cfg.wa && !(kind && kind.test('textbox')) && !document.querySelector('[role=menu],[role=application] [role=button]') ? '。归档、置顶、转发这些收在菜单里：在那个对话或那条消息上点右键（click 第三个参数写 true）' : ''}` };
     }
     if (found.length > 1) return { error: `有 ${found.length} 个对得上「${cut(t, 40)}」，请用编号：${found.slice(0, 8).map((f) => lineOf(f.el, f.role)).join('；')}` };
-    return { ...found[0], part: best > 0 && best < 3 }; // part：名字不是正好这几个字，只是里面有
+    return { ...found[0], part: cutTail || (best > 0 && best < 3) }; // part：名字不是正好这几个字，只是里面有
   }
 
   const EDIT = '[contenteditable="true"],textarea,input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit])';

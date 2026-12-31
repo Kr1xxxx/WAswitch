@@ -158,7 +158,7 @@ function pageRead(cfg) {
       else if (x.media) media.push({ key, m: x });
     }
     const late = (a, b) => b.m.at - a.m.at;
-    return JSON.stringify({ ok: true, chats: keys.size, read: seen.size, hits: hits.sort(late).slice(0, cfg.max), media: media.sort(late).slice(0, cfg.max) });
+    return JSON.stringify({ ok: true, chats: keys.size, read: seen.size, full: hits.length > cfg.max || media.length > cfg.max, hits: hits.sort(late).slice(0, cfg.max), media: media.sort(late).slice(0, cfg.max) });
   }
 
   const byChat = new Map();
@@ -346,7 +346,7 @@ function createAiReader(deps) {
     if (!r.ok) return r;
     const by = new Map(chats.map((c) => [c.key, c]));
     const seen = r.media.map((x) => ({ chat: by.get(x.key), m: x.m })).filter((x) => x.chat).map(({ chat, m }) => ({ chat, m: told(id, chat, m) })).filter((x) => has(x.m.text));
-    return { ok: true, chats: r.chats, read: r.read, hits: [...r.hits.flatMap((x) => (by.has(x.key) ? [{ chat: by.get(x.key), m: told(id, by.get(x.key), x.m) }] : [])), ...seen] };
+    return { ok: true, chats: r.chats, read: r.read, full: r.full, hits: [...r.hits.flatMap((x) => (by.has(x.key) ? [{ chat: by.get(x.key), m: told(id, by.get(x.key), x.m) }] : [])), ...seen] };
   }
 
   // WhatsApp 自己记着的、现在开着的对话 { key, number }。读不到或没开着返回 null（网页号用，见 ai-page.js）

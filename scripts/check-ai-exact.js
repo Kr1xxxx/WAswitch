@@ -210,6 +210,10 @@ async function main() {
   for (const t of [flag, flag.replace(/^switch /, ''), 'Pop sound (开)', 'Pop sound']) await ai.click('b', t).catch(() => {});
   check(/（开，展开着）$/.test(flag) && (await js(b, "document.querySelector('#mark').dataset.n")) === '4', `连「（开）」一起抄来的也点得中（${flag}）`);
   await js(b, "document.querySelector('#mark').remove()");
+  await js(b, `document.body.insertAdjacentHTML('beforeend', '<button id="mark" style="position:fixed;right:0;top:0;z-index:99">删除</button>')`);
+  const cutOff = await ai.click('b', '删除对话');
+  check(/没有正好叫「删除对话」的，点的是「删除」/.test(cutOff.note), `少了几个字的也说明点的是什么（${cutOff.note}）`);
+  await js(b, "document.querySelector('#mark').remove()");
   check(/页面上没有「button \d+」/.test((await fails(ai.click('b', line.replace(/^@(\d+) row .*/, 'button $1')))).message), '「button 82」：82 不是按钮的不点');
   r = await fails(ai.click('b', `${line.replace(/^@\d+/, '@99999')}`));
   check(/@99999 已经不在了/.test(r.message), '抄来的那行编号已经作废：照编号的说，不按字去找别的');

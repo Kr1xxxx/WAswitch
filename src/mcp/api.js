@@ -180,16 +180,28 @@ class Api {
     const all = await Promise.all(accs.map(async (acc) => {
       try { return { acc, ...await this.locate(acc, s) }; } catch (e) { return { acc, found: [], r: { chats: [] }, why: e.message, off: e.login === 'needs_qr' }; }
     }));
+    if (sure) {
+      const full = /^[\s(]*(\+|00)/.test(s) && normalizePhone(s); // 带国家码的号码要整个一样，末几位一样的不算在这个号里聊过
+      for (const x of all) {
+        if (x.r.source === 'visible') x.why ||= `「${x.acc.name}」这次只读到列表最上面的对话。`;
+        if (full) x.found = x.found.filter((c) => (c.number || digits(c.name)) === full);
+      }
+    }
     const exact = all.some((x) => x.exact && x.found.length);
     const hits = all.flatMap((x) => (x.exact || !exact ? x.found.map((c) => ({ acc: x.acc, c })) : []));
     const unread = all.filter((x) => x.why && !(sure && x.off));
     const who = (h) => `${h.c.name}（${[h.acc.name, plus(h.c.number)].filter(Boolean).join('，')}）`;
     const names = `「${accs.map((a) => a.name).join('」「')}」`;
     if (hits.length > 1) throw new Error(`有 ${hits.length} 个对话对得上「${s}」：${hits.slice(0, 8).map(who).join('、')}。请写明 account 和全名，重名的填手机号；不知道是哪一个就问用户。`);
+    // 只说了「Anna」：正好叫 Anna 的有一位，还有 Anna Müller。发出去收不回，列出来，写明账号再发
+    const more = hits.length && sure && !looksLikePhone(s) ? all.flatMap((x) => x.r.chats.filter((c) => !c.group && !c.archived && fold(c.name) !== fold(s) && wordIn(fold(s), fold(c.name))).map((c) => ({ acc: x.acc, c }))) : [];
+    if (exact && more.length) throw new Error(`「${s}」可能是 ${1 + more.length} 位：${[...hits, ...more].slice(0, 8).map(who).join('、')}。请写明 account 和全名，或者手机号；不知道是哪一个就问用户。`);
     if (hits.length && sure && unread.length) throw new Error(`「${hits[0].acc.name}」里有「${hits[0].c.name}」，但${unread.map((x) => x.why).join('')}不知道那边有没有同一个人，请写明 account。`);
     if (hits.length) {
       const [h] = hits;
       this.warn?.(exact ? `「${s}」在「${h.acc.name}」里。` : `没有名字正好是「${s}」的对话，用的是「${h.acc.name}」里的「${h.c.name}」。不是同一个人就不要用这个结果。`);
+      const miss = unread.filter((x) => !x.off); // 掉线的一直都读不到，不用每次说
+      if (miss.length) this.warn?.(`别的号里有没有这个人不知道，没读到：${miss.map((x) => x.why).join('')}`);
       return h;
     }
     const why = unread.length ? `没读到：${unread.map((x) => x.why).join('')}` : '';
@@ -320,7 +332,7 @@ class Api {
     const accs = account ? [this.account(account)] : this.hooks.listAccounts();
     const rows = [];
     const failed = [];
-    let [chats, read] = [0, 0];
+    let [chats, read, full] = [0, 0, false];
     await Promise.all(accs.map(async (acc) => {
       try {
         const { chats: known } = await this.read(acc);
@@ -328,6 +340,7 @@ class Api {
         if (!r || !r.ok) throw new Error(`「${acc.name}」${readFail(r && r.reason)}。`);
         chats += r.chats; read += r.read;
         for (const x of r.hits) rows.push({ acc, ...x });
+        if (r.full) full = true;
       } catch (e) { failed.push(e.message); }
     }));
     if (failed.length === accs.length && failed.length) throw new Error(failed[0]);
@@ -342,7 +355,7 @@ class Api {
       if (!rows.length) return (await this.messages({ account: acc.id, chat: c.number || c.name, limit: 10 })).map((m) => ({ account: acc.name, chat: c.name, number: plus(c.number), ...m }));
     }
     this.seen.lists.add(`在聊天里找了「${list.slice(0, 5).join('、')}」`);
-    this.warn?.(`找了 ${chats} 个对话里已经载入的 ${read} 条消息${rows.length > max ? `，对得上的有 ${rows.length} 条，只给了最近的 ${max} 条` : ''}。更早没载入的找不到。${list.length === 1 || list.every((w) => /\p{Script=Han}/u.test(w)) ? `只找了「${list.slice(0, 3).join('」「')}」${list.length === 1 ? '这一种写法' : '，都是中文'}，客户各用各的语言：要找一个意思，把英、德、法、西几种说法一次给全，例如 wa.search(['MOQ', 'minimum', 'Mindest', 'mínimo'])。` : ''}`);
+    this.warn?.(`找了 ${chats} 个对话里已经载入的 ${read} 条消息${rows.length > max ? `，对得上的${full ? '至少' : ''}有 ${rows.length} 条，只给了最近的 ${max} 条` : ''}。更早没载入的找不到。${list.length === 1 || list.every((w) => /\p{Script=Han}/u.test(w)) ? `只找了「${list.slice(0, 3).join('」「')}」${list.length === 1 ? '这一种写法' : '，都是中文'}，客户各用各的语言：要找一个意思，把英、德、法、西几种说法一次给全，例如 wa.search(['MOQ', 'minimum', 'Mindest', 'mínimo'])。` : ''}`);
     return rows.slice(0, max).map(({ acc, chat: c, m }) => ({ account: acc.name, chat: c.name, number: plus(c.number), me: m.me, time: stamp(m.at), text: m.text }));
   }
 
@@ -649,7 +662,8 @@ class Api {
         if (m.target) {
           // 只收编号：换了对话编号就作废，按钮上的字却哪个对话都一样，会把别人的草稿发出去
           if (!/^\s*@\d+\s*$/.test(m.target)) throw new Error("target 要填发送按钮的编号，例如 '@42'。先用 wa.page 看一眼。");
-          const page = this.pageId(this.filled(m.account) ? m.account : this.seenOn(m.target.trim()) ?? needAccount());
+          // 几个号的发送按钮编号会一样，点错了就把别人的草稿发出去：不止一个号就要写明
+          const page = this.pageId(this.filled(m.account) ? m.account : (this.hooks.listAccounts().length < 2 ? this.seenOn(m.target.trim()) : null) ?? needAccount());
           return { i, lane: page, where: page ? this.account(page).name : 'WAswitch', who: '页面上准备好的内容', run: async () => { const r = await this.hooks.pageClick(page, String(m.target), { signal: this.signal, send: true }); return { r: 'pressed', open: r.open, note: r.note }; } };
         }
         const acc = this.filled(m.account) ? this.account(m.account) : (await this.anywhere(m.chat, { sure: true })).acc;
@@ -730,7 +744,7 @@ class Api {
     }));
     const hits = all.flat();
     if (new Set(hits.map((h) => h.c.number)).size > 1) throw new Error(`有 ${hits.length} 个对话叫「${name}」：${hits.slice(0, 8).map((h) => `${h.acc.name} ${plus(h.c.number)}`).join('、')}。请写明 phone。`);
-    return hits[0] || null;
+    return hits.find((h) => this.hooks.customerFind?.(h.acc.id, h.c.number)) || hits[0] || null; // 几个号都聊过的：用已经建了资料的那个
   }
 
   async saveCustomer(args) {
@@ -795,7 +809,7 @@ function regionOf(name) {
     const AZ = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
     for (const l of ['zh', 'en']) {
       const names = new Intl.DisplayNames([l], { type: 'region', fallback: 'none' });
-      for (const a of AZ) for (const b of AZ) { const x = names.of(a + b); if (x && !regions.has(fold(x))) regions.set(fold(x), a + b); }
+      for (const a of AZ) for (const b of AZ) { if (Intl.getCanonicalLocales(`und-${a}${b}`)[0] !== `und-${a}${b}`) continue; const x = names.of(a + b); if (x && !regions.has(fold(x))) regions.set(fold(x), a + b); }
     }
   }
   return regions.get(fold(name)) || '';
@@ -915,6 +929,7 @@ function withoutPage(api, m, given) {
   const words = [page, ...names.map((x) => rest[x]).filter((x) => x !== undefined)];
   if (words.length > names.length && !(isNumber(page) && m.name === 'click')) return null; // 该有的都有了：是账号写错了
   const moved = Object.fromEntries(names.map((x, i) => [x, words[i]]).filter(([, x]) => x !== undefined));
+  if (typeof moved.right === 'string' && !isNumber(page)) return null; // wa.click('Anna Müller', 'Archive')：两样东西，不知道点哪个
   if (moved.direction !== undefined && !['up', 'down'].includes(moved.direction)) return null;
   const pages = new Set([...api.views.had.keys(), ...api.views.shown.map((x) => x.page)]);
   const id = moved.target !== undefined ? api.seenOn(moved.target) : pages.size === 1 ? [...pages][0] : null; // 按键、翻页没写是哪样东西：只给过它一页，就是那一页

@@ -33,7 +33,7 @@ function createSandbox({ uiDir, keepMs = KEEP_MS }) {
   function open(ses) {
     const { WebContentsView } = require('electron');
     const view = new WebContentsView({
-      webPreferences: { session: ses, preload: path.join(uiDir, 'script-preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, disableDialogs: true, spellcheck: false },
+      webPreferences: { session: ses, preload: path.join(uiDir, 'script-preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, disableDialogs: true, spellcheck: false, backgroundThrottling: false },
     });
     const wc = view.webContents;
     // id：现在这一页的编号，每次加载 script-preload.js 自己取一个，脚本看不到；use：正在跑的那一段。编号对不上的是上一段剩下的，不理

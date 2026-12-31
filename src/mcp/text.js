@@ -166,8 +166,8 @@ const TOOLS = [
           items: {
             type: 'object',
             properties: {
-              account: { type: 'string', description: '用哪个账号发（名字或 id）。不写就用有这个人的那个号；没聊过的新号码要写' },
-              chat: { type: 'string', description: '发给谁：照用户说的名字写，对得上几个人时会列出来、不会乱发；或带国家码的手机号' },
+              account: { type: 'string', description: '用哪个账号发（名字或 id）。不写就用有这个人的那个号；没聊过的新号码、填 target 的要写' },
+              chat: { type: 'string', description: '发给谁：名字，或带国家码的手机号。不写 account 时，对得上几个人会列出来，一条都不发' },
               text: { type: 'string', description: '要发的原文' },
               file: { type: 'string', description: '不写 text 时用：要发的图片或文件的名字，带后缀，有哪些用 look 里的 wa.files() 看' },
               target: { type: 'string', description: '不写 chat 和 text 时用：页面上已经准备好的发送按钮的编号' },

@@ -20,7 +20,7 @@ async function main() {
   const { createSandbox } = require('../src/mcp/sandbox');
   const box = createSandbox({ uiDir: path.join(__dirname, '..', 'src', 'mcp') });
   const calls = [];
-  const call = async (name, args) => { calls.push([name, args]); if (name === 'fail') throw new Error('没有这个对话'); if (name === 'slow') await wait(100); if (name === 'rows') return [{ chat: 'Anna', last: [{ text: 'Hi' }], tags: ['VIP'] }, { chat: 'Lukas', last: [{ text: 'Yo' }] }]; return { name, args }; };
+  const call = async (name, args) => { calls.push([name, args]); if (name === 'fail') throw new Error('没有这个对话'); if (name === 'slow') await wait(100); if (name === 'note') return `note ${args[0]}`; if (name === 'rows') return [{ chat: 'Anna', last: [{ text: 'Hi' }], tags: ['VIP'] }, { chat: 'Lukas', last: [{ text: 'Yo' }] }]; return { name, args }; };
   const logs = [];
   const run = (src, o = {}) => box.run(src, { call, log: (t) => logs.push(t), timeoutMs: 5000, ...o });
   const err = async (p) => { try { return `没报错：${await p}`; } catch (e) { return e.message; } };
@@ -48,6 +48,7 @@ async function main() {
   check(many === '200', '排队排着的，用到时先去做，不会卡死');
   check(await run('const r = await wa.chats(account, page); return r.args') === '[null,null]' && await run('const page = 1; const account = 2; return page + account') === '3', '照着说明把参数名抄进来的当没写；脚本自己叫这个名字也行');
   check(await run("await wa.chats('Sales DE', @12); return (await wa.chats({ target: @m3 })).args[0].target") === '@m3', '编号忘了加引号：补上再跑');
+  check(await run("const t = 'See (@15), ok'; return JSON.stringify([t, (await wa.chats('Sales DE', @12)).args])") === JSON.stringify(['See (@15), ok', ['Sales DE', '@12']]), '补引号时不改引号里的字');
   const odd = [
     ["return JSON.stringify((await wa.chats(query: 'Marie (VIP), a: b')).args)", [{ query: 'Marie (VIP), a: b' }]],
     ["return JSON.stringify({ x: (await wa.chats(['MOQ', 'min'], account: 'Sales DE', limit=100)).args }.x)", [['MOQ', 'min'], { account: 'Sales DE', limit: 100 }]],
@@ -59,6 +60,9 @@ async function main() {
   const inner = await run('const out = []; [1, 2].forEach((i) => { const r = await wa.slow(i); out.push(r.args[0]); }); return [...out, ...[3, 4].filter((i) => (await wa.slow(i)).args[0] > 3)]');
   check(inner === '[1,2,4]' && /await is only valid/.test(await err(run('[1].forEach((i) => { await fetch(i); })'))), `不是 async 的函数里写了 await wa.xxx：照样按顺序等（${inner}）`);
   check(await run('await wa.slow(1); await wa.slow(2);') === '{"name":"slow","args":[2]}' && await run('wa.slow(1); wa.slow(2);') === '{"name":"slow","args":[2]}' && await run('await wa.slow(1); console.log("a");') === undefined, '忘了 return：给最后一步的结果；打印过的不给');
+  const said = async (src) => { const out = []; const v = await run(src, { log: (t) => out.push(t) }); return [out.join(), String(v).slice(0, 200)]; };
+  const lost = [await said("return (await wa.rows()).find((x) => x.chat === 'Nobody')"), await said("for (const c of ['Anna', 'Lukas']) await wa.note(c)"), await said("await wa.note('Anna');\nconst done = 1;"), await said("return 'ok'")];
+  check(/没有返回东西（忘了 return，或者要找的没找到），下面只是最后一步 wa\.rows 的结果/.test(lost[0][0]) && /Anna/.test(lost[0][1]) && /最后一步 wa\.note 的结果/.test(lost[1][0]) && lost[1][1] === 'note Lukas' && !lost[2][0] && lost[2][1] === 'note Anna' && !lost[3][0], `没有返回东西、拿最后一步顶上的：说明（${lost[0][0]}）`);
   const each = await run('const out = []; [1, 2, 3].forEach(async (i) => { await wa.slow(i); out.push((await wa.slow(i)).args[0]); }); return out', { log: (x) => lines.push(x) });
   const each2 = await run('let s = ""; [1, 2, 3].forEach(async (i) => { s += (await wa.slow(i)).args[0]; }); return s', { log: (x) => lines.push(x) });
   check(each === '[1,2,3]' && each2 === '' && lines.length === 2 && /改用 for…of/.test(lines[1]), `forEach 里的 async：等它们做完再给，返回得太早的说清楚（${each}）`);
