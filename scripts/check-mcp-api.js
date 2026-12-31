@@ -189,7 +189,9 @@ async function main() {
   // ---------- 动手 ----------
   const did = await wa.open('a1', 'Jürgen');
   check(eq(last(), ['openChat', 'a1', '491701234567@c.us']) && /已在「Sales DE」打开「Jürgen Müller」（\+491701234567）的对话/.test(did), `按名字打开对话，返回里写明打开的是谁（${did}）`);
-  check(!/窗口上/.test(did) && /窗口上现在不是这个号，要给用户看再 await wa\.show\("Sales FR"\)/.test(await wa.open('a2', 'Claire Dubois')), '打开的不是窗口上那个号：说明怎么切过去给用户看');
+  const shownNow = api.unshown();
+  await wa.open('a2', 'Claire Dubois');
+  check(shownNow === '' && /窗口上不是「Sales FR」.*再 await wa\.show\("Sales FR"\)/.test(api.unshown()) && (await wa.show('Sales FR')) && api.unshown() === '', '打开的不是窗口上那个号：说明怎么切过去给用户看');
   await wa.open('a1', '+49 (0)151 999 88 77');
   check(eq(last(), ['openChat', 'a1', '491519998877']), '按号码打开，还没聊过的也行');
   await wa.open('a1', '+49 170 1234567');

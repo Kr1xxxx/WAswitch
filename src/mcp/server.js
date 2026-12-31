@@ -275,6 +275,7 @@ class McpController {
     const missed = (list) => { for (const m of list) { const s = noField(m); if (s) api.warn(s); } };
     try { value = await this.runScript(source, { call, log, missed, signal, timeoutMs: SCRIPT_TIMEOUT_MS }); } catch (e) { error = e.message; }
     if (value !== undefined && value !== null) lines.push(value);
+    if (!error && api.unshown()) api.warn(api.unshown());
     let body = lines.join('\n');
     if (body.length > MAX_OUTPUT) body = `${body.slice(0, MAX_OUTPUT)}\n……（太长，后面 ${body.length - MAX_OUTPUT} 字没给。用 limit 或只 return 需要的字段）`;
     const tail = [];

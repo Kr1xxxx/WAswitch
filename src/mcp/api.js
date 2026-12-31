@@ -458,8 +458,15 @@ class Api {
   }
 
   // ---- 动手 ----
+  // 脚本跑完说一句：用户说「打开给我看」的，AI 打开完就说好了，窗口上还是别的号
+  unshown() {
+    const acc = this.hooks.listAccounts().find((a) => a.id === this.opened);
+    return acc && !acc.active ? `用户的窗口上不是「${acc.name}」，看不到刚打开的对话。要给用户看，再 await wa.show(${JSON.stringify(acc.name)})。` : '';
+  }
+
   show({ account }) {
     const acc = this.account(account);
+    if (acc.id === this.opened) this.opened = null;
     if (this.hooks.activate(acc.id) === 'pending') return '用户正在打字，已在窗口顶部问要不要切换。不用再调一次。';
     return `已切到「${acc.name}」。`;
   }
@@ -510,9 +517,8 @@ class Api {
     this.views.had.on = acc.id;
     // 打开了客户就看到已读：做完马上记，脚本后来被停掉也有
     this.log.note({ op: 'open', client: this.client, text: `打开了「${nameOf(c)}」（${acc.name}）` });
-    // 用户说「打开给我看」的，AI 打开完就说好了，窗口上还是别的号
-    const away = !this.hooks.listAccounts().find((a) => a.id === acc.id)?.active;
-    return `已在「${acc.name}」打开${whoOf(c)}的对话。${away ? `窗口上现在不是这个号，要给用户看再 await wa.show(${JSON.stringify(acc.name)})。` : ''}`;
+    this.opened = acc.id;
+    return `已在「${acc.name}」打开${whoOf(c)}的对话。`;
   }
 
   async draft({ account, chat, text }) {
