@@ -68,13 +68,13 @@ async function edit({ hooks, log, client, signal, args: a, peer }) {
   if (a.appendNote) next.note = [cur?.note, String(a.appendNote).trim()].filter(Boolean).join('\n');
   if (next.note && next.note.length > NOTE_MAX) throw new Error(`备注最多 ${NOTE_MAX} 字，现在有 ${next.note.length} 字。`);
   if (a.followUpAt !== undefined && a.followUpAt !== null) {
-    const f = parseFollowUp(a.followUpAt, log.now());
+    const f = parseFollowUp(a.followUpAt, log.now(), cur?.next_follow ? Date.parse(`${cur.next_follow}T09:00`) : 0);
     if (f.error) throw new Error(f.error);
     const d = new Date(f.at);
     next.next_follow = f.at ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : '';
   }
   const name = a.name === undefined ? '' : String(a.name).trim();
-  if (cur && name && name !== cur.name) throw new Error(`客户名称「${cur.name}」要到来财里改，这里改不了。别的可以改。`);
+  if (cur && name && name !== cur.name && !a.found) throw new Error(`客户名称「${cur.name}」要到来财里改，这里改不了。别的可以改。`);
   const changed = Object.keys(next).filter((k) => !same(cur?.[k], next[k]));
   const no = changed.filter((k) => !(got.can?.editable || []).includes(k));
   if (no.length) throw new Error(`用户在来财里不能改「${labels(no)}」。`);

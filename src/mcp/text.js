@@ -18,10 +18,10 @@ const INSTRUCTIONS = [
 
 const LOOK = [
   '看 WAswitch 里的 WhatsApp 账号：谁没回、对话、消息、客户资料。只读，不点开对话，客户看不到已读。',
-  '不填 script：直接给出每个账号的状态和没回的客户（带最后几条消息和客户资料）。「谁没回」「有什么新消息」这一次就够；填 account 只看一个号。',
+  '不填 script：直接给出每个账号的状态和没回的客户（带最后几条消息和客户资料）。「谁没回」「有什么新消息」这一次就够；填 account 只看一个号，填 chat 就是看那一个对话的消息。',
   '要看别的：在 script 里写 JavaScript，把要看的一次看完（可以用 await、循环、Promise.all），用 return 或 console.log 给出结果，只留需要的字段。例如：',
-  "const list = await wa.chats('Sales DE', 'Anna'); return Promise.all(list.map(async (c) => ({ chat: c.chat, last: await wa.messages('Sales DE', c.chat, 20) })))",
-  '能用的函数（账号填名字或 id；参数按顺序给，或给一个对象）：',
+  "return { said: await wa.search(['MOQ', 'minimum', 'Mindest']), anna: await wa.messages({ chat: 'Anna Müller' }) }",
+  '能用的函数（参数按顺序给，或给一个对象；account 填名字或 id，不知道就不写，软件会找这个人在哪个号）：',
   list('look'),
   DATA,
 ].join('\n');
@@ -45,7 +45,7 @@ const OPERATE = [
 ].join('\n');
 
 const SEND = [
-  '发 WhatsApp 消息。messages 里每条写明 account、chat，加上 text 或 file，一次可以发几条给不同的人。文件和文字分两条写。',
+  '发 WhatsApp 消息。messages 里每条写 chat（发给谁），加上 text 或 file，一次可以发几条给不同的人。文件和文字分两条写。不用先找这个人、先打开或先放草稿：account 不写，软件自己找在哪个号，几个号里都有这个人时会列出来。',
   '发之前软件会逐条核对号和人，有一条对不上就一条都不发；发完逐条写明结果。写着「不要重发」的不要再发。',
   '页面上已经准备好的（例如转发），用 operate 准备好，再填 { account, target }，target 是发送按钮的编号。',
 ].join('\n');
@@ -64,7 +64,7 @@ const GUIDE = [
   '- 普通的 JavaScript，可以用 await、循环、Promise.all、Map、Intl。没有网络、没有文件、没有 require。',
   '- 用 return 给出结果，或者用 console.log 一行一行给。结果太长会被截掉，只留需要的字段。return 一串对象时，字段名只在第一行写一次。',
   '- 一次调用最多跑 50 秒。每次都是新的环境，变量不会留到下一次。每个 wa.xxx 前面都要加 await。',
-  '- 账号填名字或 id。对话填名字或手机号；重名时会报错并列出来，改填手机号。',
+  '- 账号填名字或 id，不知道就不写：软件在全部号里找这个人。对话填名字或手机号；重名时会报错并列出来，改填手机号。',
   '',
   '## 常见的做法',
   '谁没回，按国家时间挑现在适合联系的：',
@@ -76,18 +76,17 @@ const GUIDE = [
   '}',
   'return out;',
   '```',
-  '在所有账号里找一个客户，看最近的聊天：',
+  '找说过的话，再看其中一个人的聊天：',
   '```js',
-  "const hits = await wa.chats({ query: 'Anna' });",
-  'return Promise.all(hits.map(async (c) => ({ account: c.account, chat: c.chat, messages: await wa.messages(c.account, c.chat, 30) })));',
+  "return { asked: await wa.search(['sample', 'Muster', 'échantillon']), anna: await wa.messages({ chat: 'Anna Müller' }) };",
   '```',
   '给几个客户各写一条草稿，放进各自的输入框（用 act）：',
   '```js',
-  "for (const [chat, text] of [['Anna Müller', 'Hi Anna, …'], ['+49 151 2345678', 'Hi Lukas, …']]) await wa.draft('Sales DE', chat, text);",
+  "for (const [chat, text] of [['Anna Müller', 'Hi Anna, …'], ['+49 151 2345678', 'Hi Lukas, …']]) await wa.draft({ chat, text });",
   '```',
   '发给两个人（send 的 messages）：',
   '```json',
-  '[{ "account": "Sales DE", "chat": "Anna Müller", "text": "Hi Anna, …" }, { "account": "Sales FR", "chat": "+33 6 12345678", "text": "Bonjour, …" }]',
+  '[{ "chat": "Anna Müller", "text": "Hi Anna, …" }, { "account": "Sales FR", "chat": "+33 6 12345678", "text": "Bonjour, …" }]',
   '```',
   '发报价单，再跟一句话（文件先放在「文档」的「WAswitch 资料」里，名字用 wa.files() 看）：',
   '```json',
@@ -107,8 +106,6 @@ const GUIDE = [
   '- 轻量号（type 是 lite）能读本机存着的全部消息。',
   '- 客户发的图片看过的写成 [图片：说明] 或 [付款截图：金额、时间]，语音转过的写成 [语音] 加文字。只写着 [图片] 的还没看过：用 wa.open 打开那个对话，过十几秒再读一次，还是没有就请用户看。只写着 [语音] 的还没转，请用户打开那个对话。',
   '- 同一个号一次做一件事，速度和人手差不多，换一个对话要隔两三秒；不同的号可以用 Promise.all 同时做。',
-  '- 用户在用同一个页面时会先等一等，还在用就报错；用户中途自己动了，AI 就停手。',
-  '- 编号（@12）只认那一样东西：它不在了、换成别的了就报错，不会点到别的上面。按字找不到时会列出名字相近的。',
   '- wa.page 总是给整页；click、fill、press、scroll、waitFor 只给变化，和这次调用前给你的那一页比；第一次点开对话时，左侧列表只写有几个。脚本里要判断页面上有没有什么，用 wa.page 或 wa.waitFor。',
   '- 开着挡住整页的弹窗时，只列弹窗里的。WhatsApp 的消息前面写着是「我」还是「对方」。',
   '- 点「账号菜单」「添加」弹出来的菜单，列在页面最后的 [菜单] 里，用 @m1 这样的编号点。',
@@ -136,7 +133,7 @@ const TOOLS = [
     description: LOOK,
     inputSchema: {
       type: 'object',
-      properties: { account: { type: 'string', description: '总览只看这个账号（名字或 id），不填看全部' }, script: script(false) },
+      properties: { account: { type: 'string', description: '只看这个账号（名字或 id），不填看全部' }, chat: { type: 'string', description: '只看这一个对话的消息：名字或手机号' }, script: script(false) },
     },
     annotations: { title: '看 WhatsApp', readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
@@ -169,13 +166,12 @@ const TOOLS = [
           items: {
             type: 'object',
             properties: {
-              account: { type: 'string', description: '哪个账号（名字或 id）' },
-              chat: { type: 'string', description: '发给谁：对话全名，或带国家码的手机号' },
+              account: { type: 'string', description: '用哪个账号发（名字或 id）。不写就用有这个人的那个号；没聊过的新号码、填 target 的要写' },
+              chat: { type: 'string', description: '发给谁：名字，或带国家码的手机号。不写 account 时，对得上几个人会列出来，一条都不发' },
               text: { type: 'string', description: '要发的原文' },
               file: { type: 'string', description: '不写 text 时用：要发的图片或文件的名字，带后缀，有哪些用 look 里的 wa.files() 看' },
               target: { type: 'string', description: '不写 chat 和 text 时用：页面上已经准备好的发送按钮的编号' },
             },
-            required: ['account'],
           },
         },
       },

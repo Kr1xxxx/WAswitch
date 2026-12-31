@@ -24,11 +24,13 @@ async function overview(api, { account } = {}) {
   if (!accs.length) return 'WAswitch 里还没有账号。可以用 act 的 wa.addAccount() 打开「添加账号」。';
 
   const pairs = [];
+  let known = 0;
   const skipped = { archived: 0, muted: 0, done: 0, old: 0 };
   const lines = await Promise.all(accs.map(async (acc) => {
     const head = `- ${acc.name}（id ${acc.id}）：${stateOf(acc)}${acc.unread ? `，${acc.unread} 个对话未读` : ''}${acc.problem ? `，${cut(acc.problem, 80)}` : ''}`;
     try {
       const w = await api.waitingOf(acc);
+      known += w.total;
       for (const chat of w.list) pairs.push({ acc, chat });
       for (const k of Object.keys(skipped)) skipped[k] += w.skipped[k];
       return `${head}，没回 ${w.list.length} 个${w.source === 'visible' ? `（只读到列表最上面的 ${w.total} 个对话）` : `（共 ${w.total} 个对话）`}`;
@@ -56,6 +58,8 @@ async function overview(api, { account } = {}) {
   if (total > rows.length) out.push(`还有 ${total - rows.length} 个没列，用脚本 return wa.waiting() 看全部。`);
   const left = [[skipped.archived, '归档的'], [skipped.muted, '静音的'], [skipped.done, '用户点过办完的'], [skipped.old, '超过 7 天的']].filter(([n]) => n).map(([n, s]) => `${s} ${n} 个`);
   if (left.length) out.push(`没算进去：${left.join('，')}。`);
+  // 不说的话，AI 会当成全部就这些：问「有没有人投诉」，只看没回的就回答了
+  if (known > total) out.push(`另外 ${known - total} 个对话不在上面：在 script 里用 wa.chats() 列出来，wa.search 找说过的话，wa.messages 看一个人。`);
   return out.join('\n');
 }
 

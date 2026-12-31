@@ -64,6 +64,7 @@ function run({ chats, openPhone, fault, isNew }) {
   window.__redraw = redraw;
   pane.addEventListener('scroll', redraw);
   addEventListener('resize', redraw);
+  grid.addEventListener('contextmenu', (e) => { const r = e.target.closest('[data-i]'); if (r) { e.preventDefault(); menu(chats[r.dataset.i]); } }); // 真的网页也是：在一行上点右键出它的菜单
   grid.addEventListener('click', (e) => { const r = e.target.closest('[data-i]'); if (r) setTimeout(() => show(chats[r.dataset.i]), window.__fault === 'slow' ? 600 : 20); });
   grid.addEventListener('mousedown', () => { if (window.__fault === 'miss') { window.__fault = ''; drawList(); } });
   document.querySelector('#archived').onclick = () => { archived = !archived; document.querySelector('#archived').setAttribute('aria-pressed', archived); redraw(); };

@@ -13,7 +13,7 @@ const http = require('http');
 const crypto = require('crypto');
 const cfg = require('./config');
 const { AiLog } = require('./customer-edit');
-const { Api, METHODS, callApi, noField } = require('./api');
+const { Api, METHODS, blank, callApi, noField } = require('./api');
 const { overview } = require('./overview');
 const { TOOLS, INSTRUCTIONS, GUIDE, DATA_NOTE } = require('./text');
 const { target } = require('./connect');
@@ -75,6 +75,17 @@ function clientOf(headers, body) {
   // eslint-disable-next-line no-control-regex
   const name = String(info.title || info.name || '').replace(/[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '').trim().slice(0, 40);
   return name ? { id: `name:${name}`, name } : { id: 'name:', name: '没写名字的 AI 软件' };
+}
+
+// 没写脚本，直接把函数的参数填在工具上的：look 填了 chat 就是看这个对话，operate 什么都不填就是看页面
+function direct(name, args) {
+  const { account, page, chat, limit, words, query, unread } = Object.fromEntries(Object.entries(args).filter(([, v]) => !blank(v)));
+  const run = (fn, o) => `return wa.${fn}(${JSON.stringify(o)})`;
+  if (name === 'operate') return run('page', { account: account ?? page ?? '' });
+  if (name !== 'look') return '';
+  if (chat) return run('messages', { account, chat, limit });
+  if (words) return run('search', { words, account, limit });
+  return query || unread || limit ? run('chats', { account, query, unread, limit }) : '';
 }
 
 class McpController {
@@ -200,7 +211,7 @@ class McpController {
     const no = await this.ensureAllowed(entry);
     if (no) return fail(no);
     if (signal && signal.aborted) return fail('已停止');
-    const source = typeof args.script === 'string' ? args.script.trim() : '';
+    const source = typeof args.script === 'string' && args.script.trim() ? args.script.trim() : direct(name, args);
     if (!source && RUNS.includes(name) && name !== 'look') return fail(`${name} 要填 script。能用的函数见 ${name} 的说明，或调用 guide。`);
     if (name !== 'look' && Date.now() - this.stoppedAt < STOP_MS) return fail(STOPPED);
 
@@ -211,8 +222,8 @@ class McpController {
     const mine = { client: entry.client.id, name: entry.client.name, tool: name, stop, acting: false };
     const began = () => { if (!mine.acting) this.acting(mine, mine.name); };
     const work = name === 'send' ? (began(), api.send(args).then((r) => (r.ok ? ok(r.text) : fail(`${r.text}\n${DATA_NOTE}`)))) : source
-      ? this.runTool(api, source, { canAct: name !== 'look', canOperate: name === 'operate' }, both, began)
-      : overview(api, { account: args.account }).then((text) => ok(`${text}\n\n${DATA_NOTE}`));
+      ? this.runTool(entry, api, source, { canAct: name !== 'look', canOperate: name === 'operate' }, both, began)
+      : overview(api, { account: api.filled(args.account) ? args.account : '' }).then((text) => ok(`${text}\n\n${DATA_NOTE}`));
     this.running.add(mine);
     try {
       const stopped = new Promise((r) => { stop.signal.addEventListener('abort', r, { once: true }); });
@@ -230,7 +241,7 @@ class McpController {
   }
 
   // signal：AI 软件那边按了停止，脚本跟着停
-  async runTool(api, source, can, signal, began) {
+  async runTool(entry, api, source, can, signal, began) {
     const lines = [];
     const notes = [];
     const done = []; // 已经做完的动作
@@ -264,11 +275,18 @@ class McpController {
     const missed = (list) => { for (const m of list) { const s = noField(m); if (s) api.warn(s); } };
     try { value = await this.runScript(source, { call, log, missed, signal, timeoutMs: SCRIPT_TIMEOUT_MS }); } catch (e) { error = e.message; }
     if (value !== undefined && value !== null) lines.push(value);
+    if (!error && api.unshown()) api.warn(api.unshown());
     let body = lines.join('\n');
     if (body.length > MAX_OUTPUT) body = `${body.slice(0, MAX_OUTPUT)}\n……（太长，后面 ${body.length - MAX_OUTPUT} 字没给。用 limit 或只 return 需要的字段）`;
     const tail = [];
     if (error) {
-      tail.push(`出错：${error}`);
+      // 照抄了函数说明 wa.messages(account, chat, limit)
+      const [, word] = /^(\w+) is not defined$/.exec(error) || [];
+      if (word && METHODS.some((m) => m.params.includes(word))) error += `。${word} 是说明里的参数名，要换成真的值，例如 wa.messages({ chat: 'Anna Müller' })。`;
+      // 有的 AI 会把同一段错的脚本一遍遍原样再跑
+      const again = entry.failed && entry.failed.source === source && entry.failed.error === error;
+      entry.failed = { source, error };
+      tail.push(`${again ? '和上一次一模一样的脚本，还是同样的错，要改了再跑。' : ''}出错：${error}`);
       if (api.progress()) tail.push(api.progress());
     } else if (!body) {
       tail.push('脚本跑完了，没有返回内容。用 return 或 console.log 给出结果。');

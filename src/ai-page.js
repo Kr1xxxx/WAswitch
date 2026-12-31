@@ -227,7 +227,7 @@ function createAiPages(deps) {
     await frames(wc);
     if (!at.ref) return call(id, wc, fn, target);
     const again = await call(id, wc, fn, at.ref);
-    return again.error ? call(id, wc, fn, target) : again;
+    return again.error ? call(id, wc, fn, target) : { ...again, part: at.part };
   }
 
   // ---- 找页面 ----
@@ -372,7 +372,7 @@ function createAiPages(deps) {
   }
 
   // 没找到，连名字相近的也没有：把页面现在的样子一起给它（e.page），省得它再来看一次
-  const notFound = async (id, wc, at) => Object.assign(new Error(`${at.error}。`), at.look ? { page: await seen(id, wc) } : {});
+  const notFound = async (id, wc, at) => Object.assign(new Error(`${at.error}。`), at.look ? { page: await seen(id, wc) } : {}, at.missing ? { missing: at.missing } : {});
 
   async function page(id) {
     const wc = pageOf(id);
@@ -431,6 +431,7 @@ function createAiPages(deps) {
     else if (!r.click) note = r.down ? `按下了「${name}」，松开前页面正好动了，不一定算点中。看清楚现在是什么样再接着做。` : `页面没收到点「${name}」这一下。`;
     else if (r.same) note = `点了「${name}」，页面没有变化。`;
     else if (send && r.fresh) note = `点了「${name}」，页面跟着重新加载了。`;
+    if (at.part && !other) note = `没有正好叫「${String(target).slice(0, 40)}」的，点的是「${name}」。${note}`; // 差一两个字可能是别的东西：「归档」和「已归档」
     return { name: at.name, open, note, text: r.text, inChat: at.inChat };
   });
   // 点一下，等页面不动了，看点中没有。返回 { text, same（和点之前一样）, down、click、lost（见 ai-page-lib 的 landed） }，点完以后读不到页面是 { broke 原因 }

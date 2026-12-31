@@ -72,12 +72,15 @@ function daypart(hour) {
 
 const MAX_FOLLOW_UP_MS = 5 * 366 * 24 * 3600 * 1000; // 跟进时间最多设到 5 年后
 // 跟进时间：ISO 8601，例如 2026-11-03T10:00:00+01:00；不带时区的按这台电脑的时区。空字符串 = 清除
-function parseFollowUp(v, now) {
+// kept：现在记着的时间。原样交回来的不算新填的，过去了也行
+function parseFollowUp(v, now, kept = 0) {
   if (v === '') return { at: 0 };
   const s = String(v).trim();
   if (!/^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2})?$/i.test(s)) return { error: 'followUpAt 要用 ISO 8601 格式，例如 2026-11-03T10:00:00+01:00；清除跟进时间传空字符串' };
   const at = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T09:00` : s.replace(' ', 'T'));
   if (!Number.isFinite(at)) return { error: 'followUpAt 不是有效的时间' };
+  const today = new Date(now).setHours(0, 0, 0, 0);
+  if (at < today && !(Math.abs(at - kept) < 60000)) { const d = new Date(now); return { error: `${s} 已经过去了，今天是 ${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }; }
   if (at > now + MAX_FOLLOW_UP_MS) return { error: '跟进时间不能超过 5 年后' };
   return { at };
 }

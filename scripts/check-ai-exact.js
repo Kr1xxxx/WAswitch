@@ -175,8 +175,48 @@ async function main() {
   // ---------- 没找到 ----------
   r = await fails(ai.click('b', 'Anna Muller'));
   check(/名字相近的有：.*@\d+ row Anna Müller/.test(r.message) && !r.page && r.message.length < 400, `字差一点：列出名字相近的，不给整页（${r.message.length} 字）`);
+  r = await fails(ai.click('a', 'Archive'));
+  const part = await ai.click('a', 'Search input');
+  check(/没有「Archive」，名字相近的有：.*Archived/.test(r.message) && /^没有正好叫「Search input」的，点的是「Search input textbox」/.test(part.note), `「Archive」不会点到「Archived」；只写了一部分的，写明点的是哪一个（${part.note}）`);
+  check(/归档、置顶、转发这些收在菜单里：.*点右键/.test(r.message), '没有的按钮：说明可能收在右键菜单里');
+  r = await ai.click('a', 'Emma Schneider', { right: true });
+  const inMenu = await fails(ai.click('a', 'zzzz'));
+  await ai.click('a', 'Archive chat');
+  check(/Archive chat/.test(r.text) && !/点右键/.test(inMenu.message) && !/row Emma Schneider/.test(await ai.page('a')), '在一行上点右键，再点菜单里的归档：归档了；菜单开着时不再说点右键');
+  r = await fails(ai.click('a', '搜索框'));
+  check(/这一类有：@\d+ (textbox|searchbox)/.test(r.message) && !/ row /.test(r.message), `名字是另一种语言的：把文字框列出来（${r.message.split('\n')[0]}）`);
+  r = await fails(ai.click('a', 'Customer 35'));
+  check(r.missing === 'Customer 35', `没显示出来的对话：带着要找的名字，外面好说怎么打开（${r.message.split('\n')[0].slice(0, 90)}）`);
+  const listTop = () => js(a, "(() => { let e = document.querySelector('#pane-side'); while (e && e.scrollHeight - e.clientHeight < 8) e = e.parentElement; return e ? e.scrollTop : -1; })()");
+  const top0 = await listTop();
+  await ai.scroll('a', 'down', '聊天列表');
+  const top1 = await listTop();
+  await ai.scroll('a', 'up', 'chat list');
+  check(top1 > top0 && await listTop() <= top0, `翻页写的是哪一块，不是一样东西：「聊天列表」也认（${top0} → ${top1}）`);
+  await ai.scroll('a', 'down', '页面');
   r = await fails(ai.click('b', 'qqqq'));
   check(/页面上没有「qqqq」/.test(r.message) && /row Anna Müller/.test(r.page || ''), '没有像的：带上整页');
+  // AI 常把 wa.page 里的一整行抄过来，或者在名字前后加上是什么东西：都认得
+  const line = (await ai.page('b')).split('\n').find((l) => /row Lukas Weber/.test(l)).replace(/（.*?）$/, '');
+  const same = [];
+  for (const t of [line, line.replace(/^@\d+ /, ''), line.replace(/^@\d+ row /, ''), 'chat Lukas Weber', 'Lukas Weber 的对话', 'row Lukas Weber', line.replace(/^@(\d+) row .*/, 'row $1')]) {
+    await ai.click('b', 'Emma Schneider');
+    await ai.click('b', t).catch((e) => same.push(`${t}：${e.message.slice(0, 80)}`));
+    if ((await js(b, "document.querySelector('#main header [title]').title")) !== 'Lukas Weber') same.push(`${t} 点到了别处`);
+  }
+  check(!same.length, `抄一整行、写「chat 名字」「名字 的对话」都点得中（${same.join('；') || line}）`);
+  await js(b, `document.body.insertAdjacentHTML('beforeend', '<button id="mark" role="switch" aria-checked="true" aria-expanded="true" onclick="this.dataset.n = (+this.dataset.n || 0) + 1" style="position:fixed;right:0;top:0;z-index:99">Pop sound</button>')`);
+  const flag = (await ai.page('b')).split('\n').find((l) => /Pop sound/.test(l)).replace(/^@\d+ /, '');
+  for (const t of [flag, flag.replace(/^switch /, ''), 'Pop sound (开)', 'Pop sound']) await ai.click('b', t).catch(() => {});
+  check(/（开，展开着）$/.test(flag) && (await js(b, "document.querySelector('#mark').dataset.n")) === '4', `连「（开）」一起抄来的也点得中（${flag}）`);
+  await js(b, "document.querySelector('#mark').remove()");
+  await js(b, `document.body.insertAdjacentHTML('beforeend', '<button id="mark" style="position:fixed;right:0;top:0;z-index:99">删除</button>')`);
+  const cutOff = await ai.click('b', '删除对话');
+  check(/没有正好叫「删除对话」的，点的是「删除」/.test(cutOff.note), `少了几个字的也说明点的是什么（${cutOff.note}）`);
+  await js(b, "document.querySelector('#mark').remove()");
+  check(/页面上没有「button \d+」/.test((await fails(ai.click('b', line.replace(/^@(\d+) row .*/, 'button $1')))).message), '「button 82」：82 不是按钮的不点');
+  r = await fails(ai.click('b', `${line.replace(/^@\d+/, '@99999')}`));
+  check(/@99999 已经不在了/.test(r.message), '抄来的那行编号已经作废：照编号的说，不按字去找别的');
 
   // ---------- 少给字、标明谁发的 ----------
   await ai.open('b', await chat('b', 'Anna Müller'));
