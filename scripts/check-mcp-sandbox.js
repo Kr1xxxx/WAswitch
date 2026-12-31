@@ -131,8 +131,10 @@ async function main() {
   await run('await wa.pid(); setTimeout(() => { while (true) {} }, 0); return 1', { call: async () => { pid = pidNow(); } });
   t = Date.now();
   await run('return 1');
-  for (let i = 0; i < 40 && alive(pid); i += 1) await wait(100);
-  check(pid > 0 && !alive(pid) && Date.now() - t < 2500, `结果给出来以后还在后台转圈的，一样结束，不留进程（${Date.now() - t} 毫秒）`);
+  const after = Date.now() - t;
+  // 进程多久才没，不算进下一段的时间：GitHub 的机器上，被结束的进程过两秒多才消失（多半是系统在写崩溃转储），下一段不用等它
+  for (let i = 0; i < 100 && alive(pid); i += 1) await wait(100);
+  check(pid > 0 && !alive(pid) && after < 1500, `结果给出来以后还在后台转圈的，不耽误下一段（${after} 毫秒），一样结束，不留进程（${Date.now() - t} 毫秒后没了）`);
 
   // ---------- 连着跑的接着用同一个网页，互不相干 ----------
   await run('return 1');
