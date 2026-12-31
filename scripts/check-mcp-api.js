@@ -329,6 +329,8 @@ async function main() {
     s = await one({ chat: '49 155 5555555', text: 'whole' });
     check(s.ok && eq(sends().at(-1), ['a1', '491555555555@c.us', 'whole']), '没写 +，但和列表里的整个一样：认得出');
     st.source = 'all';
+    const byName = await send([{ account: 'a1', target: 'Send' }]).catch((e) => e.message);
+    check(/一条都没发/.test(byName) && /要填发送按钮的编号/.test(byName), `点页面上的发送只收编号，不收按钮上的字（${String(byName).split('\n')[1]}）`);
     s = await send([{ account: 'a1', target: '@42' }]);
     st.click = () => ({ name: 'Send', text: '', open: 'Done', note: '页面没收到点「Send」这一下。' });
     const lost = await send([{ account: 'a1', target: '@42' }]);

@@ -384,7 +384,8 @@ module.exports = function pageLib(cfg) {
     if (!box) return { error: '这里没有能翻的地方' };
     const from = box.scrollTop;
     box.scrollBy({ top: (dir === 'up' ? -0.85 : 0.85) * box.clientHeight, behavior: 'instant' });
-    return { moved: Math.abs(box.scrollTop - from) > 1 };
+    const v = meet(view(), box.getBoundingClientRect());
+    return { moved: Math.abs(box.scrollTop - from) > 1, x: (v.left + v.right) / 2, y: (v.top + v.bottom) / 2 };
   }
   const has = (text) => { const want = fold(text); return fold(texts(document.body).join(' ')).includes(want) || fold(document.body.innerText).includes(want); };
 
@@ -415,7 +416,7 @@ module.exports = function pageLib(cfg) {
 
   // ---- WhatsApp 对话下方的输入框 ----
   function box() {
-    for (const s of cfg.composeBox) for (const e of document.querySelectorAll(s)) { const x = e.isContentEditable ? e : e.querySelector('[contenteditable="true"]'); if (x && x.getClientRects().length) return { text: boxText(x), focus: x === document.activeElement || x.contains(document.activeElement) }; }
+    for (const s of cfg.composeBox) for (const e of document.querySelectorAll(s)) { const x = e.isContentEditable ? e : e.querySelector('[contenteditable="true"]'); if (x && x.getClientRects().length) { const r = x.getBoundingClientRect(); return { text: boxText(x), focus: x === document.activeElement || x.contains(document.activeElement), x: r.right - Math.min(40, r.width / 2), y: r.top + r.height / 2 }; } }
     return null;
   }
   function sendButton() {

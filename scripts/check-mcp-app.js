@@ -171,13 +171,30 @@ async function main() {
     check(!r.isError && /已发送/.test(text(r)) && /没有再发/.test(text(again)) && app.sent.length === before + 1 && app.sent.at(-1).phone === '31612345678', `没聊过的号码也能发；AI 软件等不及、原样再叫一次，不会发成两条（${text(again).split('\n')[0]}）`);
 
     // ---------- 「停止」 ----------
+    // 两件事并排做（一件点软件自己的窗口，一件点 WhatsApp），AI 刚点下会换页的按钮就用真的鼠标点「停止」：换页的重画正好在按下和松开之间
+    const pillShown = () => shell.evaluate("[...document.querySelectorAll('.ai-doing')].filter((x) => x.checkVisibility()).map((x) => x.innerText.replace(/\\s+/g, ' ')).find((x) => x.startsWith('AGY')) || ''");
+    const pressStop = async (when = null) => { // 像真的鼠标：按下，过 100 毫秒再松开。when：先量好位置，等到那一刻马上按
+      const at = await shell.evaluate("(() => { const r = [...document.querySelectorAll('.ai-doing button')].find((x) => x.checkVisibility()).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()");
+      await when?.();
+      const mouse = (type) => shell.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
+      mouse('mousePressed');
+      await sleep(100);
+      const up = Date.now();
+      mouse('mouseReleased');
+      return up;
+    };
+    // 点软件窗口的那件在按下时就让开了，说的可能是「用户开始用了」；下一次照样报「停止」
     const busy = operate(agy, "for (;;) { await wa.click('', '搜索'); await wa.click('', '翻译'); }");
-    const pill = await app.until(() => shell.evaluate("[...document.querySelectorAll('.ai-doing')].filter((x) => x.checkVisibility()).map((x) => x.innerText.replace(/\\s+/g, ' ')).find((x) => x.startsWith('AGY'))"), 5000);
-    await sleep(500);
-    t = Date.now();
-    await shell.evaluate("[...document.querySelectorAll('.ai-doing button')].at(-1).click()");
+    const busy2 = act(agy, "for (;;) for (const c of ['Camille Laurent', 'Hugo Martin']) await wa.open('Sales FR', c)");
+    const pill = await app.until(pillShown, 5000);
+    await sleep(1500);
+    t = await pressStop(() => shell.evaluate("new Promise((r) => { const on = (e) => { if (e.target.closest('.ai-doing')) return; removeEventListener('pointerdown', on, true); r(1); }; addEventListener('pointerdown', on, true); })"));
+    const left = await app.until(async () => !await pillShown(), 800);
+    const took = Date.now() - t;
     r = await busy;
-    check(/AGY 正在操作 停止/.test(pill) && r.isError && /用户点了「停止」/.test(text(r)) && Date.now() - t < 1000, `顶部写着「${pill}」，点「停止」${Date.now() - t} 毫秒后停下`);
+    const r2 = await busy2;
+    check(/AGY 正在操作 停止/.test(pill) && r.isError && /用户点了「停止」|用户开始用 ?WAswitch 的窗口了/.test(text(r)) && r2.isError && /用户点了「停止」/.test(text(r2)) && Date.now() - t < 1000, `顶部写着「${pill}」，两件事并排做时点「停止」：${Date.now() - t} 毫秒后都停下`);
+    check(left, left ? `顶部的提示 ${took} 毫秒后收起，不再多留` : '点了「停止」，顶部的提示还留着');
     r = await operate(agy, "return wa.click('', '翻译')");
     check(r.isError && /用户点了「停止」/.test(text(r)), '停了以后不会自己接着点');
     for (const p of [de, fr]) p.close();
@@ -216,6 +233,18 @@ async function main() {
     await app.start();
     r = await app.until(async () => { const x = await look(agy); return !x.isError && /Anna Müller/.test(text(x)) && x; }, 20000);
     check(!!r && app.asked().length === n + 1, '重新打开软件后，同一个 AI 接着能用，不用再允许');
+
+    // ---------- AI 停手、在想下一步时点「停止」 ----------
+    // 蓝边在按下时就灭了，「停止」要等松手才能拿掉，不然这一下点不上，AI 接着做
+    shell = await app.page('shell/index.html');
+    r = await operate(agy, "return wa.click('', '设置')");
+    await sleep(1000);
+    const lingers = await pillShown();
+    await pressStop();
+    const gone = await app.until(async () => !await pillShown(), 800);
+    r = r.isError ? r : await operate(agy, "return wa.click('', '翻译')");
+    check(lingers && gone && r.isError && /用户点了「停止」/.test(text(r)), `AI 停手 1 秒后点「停止」：点得上，下一次不动手（${text(r).split('\n')[0]}）`);
+    shell.close();
 
     // ---------- 断开 ----------
     shell = await app.page('shell/index.html');

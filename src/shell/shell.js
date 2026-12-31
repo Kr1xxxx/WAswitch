@@ -279,7 +279,7 @@ function accountRow(acc) {
   const on = acc.id === s.activeId && s.page === 'account';
   // 自己关了通知，或者所在分组整组关了，都显示成灰色
   const quiet = acc.muted || acc.groupMuted;
-  const avatar = avatarOf(acc);
+  const avatar = avatarOf(acc, acc.ai ? ' ai' : '');
   // 从没登录过的号停在二维码页是正常的第一步：灰色“等待扫码”，不标红
   const { waiting, lost } = AccSub.qrState(acc);
   const liteNotOpen = acc.mode === 'lite' && acc.liteStatus !== 'open';
@@ -291,7 +291,7 @@ function accountRow(acc) {
   else if (blind) avatar.append(h('span', { class: 'dot warn', title: blindTip }, '!'));
   else if (s.collapsed && acc.unread) avatar.append(h('span', { class: `dot${quiet ? ' quiet' : ''}` }, acc.unread > 9 ? '9+' : acc.unread));
   const via = acc.mode === 'lite' ? `轻量模式，${acc.proxyLabel}` : acc.proxyLabel;
-  const tip = [acc.name, s.locked ? '' : acc.phone, via, acc.note, acc.unread ? `${acc.unread} 个未读对话` : '', acc.problem, waiting ? '等待扫码登录' : lost ? '需要扫码登录' : '', blindTip].filter(Boolean).join('\n');
+  const tip = [acc.name, acc.ai ? 'AI 正在操作' : '', s.locked ? '' : acc.phone, via, acc.note, acc.unread ? `${acc.unread} 个未读对话` : '', acc.problem, waiting ? '等待扫码登录' : lost ? '需要扫码登录' : '', blindTip].filter(Boolean).join('\n');
   // 名字下面一行：有问题时写问题，平时写号码尾号（完整号码和连接方式在悬停提示里）。锁着时不露号码（acc-sub.js）
   const baseSub = AccSub.accountSub(acc, s.locked);
   const showBlindSub = blind && !acc.primaryClash && !acc.exitChange;
@@ -337,7 +337,8 @@ function groupHead(g) {
   const chev = icon('chevron-down', 12);
   chev.classList.add('gchev');
   const head = h('button', {
-    class: `group-head${g.collapsed ? ' closed' : ''}`,
+    // 折着时里面的号看不到，AI 在里面操作就把圈画在这一行
+    class: `group-head${g.collapsed ? ' closed' : ''}${g.collapsed && s.accounts.some((a) => a.groupId === g.id && a.ai) ? ' ai' : ''}`,
     'data-k': g.id,
     title: `${g.name}：${g.count} 个号${g.muted ? '，整组不弹通知' : ''}${g.collapsed ? '（已折叠，点开）' : ''}\n右键：改名、整组不弹通知、解散`,
     'aria-expanded': String(!g.collapsed),
@@ -820,9 +821,9 @@ function refreshPanelHead() {
   if (old) old.replaceWith(panelHead());
 }
 
-// AI 正在操作：写明是哪个软件，点「停止」马上停。账号页在顶栏里（WhatsApp 页面盖不到，也不用挪它的位置），别的页面浮在右上角
+// AI 正在操作：写明是哪个软件，按下「停止」马上停，不等松手：AI 正好点了会换页的按钮时，换页的重画会把按钮换掉，等松手就丢了这一下（onclick 留给键盘）。账号页在顶栏里（WhatsApp 页面盖不到，也不用挪它的位置），别的页面浮在右上角
 const aiDoing = () => h('span', { class: 'ai-doing', role: 'status', 'data-ai-skip': '' }, h('span', { class: 'ai-doing-who', title: s.aiDoing }, s.aiDoing), h('span', null, '正在操作'),
-  h('button', { class: 'btn', onclick: () => window.wa.aiStop() }, '停止'));
+  h('button', { class: 'btn', onpointerdown: (e) => { if (e.button === 0) window.wa.aiStop(); }, onclick: () => window.wa.aiStop() }, '停止'));
 function renderAiDoing() {
   const float = !!s.aiDoing && $top.hidden;
   $aiDoing.hidden = !float;

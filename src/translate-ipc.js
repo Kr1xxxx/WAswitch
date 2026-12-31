@@ -9,6 +9,7 @@ const { extraContacts } = require('./translate');
 const { TrStore, pickDir: pickTrDir, migrate: migrateTr } = require('./trstore');
 const { FloatCore, inlineEntry, inlineClicks, fromLite, msgHash, VOICE_MAX_S, aiMsgs } = require('./floatcore');
 const RADIX = require('./colors/radix');
+const { cssVar } = require('./css-var');
 const webVoice = require('./web-voice');
 const { detectLang } = require('./langdetect');
 const { makeOutTranslate } = require('./outcache');
@@ -425,13 +426,7 @@ function setupTranslateIpc(ctx) {
   let inlineTimer = null;
   let inlineBusy = false;
   let inlineAgain = false;
-  // 字号、圆角的值从软件自己的变量文件读（WhatsApp 页面里没有这些变量），颜色用 Radix 色阶
-  const cssVar = (file, name) => {
-    try {
-      const m = new RegExp(`--${name}\\s*:\\s*([^;]+);`).exec(fs.readFileSync(path.join(__dirname, file), 'utf8'));
-      return m ? m[1].trim() : '';
-    } catch { return ''; }
-  };
+  // 字号、圆角的值从软件自己的变量文件读（WhatsApp 页面里没有这些变量），颜色用 Radix 色阶。
   // 颜色有浅、深两套：WhatsApp 是浅色主题用 light（Radix 浅色色阶），深色主题用 dark（Radix 深色色阶，只给这一块用；译文字用 12 号，和 WhatsApp 深色下的正文一样白）。字号、圆角两套一样
   let inlineLookCache = null;
   const inlineLook = () => {

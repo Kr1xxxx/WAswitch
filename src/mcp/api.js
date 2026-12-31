@@ -481,6 +481,8 @@ class Api {
       try {
         if (!isObj(m)) throw new Error('要写成 { account, chat, text } 或 { account, chat, file }。');
         if (m.target) {
+          // 只收编号：换了对话编号就作废，按钮上的字却哪个对话都一样，会把别人的草稿发出去
+          if (!/^\s*@\d+\s*$/.test(m.target)) throw new Error("target 要填发送按钮的编号，例如 '@42'。先用 wa.page 看一眼。");
           const page = this.pageId(m.account);
           return { i, lane: page, where: page ? this.account(m.account).name : 'WAswitch', who: '页面上准备好的内容', run: async () => { const r = await this.hooks.pageClick(page, String(m.target), { signal: this.signal, send: true }); return { r: 'pressed', open: r.open, note: r.note }; } };
         }
