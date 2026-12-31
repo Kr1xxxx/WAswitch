@@ -9,6 +9,7 @@
 - 一条 xvfb-run 里关掉软件马上再开一次，会报「Missing X server or $DISPLAY」：Xvfb 默认在最后一个程序断开时重置，新开的正好撞上。CI 的 Xvfb 由 `scripts/ci-xvfb.sh` 包了一层，加了 `-noreset`；本机这样跑就在 `-s` 里加上 `-noreset`。
 - `TMPDIR` 路径超过 74 个字符时软件起不来，报「Socket path too long」：换成 `/tmp/x` 这样的短路径。
 - 量耗时的检查跑几次取最快的一次，上限留到真变慢才会碰到：机器忙时单次能慢好几倍。
+- 要「昨天」的数据，从今天零点往前算，不写 `now - 26 小时`：零点到两点之间跑会变成前天，CI 用 UTC，正好是台北早上 8 点到 10 点（`check-unreplied-electron.js` 在 #578 上红过）。换时间试：前面加 `TZ=Etc/GMT+1` 这样的时区。
 - Node 自检里等一个永远不回的 promise，事件循环一空就以 0 退出，后面的都没跑，CI 照样绿：看最后那句「通过」打没打出来，别只看退出码。异步的自检照 `check-translate.js` 的 `finished` 写，没走到最后就报错。
 - 自检要端口就 listen(0) 拿（`check-qr-watch.js` 的 `freePort`），不要在 40000–60000 里随机挑：会撞上 Linux 临时端口，TIME_WAIT 里的连接让 listen() 报 EADDRINUSE 约 60 秒。
 - 后台还在跑 Electron 自检时不要切分支、不要改源码：自检会加载到旧文件，看起来像 PR 的 bug。要比几种情况，在一条命令里按顺序跑。

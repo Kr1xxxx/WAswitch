@@ -5,7 +5,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { Api, METHODS, callApi, normalizePhone } = require('../src/mcp/api');
+const { Api, METHODS, callApi, noField, normalizePhone } = require('../src/mcp/api');
 const { overview } = require('../src/mcp/overview');
 const { AiLog, LOG_MAX } = require('../src/mcp/customer-edit');
 const { normLang, phoneDigits, localNow, daypart, LANG_NAMES } = require('../src/mcp/helpers');
@@ -131,6 +131,7 @@ async function main() {
   chats.a1 = chats.a1.filter((c) => c.name !== 'Anna Weber');
   const calls0 = st.calls.length;
   check(/没找到「Anna」/.test(await err(wa.messages('a1', 'Anna'))) && /没找到「Anna」/.test(await err(wa.open('a1', 'Anna'))) && st.calls.length === calls0, '找 Anna 不会拿 Hannah 顶替，也不会打开 Hannah 的对话');
+  check(/没找到「Hanna Schmit」。名字相近的：Hannah Schmidt（\+491588888888）。$/.test(await err(wa.messages('a1', 'Hanna Schmit'))) && /可以先用 wa\.chats/.test(await err(wa.messages('a1', 'Zoltan'))), '名字打错一点：列出最像的是谁，不替它用');
   chats.a1.pop();
   chats.a1.splice(1, 0, ...anna0);
   st.source = 'visible';
@@ -263,6 +264,13 @@ async function main() {
   had.get('a1').at -= 4 * 60 * 1000;
   check(await run([pages[1]]) === pages[1], '隔了几分钟没用：给整页，可能是另一段对话了');
 
+  had.clear();
+  d = await run([{ name: 'x', text: p1, inChat: true }]);
+  check(d === P('@1 button Menu', '（左侧列表的 12 个对话没列，要看用 wa.page）', 'Today', '@40 row 对方：Hi', '@42 row 对方：Are you there?', '@43 row 我：Yes'), `第一次就点开一个对话：左侧整个列表不给，写明有几个（${d.length} 字，整页 ${p1.length} 字）`);
+  check(await run([p2]) === P('和这次调用前给你的比，多了：', '@44 row 我：Sorry'), '接着只给变化，没列的那些不当成新的');
+  had.clear();
+  check(await run([p1]) === p1 && had.clear() === undefined && await run([{ name: 'x', text: box, inChat: true }]) === box, '点的是别的（归档、筛选）给整页；弹窗里的一行一行照给');
+
   // ---------- 总览里带哪几句 ----------
   const said = (...l) => l.map(([me, text]) => ({ me, time: '2026-10-27 11:40', text }));
   const row = (recent) => ({ account: 'Sales DE', chat: 'Anna', number: '+49', waitMinutes: 5, unread: 0, recent });
@@ -273,11 +281,28 @@ async function main() {
   o = await overview(fake, {});
   check(!/Q0/.test(o) && /Q1/.test(o) && /Q5/.test(o) && /前面还有，用 wa\.messages 看/.test(o), '一口气说了很多：留最后 5 句，写明前面还有');
 
+  // ---------- AI 常写错的 ----------
+  check(/没有叫「Done」的账号。.*第一个参数是账号，例如 wa\.messages\("Sales DE", "Done", 5\)。/.test(await err(wa.messages('Done', 5))) && /例如 wa\.click\("Sales DE", "归档"\)/.test(await err(wa.click('归档'))), '忘了写账号：照它写的补一个例子');
+  const [c0] = await wa.chats('a1', 'Done');
+  const [byRow, byName] = [await wa.messages(c0), await wa.messages('a1', 'Done')];
+  check(eq(byRow, byName) && /没有「lmit」这个参数/.test(await err(wa.messages({ account: 'a1', chat: 'Done', lmit: 3 }))), 'wa.chats 的一行可以整个传给 wa.messages；参数名写错还是报错');
+  const whole = [...await wa.chats(), ...await wa.waiting()];
+  const bad = [];
+  for (const x of whole) { const m = await err(wa.messages({ ...x, limit: 1 })); if (/这个参数/.test(m)) bad.push(m); }
+  const asked = async (o) => { await wa.messages(o); return st.calls.filter((x) => x[0] === 'readMessages').at(-1)[3]; };
+  const limits = [await asked({ ...c0, limit: 100 }), await asked(c0)];
+  check(!bad.length && ['archived', 'group', 'recent', 'tags', 'note', 'followUpAt'].every((k) => whole.some((x) => k in x)), `每一行自带的字段都不会当成写错（${whole.length} 行；${bad[0] || '没有报错'}）`);
+  check(limits.join() === '100,30' && /没有「message」这个参数/.test(await err(wa.draft({ ...c0, message: 'Hi' }))) && /没有「lmit」这个参数/.test(await err(wa.messages({ ...c0, lmit: 3 }))), `整行传进来时自己加的：limit 照用（${limits.join('、')} 条），写错的照报`);
+  const docs = (m) => noField(m);
+  check(/^wa\.chats 的结果里没有 name 这一项，有的是：chat、unread。$/.test(docs({ name: 'chats', key: 'name', have: ['chat', 'unread'] })) && docs({ name: 'waiting', key: 'tags', have: ['chat'] }) === '' && /就是一串，没有 \.chats/.test(docs({ name: 'chats', key: 'chats', list: true, have: ['chat'] })), '读了没有的字段：说有哪些；说明里写着、只是这次没有的不算');
+
   // ---------- 一串对象 ----------
   const { table } = require('../src/mcp/script');
   const list = Array.from({ length: 5 }, (_, i) => ({ account: 'Sales DE', chat: `Customer ${i}`, number: `+4915100000${i}`, unread: i, ...(i === 2 ? { note: 'a | b\nc' } : {}), at: i === 3 ? null : '2026-10-28 11:40' }));
   check(table(list).startsWith('每行都是：account=Sales DE\n每行依次是：chat | number | unread | at | note\nCustomer 0 | +49151000000 | 0 | 2026-10-28 11:40 | \n') && table(list).includes('Customer 2 | +49151000002 | 2 | 2026-10-28 11:40 | "a | b\\nc"') && table(list).includes('| 3 | null |') && table(list).length < list.map((x) => JSON.stringify(x)).join('\n').length, `一串对象：字段名、每行一样的只写一次（${table(list).length} 字，原来 ${list.map((x) => JSON.stringify(x)).join('\n').length} 字）`);
-  check(table([{ a: 'null' }, { a: null }, { a: '12' }, { a: 12 }, { b: 1 }]) !== '' && table([{ a: 1 }, { b: 2 }]) === '{"a":1}\n{"b":2}', '两行以下照旧一行一个对象');
+  check(table([{ a: 'null' }, { a: null }, { a: '12' }, { a: 12 }, { b: 1 }]) !== '' && table([{ a: 1 }, { b: 2 }]) === '{"a":1}\n{"b":2}' && table([{ chat: 'Anna' }]) === '{"chat":"Anna"}', '写成表格反而长的，照旧一行一个对象');
+  const deep = [['Anna', 'Hi'], ['Lukas', 'Hello'], ['Emma', null]].map(([chat, text]) => ({ chat, last: text ? [{ me: true, text }, { me: false, text: 'a | b' }] : [] }));
+  check(table(deep) === '每行依次是：chat。下面缩进的是它的 last：me | text\nAnna\n  true | Hi\n  false | "a | b"\nLukas\n  true | Hello\n  false | "a | b"\nEmma', '每个对话各带几条消息：缩进在下面，字段名只写一次');
 
   // ---------- 发消息 ----------
   const send = (messages) => api.send({ messages });

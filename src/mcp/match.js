@@ -22,4 +22,15 @@ function matcher(query) {
   return { isNumber: false, test: (c) => fold(c.name).includes(q) };
 }
 
-module.exports = { fold, digits, looksLikePhone, samePhone, matcher };
+// 名字写错一点时最像的几个：一半以上的字两两挨着的顺序一样，或者有一个词一样（页面上找东西时也这么比，见 ai-page-lib.js 的 near）
+function nearest(query, list, nameOf, max = 5) {
+  const words = (x) => new Set(x.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2));
+  const pairs = (x) => new Set(Array.from(x).map((c, i, a) => c + (a[i + 1] || '')).slice(0, -1));
+  const share = (a, b) => { let n = 0; for (const x of a) if (b.has(x)) n += 1; return n; };
+  const q = fold(query);
+  const [w, p] = [words(q), pairs(q)];
+  const score = (name) => { const t = pairs(name); return share(w, words(name)) + (p.size && t.size ? (2 * share(p, t)) / (p.size + t.size) : 0); };
+  return list.map((x) => ({ x, s: score(fold(nameOf(x))) })).filter((r) => r.s >= 0.5).sort((a, b) => b.s - a.s).slice(0, max).map((r) => r.x);
+}
+
+module.exports = { fold, digits, looksLikePhone, samePhone, matcher, nearest };

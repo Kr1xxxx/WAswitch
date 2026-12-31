@@ -10,17 +10,78 @@ function syntaxError(code) {
 
 // 一串字段差不多的对象：字段名只写一次，每行都一样的也只写一次。写成表格反而长的，还是一行一个对象。
 // 在脚本页面里跑，不能用外面的东西
+// 有一个字段本身又是一串对象（几个对话各带最后几条消息）：放在那一行下面，缩进两格，字段名也只写一次
 function table(rows) {
   const plain = rows.map((r) => JSON.stringify(r)).join('\n');
-  if (rows.length < 3 || rows.some(Array.isArray)) return plain;
-  const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  if (rows.length < 2 || rows.some(Array.isArray)) return plain;
+  const keys = [...new Set(rows.flatMap((r) => Object.keys(r).filter((k) => r[k] !== undefined)))];
   if (keys.length > 40) return plain; // 每个对象的字段都不一样，写不成表格
   const raw = (v) => (v === undefined ? '' : typeof v === 'string' && v && !/[|\n"]|^\s|\s$|^(null|true|false|[-\d.]+)$/.test(v) ? v : JSON.stringify(v));
-  const same = keys.filter((k) => rows.every((r) => r[k] !== undefined && JSON.stringify(r[k]) === JSON.stringify(rows[0][k])));
-  const vary = keys.filter((k) => !same.includes(k));
+  const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+  const deep = keys.filter((k) => rows.some((r) => Array.isArray(r[k]) && r[k].length) && rows.every((r) => r[k] === undefined || (Array.isArray(r[k]) && r[k].every(isObj))));
+  const sub = deep.length === 1 ? deep[0] : '';
+  const inner = sub ? [...new Set(rows.flatMap((r) => (r[sub] || []).flatMap((x) => Object.keys(x))))] : [];
+  const same = keys.filter((k) => k !== sub && rows.every((r) => r[k] !== undefined && JSON.stringify(r[k]) === JSON.stringify(rows[0][k])));
+  const vary = keys.filter((k) => k !== sub && !same.includes(k));
   if (!vary.length) return plain;
-  const out = [same.length ? `每行都是：${same.map((k) => `${k}=${raw(rows[0][k])}`).join(' | ')}` : '', `每行依次是：${vary.join(' | ')}`, ...rows.map((r) => vary.map((k) => raw(r[k])).join(' | '))].filter(Boolean).join('\n');
+  const line = (r, ks) => ks.map((k) => raw(r[k])).join(' | ');
+  const out = [
+    same.length ? `每行都是：${same.map((k) => `${k}=${raw(rows[0][k])}`).join(' | ')}` : '',
+    `每行依次是：${vary.join(' | ')}${sub ? `。下面缩进的是它的 ${sub}：${inner.join(' | ')}` : ''}`,
+    ...rows.flatMap((r) => [line(r, vary), ...(sub ? (r[sub] || []).map((x) => `  ${line(x, inner)}`) : [])]),
+  ].filter(Boolean).join('\n');
   return out.length < plain.length ? out : plain;
+}
+
+// 脚本里常见的两种写错，都不报错、结果却是空的，AI 会当成真的没有：忘了 await；字段名记错（c.name，其实叫 chat）。
+// 前一种报错；后一种记下来，跑完告诉 AI 有哪些字段。在脚本页面里跑，不能用外面的东西
+function helpers() {
+  const missed = new Map(); // 函数名.字段 -> 有的字段
+  const protos = new WeakSet();
+  const field = (k) => typeof k === 'string' && !/^\d+$/.test(k) && k !== 'then' && k !== 'toJSON';
+  // 结果本身不包：它还是普通的对象，排序、放进 Set、复制、冻结都照常。只换它的原型：自己没有的字段才会问到原型，在那里记下来
+  const proto = (base, name, list, have) => {
+    const added = new Set(); // 脚本自己加的字段（c.done = true），再读不算记错
+    const p = new Proxy(Object.create(base), { get: (t, k, self) => {
+      if (field(k) && !(k in t) && !added.has(k) && (list || !have.has(k))) missed.set(`${name}.${k}`, { name, key: k, list, have: [...have] });
+      return Reflect.get(t, k, self);
+    }, set: (t, k, v, self) => {
+      added.add(k); missed.delete(`${name}.${String(k)}`);
+      return Reflect.set(t, k, v, self);
+    } });
+    protos.add(p);
+    return p;
+  };
+  // 一串里别的行有的字段也算有（没回的客户不是每个都有 tags）
+  const watch = (v, name) => {
+    if (!v || typeof v !== 'object') return v;
+    if (Array.isArray(v)) {
+      const rows = v.length > 0 && v.every((x) => x && typeof x === 'object' && !Array.isArray(x));
+      const have = new Set(rows ? v.flatMap((x) => Object.keys(x)) : []);
+      const one = rows ? proto(Object.prototype, name, false, have) : null; // 一串里的每一行用同一个
+      for (const x of v) if (rows) row(x, name, one); else watch(x, name);
+      Object.setPrototypeOf(v, proto(Array.prototype, name, true, have));
+    } else row(v, name, proto(Object.prototype, name, false, new Set(Object.keys(v))));
+    return v;
+  };
+  const row = (x, name, p) => { for (const [k, y] of Object.entries(x)) watch(y, `${name}.${k}`); Object.setPrototypeOf(x, p); };
+  const later = (promise, name) => new Proxy(promise, { get: (t, k) => {
+    if (k === 'then' || k === 'catch' || k === 'finally') return t[k].bind(t);
+    if (k === 'constructor' || k === Symbol.toStringTag || k === Symbol.toPrimitive) return t[k];
+    throw new Error(`wa.${name}(…) 前面要加 await，不然拿到的还不是结果。`);
+  } });
+  // 结果里还有没等的（return list.map(async …)）：等完再给
+  const settle = async (v, depth = 0) => {
+    const x = await v;
+    if (!x || typeof x !== 'object' || depth > 3) return x;
+    if (Array.isArray(x)) return Promise.all(x.map((y) => settle(y, depth + 1)));
+    if (x instanceof Set) return settle([...x], depth);
+    if (x instanceof Map) return settle([...x].every(([k]) => typeof k === 'string') ? Object.fromEntries(x) : [...x], depth);
+    const p = Object.getPrototypeOf(x);
+    if (p !== Object.prototype && !protos.has(p)) return x;
+    return Object.fromEntries(await Promise.all(Object.entries(x).map(async ([k, y]) => [k, await settle(y, depth + 1)])));
+  };
+  return { missed, watch, later, settle };
 }
 
 // AI 有时给一个表达式（await wa.waiting()），有时给几行带 return 的语句，有时给一个函数：都认
@@ -43,21 +104,25 @@ function compile(source) {
   const cut = (s) => (s.length > ${MAX_VALUE} ? s.slice(0, ${MAX_VALUE}) : s);
   const show = (v) => { if (typeof v === 'string') return v; try { const s = JSON.stringify(v); return s === undefined ? String(v) : s; } catch { return String(v); } };
   const table = ${table};
+  const { missed, watch, later, settle } = (${helpers})();
+  const notes = () => [...missed.values()].slice(0, 10);
   const print = (...a) => { box.log(a.map(show).join(' ')); };
-  const wa = new Proxy(Object.create(null), { get: (_t, name) => (typeof name !== 'string' || name === 'then' ? undefined : async (...args) => {
+  const wa = new Proxy(Object.create(null), { get: (_t, name) => (typeof name !== 'string' || name === 'then' ? undefined : (...args) => later((async () => {
     const r = await box.call(name, JSON.stringify(args));
     if (!r.ok) throw new Error(r.error);
-    return r.value;
-  }) });
+    return watch(r.value, name);
+  })(), name)) });
   const console = { log: print, info: print, warn: print, error: print, debug: print, table: print };
   try {
     let v = await (${fn})();
     if (typeof v === 'function') v = await v();
-    return { ok: true, value: v === undefined ? undefined : Array.isArray(v) && v.length && v.every((x) => x && typeof x === 'object') ? cut(table(v)) : cut(show(v)) };
+    const seen = notes(); // 下面写成文字时也会读字段，那时的不算
+    v = await settle(v);
+    return { ok: true, missed: seen, value: v === undefined ? undefined : Array.isArray(v) && v.length && v.every((x) => x && typeof x === 'object') ? cut(table(v)) : cut(show(v)) };
   } catch (e) {
-    return { ok: false, error: cut(String((e && e.message) || e)) };
+    return { ok: false, missed: notes(), error: cut(String((e && e.message) || e)) };
   }
 })()`;
 }
 
-module.exports = { compile, table };
+module.exports = { compile, table, helpers };

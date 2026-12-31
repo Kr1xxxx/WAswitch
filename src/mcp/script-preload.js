@@ -8,6 +8,11 @@ const MAX_ARGS = 200000;
 const MAX_BUSY = 64; // 同时进行的调用，多出来的排队
 const MAX_WAITING = 5000; // 排队排到这么多，多半是循环里忘了等结果：让主进程停掉这段脚本，不然它自己的进程会占掉几 GB 内存
 
+// 这一页的编号：网页会接着用，主进程靠它认出上一段脚本剩下的调用（sandbox.js）。脚本看不到
+const ID = crypto.getRandomValues(new Uint32Array(4)).join();
+window.name = ''; // 重新加载后只有它会留下来
+ipcRenderer.send('wa:new', ID);
+
 let lines = 0;
 let chars = 0;
 function log(text) {
@@ -16,11 +21,11 @@ function log(text) {
   lines += 1;
   if (lines > MAX_LINES || chars + s.length > MAX_CHARS) {
     lines = MAX_LINES + 1;
-    ipcRenderer.send('wa:log', `${s.slice(0, Math.max(0, MAX_CHARS - chars))}\n……（打印得太多，后面的没给）`);
+    ipcRenderer.send('wa:log', ID, `${s.slice(0, Math.max(0, MAX_CHARS - chars))}\n……（打印得太多，后面的没给）`);
     return;
   }
   chars += s.length;
-  ipcRenderer.send('wa:log', s);
+  ipcRenderer.send('wa:log', ID, s);
 }
 
 let busy = 0;
@@ -30,14 +35,14 @@ function next() {
   while (busy < MAX_BUSY && waiting.length) {
     const { name, args, done } = waiting.shift();
     busy += 1;
-    ipcRenderer.invoke('wa:call', name, args).then(done, (e) => done({ ok: false, error: String((e && e.message) || e) })).finally(() => { busy -= 1; next(); });
+    ipcRenderer.invoke('wa:call', ID, name, args).then(done, (e) => done({ ok: false, error: String((e && e.message) || e) })).finally(() => { busy -= 1; next(); });
   }
 }
 // args 是 JSON 文字
 function call(name, args) {
   if (String(args).length > MAX_ARGS) return Promise.resolve({ ok: false, error: '参数太长。' });
   if (waiting.length >= MAX_WAITING) {
-    if (!flooded) ipcRenderer.send('wa:flood');
+    if (!flooded) ipcRenderer.send('wa:flood', ID);
     flooded = true;
     return new Promise(() => {});
   }
