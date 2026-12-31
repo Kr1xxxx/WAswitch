@@ -141,6 +141,15 @@
       "target": "nsis",
       "artifactName": "${productName}-Setup-${version}.${ext}"
     },
+    "extraResources": [
+      {
+        "from": "asr",
+        "to": "asr",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
     "mac": {
       "artifactName": "${productName}-${version}-${arch}.${ext}",
       "target": [

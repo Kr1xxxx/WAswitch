@@ -50,6 +50,11 @@ contextBridge.exposeInMainWorld('wa', {
   // 语音转文字：主进程把下载好的语音给界面解码（见 shell/voice.js）
   onVoiceDecode: (cb) => ipcRenderer.on('voice:decode', (_e, req) => cb(req)),
   voiceDecoded: (n, r) => ipcRenderer.send('voice:decoded', n, r),
+  // 语音转文字的语言包（设置 › 翻译 › 语音转文字）：列表、点了就下、删掉下载过的；下载进度从 onAsrPacks 推过来
+  asrPacks: () => ipcRenderer.invoke('asr:packs'),
+  asrDownload: (file) => ipcRenderer.invoke('asr:download', file),
+  asrRemove: (file) => ipcRenderer.invoke('asr:remove', file),
+  onAsrPacks: (cb) => ipcRenderer.on('asr:packs', (_e, list) => cb(list)),
   dockGet: () => ipcRenderer.invoke('dock:get'),
   dockItem: (h, fix) => ipcRenderer.invoke('dock:item', { h, fix: fix === true }),
   dockSuggest: (accountId, h, take) => ipcRenderer.invoke('dock:suggest', { accountId, h, take: take === true }),

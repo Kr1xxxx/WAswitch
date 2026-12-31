@@ -1,130 +1,217 @@
 // 语音转文字自检（不发真实请求）：
-// 1) asr.js：切段（15 秒以内整段，更长的每段 ≤ 14 秒，切在安静处，最多 5 分钟）、wav 头
-// 2) Translator.transcribe：发给假的来财（照 #209 约定表），分段请求拼起来；没登录、额度、太忙重试、语音服务用不了、没听出话
+// 1) asr-packs.js：语言清单（38 个包，每种语言找得到包和中文名）、下载（假的网络，流式写盘，核对大小和 sha256，
+//    对不上不留文件、同一个包不重复下、下着点删除就取消）、设置页列表（内置、下载中、已下载、没下）、删除
+// 2) local-asr.js：本机转文字的线程（空的语音、没有说话的声音 → 没听出说的话；一次一条；关掉后再转会重起）
 // 3) FloatCore：轻量号语音行显示、自动转写后翻译、按「voice:+消息编号」存（重开不再转）、没开自动只给按钮、失败可重试、
-//    超过 5 分钟不自动转、更早的语音不在后台补、自己发的语音不显示、没登录团队的登录后自动重转
+//    超过 5 分钟不自动转、更早的语音不在后台补、自己发的语音不显示；听出没装的语言给「下载××」，点了带上要下的语言
+//    再转，下好后只重转这种语言的
 // 4) FloatCore 网页号语音：按 data-id 去拿、时长回填、重开不再转、连续 3 条读不到就不再自动读（成功一次恢复）、
 //    超过 5 分钟退回按钮并退额度、一条慢语音不挡后面的文字翻译
+// 真的录音转得对不对见 scripts/check-voice.js（要 Electron 界面解码 OGG）。
 // 用法：node scripts/check-asr.js
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const assert = require('assert');
-const asr = require('../src/asr');
-const T = require('../src/translate');
-const { FloatCore, fromLite, VOICE_MAX_S, VOICE_TRIP, msgKey } = require('../src/floatcore');
+const P = require('../src/asr-packs');
+const { LocalAsr, asrDir } = require('../src/local-asr');
+const { FloatCore, fromLite, inlineEntry, VOICE_MAX_S, VOICE_TRIP, msgKey } = require('../src/floatcore');
 const { TrStore, textKey } = require('../src/trstore');
-const { fakeCloud } = require('./fixtures/fake-cloud');
 
-const R = asr.RATE;
+const R = 16000;
 const tone = (sec, amp = 4000) => { const a = new Int16Array(Math.round(sec * R)); for (let i = 0; i < a.length; i += 1) a[i] = Math.round(amp * Math.sin(i / 7)); return a; };
 
-function splitting() {
-  assert.deepStrictEqual(asr.splitPcm(tone(10)).map((c) => c.length), [10 * R]);
-  // 15 秒以内整段发（来财的 Worker 每次 CPU 时间很少，一段别太大）
-  assert.deepStrictEqual(asr.splitPcm(tone(15)).map((c) => c.length), [15 * R]);
-  assert.strictEqual(asr.CHUNK_MAX_S, 14);
-  // 40 秒，在 12 秒处有 200 毫秒的安静：第一刀切在安静处（每段最后 5 秒里找）
-  const a = tone(40);
-  a.fill(0, 12 * R, 12.2 * R);
-  const parts = asr.splitPcm(a);
-  assert(parts.every((c) => c.length <= asr.CHUNK_MAX_S * R), '每段不超过 14 秒');
-  assert(Math.abs(parts[0].length / R - 12.1) < 0.11, `切在安静处：${parts[0].length / R}`);
-  assert.strictEqual(parts.reduce((n, c) => n + c.length, 0), a.length, '切完一样长');
-  // 剩下的不超过 15 秒就不再切：15.5 秒 = 14 + 1.5
-  assert.strictEqual(asr.splitPcm(tone(15.5)).length, 2);
-  assert.deepStrictEqual(asr.splitPcm(tone(25)).map((c) => c.length <= 15 * R), [true, true]);
-  // 超过 5 分钟只转前 5 分钟
-  const long = asr.splitPcm(tone(400, 100));
-  assert.strictEqual(long.reduce((n, c) => n + c.length, 0), asr.MAX_SECONDS * R);
-  assert(long.length <= Math.ceil(asr.MAX_SECONDS / 9), `最多 ${long.length} 段`); // 每段至少 9 秒
-  // 一段的 base64 远低于来财的上限（1.4 MB）
-  assert(asr.wavOf(tone(15)).toString('base64').length < 0.7 * 1024 * 1024);
-  const wav = asr.wavOf(new Int16Array([1, -1, 2]));
-  assert.strictEqual(wav.toString('ascii', 0, 4), 'RIFF');
-  assert.strictEqual(wav.readUInt32LE(24), R);
-  assert.strictEqual(wav.readUInt32LE(40), 6);
-  assert.strictEqual(wav.length, 50);
-  assert.strictEqual(typeof asr.formOf, 'undefined', '不再拼智谱的 multipart');
-  assert.strictEqual(asr.textOf('{"ok":true,"text":" Hallo "}'), 'Hallo');
-  assert.strictEqual(asr.textOf('{"ok":true,"text":""}'), '');
-  assert.strictEqual(asr.clock(23), '0:23');
-  assert.strictEqual(asr.clock(412), '6:52');
+function catalog() {
+  assert.strictEqual(P.PACKS.length, 38);
+  assert.strictEqual(new Set(P.PACKS.map((p) => p[0])).size, 38, '没有重复的包');
+  assert(P.PACKS.every(([f, n, h]) => /^[a-z]{2,3}(-[a-z]{2,3})*\.tzf\.gz$/.test(f) && n > 1e7 && /^[0-9a-f]{64}$/.test(h)), '文件名、大小、sha256 都像样');
+  // 每种语言都有中文名，设置页和「下载××」才不会空着
+  const langs = P.PACKS.flatMap(([f]) => P.langsOf(f));
+  assert.deepStrictEqual(langs.filter((l) => !P.nameOf(l)), [], '每种语言都有中文名');
+  for (const l of ['en', 'es', 'it', 'pt']) assert.strictEqual(P.packOf(l), P.BUILTIN, `${l} 在内置的英语包里`);
+  assert.strictEqual(P.packOf('zh'), 'zh.tzf.gz');
+  assert.strictEqual(P.packOf('de'), 'fr-de.tzf.gz');
+  assert.strictEqual(P.packOf('fa'), 'fa.tzf.gz', '先找只有这一种语言的包');
+  assert.strictEqual(P.packOf('xx'), null);
+  assert.strictEqual(P.nameOf('DE-de'), '德语');
+  assert.strictEqual(P.packName('fr-de.tzf.gz'), '法语、德语');
+  assert.strictEqual(P.packName('en-ru-uk.tzf.gz'), '俄语、乌克兰语', '英语已经内置，不再写');
+  assert(P.COMMON.every((f) => P.PACKS.some((p) => p[0] === f)));
+  assert(P.BASE.startsWith('https://raw.githubusercontent.com/dkaraush/tinyasr/') && P.BASE.includes(P.COMMIT), '固定在一个提交上');
+  // 仓库里的 asr/ 只带英语包（安装包里也就只有它）
+  assert.deepStrictEqual(fs.readdirSync(asrDir()).filter((f) => f.endsWith('.tzf.gz')), [P.BUILTIN]);
 }
 
-async function translator() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asr-'));
-  const cloud = fakeCloud();
-  const tr = new T.Translator({ dir, fetch: (u, o) => cloud.session.fetch(u, o), cloud: cloud.login, retryMs: 1, random: () => 0 });
-  const calls = () => cloud.calls.filter((c) => c.route === 'ai/transcribe');
-  // 没登录团队：不发请求
-  cloud.logout();
-  let r = await tr.transcribe(tone(2));
-  assert.deepStrictEqual([r.kind, r.error, cloud.calls.length], ['auth', '先登录团队才能翻译', 0]);
-  assert(!('providerId' in r));
-  cloud.loginAgain();
-  // 40 秒切成几段：分别请求，文字拼起来；每段带自己的真实时长
-  const n40 = asr.splitPcm(tone(40)).length;
-  assert(n40 >= 3, `40 秒至少 3 段：${n40}`);
-  const words = Array.from({ length: n40 }, (_, i) => `w${i}`);
-  cloud.next(...words.map((w) => ({ status: 200, body: { ok: true, text: ` ${w} ` } })));
-  r = await tr.transcribe(tone(40));
-  assert.deepStrictEqual(r, { text: words.join(' '), seconds: 40 });
-  assert.strictEqual(calls().length, n40);
-  const c0 = calls()[0];
-  assert.strictEqual(c0.url, 'https://cloud.example/api/device/ai/transcribe');
-  assert.strictEqual(c0.opt.headers.Authorization, 'Bearer device-token-123');
-  assert.deepStrictEqual(Object.keys(c0.body).sort(), ['audio', 'seconds', 'v']);
-  assert.strictEqual(Buffer.from(c0.body.audio, 'base64').toString('ascii', 0, 4), 'RIFF', '发的是 base64 的 wav');
-  const secs = calls().map((c) => c.body.seconds);
-  assert(secs.every((x) => x > 0 && x <= 15), JSON.stringify(secs));
-  assert(Math.abs(secs.reduce((a, b) => a + b, 0) - 40) < 0.05, `各段时长加起来是 40 秒：${secs}`);
-  cloud.reset();
-  r = await tr.transcribe(tone(2.5));
-  assert.strictEqual(calls()[0].body.seconds, 2.5, '时长可以带小数');
-  // 额度用完：不重试
-  cloud.reset(); cloud.next({ status: 402, error: 'over_budget' });
-  r = await tr.transcribe(tone(2));
-  assert.deepStrictEqual([r.kind, r.error, calls().length], ['quota', '本月翻译额度用完了，请找管理员', 1]);
-  // 太忙：重试，第二次成功
-  cloud.reset(); cloud.next({ status: 429, error: 'rate_limited', extra: { retry_after_s: 0.01 } }, { status: 200, body: { ok: true, text: 'Danke' } });
-  r = await tr.transcribe(tone(2));
-  assert.deepStrictEqual([r.text, calls().length], ['Danke', 2]);
-  // 来财的语音服务今天用不了（503 no_ai）：不重试，说一句
-  cloud.reset(); cloud.next({ status: 503, error: 'no_ai', extra: { retry_after_s: 60 } });
-  r = await tr.transcribe(tone(2));
-  assert.deepStrictEqual([r.error, calls().length], ['语音转文字暂时用不了，请稍后再试', 1]);
-  cloud.reset(); cloud.next({ status: 502, error: 'asr_failed' });
-  r = await tr.transcribe(tone(2));
-  assert.deepStrictEqual([r.kind, r.error], ['server', '语音转文字失败，请稍后再试']);
-  // 登录失效
-  cloud.reset(); cloud.next({ status: 401, error: 'login_required' });
-  r = await tr.transcribe(tone(2));
-  assert.deepStrictEqual([r.kind, r.error], ['auth', '团队登录失效，请重新登录']);
-  assert(!JSON.stringify(r).includes('device-token'), '报错里不带令牌');
-  // 网络断了：这一段就地重试一次，还断才算失败
-  cloud.reset(); cloud.next('net', 'net');
-  r = await tr.transcribe(tone(2));
-  assert.deepStrictEqual([r.kind, cloud.calls.length], ['network', 2]);
-  cloud.reset(); cloud.next('net', { status: 200, body: { ok: true, text: 'Danke' } });
-  r = await tr.transcribe(tone(2));
-  assert.deepStrictEqual([r.text, cloud.calls.length], ['Danke', 2], '断一次重试一次就好');
-  // 长语音中间一段断了：只重发这一段，前面转好的不再用额度
-  cloud.reset(); cloud.next({ status: 200, body: { ok: true, text: 'Hello, is the wig' } }, 'net', { status: 200, body: { ok: true, text: 'still available?' } });
-  r = await tr.transcribe(tone(20));
-  assert.deepStrictEqual([r.text, cloud.calls.length], ['Hello, is the wig still available?', 3]);
-  // 每一段各有一次重试机会，不是整条语音只有一次
-  cloud.reset(); cloud.next('net', { status: 200, body: { ok: true, text: 'Hello' } }, 'net', { status: 200, body: { ok: true, text: 'again' } });
-  r = await tr.transcribe(tone(20));
-  assert.deepStrictEqual([r.text, cloud.calls.length], ['Hello again', 4]);
-  // 没听出话（来财回 text 空）
-  cloud.reset(); cloud.next({ status: 200, body: { ok: true, text: '' } });
-  r = await tr.transcribe(tone(2));
-  assert.deepStrictEqual([r.kind, r.error], ['empty', '没听出说的话']);
-  r = await tr.transcribe(new Int16Array(0));
-  assert.strictEqual(r.kind, 'input');
-  // 不占翻译通道
-  assert.strictEqual(tr.busy, null);
+// 假的网络：把 bytes 一块一块流出来
+function fakeFetch(answer) {
+  const calls = [];
+  const fn = async (url, init) => {
+    calls.push({ url, init });
+    const a = await answer(url, init);
+    if (a === 'net') throw new TypeError('fetch failed');
+    if (typeof a === 'number') return { ok: false, status: a, body: null };
+    let i = 0;
+    const body = { getReader: () => ({ read: async () => {
+      if (init && init.signal && init.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      await new Promise((r) => setImmediate(r));
+      if (i >= a.length) return { done: true };
+      const value = a.subarray(i, i + 4 * 1048576);
+      i += value.length;
+      return { done: false, value };
+    } }) };
+    return { ok: true, status: 200, body };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+async function packs() {
+  // 拿真的英语包当「要下载的」：内置文件夹设成空的，它就算没装
+  const real = fs.readFileSync(path.join(asrDir(), P.BUILTIN));
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'asr-in-'));
+  const user = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'asr-dl-')), 'asr');
+  let answer = () => real;
+  const fetch = fakeFetch((u, o) => answer(u, o));
+  let changes = 0;
+  const ready = [];
+  const ps = new P.AsrPacks({ builtinDir: empty, userDir: user, fetch, onChange: () => { changes += 1; }, onReady: (f) => ready.push(f) });
+  assert.strictEqual(ps.has(P.BUILTIN), false);
+  let row = () => ps.list().find((r) => r.file === P.BUILTIN);
+  assert.deepStrictEqual([row().state, row().name, row().size, row().common], ['none', '英语、西班牙语、意大利语、葡萄牙语', '31 MB', true]);
+  assert.strictEqual(ps.list()[0].file, P.BUILTIN, '英语包排第一');
+  assert.strictEqual(ps.list().length, 38);
+  // 下载：同时点两次只下一次；下着能看到进度
+  const p1 = ps.download(P.BUILTIN);
+  const p2 = ps.download(P.BUILTIN);
+  assert.strictEqual(row().state, 'downloading');
+  assert.strictEqual(row().pct, 0);
+  assert.deepStrictEqual(await p1, { ok: true });
+  assert.deepStrictEqual(await p2, { ok: true });
+  assert.strictEqual(fetch.calls.length, 1);
+  assert.strictEqual(fetch.calls[0].url, P.BASE + P.BUILTIN);
+  assert(changes >= 5, `进度告诉界面：${changes} 次`);
+  assert.deepStrictEqual(ready, [P.BUILTIN]);
+  assert.strictEqual(ps.has(P.BUILTIN), true);
+  assert.strictEqual(row().state, 'ready');
+  assert.deepStrictEqual(fs.readdirSync(user), [P.BUILTIN], '没有留下 .part');
+  // 已经有了：不再下
+  assert.deepStrictEqual(await ps.download(P.BUILTIN), { ok: true });
+  assert.strictEqual(fetch.calls.length, 1);
+  // 内置的显示「内置」；删除只删下载的那份，安装文件夹里的不动
+  const inBuilt = new P.AsrPacks({ builtinDir: asrDir(), userDir: user, fetch });
+  assert.strictEqual(inBuilt.list().find((r) => r.file === P.BUILTIN).state, 'builtin');
+  fs.copyFileSync(path.join(user, P.BUILTIN), path.join(user, 'fr-de.tzf.gz')); // 大小不对的文件不算装好
+  assert.strictEqual(inBuilt.remove(P.BUILTIN), true);
+  assert.deepStrictEqual([fs.existsSync(path.join(user, P.BUILTIN)), inBuilt.has(P.BUILTIN), fs.existsSync(path.join(asrDir(), P.BUILTIN))], [false, true, true]);
+  assert.strictEqual(ps.has('fr-de.tzf.gz'), false);
+  fs.unlinkSync(path.join(user, 'fr-de.tzf.gz'));
+  assert.strictEqual(ps.remove('nope.tzf.gz'), false);
+  assert.deepStrictEqual(await ps.download('nope.tzf.gz'), { error: '没有这个语言包' });
+  // 内容被改过（sha256 对不上）：不留文件，告诉用户重试
+  const bad = Buffer.from(real); bad[1000] ^= 1;
+  answer = () => bad;
+  assert.deepStrictEqual(await ps.download(P.BUILTIN), { error: '下载的文件不完整，请重试' });
+  assert.deepStrictEqual(fs.readdirSync(user), []);
+  assert.strictEqual(row().error, '下载的文件不完整，请重试');
+  // 比说好的大、断在半路：一样不留
+  answer = () => Buffer.concat([real, Buffer.alloc(10)]);
+  assert.deepStrictEqual(await ps.download(P.BUILTIN), { error: '下载的文件不完整，请重试' });
+  answer = () => real.subarray(0, 1000);
+  assert.deepStrictEqual(await ps.download(P.BUILTIN), { error: '下载的文件不完整，请重试' });
+  answer = () => 404;
+  assert.deepStrictEqual(await ps.download(P.BUILTIN), { error: '下载失败，请重试' });
+  answer = () => 'net';
+  assert.deepStrictEqual(await ps.download(P.BUILTIN), { error: '网络不通，请检查网络后重试' });
+  assert.deepStrictEqual(fs.readdirSync(user), []);
+  // 下着点删除：取消，不算出错，不留文件
+  answer = () => real;
+  const p3 = ps.download(P.BUILTIN);
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(ps.remove(P.BUILTIN), true);
+  assert.deepStrictEqual(await p3, { error: '已取消下载' });
+  assert.deepStrictEqual([row().state, row().error], ['none', undefined]);
+  assert.deepStrictEqual(fs.readdirSync(user), []);
+  // 磁盘满了
+  const full = new P.AsrPacks({ builtinDir: empty, userDir: user, fetch: async () => { throw Object.assign(new Error('nospace'), { code: 'ENOSPC' }); } });
+  assert.deepStrictEqual(await full.download('zh.tzf.gz'), { error: '磁盘空间不足' });
+}
+
+async function localAsr() {
+  const logs = [];
+  const asr = new LocalAsr({ dirs: [asrDir()], known: P.PACKS.flatMap(([f]) => P.langsOf(f)), log: (t) => logs.push(t) });
+  assert.deepStrictEqual(await asr.transcribe(new Int16Array(0)), { error: '语音是空的', kind: 'input' });
+  assert.deepStrictEqual(await asr.transcribe('x'), { error: '语音是空的', kind: 'input' });
+  assert.strictEqual(asr.worker, null, '空的不起线程');
+  // 一直响的声音、静音：没听出说的话；两条一起来，一条一条转
+  const [a, b] = await Promise.all([asr.transcribe(tone(2)), asr.transcribe(new Int16Array(R))]);
+  assert.deepStrictEqual([a.kind, a.error, b.kind], ['empty', '没听出说的话', 'empty']);
+  assert.deepStrictEqual(asr.langs.sort(), ['en', 'es', 'it', 'pt'], `只有内置的英语包：${asr.langs}`);
+  assert(asr.worker && asr.idle, '转完留着线程，空闲一阵再关');
+  // 关掉（空闲到点、下了新语言包）后再来一条：重起
+  asr.reload();
+  assert.strictEqual(asr.worker, null);
+  assert.strictEqual((await asr.transcribe(tone(1))).kind, 'empty');
+  asr.stop();
+  // 模型文件夹不对：报「转文字失败」，不卡住
+  const none = new LocalAsr({ dirs: [fs.mkdtempSync(path.join(os.tmpdir(), 'asr-none-'))], log: (t) => logs.push(t) });
+  const r = await none.transcribe(tone(1));
+  assert.deepStrictEqual([r.kind, r.error], ['other', '转文字失败']);
+  assert.strictEqual(none.worker, null);
+  assert(logs.some((t) => t.startsWith('本机转文字起不来')), logs.join('\n'));
+}
+
+// 听出没装的语言：显示「暂不支持德语」和「下载德语」；点了带上 want 去转（先下再转），转好照常翻
+async function langFlow() {
+  const jid = '4915112345678@s.whatsapp.net';
+  const calls = [];
+  let answer = () => ({ error: '暂不支持德语', kind: 'lang', code: 'de', btn: '下载德语' });
+  const core = new FloatCore({
+    transcribe: async (acc, src, voice, opts) => { calls.push({ id: src.id, want: opts.want || '' }); return answer(src, opts); },
+    translate: async (text) => ({ text: `中:${text}`, warn: [] }),
+  });
+  const now = Math.floor(Date.now() / 1000);
+  const msgs = [{ id: 'D1', me: false, ts: now - 3, text: '[语音]', voice: 6 }, { id: 'Z1', me: false, ts: now - 2, text: '[语音]', voice: 4 }];
+  answer = (src) => (src.id === 'D1' ? { error: '暂不支持德语', kind: 'lang', code: 'de', btn: '下载德语' } : { error: '暂不支持中文', kind: 'lang', code: 'zh', btn: '下载中文' });
+  core.ingest('a1', fromLite(liteView(jid, msgs), jid), { auto: true, dailyCap: 100 });
+  await settle(core);
+  let v = core.viewOf('a1');
+  assert.deepStrictEqual(v.items.map((it) => [it.state, it.err, it.btn]), [['error', '暂不支持德语', '下载德语'], ['error', '暂不支持中文', '下载中文']]);
+  assert.deepStrictEqual(calls.map((c) => c.want), ['', ''], '自动转的不下载');
+  // 气泡里也是这个按钮
+  const item = core.accs.get('a1').items.get(v.items[0].h);
+  assert.deepStrictEqual(inlineEntry(item), { k: 'error', t: '暂不支持德语', b: '下载德语' });
+  // 点「下载德语」：转的时候带上 want=de，显示「下载德语中…」
+  let release;
+  answer = (src, opts) => new Promise((r) => { release = () => r(opts.want === 'de' ? { text: 'Guten Tag, ist die Farbe noch da?' } : { error: '暂不支持中文', kind: 'lang', code: 'zh', btn: '下载中文' }); });
+  assert.strictEqual(core.manual('a1', v.items[0].h), true);
+  for (let i = 0; i < 20 && !release; i += 1) await tick();
+  v = core.viewOf('a1');
+  assert.deepStrictEqual([v.items[0].state, v.items[0].busy], ['running', '下载德语中…']);
+  assert.deepStrictEqual(inlineEntry(item), { k: 'busy', t: '下载德语中…' });
+  release();
+  await settle(core);
+  v = core.viewOf('a1');
+  assert.deepStrictEqual([v.items[0].state, v.items[0].tr, v.items[0].btn, v.items[0].busy], ['done', '中:Guten Tag, ist die Farbe noch da?', '', '']);
+  assert.deepStrictEqual(calls.slice(-1)[0], { id: 'D1', want: 'de' });
+  // 下好一个包后只重转这种语言的：这里只认德语，中文那条不动
+  const n = calls.length;
+  assert.deepStrictEqual(core.retryKeyErrors({ kinds: ['lang'], dailyCap: 100, match: (k, code) => code === 'de' }), []);
+  assert.strictEqual(core.viewOf('a1').items[1].btn, '下载中文');
+  answer = () => ({ text: '你好，这个颜色还有吗' });
+  assert.deepStrictEqual(core.retryKeyErrors({ kinds: ['lang'], dailyCap: 100, match: (k, code) => code === 'zh' }), ['a1']);
+  await settle(core);
+  assert.strictEqual(calls.length, n + 1);
+  assert.deepStrictEqual(calls.slice(-1)[0], { id: 'Z1', want: '' }, '自动重转不再下载');
+  v = core.viewOf('a1');
+  assert.deepStrictEqual([v.items[1].state, v.items[1].text, v.items[1].btn], ['skip', '你好，这个颜色还有吗', ''], '中文不用翻');
+  // 普通的失败还是「重试」
+  msgs.push({ id: 'X1', me: false, ts: now - 1, text: '[语音]', voice: 3 });
+  answer = () => ({ error: '转文字失败', kind: 'other' });
+  core.ingest('a1', fromLite(liteView(jid, msgs), jid), { auto: true, dailyCap: 100 });
+  await settle(core);
+  const x = core.viewOf('a1').items.slice(-1)[0];
+  assert.deepStrictEqual([x.err, x.btn], ['转文字失败', '']);
+  assert.strictEqual(inlineEntry(core.accs.get('a1').items.get(x.h)).b, '重试');
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 10));
@@ -433,12 +520,14 @@ async function webNewIds() {
 }
 
 (async () => {
-  splitting();
-  await translator();
+  catalog();
+  await packs();
+  await localAsr();
   const n = await floatFlow();
   await backfill();
   await heardKept();
   await webFlow();
   await webNewIds();
-  console.log(`语音转文字自检通过（切段、wav、来财请求和报错、转写后翻译 ${n} 次、存记录不重转、转了没翻成也不重转、额度、重试、补翻、网页号语音）`);
+  await langFlow();
+  console.log(`语音转文字自检通过（语言包清单、下载和校验、本机转文字线程、转写后翻译 ${n} 次、存记录不重转、转了没翻成也不重转、额度、重试、补翻、网页号语音、没装的语言一键下载）`);
 })().catch((e) => { console.error(e); process.exit(1); });

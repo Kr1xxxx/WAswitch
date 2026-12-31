@@ -5438,6 +5438,7 @@ const ctx = {
   get win() { return win; },
   get shellView() { return shellView; },
   get translator() { return translator; },
+  cloudFetch: (url, init) => cloudNet.fetch(url, init), // 来财以外也走这条路的下载（语音转文字的语言包，见 asr-packs.js）
   get modeStore() { return modeStore; },
   get customerStore() { return customerStore; },
   aiReplyReady,

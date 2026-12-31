@@ -2,7 +2,7 @@
 // 主进程没有 Opus 解码器，Chromium 自带，不加依赖。音频只在内存里。
 (function () {
   const RATE = 16000;
-  const MAX_S = 301; // 只转前 5 分钟（见 asr.js），多留 1 秒
+  const MAX_S = 301; // 只转前 5 分钟（见 floatcore.js 的 VOICE_MAX_S），多留 1 秒
   const MAX_CHANNELS = 2;
   const MAX_PAGES = 50000;
   const MAX_ZERO_PAGES = 4096; // 防 0-granule 空包炸弹拖垮扫描

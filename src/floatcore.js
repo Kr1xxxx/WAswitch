@@ -2,7 +2,7 @@
 // 记下读到的“收到的消息”，决定哪些自动翻、哪些等用户点，排队调用翻译，控制每分钟和每天的上限。
 // 消息的 data-id 里有对方号码，只留在主进程：对外（悬浮窗、大模型）只用 hash。
 // 译文另外永久存到磁盘（deps.store，见 trstore.js）：切回对话、重启都直接显示，不再调模型。
-// 客户发来的语音（轻量号和网页号）：先转文字（deps.transcribe，来财的云端转写），转出来的文字当原文照常翻译；按「voice:+消息编号」存，不再转。
+// 客户发来的语音（轻量号和网页号）：先转文字（deps.transcribe，在本机转，见 local-asr.js），转出来的文字当原文照常翻译；按「voice:+消息编号」存，不再转。
 // 转文字单独一条道（一次一条），不占文字翻译的队列：一条长语音转的时候，新来的文字消息照常翻。
 // 翻译栏显示过哪些消息也记在磁盘上：重新打开对话时，页面上读不到的更早的译文按记录补回来（记录里有原文的连原文一起）。
 // 同一个对话 WhatsApp 可能换编号（手机号 @c.us 换成隐私编号 @lid，data-id 中间那段变，消息编号不变）：
@@ -25,7 +25,7 @@ const RETEXT_MAX_CHARS = 4000;
 const RETEXT_MAX = 5;
 const RECENT = 40; // 每个号记住当前对话最近 40 条（双方），给上下文用；「AI 回复」最多读 40 条
 const CONTEXT_N = 8; // 翻译时带上前面 8 条
-const VOICE_MAX_S = 300; // 超过 5 分钟的语音不自动转（点「转文字」只转前 5 分钟，见 asr.js）
+const VOICE_MAX_S = 300; // 超过 5 分钟的语音不自动转（点「转文字」只转前 5 分钟：界面解码时只解前 5 分钟，见 shell/voice.js）
 const VOICE_TRIP = 3; // 网页号连续 3 条语音读不到（存储改版等）：这次运行里不再自动去读，新语音只给「转文字」按钮
 // 暂时的失败（网络、超时、服务器、太忙、别的）过一会儿自动再翻：10 秒、30 秒、90 秒各一次（各加减 15%），走和第一次一样的那条路（登录着就是来财）。
 // 自动翻译的一条最多再翻 3 次；后台补翻失败先停，按这个间隔接着补，连着再失败 3 轮才退回「翻译」按钮（shen 2026-10-30）
@@ -225,6 +225,9 @@ function inlineWarnText(list) {
   return contacts.length ? `译文里有原文没有的内容：${contacts.slice(0, 3).join('、')}` : '';
 }
 
+// 在转、在翻时显示的字：点了「下载××」的语音先下语言包
+const busyText = (it) => (typeof it.voice === 'number' && !it.text ? (it.wantBtn ? `${it.wantBtn}中…` : '转文字中…') : '翻译中…');
+
 // 一条消息下面显示什么：k = done（译文）| busy（翻译中）| error（原因 + 重试）| manual（「翻译」按钮）；不用翻的（skip）不显示
 function inlineEntry(it) {
   const voice = typeof it.voice === 'number' && !it.text;
@@ -234,8 +237,9 @@ function inlineEntry(it) {
   if (it.tr && ['queued', 'running', 'error', 'wait'].includes(it.state)) return { k: 'done', t: it.tr, ...(w ? { w } : {}) };
   // skip（不翻）：语音转出来的是中文时，直接显示转出来的字（花了转写的钱，不能看不到）；别的不显示
   if (it.state === 'skip') return typeof it.voice === 'number' && String(it.text || '').trim() ? { k: 'done', t: it.text } : null;
-  if (it.state === 'queued' || it.state === 'running') return { k: 'busy', t: voice ? '转文字中…' : '翻译中…' };
-  if (it.state === 'error') return { k: 'error', t: it.err || '翻译失败', b: '重试' };
+  if (it.state === 'queued' || it.state === 'running') return { k: 'busy', t: busyText(it) };
+  // 听出是没装的语言：按钮是「下载××」，点了就下，下完接着转（见 manual 的 want）
+  if (it.state === 'error') return { k: 'error', t: it.err || '翻译失败', b: it.errBtn || '重试' };
   const label = voice ? (it.note === 'long' ? '转文字（太长，只转前 5 分钟）' : '转文字') : (it.note === 'long' ? '翻译（太长，不自动翻）' : '翻译');
   return { k: 'manual', b: label };
 }
@@ -615,7 +619,7 @@ class FloatCore {
     if (item.edited) { if (item.tr) this.save(accId, item); return true; }
     // 从折起来的那段展开：翻好以后按折起来的文字也存一份全文的译文，重启后还没展开时就显示全文的
     item.short = folded(was, text) ? was : '';
-    Object.assign(item, { tr: '', err: '', errKind: '', errCode: '', warn: [], note: '', fixed: false, via: null, suggest: '', suggestVia: null, suggestWarn: [], tries: 0, bg: false });
+    Object.assign(item, { tr: '', err: '', errKind: '', errCode: '', errBtn: '', warn: [], note: '', fixed: false, via: null, suggest: '', suggestVia: null, suggestWarn: [], tries: 0, bg: false });
     if (item.state === 'running') return true;
     // 排着还没开始翻的（用户点了纠错、重新翻译）：拿掉，用户点的马上按新文字翻
     const i = this.queue.findIndex((q) => q.accId === accId && q.h === item.h && !q.taken);
@@ -832,11 +836,14 @@ class FloatCore {
       if (i < 0) return false;
       this.queue.splice(i, 1);
     }
+    // 「暂不支持××」时点的是「下载××」：转文字前先下这种语言的语言包
+    if (item.errKind === 'lang' && item.errCode && item.errBtn) { item.want = item.errCode; item.wantBtn = item.errBtn; } else { item.want = ''; item.wantBtn = ''; }
     item.state = 'queued';
     item.bg = false;
     item.err = '';
     item.errKind = '';
     item.errCode = '';
+    item.errBtn = '';
     item.tries = 0; // 用户自己点的：之前自动重翻过几次不再算
     // 往上翻看到的旧消息：上下文用它在页面上前面的几条，不用对话最新的
     this.queue.unshift({ accId, h, manual: true, fix: fix === true, context: item.hist ? item.ctx || [] : this.contextOf(accId, h) });
@@ -845,7 +852,7 @@ class FloatCore {
   }
 
   // 登录团队后：因为“先登录团队 / 来财没开通”失败的消息自动重翻一次。
-  // 别的原因（额度、网络……）失败的不动。opts: { dailyCap, kinds（哪几类报错，默认只有 auth）, match(errKind) -> 要不要重翻 }
+  // 别的原因（额度、网络……）失败的不动。opts: { dailyCap, kinds（哪几类报错，默认只有 auth）, match(errKind, errCode) -> 要不要重翻 }
   // 正显示在面板上的：照自动翻译的上限排队（超了就退回“翻译”按钮，不再显示旧报错）；
   // 别的对话里的：直接忘掉，下次打开那个对话按新消息处理。返回改动了的号
   retryKeyErrors(opts = {}) {
@@ -855,9 +862,9 @@ class FloatCore {
       let hit = false;
       for (const [h, item] of [...st.items]) {
         if (item.state !== 'error' || !kinds.includes(item.errKind)) continue;
-        if (opts.match && !opts.match(item.errKind)) continue;
+        if (opts.match && !opts.match(item.errKind, item.errCode)) continue;
         hit = true;
-        item.err = ''; item.errKind = '';
+        item.err = ''; item.errKind = ''; item.errCode = ''; item.errBtn = '';
         // 纠错失败的：原来的译文还在，直接恢复，不再请求
         if (item.tr) { item.state = 'done'; continue; }
         if (!st.view.includes(h)) { st.items.delete(h); continue; }
@@ -869,9 +876,9 @@ class FloatCore {
       }
       // 往上翻看到的旧消息：退回「翻译」按钮（不自动翻）
       for (const item of st.hist.values()) {
-        if (item.state !== 'error' || !kinds.includes(item.errKind) || (opts.match && !opts.match(item.errKind))) continue;
+        if (item.state !== 'error' || !kinds.includes(item.errKind) || (opts.match && !opts.match(item.errKind, item.errCode))) continue;
         hit = true;
-        item.err = ''; item.errKind = '';
+        item.err = ''; item.errKind = ''; item.errCode = ''; item.errBtn = '';
         item.state = item.tr ? 'done' : 'manual';
       }
       if (hit) touched.push(accId);
@@ -1038,7 +1045,9 @@ class FloatCore {
         item.state = 'running';
         this.onChange(job.accId);
         let v;
-        try { v = await this.deps.transcribe(job.accId, item.src, item.voice, { auto: !job.manual }); } catch { v = { error: '转文字失败', kind: 'other' }; }
+        const want = job.manual && item.want ? item.want : '';
+        try { v = await this.deps.transcribe(job.accId, item.src, item.voice, { auto: !job.manual, ...(want ? { want } : {}) }); } catch { v = { error: '转文字失败', kind: 'other' }; }
+        item.want = ''; item.wantBtn = '';
         if (this.accs.get(job.accId) !== st || this.itemOf(st, job.h) !== item) continue; // 号被删了或重建了
         if (v && Number.isFinite(v.seconds) && v.seconds > 0) item.voice = Math.round(v.seconds); // 网页号：WhatsApp 存的时长
         const kind = v && v.kind;
@@ -1058,7 +1067,7 @@ class FloatCore {
         const heard = (t) => { if (this.deps.store && this.deps.store.putHeard && item.ck) this.deps.store.putHeard(job.accId, item.ck, item.k, t); };
         if (!(v && typeof v.text === 'string' && v.text.trim())) {
           if (kind === 'empty') heard(''); // 没听出话也付了钱：记下来，重启后不再自动转
-          Object.assign(item, { state: 'error', err: (v && v.error) || '转文字失败', errKind: kind || 'other', errCode: (v && typeof v.code === 'string' && v.code) || '' });
+          Object.assign(item, { state: 'error', err: (v && v.error) || '转文字失败', errKind: kind || 'other', errCode: (v && typeof v.code === 'string' && v.code) || '', errBtn: (v && typeof v.btn === 'string' && v.btn) || '' });
           this.onChange(job.accId);
           continue;
         }
@@ -1301,7 +1310,7 @@ class FloatCore {
       paused: st.paused,
       today: st.day.n,
       items: st.view.map((h) => st.items.get(h)).filter(Boolean)
-        .map(({ h, text, t, state, bg, tr, err, errCode, warn, note, edited, fixed, suggest, voice, via }) => ({ h, text, t, state: (state === 'queued' && bg) || state === 'wait' ? 'manual' : state, tr, err, code: errCode || '', warn, note, edited: !!edited, fixed: !!fixed, suggest: suggest || '', voice: typeof voice === 'number' ? voice : null, via: cleanVia(via) })),
+        .map(({ h, text, t, state, bg, tr, err, errCode, errBtn, wantBtn, warn, note, edited, fixed, suggest, voice, via }) => ({ h, text, t, state: (state === 'queued' && bg) || state === 'wait' ? 'manual' : state, tr, err, code: errCode || '', btn: errBtn || '', busy: wantBtn ? `${wantBtn}中…` : '', warn, note, edited: !!edited, fixed: !!fixed, suggest: suggest || '', voice: typeof voice === 'number' ? voice : null, via: cleanVia(via) })),
     };
   }
 }
@@ -1324,4 +1333,4 @@ function voiceText(store, accId, dataId) {
   return String((saved && saved.text) || store.getHeard(accId, ck, k) || '').trim();
 }
 
-module.exports = { FloatCore, voiceText, aiMsgs, inlineEntry, inlineClicks, viaOf, fromLite, liteText, hashOf, chatOf, msgKey, msgHash, noWords, dropGist, PER_MINUTE, BACKFILL, AUTO_MAX_CHARS, VOICE_MAX_S, VOICE_TRIP };
+module.exports = { FloatCore, voiceText, aiMsgs, inlineEntry, busyText, inlineClicks, viaOf, fromLite, liteText, hashOf, chatOf, msgKey, msgHash, noWords, dropGist, PER_MINUTE, BACKFILL, AUTO_MAX_CHARS, VOICE_MAX_S, VOICE_TRIP };

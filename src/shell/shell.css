@@ -500,6 +500,9 @@ h1 { margin: 0; font-size: var(--fs-xl); font-weight: var(--fw-strong); letter-s
 .set-card > .setrow :is(select, .btn) { height: var(--h-m); font-size: var(--fs-m); }
 .set-card > .setrow .btn:not(.primary) { font-weight: var(--fw-regular); }
 .set-card > .setrow .btn { padding: 0 14px; }
+/* 设置 › 翻译 › 语音转文字：没下成的原因、下载进度 */
+.set-card > .setrow .desc .bad { color: var(--danger); }
+.set-card > .setrow .asr-pct { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .setrow .meta { gap: 2px; }
 .setrow .title { font-weight: var(--fw-regular); display: flex; gap: 8px; align-items: center; color: var(--text); }
 .setrow > select { flex: none; min-width: 120px; margin-top: -7px; }

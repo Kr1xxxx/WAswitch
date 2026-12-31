@@ -1,13 +1,16 @@
 // 语音转文字的界面部分自检：
 // 1) 真的 shell 预加载 + voice.js：主进程发 OGG/Opus（合成的 2 秒单音，scripts/fixtures/voice-tone.ogg），
-//    界面解码成 16 kHz 单声道 16 位还回来（Int16Array 经 IPC 原样到主进程），切段、编码 wav 正常
-// 2) 翻译页语音行：「语音 0:23」「转文字」「转文字中…」、转好后译文和可展开的原文、报错和「重试」；350px 宽的工作台里不换行、不被裁
+//    界面解码成 16 kHz 单声道 16 位还回来（Int16Array 经 IPC 原样到主进程）
+// 1b) 真的录音（scripts/fixtures/asr）走完整条链路：界面解码 → 本机转文字（local-asr.js，Electron 主进程里的线程，只用安装包带的 asr/）：
+//    英语转对；德语没装，说「没有这种语言」并带上 de；单音不是说话，「没听出说的话」
+// 2) 翻译页语音行：「语音 0:23」「转文字」「转文字中…」、转好后译文和可展开的原文、报错和「重试」、没装的语言「下载德语」；350px 宽的工作台里不换行、不被裁
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-voice.js
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
 const { app, BrowserWindow, ipcMain } = require('electron');
-const asr = require('../src/asr');
+const { LocalAsr, asrDir } = require('../src/local-asr');
+const RATE = 16000;
 
 
 async function decodeCheck() {
@@ -23,15 +26,29 @@ async function decodeCheck() {
   });
   const r = await ask(1, bytes);
   assert(r && r.pcm instanceof Int16Array, `解码结果应是 Int16Array：${Object.prototype.toString.call(r && r.pcm)}`);
-  const sec = r.pcm.length / asr.RATE;
+  const sec = r.pcm.length / RATE;
   assert(sec > 1.8 && sec < 2.2, `2 秒的语音解出 ${sec} 秒`);
   let peak = 0;
   for (const v of r.pcm) peak = Math.max(peak, Math.abs(v));
   assert(peak > 3000, `解出来是静音（峰值 ${peak}）`);
-  const chunks = asr.splitPcm(r.pcm);
-  assert.strictEqual(chunks.length, 1);
-  const wav = asr.wavOf(chunks[0]);
-  assert.strictEqual(wav.length, 44 + r.pcm.length * 2);
+  // 真的录音：解码后在本机转文字
+  const fx = (f) => new Uint8Array(fs.readFileSync(path.join(__dirname, 'fixtures', 'asr', f)));
+  const en = await ask(3, fx('en-jfk.ogg'));
+  const de = await ask(4, fx('de-fleurs.ogg'));
+  const local = new LocalAsr({ dirs: [asrDir()], known: ['en', 'es', 'it', 'pt', 'fr', 'de', 'zh'] });
+  const t0 = Date.now();
+  const heardEn = await local.transcribe(en.pcm);
+  const ms = Date.now() - t0;
+  const words = (t) => String(t || '').toLowerCase().replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim();
+  assert.strictEqual(heardEn.lang, 'en', JSON.stringify(heardEn));
+  assert(words(heardEn.text).includes('ask not what your country can do for you ask what you can do for your country'), heardEn.text);
+  assert.strictEqual(heardEn.seconds, 11);
+  const heardDe = await local.transcribe(de.pcm);
+  assert.deepStrictEqual([heardDe.kind, heardDe.lang, heardDe.text], ['lang', 'de', undefined], JSON.stringify(heardDe));
+  const tone = await local.transcribe(r.pcm);
+  assert.strictEqual(tone.kind, 'empty', JSON.stringify(tone));
+  local.stop();
+  console.log(`本机转文字：11 秒英语 ${ms} 毫秒（含起线程、载入模型）：${heardEn.text}`);
   // 坏数据：报错，不卡住
   const bad = await ask(2, new Uint8Array([1, 2, 3, 4, 5]));
   assert(bad && bad.error === true && !bad.pcm, '坏数据要报错');
@@ -58,6 +75,9 @@ const scenario = async () => {
     it('w2', { voice: 0, state: 'error', err: '读不到这条语音，请在 WhatsApp 里听', code: 'W2 no_media_fields' }),
     it('w4', { voice: 12, state: 'done', text: 'Ok', tr: '' }),
     it('w3', { voice: 41, state: 'error', err: '语音已过期，在 WhatsApp 里播放一次后重试', code: 'W2 http_410' }),
+    // 听出是没装的语言：「下载德语」，点了显示「下载德语中…」
+    it('l1', { voice: 9, state: 'error', err: '暂不支持德语', code: 'de', btn: '下载德语' }),
+    it('l2', { voice: 9, state: 'running', busy: '下载德语中…' }),
   ];
   window.__dock = { ...base, items };
   window.__cbs.state({ accounts: [{ id: 'a1', name: 'Sophie', color: '#3b82f6', lite: true }], groups: [], activeId: 'a1', page: 'account', panelOpen: true, panelTab: 'translate', platform: 'linux', collapsed: false });
@@ -118,12 +138,15 @@ async function rowsCheck() {
   assert(r.w2.text.includes('读不到这条语音') && r.w2.btns.includes('重试') && r.w2.code === 'W2 no_media_fields', JSON.stringify(r.w2));
   assert(r.w3.text.includes('语音已过期') && r.w3.btns.includes('重试') && r.w3.tag === '语音 0:41', JSON.stringify(r.w3));
   assert.strictEqual(r.w4.tag, '语音 0:12', '有原文没译文时也有语音图标');
-  for (const h of ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'w1', 'w2', 'w3', 'w4']) {
+  assert(r.l1.text.includes('暂不支持德语') && r.l1.btns.includes('下载德语') && !r.l1.btns.includes('重试'), JSON.stringify(r.l1));
+  assert(r.l2.text.includes('下载德语中…') && !r.l2.text.includes('转文字中'), r.l2.text);
+  if (process.env.SHOT_DIR) { await new Promise((ok) => setTimeout(ok, 300)); fs.writeFileSync(path.join(process.env.SHOT_DIR, 'voice-rows-350.png'), (await w.webContents.capturePage()).toPNG()); }
+  for (const h of ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'w1', 'w2', 'w3', 'w4', 'l1', 'l2']) {
     assert(!r[h].clipped, `${h} 的文字被裁了`);
     assert(r[h].svg && r[h].beside, `${h} 的语音图标不在左边同一行：${JSON.stringify(r[h])}`);
     assert(!r[h].text.includes('语音 '), `${h} 不再写「语音」字样`);
   }
-  for (const h of ['v1', 'v5']) for (const x of r[h].linkH) assert(x <= lineH + 8, `${h} 的按钮换行了（${x}px）`);
+  for (const h of ['v1', 'v5', 'l1']) for (const x of r[h].linkH) assert(x <= lineH + 8, `${h} 的按钮换行了（${x}px）`);
   w.destroy();
 }
 
