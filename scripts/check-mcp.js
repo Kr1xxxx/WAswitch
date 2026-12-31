@@ -156,6 +156,9 @@ async function main() {
   const r1 = await look(c1, { script: 'const w = await wa.waiting(); return w[9].chat' });
   const r2 = await look(c1, { script: 'const w = await wa.waiting(); return w[9].chat' });
   check(r1.isError && !/一模一样/.test(text(r1)) && /^和上一次一模一样的脚本，还是同样的错，要改了再跑。出错：/.test(text(r2)), `原样再跑一遍错的脚本：提醒要改（${text(r2).split('\n')[0]}）`);
+  const copied = await c1.callTool({ name: 'look', arguments: { script: 'wa.messages(account, chat, limit)' } });
+  const typo = await c1.callTool({ name: 'look', arguments: { script: 'return nothere' } });
+  check(copied.isError && /chat 是说明里的参数名，要换成真的值/.test(text(copied)) && !/参数名/.test(text(typo)), `照抄函数说明里的参数名：说明要换成真的值（${text(copied).split('\n')[0]}）`);
   // AI 写脚本常见的错：结果是空的却不报错，它会当成真的没有（漏写 await 的在 check-mcp-sandbox.js 里查）
   r = await look(c1, { script: 'const w = await wa.waiting(); return w.filter((x) => x.unreadCount > 0).map((x) => x.name)' });
   check(!r.isError && /^\[\]\n/.test(text(r)) && /注意：wa\.waiting 的结果里没有 unreadCount 这一项，有的是：account、chat、number/.test(text(r)), '字段名写错：结果是空的，但会说有哪些字段');

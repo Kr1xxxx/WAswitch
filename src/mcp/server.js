@@ -280,6 +280,9 @@ class McpController {
     if (body.length > MAX_OUTPUT) body = `${body.slice(0, MAX_OUTPUT)}\n……（太长，后面 ${body.length - MAX_OUTPUT} 字没给。用 limit 或只 return 需要的字段）`;
     const tail = [];
     if (error) {
+      // 照抄了函数说明 wa.messages(account, chat, limit)
+      const [, word] = /^(\w+) is not defined$/.exec(error) || [];
+      if (word && METHODS.some((m) => m.params.includes(word))) error += `。${word} 是说明里的参数名，要换成真的值，例如 wa.messages({ chat: 'Anna Müller' })。`;
       // 有的 AI 会把同一段错的脚本一遍遍原样再跑
       const again = entry.failed && entry.failed.source === source && entry.failed.error === error;
       entry.failed = { source, error };
