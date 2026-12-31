@@ -259,6 +259,15 @@ module.exports = function pageLib(cfg) {
   // AI 常把 wa.page 里的一整行抄过来，或者在名字前后加上「row」「chat」「按钮」：去掉这些再认
   const KIND = '(?:the )?(?:chat|conversation|contact|row|listitem|button|link|tab|menuitem|menu item|option|checkbox|switch|radio|textbox|searchbox|combobox)(?: with| for| of)?';
   const bare = (s) => [s.replace(new RegExp(`^${KIND} `), ''), s.replace(/ (?:chat|conversation|row|button|link|tab|icon|menu item|option)$/, ''), s.replace(/(?:的(?:对话|聊天|按钮))$|(?:对话|聊天|按钮|图标|选项)$/, '').trim()].filter((x) => x && x !== s);
+  // 名字里有没有这几个字，拉丁字母的要是整个词：「Archive」不是「Archived」，点错了 AI 会以为办好了
+  const LETTER = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}]/u;
+  function hasWord(name, want) {
+    for (let i = name.indexOf(want); i >= 0; i = name.indexOf(want, i + 1)) {
+      const cut2 = (a, b) => !!a && !!b && LETTER.test(a) && LETTER.test(b);
+      if (!cut2(name[i - 1], want[0]) && !cut2(want.at(-1), name[i + want.length])) return true;
+    }
+    return false;
+  }
   function find(target) {
     const all = clean(target);
     const t = (/^@\d+(?= )/.exec(all) || [all])[0]; // 抄了一整行的，认它的编号
@@ -286,13 +295,14 @@ module.exports = function pageLib(cfg) {
       const names = [sigOf(el, role), fold(labelOf(el))].filter(Boolean);
       if (!names.length) continue;
       seen.push({ el, role, names });
-      add(el, role, names.includes(want) ? 3 : names.some((x) => x.startsWith(want)) ? 2 : names.some((x) => x.includes(want)) ? 1 : -1);
+      add(el, role, names.includes(want) ? 3 : !names.some((x) => hasWord(x, want)) ? -1 : names.some((x) => x.startsWith(want)) ? 2 : 1);
     }
     if (best < 3) {
       // 没写角色的：按字找
       const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
       const plain = [];
       for (let n = w.nextNode(); n; n = w.nextNode()) if (fold(n.data) === want && n.parentElement && !SKIP.test(n.parentElement.tagName) && shown(n.parentElement)) plain.push({ el: n.parentElement, role: 'button' });
+      if (plain.length) best = 3;
       if (plain.length) found = plain.map((p) => { const up = p.el.closest(CAND); return up && ACT.has(roleOf(up)) ? { el: up, role: roleOf(up) } : p; });
     }
     if (!found.length) {
@@ -310,10 +320,10 @@ module.exports = function pageLib(cfg) {
       // 名字都不像，但说得出是哪一类（「搜索框」「菜单图标」，页面多半是别的语言）：把这一类列出来
       const kind = close.length ? null : /框|输入|\b(?:box|input|field)\b/.test(want) ? /^(?:textbox|searchbox|combobox)$/ : /按钮|图标|\b(?:button|icon)\b/.test(want) ? /^button$/ : null;
       if (kind) { close = seen.filter((x) => kind.test(x.role) && !x.el.closest('[role=row],[role=listitem]')).slice(0, 8); tip = '这一类有'; }
-      return { look: !close.length, missing: t, error: `页面上没有「${cut(t, 40)}」${close.length ? `，${tip}：${close.map((f) => lineOf(f.el, f.role)).join('；')}。都不是就先翻一翻（wa.scroll）或看整页（wa.page）` : '，可能要先翻一翻（wa.scroll）'}` };
+      return { look: !close.length, missing: t, error: `页面上没有「${cut(t, 40)}」${close.length ? `，${tip}：${close.map((f) => lineOf(f.el, f.role)).join('；')}。都不是就先翻一翻（wa.scroll）或看整页（wa.page）` : '，可能要先翻一翻（wa.scroll）'}${cfg.wa && !(kind && kind.test('textbox')) && !document.querySelector('[role=menu],[role=application] [role=button]') ? '。归档、置顶、转发这些收在菜单里：在那个对话或那条消息上点右键（click 第三个参数写 true）' : ''}` };
     }
     if (found.length > 1) return { error: `有 ${found.length} 个对得上「${cut(t, 40)}」，请用编号：${found.slice(0, 8).map((f) => lineOf(f.el, f.role)).join('；')}` };
-    return found[0];
+    return { ...found[0], part: best > 0 && best < 3 }; // part：名字不是正好这几个字，只是里面有
   }
 
   const EDIT = '[contenteditable="true"],textarea,input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit])';
@@ -360,7 +370,7 @@ module.exports = function pageLib(cfg) {
     target(f.el, f.role, p);
     // row：左侧对话列表里的一行。点它只会打开那个对话，没点上时可以再点
     const row = cfg.wa && /^(row|listitem)$/.test(f.role) && !!f.el.closest(SIDE);
-    return { ...p, ref: refOf(f.el, f.role), name, role: f.role, row, inChat: row || (cfg.wa && !!f.el.closest(cfg.chatMain)), select: f.el.tagName === 'SELECT', edit: typing(f.el) || !!f.el.querySelector(EDIT), send: !typing(f.el) && isSend(f.el) };
+    return { ...p, ref: refOf(f.el, f.role), name, part: !!f.part, role: f.role, row, inChat: row || (cfg.wa && !!f.el.closest(cfg.chatMain)), select: f.el.tagName === 'SELECT', edit: typing(f.el) || !!f.el.querySelector(EDIT), send: !typing(f.el) && isSend(f.el) };
   }
 
   // 光标是不是在这样东西里（填之前核对）

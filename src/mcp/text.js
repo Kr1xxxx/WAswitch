@@ -18,7 +18,7 @@ const INSTRUCTIONS = [
 
 const LOOK = [
   '看 WAswitch 里的 WhatsApp 账号：谁没回、对话、消息、客户资料。只读，不点开对话，客户看不到已读。',
-  '不填 script：直接给出每个账号的状态和没回的客户（带最后几条消息和客户资料）。「谁没回」「有什么新消息」这一次就够；填 account 只看一个号。',
+  '不填 script：直接给出每个账号的状态和没回的客户（带最后几条消息和客户资料）。「谁没回」「有什么新消息」这一次就够；填 account 只看一个号，填 chat 就是看那一个对话的消息。',
   '要看别的：在 script 里写 JavaScript，把要看的一次看完（可以用 await、循环、Promise.all），用 return 或 console.log 给出结果，只留需要的字段。例如：',
   "return { said: await wa.search(['MOQ', 'minimum', 'Mindest']), anna: await wa.messages({ chat: 'Anna Müller' }) }",
   '能用的函数（参数按顺序给，或给一个对象；account 填名字或 id，不知道就不写，软件会找这个人在哪个号）：',
@@ -133,7 +133,7 @@ const TOOLS = [
     description: LOOK,
     inputSchema: {
       type: 'object',
-      properties: { account: { type: 'string', description: '总览只看这个账号（名字或 id），不填看全部' }, script: script(false) },
+      properties: { account: { type: 'string', description: '只看这个账号（名字或 id），不填看全部' }, chat: { type: 'string', description: '只看这一个对话的消息：名字或手机号' }, script: script(false) },
     },
     annotations: { title: '看 WhatsApp', readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
@@ -167,7 +167,7 @@ const TOOLS = [
             type: 'object',
             properties: {
               account: { type: 'string', description: '用哪个账号发（名字或 id）。不写就用有这个人的那个号；没聊过的新号码要写' },
-              chat: { type: 'string', description: '发给谁：对话全名，或带国家码的手机号' },
+              chat: { type: 'string', description: '发给谁：照用户说的名字写，对得上几个人时会列出来、不会乱发；或带国家码的手机号' },
               text: { type: 'string', description: '要发的原文' },
               file: { type: 'string', description: '不写 text 时用：要发的图片或文件的名字，带后缀，有哪些用 look 里的 wa.files() 看' },
               target: { type: 'string', description: '不写 chat 和 text 时用：页面上已经准备好的发送按钮的编号' },

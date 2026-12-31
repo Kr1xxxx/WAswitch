@@ -305,6 +305,22 @@ async function main() {
   check(/没显示出来：打开它写 await wa\.open\("Sales DE", "Jürgen Müller"\)/.test(gone) && !/翻一翻/.test(gone), `点没显示出来的对话：说怎么打开（${gone.split('\n')[0]}）`);
   Object.assign(hooks, saved);
   api.views.shown = [];
+  // 打开对话以后没写是哪个号：软件自己的窗口里没有，就看刚打开的那个号
+  const real = hooks.pageClick;
+  hooks.pageClick = async (id, target, o) => { if (!id && target !== '设置') throw Object.assign(new Error(`页面上没有「${target}」。`), { page: 'x', missing: target }); return real(id, target, o); };
+  await wa.open('Sales DE', 'Jürgen Müller');
+  const near = await acts(() => wa.click('', 'Menu'), () => wa.click("''", '设置'), () => wa.waitFor('', 'zz'));
+  check(eq(near.map((x) => x.slice(0, 3)), [['click', 'a1', 'Menu'], ['click', '', '设置'], ['page', ''], ['waitFor', 'a1', 'zz']]) && /没有「Menu」/.test(await err(wa.click('WAswitch', 'Menu'))), `没写是哪个号：窗口里没有的，在刚打开对话的那个号里找（${JSON.stringify(near)}）`);
+  hooks.pageClick = real;
+  check((await wa.messages("'Sales DE'", '「Jürgen Müller」')).length > 0, '名字外面多了一层引号也认');
+  const mixed = await err(wa.scroll('Jürgen Müller', 'down'));
+  check(/「Jürgen Müller」是「Sales DE」里的对话，不是账号：先 await wa\.open\("Sales DE", "Jürgen Müller"\)，再 await wa\.scroll\("Sales DE", "down"\)/.test(mixed), `账号写成了对话的名字：说怎么写（${mixed}）`);
+  notes = [];
+  await wa.page('');
+  const own = notes.join();
+  notes = [];
+  await wa.page({ account: 'Sales DE' });
+  check(/「Sales DE」的 WhatsApp 页面要另外看：wa\.page\("Sales DE"\)/.test(own) && !notes.length && last()[1] === 'a1', `看软件自己的窗口时，说明 WhatsApp 页面在哪看（${own}）`);
 
   // ---------- 不写账号 ----------
   const read1 = async (p) => { await p; return st.calls.filter((x) => x[0] === 'readMessages').at(-1).slice(1); };
@@ -483,7 +499,7 @@ async function main() {
   const all = log.view().filter((e) => e.text).map((e) => e.text);
   const words = all.filter((x) => !/^(发给|在「|点了|给「Done」)/.test(x));
   check(all.includes('发给「Claire Dubois」（Sales FR）：Bonjour') && all.filter((x) => /^发给/.test(x) && !/\[文件\]/.test(x)).length === sends().length - 1, '发了什么都有记录，没发成的不记');
-  check(eq(words.slice().sort(), ['打开了「+491519998877」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Messe Berlin Team」（Sales DE）', '给「Jürgen Müller」放了草稿（Sales DE）', '账号「Sales FR」改名为「France」', '删除了账号「France」'].sort()), `打开对话、放草稿、改账号名、删账号都有记录（${words.join('；')}）`);
+  check(eq(words.slice().sort(), ['打开了「+491519998877」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Messe Berlin Team」（Sales DE）', '给「Jürgen Müller」放了草稿（Sales DE）', '账号「Sales FR」改名为「France」', '删除了账号「France」'].sort()), `打开对话、放草稿、改账号名、删账号都有记录（${words.join('；')}）`);
   {
     const one = new Api({ hooks, log, client: 'AGY', now: () => NOW });
     for (const c of ['Jürgen Müller', 'Archived', 'Muted', 'Done', 'Done']) await one.messages({ account: 'a1', chat: c });
@@ -509,6 +525,9 @@ async function main() {
   store.upsert({ ...store.get(anna.id), note: 'User edited by hand' });
   const u2 = log.undo(log.view()[1].id);
   check(u2.ok && eq(store.get(anna.id).tags, ['Lead']) && store.get(anna.id).note === 'User edited by hand' && /备注」之后又被改过/.test(u2.message), '之后被人改过的不动，并说明');
+  store.upsert({ ...store.get(anna.id), followUpAt: ago(3 * 1440) });
+  const same3 = await wa.saveCustomer({ id: anna.id, followUpAt: (await wa.customers({ query: 'Anna Weber' }))[0].followUpAt });
+  check(eq(same3.changed, []) && store.get(anna.id).followUpAt === ago(3 * 1440), '过了的跟进时间原样交回来：不算新填的，不报错');
   store.upsert({ ...store.get(anna.id), followUpAt: ago(60) });
   store.patch(anna.id, { reminded: true });
   await wa.saveCustomer({ id: anna.id, followUpAt: '2026-12-24T10:00:00Z' });
@@ -528,6 +547,20 @@ async function main() {
   check(/没有对得上「Emma」的客户资料，也没有这个名字的对话/.test(noOne) && /没有客户资料，但有对话：「Jürgen Müller」（Sales DE，\+491701234567）.*wa\.messages\(\{ chat: "Jürgen Müller" \}\)/.test(notes.join()), `没建资料、只聊过天的：说清楚接着用什么（${notes.join()}）`);
   const [accRow] = await wa.accounts();
   check((await wa.chats(accRow)).every((c) => c.account === accRow.name) && (await wa.search(['Preis'], accRow)).length === (await wa.search(['Preis'], accRow.name)).length, '把 wa.accounts() 的一行直接当账号传进来也行');
+  notes = [];
+  await wa.search(['Jürgen Müller', 'Preis']);
+  check(/「Jürgen Müller」是对话的名字，不是聊天里的字：.*wa\.messages\(\{ chat: "Jürgen Müller" \}\)/.test(notes.join()), '找字时写了人名：说清楚怎么看跟这个人的聊天');
+  const lately = await wa.search(['Jürgen Müller', 'zzzz']);
+  check(lately.length > 0 && lately.every((x) => x.chat === 'Jürgen Müller' && x.account === 'Sales DE' && x.text), '只对得上人名的：给跟这个人的最后几条');
+  check((await wa.chats({ account: '法国' })).every((x) => x.account === 'France') && (await wa.chats({ account: '法国那个号' })).length > 0 && /有 2 个账号|没有叫/.test(await err(wa.chats({ account: '德国', query: 'zz', unread: true }))) && /没有叫「西班牙」/.test(await err(wa.chats({ account: '西班牙', query: 'zz' }))), '「法国那个号」：名字里写着 FR、France 的就是，几个都对得上的不猜');
+  notes = [];
+  await wa.draft('Sales DE', 'Jürgen Müller', 'Hi');
+  const alone = notes.join();
+  chats.a1.push(chat('Jürgen Klein', '491701110000', { at: ago(9), since: ago(9) }));
+  notes = [];
+  await wa.draft('Sales DE', 'Jürgen Müller', 'Hi');
+  check(!/叫 Jürgen/.test(alone) && /叫 Jürgen 的还有：Jürgen Klein（Sales DE）。用户只说了「Jürgen」的，先问清楚/.test(notes.join()), `有别人也叫这个名字：说出来（${notes.join()}）`);
+  chats.a1.pop();
   const every = (await wa.accounts()).map((x) => x.name);
   check((await wa.search(['Preis'], every)).length === (await wa.search(['Preis'])).length && (await wa.search(['Preis'], [every[0]])).length === (await wa.search(['Preis'], every[0])).length && /没有叫/.test(await err(wa.search(['Preis'], every.slice(0, 2)))), '账号写成一串：全部号都列上就是全部，只有一个就是那一个');
   const c5 = await wa.saveCustomer({ account: 'a1', name: 'Lukas Weber' });

@@ -13,7 +13,7 @@ const http = require('http');
 const crypto = require('crypto');
 const cfg = require('./config');
 const { AiLog } = require('./customer-edit');
-const { Api, METHODS, callApi, noField } = require('./api');
+const { Api, METHODS, blank, callApi, noField } = require('./api');
 const { overview } = require('./overview');
 const { TOOLS, INSTRUCTIONS, GUIDE, DATA_NOTE } = require('./text');
 const { target } = require('./connect');
@@ -75,6 +75,17 @@ function clientOf(headers, body) {
   // eslint-disable-next-line no-control-regex
   const name = String(info.title || info.name || '').replace(/[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '').trim().slice(0, 40);
   return name ? { id: `name:${name}`, name } : { id: 'name:', name: '没写名字的 AI 软件' };
+}
+
+// 没写脚本，直接把函数的参数填在工具上的：look 填了 chat 就是看这个对话，operate 什么都不填就是看页面
+function direct(name, args) {
+  const { account, page, chat, limit, words, query, unread } = Object.fromEntries(Object.entries(args).filter(([, v]) => !blank(v)));
+  const run = (fn, o) => `return wa.${fn}(${JSON.stringify(o)})`;
+  if (name === 'operate') return run('page', { account: account ?? page ?? '' });
+  if (name !== 'look') return '';
+  if (chat) return run('messages', { account, chat, limit });
+  if (words) return run('search', { words, account, limit });
+  return query || unread || limit ? run('chats', { account, query, unread, limit }) : '';
 }
 
 class McpController {
@@ -200,7 +211,7 @@ class McpController {
     const no = await this.ensureAllowed(entry);
     if (no) return fail(no);
     if (signal && signal.aborted) return fail('已停止');
-    const source = typeof args.script === 'string' ? args.script.trim() : '';
+    const source = typeof args.script === 'string' && args.script.trim() ? args.script.trim() : direct(name, args);
     if (!source && RUNS.includes(name) && name !== 'look') return fail(`${name} 要填 script。能用的函数见 ${name} 的说明，或调用 guide。`);
     if (name !== 'look' && Date.now() - this.stoppedAt < STOP_MS) return fail(STOPPED);
 
@@ -212,7 +223,7 @@ class McpController {
     const began = () => { if (!mine.acting) this.acting(mine, mine.name); };
     const work = name === 'send' ? (began(), api.send(args).then((r) => (r.ok ? ok(r.text) : fail(`${r.text}\n${DATA_NOTE}`)))) : source
       ? this.runTool(entry, api, source, { canAct: name !== 'look', canOperate: name === 'operate' }, both, began)
-      : overview(api, { account: args.account }).then((text) => ok(`${text}\n\n${DATA_NOTE}`));
+      : overview(api, { account: api.filled(args.account) ? args.account : '' }).then((text) => ok(`${text}\n\n${DATA_NOTE}`));
     this.running.add(mine);
     try {
       const stopped = new Promise((r) => { stop.signal.addEventListener('abort', r, { once: true }); });

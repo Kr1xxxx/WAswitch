@@ -59,7 +59,7 @@ async function overview(api, { account } = {}) {
   const left = [[skipped.archived, '归档的'], [skipped.muted, '静音的'], [skipped.done, '用户点过办完的'], [skipped.old, '超过 7 天的']].filter(([n]) => n).map(([n, s]) => `${s} ${n} 个`);
   if (left.length) out.push(`没算进去：${left.join('，')}。`);
   // 不说的话，AI 会当成全部就这些：问「有没有人投诉」，只看没回的就回答了
-  if (known > total) out.push(`另外 ${known - total} 个对话不在上面：找说过的话用 wa.search，看一个人用 wa.messages。`);
+  if (known > total) out.push(`另外 ${known - total} 个对话不在上面：在 script 里用 wa.chats() 列出来，wa.search 找说过的话，wa.messages 看一个人。`);
   return out.join('\n');
 }
 

@@ -69,11 +69,13 @@ function helpers() {
   };
   const row = (x, name, p) => { for (const [k, y] of Object.entries(x)) watch(y, `${name}.${k}`); Object.setPrototypeOf(x, p); };
   // wa.xxx() 给的：写了 await 就是平常的 Promise；没写、直接用结果的（.length、.map、for…of、拼进字里），停下来等到结果（sync）再给
+  const NOW = Symbol('now');
   const later = (promise, sync) => {
     const get = (_t, k) => {
       if (k === 'then' || k === 'catch' || k === 'finally') return promise[k].bind(promise);
       if (k === 'constructor' || k === Symbol.toStringTag) return promise[k];
       const v = sync();
+      if (k === NOW) return v;
       if (k === 'toJSON') return () => v;
       if (k === Symbol.toPrimitive) return () => (v && typeof v === 'object' ? String(v) : v);
       if (k === Symbol.isConcatSpreadable) return Array.isArray(v);
@@ -97,46 +99,62 @@ function helpers() {
     if (p !== Object.prototype && !protos.has(p)) return x;
     return Object.fromEntries(await Promise.all(Object.entries(x).map(async ([k, y]) => [k, await settle(y, depth + 1)])));
   };
-  return { missed, watch, later, settle };
+  return { missed, watch, later, settle, NOW };
 }
 
-// AI 有时给一个表达式（await wa.waiting()），有时给几行带 return 的语句，有时给一个函数：都认
-function compile(source) {
-  const src = String(source || '').trim().replace(/^```(?:js|javascript)?\s*\n([\s\S]*?)\n?```$/, '$1');
-  if (!src) throw new Error('script 是空的。');
+// 语法错里 AI 常犯、改法只有一种的，改好再跑（只在本来就跑不了时才改）：
+//   编号没加引号：wa.click('Sales DE', @12)；
+//   在 forEach、map 这种不是 async 的函数里写 await wa.xxx()：换成停下来等的 waNow.xxx()，意思一样
+const FIXES = [
+  (s) => s.replace(/(?<=[(,[:]\s*)@m?\d+(?=\s*[,)\]}])/g, "'$&'"),
+  (s) => s.replace(/\bawait\s+wa\s*\./g, 'waNow.'),
+];
+
+// AI 有时给一个表达式（await wa.waiting()），有时给几行带 return 的语句，有时给一个函数：都认。跑不了的返回 { bad }
+function wrap(src) {
   const asValue = `async () => (\n${src.replace(/;+\s*$/, '')}\n)`;
+  if (!syntaxError(`(${asValue})`)) return { fn: asValue };
   const asBody = `async () => {\n${src}\n}`;
-  let fn = asValue;
-  if (syntaxError(`(${asValue})`)) {
-    const bad = syntaxError(`(${asBody})`);
-    if (bad) {
-      const at = /^script:(\d+)/.exec(String(bad.stack || ''));
-      throw new Error(`脚本写错了：${bad.message}${at ? `（第 ${Math.max(1, Number(at[1]) - 1)} 行）` : ''}`);
-    }
-    fn = asBody;
+  const bad = syntaxError(`(${asBody})`);
+  return bad ? { bad } : { fn: asBody };
+}
+
+function compile(source) {
+  let src = String(source || '').trim().replace(/^```(?:js|javascript)?\s*\n([\s\S]*?)\n?```$/, '$1');
+  if (!src) throw new Error('script 是空的。');
+  const { bad, ...first } = wrap(src);
+  let { fn } = first;
+  for (const fix of FIXES) if (!fn) { src = fix(src); fn = wrap(src).fn; }
+  if (!fn) {
+    const at = /^script:(\d+)/.exec(String(bad.stack || ''));
+    throw new Error(`脚本写错了：${bad.message}${at ? `（第 ${Math.max(1, Number(at[1]) - 1)} 行）` : ''}`);
   }
   return `(async () => {
   const box = window.__wa;
   const cut = (s) => (s.length > ${MAX_VALUE} ? s.slice(0, ${MAX_VALUE}) : s);
   const show = (v) => { if (typeof v === 'string') return v; try { const s = JSON.stringify(v); return s === undefined ? String(v) : s; } catch { return String(v); } };
   const table = ${table};
-  const { missed, watch, later, settle } = (${helpers})();
+  const { missed, watch, later, settle, NOW } = (${helpers})();
   const notes = () => [...missed.values()].slice(0, 10);
-  const print = (...a) => { box.log(a.map(show).join(' ')); };
+  let printed = false;
+  const print = (...a) => { printed = true; box.log(a.map(show).join(' ')); };
   const busy = new Set(); // 还没做完的调用
   const lost = new Map(); // 没人接的错：wa.open(…) 前面没写 await，又没用它的结果
   addEventListener('unhandledrejection', (e) => { lost.set(e.promise, e.reason); });
   addEventListener('rejectionhandled', (e) => { lost.delete(e.promise); });
   let n = 0;
+  let last = { at: 0 };
   const wa = new Proxy(Object.create(null), { get: (_t, name) => (typeof name !== 'string' || name === 'then' ? undefined : (...args) => {
     const at = n += 1;
     let got = null; // 只认第一次拿到的，同一次调用的结果是同一个
-    const open = (r) => { got ||= r.ok ? { v: watch(r.value, name) } : { e: new Error(r.error) }; if (got.e) throw got.e; return got.v; };
+    const open = (r) => { got ||= r.ok ? { v: watch(r.value, name) } : { e: new Error(r.error) }; if (got.e) throw got.e; if (at >= last.at) last = { at, v: got.v }; return got.v; };
     const raw = box.call(at, name, JSON.stringify(args));
     const p = raw.then(open);
     if (name !== 'waitFor') { busy.add(raw); raw.then(() => busy.delete(raw)); } // 等两样东西、先到的算（race）：另一样不用等
     return later(p, () => { p.catch(() => {}); busy.delete(raw); return open(got ? null : box.wait(at)); });
   }) });
+  const waNow = new Proxy(wa, { get: (t, name) => (...args) => t[name](...args)[NOW] });
+  const [account, page] = []; // 照着函数说明把参数名原样抄进来的（wa.search(words, account)）：当没写
   const console = { log: print, info: print, warn: print, error: print, debug: print, table: print };
   try {
     let v = await (${fn})();
@@ -150,6 +168,7 @@ function compile(source) {
     if (left || lost.size) await new Promise((r) => { setTimeout(r, 20); }); // 浏览器过一会儿才说哪个错没人接、后来又接了
     if (lost.size) throw [...lost.values()][0];
     if (left && v !== undefined) print('注意：脚本返回时还有 wa 调用没做完，返回的结果里可能少了它们的。forEach 不等 async，改用 for…of。');
+    if (v === undefined && !printed) v = last.v; // 忘了 return 也没打印：给最后一步的结果，不用再问一次
     const seen = notes(); // 下面写成文字时也会读字段，那时的不算
     v = await settle(v);
     return { ok: true, missed: seen, value: v === undefined ? undefined : Array.isArray(v) && v.length && v.every((x) => x && typeof x === 'object') ? cut(table(v)) : cut(show(v)) };

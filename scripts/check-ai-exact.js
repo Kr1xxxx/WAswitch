@@ -175,6 +175,14 @@ async function main() {
   // ---------- 没找到 ----------
   r = await fails(ai.click('b', 'Anna Muller'));
   check(/名字相近的有：.*@\d+ row Anna Müller/.test(r.message) && !r.page && r.message.length < 400, `字差一点：列出名字相近的，不给整页（${r.message.length} 字）`);
+  r = await fails(ai.click('a', 'Archive'));
+  const part = await ai.click('a', 'Search input');
+  check(/没有「Archive」，名字相近的有：.*Archived/.test(r.message) && /^没有正好叫「Search input」的，点的是「Search input textbox」/.test(part.note), `「Archive」不会点到「Archived」；只写了一部分的，写明点的是哪一个（${part.note}）`);
+  check(/归档、置顶、转发这些收在菜单里：.*点右键/.test(r.message), '没有的按钮：说明可能收在右键菜单里');
+  r = await ai.click('a', 'Emma Schneider', { right: true });
+  const inMenu = await fails(ai.click('a', 'zzzz'));
+  await ai.click('a', 'Archive chat');
+  check(/Archive chat/.test(r.text) && !/点右键/.test(inMenu.message) && !/row Emma Schneider/.test(await ai.page('a')), '在一行上点右键，再点菜单里的归档：归档了；菜单开着时不再说点右键');
   r = await fails(ai.click('a', '搜索框'));
   check(/这一类有：@\d+ (textbox|searchbox)/.test(r.message) && !/ row /.test(r.message), `名字是另一种语言的：把文字框列出来（${r.message.split('\n')[0]}）`);
   r = await fails(ai.click('a', 'Customer 35'));

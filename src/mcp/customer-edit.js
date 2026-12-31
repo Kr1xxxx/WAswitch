@@ -157,13 +157,6 @@ const tagList = (v) => (Array.isArray(v) ? v : v === undefined ? [] : [v]).map((
 function editCustomer({ hooks, log, client, args: a }) {
   if (a.tags && (a.addTags || a.removeTags)) throw new Error('tags 是整体替换，不能和 addTags / removeTags 一起用。');
   if (a.note !== undefined && a.appendNote) throw new Error('note 是整体替换，不能和 appendNote 一起用。');
-  let followUpAt;
-  if (a.followUpAt !== undefined && a.followUpAt !== null) {
-    const r = parseFollowUp(a.followUpAt, log.now());
-    if (r.error) throw new Error(r.error);
-    followUpAt = r.at;
-  }
-
   // 找客户
   let cur = null;
   if (a.id) {
@@ -197,7 +190,11 @@ function editCustomer({ hooks, log, client, args: a }) {
   if (a.note !== undefined) next.note = String(a.note).replace(/\r\n?/g, '\n').trim();
   if (a.appendNote) next.note = next.note ? `${next.note}\n${String(a.appendNote).trim()}` : String(a.appendNote).trim();
   if (next.note.length > 500) throw new Error(`备注最多 500 字，现在有 ${next.note.length} 字。`);
-  if (followUpAt !== undefined) next.followUpAt = followUpAt;
+  if (a.followUpAt !== undefined && a.followUpAt !== null) {
+    const r = parseFollowUp(a.followUpAt, log.now(), next.followUpAt);
+    if (r.error) throw new Error(r.error);
+    next.followUpAt = r.at;
+  }
   if (!cur && !next.name && !next.phone) throw new Error('新建客户至少要给 name 或 phone。');
 
   const changed = FIELDS.filter((f) => !same((before || EMPTY)[f], next[f]));

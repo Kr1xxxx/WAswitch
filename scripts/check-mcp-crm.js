@@ -86,6 +86,11 @@ async function main() {
   const n0 = saves();
   r = await wa.saveCustomer({ id: 'c-1', addTags: ['wholesale'] });
   check(eq(r.changed, []) && saves() === n0, '一样的不再存');
+  const day = card('c-1').next_follow;
+  card('c-1').next_follow = '2025-01-06';
+  r = await wa.saveCustomer({ id: 'c-1', followUpAt: '2025-01-06' });
+  check(eq(r.changed, []) && /2025-01-07 已经过去了/.test(await wa.saveCustomer({ id: 'c-1', followUpAt: '2025-01-07' }).catch((e) => e.message)), '过了的跟进时间原样交回来不报错；新填一个过去的会说今天几号');
+  card('c-1').next_follow = day;
   await Promise.all([wa.saveCustomer({ id: 'c-1', addTags: ['A1'] }), wa.saveCustomer({ id: 'c-1', addTags: ['A2'] })]);
   const api1 = newApi();
   await Promise.all(['B1', 'B2', 'B3'].map((x) => callApi(api1, 'saveCustomer', [{ id: 'c-1', addTags: [x] }], { canAct: true })));
