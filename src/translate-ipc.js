@@ -510,7 +510,7 @@ function setupTranslateIpc(ctx) {
       if (it) done.add(h);
       const e = it ? inlineEntry(it) : null;
       // c：这条消息的按钮被点过几次。点了马上又失败（没登录、额度用完）时文字不变，靠它让页面把按钮重画成能点的
-      if (e) out.push({ id: dom, h, k: e.k, t: e.t || '', b: e.b || '', c: inlineClickCount.get(h) || 0, o: trOpenOf(r.accId, h, e), ...(e.w ? { w: e.w } : {}) });
+      if (e) out.push({ id: dom, h, k: e.k, t: e.t || '', b: e.b || '', c: inlineClickCount.get(h) || 0, o: trOpenOf(r.accId, h, e), ...(e.s ? { s: e.s } : {}), ...(e.w ? { w: e.w } : {}) });
     }
     // 往上翻聊天记录时屏幕上看得到的更早的客户消息（不在翻译栏里）：存过的显示译文，没翻过的给「翻译」按钮（见 FloatCore.history）
     if (Array.isArray(r.vis) && r.vis.length) {
@@ -524,7 +524,7 @@ function setupTranslateIpc(ctx) {
         const it = hist.get(h);
         // 排着后台补翻、等着自动重翻的（翻译栏里显示「翻译」）一样显示按钮
         const e = it ? inlineEntry((it.state === 'queued' && it.bg) || it.state === 'wait' ? { ...it, state: 'manual' } : it) : null;
-        if (e) out.push({ id: dom, h, k: e.k, t: e.t || '', b: e.b || '', c: inlineClickCount.get(h) || 0, o: trOpenOf(r.accId, h, e), ...(e.w ? { w: e.w } : {}) });
+        if (e) out.push({ id: dom, h, k: e.k, t: e.t || '', b: e.b || '', c: inlineClickCount.get(h) || 0, o: trOpenOf(r.accId, h, e), ...(e.s ? { s: e.s } : {}), ...(e.w ? { w: e.w } : {}) });
       }
     }
     return out;

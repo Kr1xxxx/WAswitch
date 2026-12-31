@@ -2011,7 +2011,19 @@ async function noWordsGist() {
     for (const t of ['Mi pedido de 订单 12345', 'Please send the invoice', 'こんにちは', '안녕하세요', '12345']) assert(!isChinese(t), t);
     // 消息下面：中文不翻的不显示翻译按钮；语音转出来的中文要把转出来的字显示出来
     assert.strictEqual(inlineEntry(zi[0]), null);
-    assert.deepStrictEqual(inlineEntry({ state: 'skip', voice: 5, text: '好的，我明天付款' }), { k: 'done', t: '好的，我明天付款' });
+    assert.deepStrictEqual(inlineEntry({ state: 'skip', voice: 5, text: '好的，我明天付款' }), { k: 'done', t: '', s: '好的，我明天付款' });
+    // 语音：先原文（s），再译文（t）；翻译中、翻译失败、等着点「翻译」时原文也在
+    assert.deepStrictEqual(inlineEntry({ state: 'done', voice: 5, text: 'Can you ship on Monday?', tr: '周一能发货吗？', warn: [] }), { k: 'done', t: '周一能发货吗？', s: 'Can you ship on Monday?' });
+    assert.deepStrictEqual(inlineEntry({ state: 'running', voice: 5, text: 'Can you ship on Monday?' }), { k: 'busy', t: '翻译中…', s: 'Can you ship on Monday?' });
+    assert.deepStrictEqual(inlineEntry({ state: 'error', voice: 5, text: 'Hi', err: '网络不通' }), { k: 'error', t: '网络不通', b: '重试', s: 'Hi' });
+    assert.deepStrictEqual(inlineEntry({ state: 'manual', voice: 5, text: 'Hi' }), { k: 'manual', b: '翻译', s: 'Hi' });
+    assert.deepStrictEqual(inlineEntry({ state: 'running', voice: 5, text: '' }), { k: 'busy', t: '转文字中…' }, '还没转出来的没有原文');
+    assert.deepStrictEqual(inlineEntry({ state: 'done', text: 'Hi', tr: '你好', warn: [] }), { k: 'done', t: '你好' }, '文字消息原文就在气泡里，不再带');
+    // 语音中英混说要翻；只有中文的不翻（文字消息照旧按「汉字不少于外文单词」算中文）
+    const { noTrVoice } = require('../src/floatcore');
+    assert(!noTrVoice('测试测试进行测试，语音测试今天吃了吗？ I want to have a happy day.'), '中英混说的语音要翻');
+    assert(noTrVoice('好的，我明天付款 12345'), '只有中文的语音不翻');
+    assert(!noTrVoice('请发 invoice 给我'));
     assert.strictEqual(inlineEntry({ state: 'skip', voice: 5, text: '' }), null);
     // 往上翻时看到的中文旧消息也一样
     const hs = f2.history('Z', [msg(20, false, c2, '谢谢你')]);

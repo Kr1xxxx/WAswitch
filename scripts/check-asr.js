@@ -376,6 +376,15 @@ async function langFlow() {
   assert.deepStrictEqual(calls.slice(-1)[0], { id: 'Z1', want: '' }, '自动重转不再下载');
   v = core.viewOf('a1');
   assert.deepStrictEqual([v.items[1].state, v.items[1].text, v.items[1].btn], ['skip', '你好，这个颜色还有吗', ''], '中文不用翻');
+  assert.deepStrictEqual(inlineEntry(core.accs.get('a1').items.get(v.items[1].h)), { k: 'done', t: '', s: '你好，这个颜色还有吗' }, '中文语音只显示原文');
+  // 中英混说：照常翻，消息下面先原文、再译文
+  msgs.push({ id: 'M1', me: false, ts: now, text: '[语音]', voice: 9 });
+  answer = () => ({ text: '测试一下，今天吃了吗？ I want to have a happy day.' });
+  core.ingest('a1', fromLite(liteView(jid, msgs), jid), { auto: true, dailyCap: 100 });
+  await settle(core);
+  const mixed = [...core.accs.get('a1').items.values()].find((it) => it.text.startsWith('测试一下'));
+  assert.deepStrictEqual(inlineEntry(mixed), { k: 'done', t: '中:测试一下，今天吃了吗？ I want to have a happy day.', s: '测试一下，今天吃了吗？ I want to have a happy day.' });
+  msgs.pop();
   // 普通的失败还是「重试」
   msgs.push({ id: 'X1', me: false, ts: now - 1, text: '[语音]', voice: 3 });
   answer = () => ({ error: '转文字失败', kind: 'other' });

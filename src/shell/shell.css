@@ -603,6 +603,10 @@ kbd { flex: none; display: inline-flex; align-items: center; height: 24px; paddi
 /* 收到的消息下面的译文（设置里选了「消息下面」）：统一 14px 常规字重、行高 1.55，以柔和字色和细线区分原文 */
 .lite-tr { margin-top: 2px; padding-top: 6px; border-top: var(--hair) solid var(--line); color: var(--sand-11); font-size: var(--fs-m); font-weight: var(--fw-regular); line-height: 1.55; white-space: pre-wrap; word-break: break-word; user-select: text; }
 .lite-tr .bad { color: var(--red-11); }
+/* 语音：转出来的原文在上（和消息正文一样深），下面一道细线，再下面是译文 */
+.lite-tr.voice { border-top: 0; padding-top: 0; }
+.lite-tr-src { padding-bottom: 6px; margin-bottom: 6px; border-bottom: var(--hair) solid var(--line); color: var(--sand-12); }
+.lite-tr-src.solo { padding-bottom: 0; margin-bottom: 0; border-bottom: 0; }
 /* 识图的说明（见 src/image-read.js）：图片那条消息的文字下面。一般的图：灰色小标签「图」+ 一句说明；付款截图：绿色小卡片 */
 .lite-img { padding-top: 6px; border-top: var(--hair) solid var(--line); color: var(--sand-12); font-size: var(--fs-m); font-weight: var(--fw-regular); line-height: 1.55; overflow-wrap: anywhere; user-select: text; }
 .lite-img-tag { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: var(--r-s); background: var(--well); color: var(--sand-11); font-size: var(--fs-s); line-height: 18px; white-space: nowrap; vertical-align: 1px; }
