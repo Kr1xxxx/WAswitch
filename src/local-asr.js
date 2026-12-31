@@ -17,7 +17,7 @@ function asrDir({ packaged = false, resources = '' } = {}) {
 }
 
 class LocalAsr {
-  // opts: { dirs: [内置的 asr/，用户下载的语言包文件夹], known?: 能下载到的所有语言, idleMs?, log? }
+  // opts: { dirs: [用户下载的语言包文件夹（也放修好的文件），内置的 asr/]（每个文件用先找到的那份）， known?: 能下载到的所有语言, idleMs?, log? }
   constructor({ dirs, known = [], idleMs = IDLE_MS, log } = {}) {
     this.known = known;
     this.dirs = Array.isArray(dirs) ? dirs.filter(Boolean) : [];
@@ -33,6 +33,7 @@ class LocalAsr {
     this.code = null;
     this.stale = false;
     this.abortStart = null;
+    this.plain = false; // 反复出错后不用 relaxed SIMD 那份（见 asr-doctor.js）
   }
 
   start() {
@@ -52,7 +53,7 @@ class LocalAsr {
         if (m.type === 'ready') { this.langs = m.langs || []; resolve(this.langs); } else reject(new Error(m.error || 'start_failed'));
       };
       w.on('message', first);
-      w.postMessage({ type: 'init', dirs: this.dirs, known: this.known });
+      w.postMessage({ type: 'init', dirs: this.dirs, known: this.known, plain: this.plain });
     });
     w.on('message', (m) => {
       if (!m || m.type !== 'done') return;
@@ -137,7 +138,7 @@ class LocalAsr {
       }
       if (r.kind === 'lang') this.log(`本机转文字：听着像 ${r.lang}，没有这种语言`);
       else if (r.detail) this.log(`本机转文字失败：${r.detail}`);
-      return { error: r.error || '转文字失败', kind: r.kind || 'other', ...(r.lang ? { lang: r.lang } : {}) };
+      return { error: r.error || '转文字失败', kind: r.kind || 'other', ...(r.lang ? { lang: r.lang } : {}), ...(r.detail ? { detail: String(r.detail).slice(0, 200) } : {}) };
     } finally {
       if (this.stale && !this.jobs.size) { this.stale = false; this.stop(); }
       if (this.worker && !this.jobs.size) {
