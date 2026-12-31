@@ -189,6 +189,7 @@ async function main() {
   // ---------- 动手 ----------
   const did = await wa.open('a1', 'Jürgen');
   check(eq(last(), ['openChat', 'a1', '491701234567@c.us']) && /已在「Sales DE」打开「Jürgen Müller」（\+491701234567）的对话/.test(did), `按名字打开对话，返回里写明打开的是谁（${did}）`);
+  check(!/窗口上/.test(did) && /窗口上现在不是这个号，要给用户看再 await wa\.show\("Sales FR"\)/.test(await wa.open('a2', 'Claire Dubois')), '打开的不是窗口上那个号：说明怎么切过去给用户看');
   await wa.open('a1', '+49 (0)151 999 88 77');
   check(eq(last(), ['openChat', 'a1', '491519998877']), '按号码打开，还没聊过的也行');
   await wa.open('a1', '+49 170 1234567');
@@ -499,7 +500,7 @@ async function main() {
   const all = log.view().filter((e) => e.text).map((e) => e.text);
   const words = all.filter((x) => !/^(发给|在「|点了|给「Done」)/.test(x));
   check(all.includes('发给「Claire Dubois」（Sales FR）：Bonjour') && all.filter((x) => /^发给/.test(x) && !/\[文件\]/.test(x)).length === sends().length - 1, '发了什么都有记录，没发成的不记');
-  check(eq(words.slice().sort(), ['打开了「+491519998877」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Messe Berlin Team」（Sales DE）', '给「Jürgen Müller」放了草稿（Sales DE）', '账号「Sales FR」改名为「France」', '删除了账号「France」'].sort()), `打开对话、放草稿、改账号名、删账号都有记录（${words.join('；')}）`);
+  check(eq(words.slice().sort(), ['打开了「+491519998877」（Sales DE）', '打开了「Claire Dubois」（Sales FR）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Messe Berlin Team」（Sales DE）', '给「Jürgen Müller」放了草稿（Sales DE）', '账号「Sales FR」改名为「France」', '删除了账号「France」'].sort()), `打开对话、放草稿、改账号名、删账号都有记录（${words.join('；')}）`);
   {
     const one = new Api({ hooks, log, client: 'AGY', now: () => NOW });
     for (const c of ['Jürgen Müller', 'Archived', 'Muted', 'Done', 'Done']) await one.messages({ account: 'a1', chat: c });
