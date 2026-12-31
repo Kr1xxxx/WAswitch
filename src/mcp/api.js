@@ -170,13 +170,23 @@ class Api {
     throw new Error(`「${acc.name}」里没找到「${s}」。${r.source === 'visible' ? '这次只读到列表最上面看得见的对话。' : ''}${near.length ? `名字相近的：${near.map((c) => `${c.name}${c.number ? `（+${c.number}）` : ''}`).join('、')}。` : `可以先用 wa.chats('${acc.name}', '名字的一部分') 找，不填账号就在全部号里找。`}`);
   }
 
+  // 发消息只说了「Anna」：正好叫 Anna 的有一位，还有 Anna Müller。发出去收不回，列出来，写明账号再发。all：每个号读到的列表
+  oneOnly(s, hits, all) {
+    const more = hits.length ? all.flatMap((x) => x.r.chats.filter((c) => !c.group && !c.archived && fold(c.name) !== fold(s) && wordIn(fold(s), fold(c.name))).map((c) => ({ acc: x.acc, c }))) : [];
+    if (more.length) throw new Error(`「${s}」可能是 ${hits.length + more.length} 位：${[...hits, ...more].slice(0, 8).map(who).join('、')}。请写明 account 和全名，或者手机号；不知道是哪一个就问用户。`);
+  }
+
   // 没写账号：在全部号里找这个人，只有一个号里有就用那个号；几个号里都有就列出来，不猜。
   // sure（发消息用）：有哪个号还没读到就不敢说只有一个，请 AI 写明；掉线的号反正发不了，不算
   async anywhere(q, { sure = false } = {}) {
     needChat(q);
     const accs = this.hooks.listAccounts();
-    if (accs.length < 2) { const acc = this.account(); return { acc, c: await this.chat(acc, q) }; }
     const s = String(unquote(q)).trim();
+    if (accs.length < 2) { // 只有一个号：不用找。是不是这个人，照写明了号的核对；只说了「Anna」的一样列出来
+      const acc = this.account();
+      if (sure && !looksLikePhone(s)) { const x = await this.locate(acc, s); if (x.exact) this.oneOnly(s, x.found.map((c) => ({ acc, c })), [{ acc, ...x }]); }
+      return { acc };
+    }
     const all = await Promise.all(accs.map(async (acc) => {
       try { return { acc, ...await this.locate(acc, s) }; } catch (e) { return { acc, found: [], r: { chats: [] }, why: e.message, off: e.login === 'needs_qr' }; }
     }));
@@ -190,12 +200,9 @@ class Api {
     const exact = all.some((x) => x.exact && x.found.length);
     const hits = all.flatMap((x) => (x.exact || !exact ? x.found.map((c) => ({ acc: x.acc, c })) : []));
     const unread = all.filter((x) => x.why && !(sure && x.off));
-    const who = (h) => `${h.c.name}（${[h.acc.name, plus(h.c.number)].filter(Boolean).join('，')}）`;
     const names = `「${accs.map((a) => a.name).join('」「')}」`;
     if (hits.length > 1) throw new Error(`有 ${hits.length} 个对话对得上「${s}」：${hits.slice(0, 8).map(who).join('、')}。请写明 account 和全名，重名的填手机号；不知道是哪一个就问用户。`);
-    // 只说了「Anna」：正好叫 Anna 的有一位，还有 Anna Müller。发出去收不回，列出来，写明账号再发
-    const more = hits.length && sure && !looksLikePhone(s) ? all.flatMap((x) => x.r.chats.filter((c) => !c.group && !c.archived && fold(c.name) !== fold(s) && wordIn(fold(s), fold(c.name))).map((c) => ({ acc: x.acc, c }))) : [];
-    if (exact && more.length) throw new Error(`「${s}」可能是 ${1 + more.length} 位：${[...hits, ...more].slice(0, 8).map(who).join('、')}。请写明 account 和全名，或者手机号；不知道是哪一个就问用户。`);
+    if (exact && sure && !looksLikePhone(s)) this.oneOnly(s, hits, all);
     if (hits.length && sure && unread.length) throw new Error(`「${hits[0].acc.name}」里有「${hits[0].c.name}」，但${unread.map((x) => x.why).join('')}不知道那边有没有同一个人，请写明 account。`);
     if (hits.length) {
       const [h] = hits;
@@ -212,8 +219,8 @@ class Api {
 
   // 哪个号的哪个对话。find：在一个号里怎么找
   async place({ account, chat }, find = (acc) => this.chat(acc, chat)) {
-    if (!this.filled(account)) return this.anywhere(chat);
-    const acc = this.account(account);
+    if (!this.filled(account) && this.hooks.listAccounts().length > 1) return this.anywhere(chat);
+    const acc = this.account(this.filled(account) ? account : undefined);
     return { acc, c: await find(acc) };
   }
 
@@ -819,6 +826,7 @@ const sameRegion = (a, b) => a === b || [a, b].sort().join() === 'GB,UK';
 const regionsIn = (name) => String(name).split(/[^\p{L}]+/u).map((w) => (/^[A-Z]{2}$/.test(w) ? w : regionOf(w))).filter(Boolean);
 // 名字外面多带的一层引号：'Sales DE'、「Anna」
 const unquote = (x) => (typeof x === 'string' ? x.trim().replace(/^(?:'(.+)'|"(.+)"|「(.+)」|“(.+)”)$/, '$1$2$3$4') : x);
+const who = (h) => `${h.c.name}（${[h.acc.name, plus(h.c.number)].filter(Boolean).join('，')}）`; // 哪个号的哪个对话
 const needChat = (q) => { if (q === undefined || q === null || String(q).trim() === '') throw new Error('要写明哪个对话：对话名字，或对方手机号。'); };
 const needAccount = () => { throw new Error('用 target 时要写 account：发送按钮在哪个号的页面上。'); };
 const OLD_DRAFT = (t) => (t ? `输入框里你之前放的草稿「${t.slice(0, 60)}」换掉了。` : '');

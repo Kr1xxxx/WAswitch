@@ -604,6 +604,22 @@ async function main() {
   for (let i = 0; i < 40; i += 1) await wa.saveCustomer({ id: anna.id, name: `Anna ${i}` });
   check(store.get(anna.id).name === 'Anna 39' && LOG_MAX >= 500, '一次改几十个客户不会被拦，都有记录');
 
+  // ---------- 只有一个号（大多数人） ----------
+  const [everyOne, count0] = [hooks.listAccounts, sends().length];
+  hooks.listAccounts = () => everyOne().filter((a) => a.id === 'a1');
+  chats.a1.push(chat('Jürgen', '491709999999', { me: true, since: 0 }));
+  const both1 = await err(send([{ chat: 'Jürgen', text: 'Your order is ready' }]));
+  check(/一条都没发/.test(both1) && /「Jürgen」可能是 2 位：Jürgen（Sales DE，\+491709999999）、Jürgen Müller（Sales DE，\+491701234567）/.test(both1) && sends().length === count0, `只有一个号，只说了「Jürgen」、还有 Jürgen Müller：列出来，不发（${both1.split('\n')[1]}）`);
+  s = await send([{ account: 'a1', chat: 'Jürgen', text: 'Named account' }]);
+  const rest = await send([{ chat: 'Jürgen Müller', text: 'Full name' }, { chat: '+49 160 1112223', text: 'New number' }]);
+  check(s.ok && rest.ok && eq(sends().slice(count0).map((x) => x[1]), ['491709999999@c.us', '491701234567@c.us', '491601112223']), '只有一个号：写明号、写全名、没聊过的新号码都照发，不用写号');
+  await wa.open({ chat: '+49 160 1112224' });
+  const opened = last().slice(0, 3);
+  await wa.draft({ chat: '+49 160 1112225', text: 'Hi' });
+  check(eq(opened, ['openChat', 'a1', '491601112224']) && eq(last(), ['placeDraft', 'a1', '', 'Hi']), '只有一个号：没聊过的新号码也能打开、放草稿，不用写号');
+  chats.a1.pop();
+  hooks.listAccounts = everyOne;
+
   fs.rmSync(dir, { recursive: true, force: true });
   console.log(failures ? `\n${failures} 项失败` : '\n全部通过');
   process.exit(failures ? 1 : 0);
