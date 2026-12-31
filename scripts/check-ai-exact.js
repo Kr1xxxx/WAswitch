@@ -205,6 +205,11 @@ async function main() {
     if ((await js(b, "document.querySelector('#main header [title]').title")) !== 'Lukas Weber') same.push(`${t} 点到了别处`);
   }
   check(!same.length, `抄一整行、写「chat 名字」「名字 的对话」都点得中（${same.join('；') || line}）`);
+  await js(b, `document.body.insertAdjacentHTML('beforeend', '<button id="mark" role="switch" aria-checked="true" aria-expanded="true" onclick="this.dataset.n = (+this.dataset.n || 0) + 1" style="position:fixed;right:0;top:0;z-index:99">Pop sound</button>')`);
+  const flag = (await ai.page('b')).split('\n').find((l) => /Pop sound/.test(l)).replace(/^@\d+ /, '');
+  for (const t of [flag, flag.replace(/^switch /, ''), 'Pop sound (开)', 'Pop sound']) await ai.click('b', t).catch(() => {});
+  check(/（开，展开着）$/.test(flag) && (await js(b, "document.querySelector('#mark').dataset.n")) === '4', `连「（开）」一起抄来的也点得中（${flag}）`);
+  await js(b, "document.querySelector('#mark').remove()");
   check(/页面上没有「button \d+」/.test((await fails(ai.click('b', line.replace(/^@(\d+) row .*/, 'button $1')))).message), '「button 82」：82 不是按钮的不点');
   r = await fails(ai.click('b', `${line.replace(/^@\d+/, '@99999')}`));
   check(/@99999 已经不在了/.test(r.message), '抄来的那行编号已经作废：照编号的说，不按字去找别的');

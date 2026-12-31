@@ -310,6 +310,8 @@ module.exports = function pageLib(cfg) {
       const whole = (x) => { const n = fold(nameOf(x.el, x.role)); return n === line || (line.length > 20 && n.startsWith(line)); };
       found = seen.filter((x) => x.names.some((n) => short.includes(n)));
       if (!found.length) found = seen.filter((x) => whole(x) || short.some((y) => fold(nameOf(x.el, x.role)) === y.replace(/…$/, '')));
+      const name = t.replace(/\s*[（(](?:(?:不能点|选中|开|关|展开着|光标在这里)[，,]?\s*)+[）)]$/, ''); // 连后面写的「（开）」一起抄来的
+      if (!found.length && name && name !== t) return find(name);
       const num = /^([a-z]+) @?(\d+)(?= |$)/.exec(want); // 「row 82」：@82 row 倒过来写的，角色也对得上才算
       if (!found.length && num && refs.get(`@${num[2]}`)?.role === num[1]) return find(`@${num[2]}`);
     }
