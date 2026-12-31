@@ -310,6 +310,8 @@ module.exports = function pageLib(cfg) {
       const whole = (x) => { const n = fold(nameOf(x.el, x.role)); return n === line || (line.length > 20 && n.startsWith(line)); };
       found = seen.filter((x) => x.names.some((n) => short.includes(n)));
       if (!found.length) found = seen.filter((x) => whole(x) || short.some((y) => fold(nameOf(x.el, x.role)) === y.replace(/…$/, '')));
+      const num = /^([a-z]+) @?(\d+)(?= |$)/.exec(want); // 「row 82」：@82 row 倒过来写的，角色也对得上才算
+      if (!found.length && num && refs.get(`@${num[2]}`)?.role === num[1]) return find(`@${num[2]}`);
     }
     // 点到标签的，就是它管的那个勾选框、输入框；套在一起的只留外面那个
     found = found.map((f) => (f.el.tagName === 'LABEL' && f.el.control && shown(f.el.control) ? { el: f.el.control, role: roleOf(f.el.control) } : f));

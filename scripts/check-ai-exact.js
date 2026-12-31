@@ -199,12 +199,13 @@ async function main() {
   // AI 常把 wa.page 里的一整行抄过来，或者在名字前后加上是什么东西：都认得
   const line = (await ai.page('b')).split('\n').find((l) => /row Lukas Weber/.test(l)).replace(/（.*?）$/, '');
   const same = [];
-  for (const t of [line, line.replace(/^@\d+ /, ''), line.replace(/^@\d+ row /, ''), 'chat Lukas Weber', 'Lukas Weber 的对话', 'row Lukas Weber']) {
+  for (const t of [line, line.replace(/^@\d+ /, ''), line.replace(/^@\d+ row /, ''), 'chat Lukas Weber', 'Lukas Weber 的对话', 'row Lukas Weber', line.replace(/^@(\d+) row .*/, 'row $1')]) {
     await ai.click('b', 'Emma Schneider');
     await ai.click('b', t).catch((e) => same.push(`${t}：${e.message.slice(0, 80)}`));
     if ((await js(b, "document.querySelector('#main header [title]').title")) !== 'Lukas Weber') same.push(`${t} 点到了别处`);
   }
   check(!same.length, `抄一整行、写「chat 名字」「名字 的对话」都点得中（${same.join('；') || line}）`);
+  check(/页面上没有「button \d+」/.test((await fails(ai.click('b', line.replace(/^@(\d+) row .*/, 'button $1')))).message), '「button 82」：82 不是按钮的不点');
   r = await fails(ai.click('b', `${line.replace(/^@\d+/, '@99999')}`));
   check(/@99999 已经不在了/.test(r.message), '抄来的那行编号已经作废：照编号的说，不按字去找别的');
 
