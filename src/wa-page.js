@@ -111,6 +111,12 @@ const SELECTORS = {
   imageNot: 'video, [data-icon*="video" i], [data-icon="media-play"], [data-icon*="gif" i], [data-icon*="doc" i], [data-icon*="sticker" i], [data-testid*="sticker" i]',
   // 这些里面的图片不算这条消息的：引用的消息、软件自己加的块
   imageSkip: '[data-testid="quoted-message"], .quoted-mention, [data-wasw-tr], [data-wasw-img], [aria-label*="引用"], [aria-label*="quoted" i]',
+  // 带文字的消息是哪种媒体（只给来财的标记用，见 crm/web.js 的 withMark）。这些标记别处没有，看到就算
+  markVoice: 'audio, [data-icon="audio-play"], [data-icon="audio-pause"], [data-icon*="ptt" i], [data-icon*="audio-download" i], button[aria-label*="voice message" i], button[aria-label*="语音"]',
+  markFile: '[data-testid="document-thumb"], [data-testid*="document-" i], [data-icon*="document" i], [data-icon*="doc-" i]',
+  markImage: '[data-testid="image-thumb"], [aria-label="Open picture" i], [aria-label="打开图片"], [aria-label="打開圖片"]',
+  // 视频（动图也算）：链接预览、广告卡片里也会有播放图标，那种旁边有标题文字，不算（见 mediaOf）
+  markVideo: 'video, [data-testid*="video" i], [data-icon="media-play"], [data-icon*="video" i], [data-icon*="gif" i]',
 };
 
 // 返回 { state: 'logged_in' | 'needs_qr' | 'unknown', reason }：
@@ -569,7 +575,7 @@ const HEAD_PIC_CODE = `
 const readChatCode = (max = MAX_MSGS, vis = false, pic = false) => `(() => {
   const parsePre = ${parsePre.toString()};
   const textWithEmoji = ${textWithEmoji.toString()};
-  const S = ${JSON.stringify({ main: SELECTORS.chatMain, title: SELECTORS.chatTitle, msg: SELECTORS.message, body: SELECTORS.messageBody, text: SELECTORS.messageText, skip: SELECTORS.messageSkip, meta: SELECTORS.messageMeta, mIn: SELECTORS.messageIn, mOut: SELECTORS.messageOut, bubble: SELECTORS.bubble, tick: SELECTORS.messageTick, voice: SELECTORS.voiceMark, img: SELECTORS.imageMark, imgNot: SELECTORS.imageNot, imgSkip: SELECTORS.imageSkip, loggedIn: SELECTORS.loggedIn, qr: SELECTORS.needsQr })};
+  const S = ${JSON.stringify({ main: SELECTORS.chatMain, title: SELECTORS.chatTitle, msg: SELECTORS.message, body: SELECTORS.messageBody, text: SELECTORS.messageText, skip: SELECTORS.messageSkip, meta: SELECTORS.messageMeta, mIn: SELECTORS.messageIn, mOut: SELECTORS.messageOut, bubble: SELECTORS.bubble, tick: SELECTORS.messageTick, voice: SELECTORS.voiceMark, img: SELECTORS.imageMark, imgNot: SELECTORS.imageNot, imgSkip: SELECTORS.imageSkip, mkVoice: SELECTORS.markVoice, mkFile: SELECTORS.markFile, mkVideo: SELECTORS.markVideo, mkImage: SELECTORS.markImage, loggedIn: SELECTORS.loggedIn, qr: SELECTORS.needsQr })};
   const first = (root, list) => { for (const s of list) { const el = root.querySelector(s); if (el) return el; } return null; };
   const main = document.querySelector(S.main);
   // 没打开对话：还停在二维码页（没登录）时单独说，翻译页提示“扫码登录后可用”
@@ -619,7 +625,7 @@ const readChatCode = (max = MAX_MSGS, vis = false, pic = false) => `(() => {
         if (sp.closest(S.skip) || sp.closest(S.meta)) continue;
         const v = String(sp.textContent || '');
         if (!body && CLOCK.test(v.trim())) continue;
-        if (v.trim()) return { text: v, t, pre: body ? body.getAttribute('data-pre-plain-text') || '' : '' };
+        if (v.trim()) return { text: v, t, pre: body ? body.getAttribute('data-pre-plain-text') || '' : '', el: sp };
       }
     }
     let text = '';
@@ -628,7 +634,7 @@ const readChatCode = (max = MAX_MSGS, vis = false, pic = false) => `(() => {
       for (const x of c.querySelectorAll(S.skip)) x.remove();
       text = String(c.textContent || '').trim();
     }
-    return { text, t, pre: body ? body.getAttribute('data-pre-plain-text') || '' : '' };
+    return { text, t, pre: body ? body.getAttribute('data-pre-plain-text') || '' : '', el: body };
   };
   const hash = (str) => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0; return h.toString(36); };
   const chatPart = 'chat:' + title.replace(/_/g, ' ');
@@ -751,6 +757,30 @@ const readChatCode = (max = MAX_MSGS, vis = false, pic = false) => `(() => {
     }
     return { ok: false, why: 'nomatch', title }; // 标题照样带回去：换到读不出的对话时，翻译页至少跟着换（见 floatcore.js 的 readFailed）
   }
+  // 带文字的消息（收到的、自己发的）是哪种媒体：'voice' | 'file' | 'video' | 'image'，是媒体但分不清是 'other'，纯文字是 ''。
+  // own(选择器)：这条消息自己的元素（引用块、软件自己加的块不算）；el：文字所在的元素；skipImg：表情、小头像
+  const mediaOf = (own, el, skipImg) => {
+    // 旧版的引用块没有标记，只有里面的文字带 quoted-mention：整块不算
+    const mine = (sel) => own(sel).filter((x) => { const b = x.closest('[role="button"]'); return !b || !b.querySelector('.quoted-mention'); });
+    if (mine(S.mkVoice).length) return 'voice';
+    if (mine(S.mkFile).length) return 'file';
+    // 只有播放图标、缩略图时，可能是链接预览、广告卡片：缩略图那一块（不含消息文字的最外一层）里有标题、网址这些字。
+    // 媒体那一块只会有时长、大小、「HD」「GIF」「已转发」；图标里 svg 的 title 不是看得见的字
+    const words = (x) => {
+      if (x.nodeType === 3) return x.nodeValue || '';
+      if (x.nodeType !== 1 || /^(svg|style|script)$/i.test(x.tagName) || x.matches(S.imgSkip) || x.matches(S.meta) || x.matches('[data-testid="author"]')) return '';
+      return [...x.childNodes].map(words).join(' ');
+    };
+    const card = (x) => {
+      let b = x;
+      while (b.parentElement && !b.parentElement.contains(el) && !b.parentElement.matches(S.msg)) b = b.parentElement;
+      return /\\p{L}/u.test(words(b).replace(/\\b(?:HD|GIF|[kKMG]?B)\\b|(?:已|多次)*(?:转发|轉寄|轉發)(?:多次)?|forwarded(?: many times)?/gi, ''));
+    };
+    if (mine(S.mkVideo).some((x) => !card(x))) return 'video';
+    if (mine(S.mkImage).length) return 'image';
+    // 只有一张图，没有「打开图片」这类标记：是媒体，说不准是哪种
+    return mine(S.img).some((x) => !skipImg(x) && !card(x)) ? 'other' : '';
+  };
   // 一条消息带出去的样子；超出字数限制返回 null
   const pack = (e, room) => {
     const { n, id: rawId, rawId: domId, out } = e;
@@ -774,7 +804,8 @@ const readChatCode = (max = MAX_MSGS, vis = false, pic = false) => `(() => {
     const emoji = (x) => x.tagName === 'IMG' && (/emoji/i.test(String(x.className || '')) || !!x.closest('span.selectable-text, [data-testid*="selectable-text"]'));
     const own = (sel) => [...n.querySelectorAll(sel)].filter((x) => !x.closest(S.imgSkip));
     const img = !out && /^((true|false)_|[0-9A-Fa-f]{16,}$)/.test(domId || '') && !own(S.imgNot).length && own(S.img).some((x) => !emoji(x) && !small(x));
-    return img ? { id, out, text, t: r.t, img: 1, ...raw } : { id, out, text, t: r.t, ...raw };
+    const media = text ? mediaOf(own, r.el, (x) => emoji(x) || small(x)) : '';
+    return { id, out, text, t: r.t, ...(img ? { img: 1 } : {}), ...(media ? { media } : {}), ...raw };
   };
   const msgs = [];
   let size = 0;
@@ -852,9 +883,11 @@ const cleanTime = (t) => {
   return { ...v, ambig: t.ambig === true, at, altAt };
 };
 
+const MEDIA_KINDS = ['voice', 'file', 'video', 'image', 'other']; // readChatCode 的 mediaOf
 const cleanMsgs = (list, n) => (Array.isArray(list) ? list : []).filter((m) => m && typeof m.id === 'string' && typeof m.text === 'string').slice(-n)
   .map((m) => ({ id: m.id.slice(0, 300), out: m.out === true, text: m.text.slice(0, 4000), t: cleanTime(m.t), ...(m.voice === 0 && m.out !== true ? { voice: 0 } : {}),
     ...(m.img === 1 && m.out !== true && m.voice !== 0 ? { img: 1 } : {}),
+    ...(MEDIA_KINDS.includes(m.media) && m.text ? { media: m.media } : {}),
     ...(typeof m.raw === 'string' && m.raw ? { raw: m.raw.slice(0, 300) } : {}) }));
 
 const cleanRead = (r, n) => ({ ok: true, title: typeof r.title === 'string' ? r.title.slice(0, 100) : '', chat: typeof r.chat === 'string' ? r.chat.slice(0, 100) : '', group: r.group === true, oneToOne: r.oneToOne === true,
