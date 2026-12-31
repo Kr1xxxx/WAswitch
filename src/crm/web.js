@@ -50,6 +50,10 @@ function peerOf(jid, name, peer) {
 }
 
 const NO_TEXT = '[非文字消息]'; // 图片、语音这类没有文字的消息，来财按它认（full-sync-page.js 也是这一句）
+// 图片、视频、文件、语音带着文字：文字前面加标记，和轻量号传的一样（lite/crm.mjs 的 PLACEHOLDER）；是媒体但分不清种类的用 NO_TEXT（shen 2026-12-31）。
+// media 是 wa-page.js 的 mediaOf 认出来的，纯文字没有，不加
+const MARKS = { image: '[图片]', video: '[视频]', voice: '[语音]', file: '[文件]', other: NO_TEXT };
+const withMark = (media, text) => (Object.hasOwn(MARKS, media) ? `${MARKS[media]} ${text}` : text);
 
 // 返回 null（不收）、{ skip: 'nonumber' | 'notime' } 或 { item }。
 // name：打开的对话的标题（对方在 WhatsApp 里的名字，queue.js 会去掉像号码的）
@@ -65,7 +69,7 @@ function webItem(msg, since, now, name = '', peer = null) {
   const { at, approx } = time;
   if (at < since) return null;
   if (!digits) return { skip: 'nonumber' }; // @lid 或新版编号：拿不到真实号码
-  const text = typeof msg.text === 'string' && msg.text ? msg.text : NO_TEXT;
+  const text = typeof msg.text === 'string' && msg.text ? withMark(msg.media, msg.text) : NO_TEXT;
   const item = { mid: msg.id.slice(0, 300), peer: digits, out: p.out, at, approx, text };
   if (typeof name === 'string' && name) item.name = name.slice(0, 100);
   return { item };
@@ -157,10 +161,10 @@ function imageItems(r, peer, now) {
 }
 
 // 页面上读不出时间的图片（没有说明文字）进不了上传队列，来财就没有这一条，看不到识图的说明。
-// 识图时在 WhatsApp 存储里查到这一条的时间（at），按它补进队列。返回是否新加入；读得出时间的已经在队列里，不补
+// 识图时在 WhatsApp 存储里查到这一条的时间（at），按它补进队列（存储里确认过是图片，有说明文字就写「[图片] 说明」）。返回是否新加入；读得出时间的已经在队列里，不补
 function queueImage(queue, accId, it, at, now = Date.now()) {
   if (it.timeKnown || !timeOf({ at }, now)) return false;
-  return queue.add(accId, { mid: it.mid, peer: it.peer, out: false, at, text: it.caption || NO_TEXT, name: it.name });
+  return queue.add(accId, { mid: it.mid, peer: it.peer, out: false, at, text: it.caption ? withMark('image', it.caption) : NO_TEXT, name: it.name });
 }
 
 // 网页号多久读一次打开着的对话：员工正在看的号（looking）15 秒，别的号 60 秒。
