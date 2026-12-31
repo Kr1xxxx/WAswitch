@@ -1318,6 +1318,7 @@ const mcpHooks = guardMcp({
     return { ...r, chats: r.chats.map((c) => ({ ...c, done: unrepliedStore().isDone(id, lite ? c.key : c.name, c.at) })) };
   },
   readMessages: (id, chat, limit) => aiReader.messages(id, chat, limit),
+  searchMessages: (id, chats, words) => aiReader.search(id, chats, words),
 
   // 一个 AI 软件第一次用时问一次。返回 'allow' | 'deny' | 'busy' | 'timeout'（没人点，或问到一半锁屏了）
   // name 是它自己报的（known：点「连接」配好的 AGY、Codex）；parent：从哪个窗口问，不填就是主窗口

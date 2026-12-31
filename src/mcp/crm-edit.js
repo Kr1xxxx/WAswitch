@@ -74,7 +74,7 @@ async function edit({ hooks, log, client, signal, args: a, peer }) {
     next.next_follow = f.at ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : '';
   }
   const name = a.name === undefined ? '' : String(a.name).trim();
-  if (cur && name && name !== cur.name) throw new Error(`客户名称「${cur.name}」要到来财里改，这里改不了。别的可以改。`);
+  if (cur && name && name !== cur.name && !a.found) throw new Error(`客户名称「${cur.name}」要到来财里改，这里改不了。别的可以改。`);
   const changed = Object.keys(next).filter((k) => !same(cur?.[k], next[k]));
   const no = changed.filter((k) => !(got.can?.editable || []).includes(k));
   if (no.length) throw new Error(`用户在来财里不能改「${labels(no)}」。`);

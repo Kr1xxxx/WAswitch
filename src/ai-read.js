@@ -12,6 +12,7 @@ const CACHE_MS = 1500; // 一段脚本里连着看几个对话时，对话列表
 const MAX_CHATS = 1000;
 const RECENT = 6; // 没回的对话带上最后几条
 const MAX_MESSAGES = 200;
+const MAX_HITS = 1000; // 找字时一个号最多带回几条
 
 // 不算聊天内容的消息：加密占位、系统提示、撤回、通话记录、表情回应
 const SKIP_TYPES = [
@@ -120,7 +121,7 @@ function pageRead(cfg) {
     if (!chat) return JSON.stringify({ ok: false, reason: 'notfound' });
     const mine = rd(chat, 'msgs');
     const list = gather([...(models(mine) || []), ...msgModels.filter((m) => chatOf(m) === cfg.chat)], 4000);
-    return JSON.stringify({ ok: true, messages: list.slice(-cfg.limit), more: list.length > cfg.limit || rd(rd(mine, 'msgLoadState'), 'noEarlierMsgs') !== true });
+    return JSON.stringify({ ok: true, messages: list.slice(-cfg.limit), rest: Math.max(0, list.length - cfg.limit), more: list.length > cfg.limit || rd(rd(mine, 'msgLoadState'), 'noEarlierMsgs') !== true });
   }
 
   // 隐私编号（@lid）对应的手机号：联系人和对话上带着的就认，两处不一样的不认
@@ -137,6 +138,27 @@ function pageRead(cfg) {
     const c = chatModels.find((x) => rd(x, 'active') === true);
     const key = c ? jidOf(rd(c, 'id')) : '';
     return JSON.stringify({ ok: true, key, number: phoneOf(key) || lids.get(key) || '' });
+  }
+
+  // 在已经载入的消息里找字。words 已经折叠过（不分大小写、去掉重音）；图片、语音的字不在 WhatsApp 里，都带回去，由外面看过、转过的文字来认
+  if (cfg.mode === 'search') {
+    const fold = (s) => s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ');
+    const keys = new Set(chatModels.map((c) => jidOf(rd(c, 'id'))).filter((j) => j && !/@(?:broadcast|newsletter)$/.test(j)));
+    const seen = new Set();
+    const [hits, media] = [[], []];
+    for (const m of [...chatModels.flatMap((c) => models(rd(c, 'msgs')) || []), ...msgModels]) {
+      const id = rd(rd(m, 'id'), 'id');
+      const key = chatOf(m);
+      if (!id || !keys.has(key) || seen.has(`${key} ${id}`)) continue;
+      seen.add(`${key} ${id}`);
+      const x = read(m, 4000);
+      if (!x) continue;
+      const text = fold(x.text);
+      if (cfg.words.some((w) => text.includes(w))) hits.push({ key, m: { ...x, text: Array.from(x.text).slice(0, cfg.textMax).join('') } });
+      else if (x.media) media.push({ key, m: x });
+    }
+    const late = (a, b) => b.m.at - a.m.at;
+    return JSON.stringify({ ok: true, chats: keys.size, read: seen.size, hits: hits.sort(late).slice(0, cfg.max), media: media.sort(late).slice(0, cfg.max) });
   }
 
   const byChat = new Map();
@@ -176,6 +198,8 @@ function pageRead(cfg) {
 const pageCode = (cfg) => `(${pageRead})(${JSON.stringify({ skip: SKIP_TYPES, labels: LABELS, media: MEDIA, recent: RECENT, textMax: 300, max: MAX_CHATS, ...cfg })})`;
 
 const digits = (v) => String(v || '').replace(/\D/g, '');
+// 找字时不分大小写、重音、空格多少（页面里的 search 也这么折）
+const fold = (v) => String(v || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 const phoneTitle = (v) => (/^\+[\d\s().-]+$/.test(String(v || '').trim()) && digits(v).length >= 7 ? digits(v) : '');
 // "2026-10-27 14:05"（这台电脑的时间）→ 毫秒
 const parseStamp = (s) => { const t = s ? Date.parse(String(s).replace(' ', 'T')) : NaN; return Number.isFinite(t) ? t : 0; };
@@ -299,6 +323,32 @@ function createAiReader(deps) {
     return r.ok ? { ...fromOld(r), more: true } : { ok: false, reason: 'not_open' };
   }
 
+  // 在说过的话里找字（有一个词对上就算）。chats 是 chats() 读到的那一串。返回 { ok: true, chats 找了几个对话, read 几条消息, hits: [{ chat, m }] } | { ok: false, reason }
+  async function search(id, chats, words) {
+    const acc = deps.findAcc(id);
+    if (!acc) return { ok: false, reason: 'gone' };
+    const keys = words.map(fold);
+    const has = (text) => { const t = fold(text); return keys.some((w) => t.includes(w)); };
+    if (deps.isLite(acc)) {
+      const hits = [];
+      let read = 0;
+      for (const chat of chats) {
+        const r = await messages(id, chat, MAX_MESSAGES);
+        if (!r.ok) continue;
+        read += r.messages.length;
+        for (const m of r.messages) if (has(m.text)) hits.push({ chat, m });
+      }
+      return { ok: true, chats: chats.length, read, hits };
+    }
+    const wc = deps.webContents(id);
+    if (!wc) return { ok: false, reason: 'loading' };
+    const r = await page(wc, { mode: 'search', words: keys, max: MAX_HITS });
+    if (!r.ok) return r;
+    const by = new Map(chats.map((c) => [c.key, c]));
+    const seen = r.media.map((x) => ({ chat: by.get(x.key), m: x.m })).filter((x) => x.chat).map(({ chat, m }) => ({ chat, m: told(id, chat, m) })).filter((x) => has(x.m.text));
+    return { ok: true, chats: r.chats, read: r.read, hits: [...r.hits.flatMap((x) => (by.has(x.key) ? [{ chat: by.get(x.key), m: told(id, by.get(x.key), x.m) }] : [])), ...seen] };
+  }
+
   // WhatsApp 自己记着的、现在开着的对话 { key, number }。读不到或没开着返回 null（网页号用，见 ai-page.js）
   async function active(id) {
     const wc = deps.webContents(id);
@@ -306,7 +356,7 @@ function createAiReader(deps) {
     return r && r.ok && r.key ? { key: r.key, number: r.number } : null;
   }
 
-  return { chats, messages, active, forget: (id) => cache.delete(id) };
+  return { chats, messages, search, active, forget: (id) => cache.delete(id) };
 }
 
 module.exports = { createAiReader, pageCode, SKIP_TYPES, MAX_MESSAGES };

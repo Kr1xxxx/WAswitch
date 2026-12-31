@@ -175,8 +175,30 @@ async function main() {
   // ---------- 没找到 ----------
   r = await fails(ai.click('b', 'Anna Muller'));
   check(/名字相近的有：.*@\d+ row Anna Müller/.test(r.message) && !r.page && r.message.length < 400, `字差一点：列出名字相近的，不给整页（${r.message.length} 字）`);
+  r = await fails(ai.click('a', '搜索框'));
+  check(/这一类有：@\d+ (textbox|searchbox)/.test(r.message) && !/ row /.test(r.message), `名字是另一种语言的：把文字框列出来（${r.message.split('\n')[0]}）`);
+  r = await fails(ai.click('a', 'Customer 35'));
+  check(r.missing === 'Customer 35', `没显示出来的对话：带着要找的名字，外面好说怎么打开（${r.message.split('\n')[0].slice(0, 90)}）`);
+  const listTop = () => js(a, "(() => { let e = document.querySelector('#pane-side'); while (e && e.scrollHeight - e.clientHeight < 8) e = e.parentElement; return e ? e.scrollTop : -1; })()");
+  const top0 = await listTop();
+  await ai.scroll('a', 'down', '聊天列表');
+  const top1 = await listTop();
+  await ai.scroll('a', 'up', 'chat list');
+  check(top1 > top0 && await listTop() <= top0, `翻页写的是哪一块，不是一样东西：「聊天列表」也认（${top0} → ${top1}）`);
+  await ai.scroll('a', 'down', '页面');
   r = await fails(ai.click('b', 'qqqq'));
   check(/页面上没有「qqqq」/.test(r.message) && /row Anna Müller/.test(r.page || ''), '没有像的：带上整页');
+  // AI 常把 wa.page 里的一整行抄过来，或者在名字前后加上是什么东西：都认得
+  const line = (await ai.page('b')).split('\n').find((l) => /row Lukas Weber/.test(l)).replace(/（.*?）$/, '');
+  const same = [];
+  for (const t of [line, line.replace(/^@\d+ /, ''), line.replace(/^@\d+ row /, ''), 'chat Lukas Weber', 'Lukas Weber 的对话', 'row Lukas Weber']) {
+    await ai.click('b', 'Emma Schneider');
+    await ai.click('b', t).catch((e) => same.push(`${t}：${e.message.slice(0, 80)}`));
+    if ((await js(b, "document.querySelector('#main header [title]').title")) !== 'Lukas Weber') same.push(`${t} 点到了别处`);
+  }
+  check(!same.length, `抄一整行、写「chat 名字」「名字 的对话」都点得中（${same.join('；') || line}）`);
+  r = await fails(ai.click('b', `${line.replace(/^@\d+/, '@99999')}`));
+  check(/@99999 已经不在了/.test(r.message), '抄来的那行编号已经作废：照编号的说，不按字去找别的');
 
   // ---------- 少给字、标明谁发的 ----------
   await ai.open('b', await chat('b', 'Anna Müller'));

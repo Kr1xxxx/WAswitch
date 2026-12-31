@@ -95,6 +95,11 @@ async function main() {
   check(lu.archived && lu.muted && fr.muted && fr.me === false && fr.since > 0 && !j.muted, '归档、静音（永久和到某个时间）都认得；没有消息但有未读的算客户在等');
   const gm = await reader.messages('w1', g, 10);
   check(gm.messages[0].sender === 'Lena', '群里写明是谁说的');
+  // 在说过的话里找字
+  const said = await reader.search('w1', r.chats, ['berlin', 'PRICE']);
+  check(said.ok && eq(said.hits.map((x) => [x.chat.name, x.m.me, x.m.text]).sort(), [['Jürgen Müller', false, 'Can you ship\nto Berlin?'], ['Jürgen Müller', true, 'Our price is EUR 120.']].sort()) && said.chats === 5 && said.read > 0, `在全部聊天里找字：不分大小写，两处来的不重复（找了 ${said.chats} 个对话、${said.read} 条，${said.hits.map((x) => x.m.text.replace(/\s+/g, ' ')).join(' / ')}）`);
+  const less = await reader.messages('w1', j, 1);
+  check(less.messages.length === 1 && less.rest === 3 && m.rest === 0, '只要最后几条时，写明前面还有几条没给');
   check(!logs.some((l) => /Jürgen|Berlin|\d{8}/.test(l)) && logs.length === 1, `日志只写条数，不写名字和内容，来源没变不重复写：${logs.join('；')}`);
 
   // ---------- 图片、语音：已经看过、转过的写出来 ----------
@@ -126,12 +131,18 @@ async function main() {
   check(eq(sm.messages.map((x) => x.text), seenAs), `图片写出识图的说明，语音写出转好的文字，没看过、没转过的照旧：${sm.messages.map((x) => x.text).join(' / ')}`);
   check(eq(sc.chats[0].recent.map((x) => x.text), seenAs) && sc.chats[0].text === seenAs[5], '「谁没回」里带的最后几条、最后一条也一样');
   check(sm.messages.every((x) => Object.keys(x).join() === 'me,at,text'), '消息编号这些不给 AI');
+  const heard = await seer.search('w1', sc.chats, ['hamburg', '假睫毛', 'fifty']);
+  check(eq(heard.hits.map((x) => x.m.text).sort(), [seenAs[0], seenAs[1], seenAs[2]].sort()) && heard.hits.every((x) => Object.keys(x.m).join() === 'me,at,text'), `转好的语音、看过的图片也找得到（${heard.hits.length} 条）`);
 
   // ---------- 不卡：1000 个对话、2 万条消息 ----------
   await page('wa-chatlist-real.html', { shape: 'fields', chats: CHATS, contacts: CONTACTS, bulk: { chats: 1000, msgs: 20, t: nowSec } });
   const times = [];
   let big;
   for (let i = 0; i < 5; i += 1) { const t = Date.now(); big = await chats('w1'); times.push(Date.now() - t); }
+  const find = [];
+  let hit;
+  for (let i = 0; i < 5; i += 1) { const t = Date.now(); hit = await reader.search('w1', big.chats, ['zzz', 'hello']); find.push(Date.now() - t); }
+  check(hit.ok && hit.chats >= 1000 && hit.read >= 20000 && Math.min(...find) < 400, `在 2 万条里找字：一次 ${Math.min(...find)} 毫秒（${hit.chats} 个对话、${hit.read} 条，对得上 ${hit.hits?.length} 条）`);
   check(big.chats.length === 1000 && Math.min(...times) < 400, `1000 个对话、2 万条消息：读一次 ${Math.min(...times)} 毫秒`);
   const t0 = Date.now();
   const same = await Promise.all(Array.from({ length: 50 }, () => reader.chats('w1')));
@@ -169,6 +180,8 @@ async function main() {
   check(l.ok && l.source === 'all' && l.chats.length === 2 && l.chats[1].number === '4915123456789' && l.chats[1].since === (nowSec - 200) * 1000 && l.chats[0].group, '轻量号：读后台保存的全部对话');
   const lm = await reader.messages('l1', l.chats[1], 200);
   check(lm.ok && lm.messages.length === 200 && lm.messages[199].text === 'msg 249' && lm.messages[199].me === true && lm.more, '轻量号：一次能读 200 条');
+  const ls = await reader.search('l1', l.chats, ['MSG 24']);
+  check(ls.ok && ls.hits.length === 10 && ls.hits.every((x) => x.chat.key === ANNA), `轻量号也能找字（${ls.hits.length} 条）`);
   check(store.chats.get(ANNA).unread === liteUnread && liteUnread > 0, '轻量号：读完不标已读');
   heardAt('l1', ANNA, 12, 'Can I get a sample?');
   store.addMessage({ key: { remoteJid: ANNA, id: hex(11) }, message: { imageMessage: { caption: 'Paid', mimetype: 'image/jpeg', mediaKey: new Uint8Array(32), directPath: '/v/y' } }, messageTimestamp: nowSec - 90 }, {});

@@ -181,7 +181,7 @@ function editCustomer({ hooks, log, client, args: a }) {
   // 算出改完的样子
   const before = cur ? pick(cur) : null;
   const next = pick(cur || EMPTY);
-  if (a.name !== undefined) next.name = String(a.name).trim().slice(0, 60);
+  if (a.name !== undefined && !(cur && a.found)) next.name = String(a.name).trim().slice(0, 60);
   // 按电话找到的客户，电话本来就一样，不改写格式
   if (a.phone !== undefined && (!cur || a.id)) next.phone = String(a.phone).trim().slice(0, 40);
   if (a.tags) next.tags = tagList(a.tags);

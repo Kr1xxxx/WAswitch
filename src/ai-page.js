@@ -372,7 +372,7 @@ function createAiPages(deps) {
   }
 
   // 没找到，连名字相近的也没有：把页面现在的样子一起给它（e.page），省得它再来看一次
-  const notFound = async (id, wc, at) => Object.assign(new Error(`${at.error}。`), at.look ? { page: await seen(id, wc) } : {});
+  const notFound = async (id, wc, at) => Object.assign(new Error(`${at.error}。`), at.look ? { page: await seen(id, wc) } : {}, at.missing ? { missing: at.missing } : {});
 
   async function page(id) {
     const wc = pageOf(id);

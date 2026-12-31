@@ -151,15 +151,21 @@ module.exports = function pageLib(cfg) {
     if (one(cfg.msgIn)) return '对方：';
     return [...el.querySelectorAll(cfg.msgTick)].some((x) => !x.closest(cfg.msgSkip)) ? '我：' : '';
   };
-  const lineOf = (el, role) => {
-    const field = role === 'textbox' || role === 'searchbox' || role === 'combobox' || role === 'slider';
+  const fieldRole = (role) => role === 'textbox' || role === 'searchbox' || role === 'combobox' || role === 'slider';
+  // 一行里编号、角色后面写的那段字
+  const nameOf = (el, role) => {
+    const field = fieldRole(role);
     const label = labelOf(el);
     const words = field ? [] : texts(el);
     const row = cfg.wa && (role === 'row' || role === 'listitem');
     // 左侧列表只要看得出是谁：预览给短的（要看消息有 wa.messages）。对话里的消息标明是谁发的
     if (row && el.closest('#pane-side')) words.forEach((w, i) => { words[i] = cut(w, 40); });
     const who = row && el.closest(cfg.chatMain) ? sideOf(el) : '';
-    const name = who + (FOLD.has(role) && words.length ? words.join(' ') : label || words.join(' '));
+    return who + (FOLD.has(role) && words.length ? words.join(' ') : label || words.join(' '));
+  };
+  const lineOf = (el, role) => {
+    const field = fieldRole(role);
+    const name = nameOf(el, role);
     const flags = [];
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') flags.push('不能点');
     if (el.getAttribute('aria-selected') === 'true' || el.getAttribute('aria-pressed') === 'true' || el.getAttribute('aria-current')) flags.push('选中');
@@ -250,8 +256,12 @@ module.exports = function pageLib(cfg) {
     return list.map((x) => ({ ...x, score: Math.max(...x.names.map(score)) })).filter((x) => x.score >= 0.5).sort((a, b) => b.score - a.score)
       .filter((x, i, all) => !all.some((y, k) => k !== i && y.el.contains(x.el))).slice(0, 5);
   }
+  // AI 常把 wa.page 里的一整行抄过来，或者在名字前后加上「row」「chat」「按钮」：去掉这些再认
+  const KIND = '(?:the )?(?:chat|conversation|contact|row|listitem|button|link|tab|menuitem|menu item|option|checkbox|switch|radio|textbox|searchbox|combobox)(?: with| for| of)?';
+  const bare = (s) => [s.replace(new RegExp(`^${KIND} `), ''), s.replace(/ (?:chat|conversation|row|button|link|tab|icon|menu item|option)$/, ''), s.replace(/(?:的(?:对话|聊天|按钮))$|(?:对话|聊天|按钮|图标|选项)$/, '').trim()].filter((x) => x && x !== s);
   function find(target) {
-    const t = clean(target);
+    const all = clean(target);
+    const t = (/^@\d+(?= )/.exec(all) || [all])[0]; // 抄了一整行的，认它的编号
     if (/^@\d+$/.test(t)) {
       const it = refs.get(t);
       if (!it) return { look: true, error: `${t} 已经不在了，页面可能重新加载过` };
@@ -285,12 +295,22 @@ module.exports = function pageLib(cfg) {
       for (let n = w.nextNode(); n; n = w.nextNode()) if (fold(n.data) === want && n.parentElement && !SKIP.test(n.parentElement.tagName) && shown(n.parentElement)) plain.push({ el: n.parentElement, role: 'button' });
       if (plain.length) found = plain.map((p) => { const up = p.el.closest(CAND); return up && ACT.has(roleOf(up)) ? { el: up, role: roleOf(up) } : p; });
     }
+    if (!found.length) {
+      const [line, short] = [want.replace(/…$/, ''), bare(want)];
+      const whole = (x) => { const n = fold(nameOf(x.el, x.role)); return n === line || (line.length > 20 && n.startsWith(line)); };
+      found = seen.filter((x) => x.names.some((n) => short.includes(n)));
+      if (!found.length) found = seen.filter((x) => whole(x) || short.some((y) => fold(nameOf(x.el, x.role)) === y.replace(/…$/, '')));
+    }
     // 点到标签的，就是它管的那个勾选框、输入框；套在一起的只留外面那个
     found = found.map((f) => (f.el.tagName === 'LABEL' && f.el.control && shown(f.el.control) ? { el: f.el.control, role: roleOf(f.el.control) } : f));
     found = found.filter((a, i) => !found.some((b, k) => k !== i && (b.el === a.el ? k < i : b.el.contains(a.el))));
     if (!found.length) {
-      const close = near(want, seen);
-      return { look: !close.length, error: `页面上没有「${cut(t, 40)}」${close.length ? `，名字相近的有：${close.map((f) => lineOf(f.el, f.role)).join('；')}。都不是就先翻一翻（wa.scroll）或看整页（wa.page）` : '，可能要先翻一翻（wa.scroll）'}` };
+      let close = near(want, seen);
+      let tip = '名字相近的有';
+      // 名字都不像，但说得出是哪一类（「搜索框」「菜单图标」，页面多半是别的语言）：把这一类列出来
+      const kind = close.length ? null : /框|输入|\b(?:box|input|field)\b/.test(want) ? /^(?:textbox|searchbox|combobox)$/ : /按钮|图标|\b(?:button|icon)\b/.test(want) ? /^button$/ : null;
+      if (kind) { close = seen.filter((x) => kind.test(x.role) && !x.el.closest('[role=row],[role=listitem]')).slice(0, 8); tip = '这一类有'; }
+      return { look: !close.length, missing: t, error: `页面上没有「${cut(t, 40)}」${close.length ? `，${tip}：${close.map((f) => lineOf(f.el, f.role)).join('；')}。都不是就先翻一翻（wa.scroll）或看整页（wa.page）` : '，可能要先翻一翻（wa.scroll）'}` };
     }
     if (found.length > 1) return { error: `有 ${found.length} 个对得上「${cut(t, 40)}」，请用编号：${found.slice(0, 8).map((f) => lineOf(f.el, f.role)).join('；')}` };
     return found[0];
@@ -371,9 +391,10 @@ module.exports = function pageLib(cfg) {
   const scrolls = (el) => { if (el.scrollHeight - el.clientHeight < 8 || el.clientHeight < 40) return false; const o = getComputedStyle(el).overflowY; return o === 'auto' || o === 'scroll' || el === document.scrollingElement; };
   function scroll(dir, target) {
     let box = null;
-    if (target) {
-      const f = find(target);
-      if (f.error) return f;
+    let f = target ? find(target) : null;
+    if (f && f.missing) f = { el: /列表|\blist\b|\bchats\b|sidebar/.test(fold(target)) ? document.querySelector('#pane-side [role=row],#pane-side') : null }; // 写的是哪一块（「聊天列表」「页面」），不是一样东西
+    if (f && f.error) return f;
+    if (f && f.el) {
       for (let e = f.el; e && !box; e = e.parentElement) if (scrolls(e)) box = e;
     } else {
       let area = 0;

@@ -54,6 +54,7 @@ async function main() {
     checkLogin: async (id) => findAcc(id).login,
     readChats: async (id) => ({ ok: true, source: st.source, chats: chats[id] || [] }),
     readMessages: async (id, c, limit) => { st.calls.push(['readMessages', id, c.key, limit]); return st.msgs || { ok: true, more: true, messages: [{ me: false, at: ago(60), text: 'Hello' }] }; },
+    searchMessages: async (id, list, words) => { st.calls.push(['search', id, list.length, words]); if (st.noSearch === id) return { ok: false, reason: 'timeout' }; return { ok: true, chats: list.length, read: 10 * list.length, hits: list.filter((c) => words.some((w) => c.text.toLowerCase().includes(w.toLowerCase()))).map((c) => ({ chat: c, m: { me: false, at: c.at, text: c.text } })) }; },
     crmOn: () => false,
     listCustomers: () => store.list().map((c) => ({ ...c, accountName: (findAcc(c.accountId) || {}).name || '' })),
     listQuickReplies: () => [
@@ -95,7 +96,7 @@ async function main() {
     removeAccount: async (id, o) => { st.calls.push(['removeAccount', id, o.timeoutMs]); return st.remove; },
     ...customerHooks({ store: () => store, findAcc, parked: (c) => accounts.some((a) => a.id === c.accountId && a.parked) }),
   };
-  const log = new AiLog({ dir, hooks });
+  const log = new AiLog({ dir, hooks, now: () => NOW });
   const api = new Api({ hooks, log, client: 'AGY', now: () => NOW });
   let notes = [];
   api.warn = (m) => notes.push(m);
@@ -282,7 +283,61 @@ async function main() {
   check(!/Q0/.test(o) && /Q1/.test(o) && /Q5/.test(o) && /前面还有，用 wa\.messages 看/.test(o), '一口气说了很多：留最后 5 句，写明前面还有');
 
   // ---------- AI 常写错的 ----------
-  check(/没有叫「Done」的账号。.*第一个参数是账号，例如 wa\.messages\("Sales DE", "Done", 5\)。/.test(await err(wa.messages('Done', 5))) && /例如 wa\.click\("Sales DE", "归档"\)/.test(await err(wa.click('归档'))), '忘了写账号：照它写的补一个例子');
+  check(/例如 wa\.click\("Sales DE", "归档"\)/.test(await err(wa.click('归档'))) && /例如 wa\.click\("Sales DE", "归档"\)/.test(await err(wa.click('page', '归档'))) && /例如 wa\.fill\("Sales DE", "搜索", "Anna"\)/.test(await err(wa.fill('搜索', 'Anna'))), '忘了写账号、写成了别的：照它写的补一个例子');
+
+  // ---------- 不写哪个页面 ----------
+  const shownText = { a1: '页面：「Sales DE」\n@7 button 归档\n@29 button Menu', '': '页面：WAswitch\n@7 button 设置' };
+  const saved = { ...hooks };
+  Object.assign(hooks, { pageSee: async (id) => shownText[id] });
+  for (const k of ['pageClick', 'pageFill', 'pageScroll']) hooks[k] = async (id, ...a) => ({ ...await saved[k](id, ...a), text: shownText[id] });
+  for (const k of ['pagePress', 'pageWaitFor']) hooks[k] = async (id, ...a) => { await saved[k](id, ...a); return shownText[id]; };
+  api.views.shown = [];
+  const acts = async (...list) => { const n = st.calls.length; for (const p of list) await p(); return st.calls.slice(n).map((x) => x.slice(0, 4)); };
+  await wa.page('Sales DE');
+  const onlyPage = await acts(() => wa.click('@29'), () => wa.click('@29', 'Menu'), () => wa.click({ target: '@29' }), () => wa.click('menu'), () => wa.fill('@29', 'Hi'), () => wa.press('Escape'), () => wa.scroll('down'), () => wa.waitFor('Menu'));
+  check(eq(onlyPage, [['click', 'a1', '@29', false], ['click', 'a1', '@29', false], ['click', 'a1', '@29', false], ['click', 'a1', 'menu', false], ['fill', 'a1', '@29', 'Hi'], ['press', 'a1', 'Escape'], ['scroll', 'a1', 'down', undefined], ['waitFor', 'a1', 'Menu', undefined]]), `没写哪个页面：只看过一页，就是那一页（${JSON.stringify(onlyPage)}）`);
+  await wa.page();
+  check(eq(await acts(() => wa.click('@29'), () => wa.click({ target: '@7' })), [['click', 'a1', '@29', false], ['click', '', '@7', false]]) && /第一个参数是账号/.test(await err(wa.click('@7'))) && /第一个参数是账号/.test(await err(wa.press('Escape'))) && /第一个参数是账号/.test(await err(wa.click('nothing'))), '看过两页：编号只在一页上有的用那一页，两页都有的、看不出的不猜');
+  check((await err(api.send({ messages: [{ target: '@29' }] }))) === '没有报错' || eq(last().slice(0, 4), ['click', 'a1', '@29', true]), '发送按钮的编号也一样');
+  // 页面上没有的，却是这个号里的一个对话（列表很长，只画了看得到的几行）：告诉它直接打开，不用翻
+  hooks.pageClick = async () => { throw Object.assign(new Error('页面上没有「Jürgen Müller」，可能要先翻一翻（wa.scroll）。'), { page: shownText.a1, missing: 'Jürgen Müller' }); };
+  const gone = await err(wa.click('Sales DE', 'Jürgen Müller'));
+  check(/没显示出来：打开它写 await wa\.open\("Sales DE", "Jürgen Müller"\)/.test(gone) && !/翻一翻/.test(gone), `点没显示出来的对话：说怎么打开（${gone.split('\n')[0]}）`);
+  Object.assign(hooks, saved);
+  api.views.shown = [];
+
+  // ---------- 不写账号 ----------
+  const read1 = async (p) => { await p; return st.calls.filter((x) => x[0] === 'readMessages').at(-1).slice(1); };
+  const anyDone = [await read1(wa.messages({ chat: 'Done' })), await read1(wa.messages('Done')), await read1(wa.messages('Done', 5)), await read1(wa.messages('None', 'Done')), await read1(wa.messages('Claire Dubois'))];
+  check(eq(anyDone, [['a1', '491555555555@c.us', 30], ['a1', '491555555555@c.us', 30], ['a1', '491555555555@c.us', 5], ['a1', '491555555555@c.us', 30], ['a2', '33612345678@c.us', 30]]) && notes.some((n) => n === '「Claire Dubois」在「Sales FR」里。'), `不写账号、把人写在账号的位置上：软件自己找在哪个号，并说明（${notes[0]}）`);
+  check(notes.length === 2 && /更早的 WhatsApp 还没载入/.test(notes[1]), '别的号没读到（掉线），不妨碍只在一个号里有的');
+  chats.a2.push(chat('Done', '33700000001'));
+  check(/有 2 个对话对得上「Done」：Done（Sales DE，\+491555555555）、Done（Sales FR，\+33700000001）。请写明 account/.test(await err(wa.messages('Done'))) && /有 2 个对话/.test(await err(wa.open('Done'))), '两个号里都有这个人：列出来，不猜');
+  chats.a2.pop();
+  const drafts = [[{ chat: 'Done', text: 'Hi' }], ['Done', 'Hi'], ['Done', { text: 'Hi' }]];
+  for (const d of drafts) await wa.draft(...d);
+  check(st.calls.filter((x) => x[0] === 'placeDraft').slice(-3).every((x) => eq(x, ['placeDraft', 'a1', 'Done', 'Hi'])), '草稿也一样，三种写法');
+  check(/都没找到「Dnoe」|都没找到「Claire Dubios」。名字相近的：Claire Dubois（Sales FR，\+33612345678）/.test(await err(wa.messages('Claire Dubios'))) && /在哪个号里都没聊过，要写明用哪个号：「Sales DE」「Sales FR」「Sales DE 2」/.test(await err(wa.open('+49 160 1112223'))), '哪个号里都没有：列名字相近的；没聊过的号码要写明用哪个号');
+  check(/没有叫「Sale DE」的账号/.test(await err(wa.chats('Sale DE'))) && (await wa.chats('Claire'))[0].account === 'Sales FR' && /没有叫「Done」的账号.*不知道在哪个号就不写账号：wa\.messages\(\{ chat: "\+491555555555" \}\)/.test(await err(wa.messages('Done', '+491555555555', 5))), '账号名字打错的照样报错，不当成没有这个人');
+
+  // ---------- 没有的，说为什么 ----------
+  check((await wa.chats({ query: 'Claire', unread: true })).length === 0 && /对得上「Claire」、但没有未读的没列：Claire Dubois（Sales FR，\+33612345678）/.test(notes.join()), '加了 unread 才没有的：说明有这个人，只是没有未读');
+  check((await wa.chats({ unread: true })).length === 1 && /没有未读的 \d+ 个没列/.test(notes.join()) && (await wa.chats({ query: 'Clair Duboi' })).length === 0 && /没有对得上「Clair Duboi」的对话（找了 \d+ 个）。名字相近的：Claire Dubois/.test(notes.join()) && (await wa.customers('Nobody')).length === 0 && /没有对得上「Nobody」的客户资料/.test(notes.join()), '只列未读的、名字写错的、没建资料的：都写明');
+  st.msgs = { ok: true, more: true, rest: 60, messages: Array.from({ length: 30 }, () => ({ me: false, at: ago(60), text: 'x' })) };
+  await wa.messages('Done');
+  const told = notes.join();
+  await wa.messages('Done', 5);
+  check(/「Done」更早的还有 60 条没给，要看就把 limit 调大/.test(told) && !/更早的还有/.test(notes.join()), '默认只给 30 条，更早的还有几条写明；自己只要 5 条的不说');
+  st.msgs = null;
+
+  // ---------- 在说过的话里找 ----------
+  let found = await wa.search(['preis', 'hello|zzz']);
+  check(found.length === 11 && found[0].text === 'Preis?' && eq(Object.keys(found[0]), ['account', 'chat', 'number', 'me', 'time', 'text']) && eq(last()[3], ['preis', 'hello', 'zzz']) && /找了 \d+ 个对话里已经载入的 \d+ 条消息/.test(notes.join()) && /没读到：「Sales DE 2」/.test(notes.join()), `在全部号里找字，最近的在前，写明找了多少（${found.length} 条）`);
+  found = await wa.search('hello', { account: 'Sales FR', limit: 1 });
+  check(found.length === 1 && found[0].account === 'Sales FR' && /要写明找什么字/.test(await err(wa.search())) && /要写明找什么字/.test(await err(wa.search('  '))), '只找一个号、只要几条；没写找什么');
+  st.noSearch = 'a1';
+  check((await wa.search('hello')).every((x) => x.account === 'Sales FR') && /没读到：「Sales DE」WhatsApp 页面没有响应/.test(notes.join()) && /没有响应/.test(await err(wa.search('hello', 'Sales DE'))), '有一个号读不到：别的照给，写明哪个没读到');
+  st.noSearch = '';
   const [c0] = await wa.chats('a1', 'Done');
   const [byRow, byName] = [await wa.messages(c0), await wa.messages('a1', 'Done')];
   check(eq(byRow, byName) && /没有「lmit」这个参数/.test(await err(wa.messages({ account: 'a1', chat: 'Done', lmit: 3 }))), 'wa.chats 的一行可以整个传给 wa.messages；参数名写错还是报错');
@@ -315,8 +370,19 @@ async function main() {
   await none([{ account: 'a1', chat: 'Anna Weber', text: 'x' }], /有 2 个对话/, '重名：不猜');
   await none([{ account: 'Sales DE 2', chat: 'Done', text: 'x' }], /要重新扫码/, '掉线的号');
   await none([{ account: 'a1', chat: 'Done', text: ' ' }], /text 是空的/, '没有字');
+  await none([{ chat: 'Jürgen', text: 'x' }], /没有名字正好是「Jürgen」的对话，最像的是「Jürgen Müller」/, '不写账号也不猜名字');
+  await none([{ chat: '+49 160 1112223', text: 'x' }], /要写明用哪个号/, '没聊过的号码要写明用哪个号发');
+  await none([{ target: '@12' }], /用 target 时要写 account/, '点页面上的发送按钮要写哪个号');
+  chats.a2.push(chat('Muted', '33700000002'));
+  await none([{ chat: 'Muted', text: 'x' }], /有 2 个对话对得上「Muted」：.*请写明 account/, '两个号里都有同名的：不发');
+  chats.a2.pop();
+  accounts[1].login = 'unknown';
+  await none([{ chat: 'Muted', text: 'x' }], /「Sales DE」里有「Muted」，但「Sales FR」页面还没加载好.*请写明 account/, '有一个号还没读到：不敢说只有一个，不发');
+  accounts[1].login = 'logged_in';
   await none([{ account: 'a1', chat: 'Done', text: 'x' }, { account: 'a1', chat: '+49 155 5555555', text: 'x' }], /第 2 条和前面的一模一样/, '同一个人同一段写了两遍');
   check(/最多发 20 条，这次有 21 条/.test(await err(send(Array.from({ length: 21 }, (_, i) => ({ account: 'a1', chat: 'Done', text: `${i}` }))))) && /messages 要填/.test(await err(send([]))) && sends().length === n0, '一次太多、没填：说明');
+  s = await send([{ chat: 'Muted', text: 'No account' }, { account: 'None', chat: '+33 6 12 34 56 78', text: 'Sans compte' }]);
+  check(s.ok && eq(sends().slice(-2).sort(), [['a1', '491544444444@c.us', 'No account'], ['a2', '33612345678@c.us', 'Sans compte']].sort()) && /1\. Sales DE，Muted：已发送/.test(s.text), `不写账号：用有这个人的那个号发，写明是哪个号（${s.text.replace(/\n/g, ' | ')}）`);
   Object.assign(st.sent, { Q: 'queued', U: 'unknown', E: new Error('找不到发送按钮，没有发。') });
   s = await send(['Q', 'U', 'E', 'ok'].map((text) => ({ account: 'a1', chat: 'Done', text })));
   check(!s.ok && /1\. .*排队.*不要重发/.test(s.text) && /2\. .*没能确认发出去。不要重发/.test(s.text) && /3\. .*没有发。找不到发送按钮/.test(s.text) && /4\. .*已发送/.test(s.text), `有的没成也接着发后面的，逐条说清（${s.text.replace(/\n/g, ' | ')}）`);
@@ -399,6 +465,7 @@ async function main() {
     [{ id: anna.id, note: 'x', appendNote: 'y' }, /不能和 appendNote/],
     [{ id: anna.id, followUpAt: 'next tuesday' }, /ISO 8601/],
     [{ id: anna.id, followUpAt: '2099-01-01T00:00:00Z' }, /5 年/],
+    [{ id: anna.id, followUpAt: '2024-11-03' }, /2024-11-03 已经过去了，今天是 2026-10-27/],
     [{ id: 'nope', name: 'x' }, /没有 id 为 nope/],
     [{ id: hidden.id, note: 'leak?' }, /没有 id/],
     [{ account: 'Parked', phone: '+49 30 111222', note: 'x' }, /没有叫「Parked」/],
@@ -414,7 +481,7 @@ async function main() {
 
   // ---------- 记录：读了什么、放了什么草稿、改了什么账号 ----------
   const all = log.view().filter((e) => e.text).map((e) => e.text);
-  const words = all.filter((x) => !/^(发给|在「|点了)/.test(x));
+  const words = all.filter((x) => !/^(发给|在「|点了|给「Done」)/.test(x));
   check(all.includes('发给「Claire Dubois」（Sales FR）：Bonjour') && all.filter((x) => /^发给/.test(x) && !/\[文件\]/.test(x)).length === sends().length - 1, '发了什么都有记录，没发成的不记');
   check(eq(words.slice().sort(), ['打开了「+491519998877」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Jürgen Müller」（Sales DE）', '打开了「Messe Berlin Team」（Sales DE）', '给「Jürgen Müller」放了草稿（Sales DE）', '账号「Sales FR」改名为「France」', '删除了账号「France」'].sort()), `打开对话、放草稿、改账号名、删账号都有记录（${words.join('；')}）`);
   {
@@ -447,6 +514,22 @@ async function main() {
   await wa.saveCustomer({ id: anna.id, followUpAt: '2026-12-24T10:00:00Z' });
   log.undo(log.view()[0].id);
   check(store.get(anna.id).followUpAt === ago(60) && store.get(anna.id).reminded === true, '撤销跟进时间后不会补弹提醒');
+  // 只说名字：用聊过的那个对话的号和号码；已经建过的就是改那一位，不改它的名字
+  const jm2 = await wa.saveCustomer({ name: 'Jürgen Müller', note: 'Wants 50 trays' });
+  const kept = store.get(jm2.id).note;
+  store.remove(jm2.id);
+  const jm = await wa.saveCustomer({ name: 'jürgen müller', tags: ['Quoted'] });
+  const jc = store.get(jm.id);
+  check(!jm2.created && kept === 'Wants 50 trays' && jm.created && jc.accountId === 'a1' && /^\+49 ?170 ?1234567$/.test(jc.phone) && jc.name === 'Jürgen Müller', `只给名字也能建客户、改客户，号码从对话里来（${jc.name} ${jc.phone}）`);
+  notes = [];
+  await wa.customers('Emma'); const noOne = notes.join();
+  store.remove(jm.id);
+  await wa.customers('Jürgen Müller');
+  check(/没有对得上「Emma」的客户资料，也没有这个名字的对话/.test(noOne) && /没有客户资料，但有对话：「Jürgen Müller」（Sales DE，\+491701234567）.*wa\.messages\(\{ chat: "Jürgen Müller" \}\)/.test(notes.join()), `没建资料、只聊过天的：说清楚接着用什么（${notes.join()}）`);
+  const [accRow] = await wa.accounts();
+  check((await wa.chats(accRow)).every((c) => c.account === accRow.name) && (await wa.search(['Preis'], accRow)).length === (await wa.search(['Preis'], accRow.name)).length, '把 wa.accounts() 的一行直接当账号传进来也行');
+  const every = (await wa.accounts()).map((x) => x.name);
+  check((await wa.search(['Preis'], every)).length === (await wa.search(['Preis'])).length && (await wa.search(['Preis'], [every[0]])).length === (await wa.search(['Preis'], every[0])).length && /没有叫/.test(await err(wa.search(['Preis'], every.slice(0, 2)))), '账号写成一串：全部号都列上就是全部，只有一个就是那一个');
   const c5 = await wa.saveCustomer({ account: 'a1', name: 'Lukas Weber' });
   check(log.undo(log.view()[0].id).ok && !store.get(c5.id), '撤销新建：客户被删除');
   const c6 = await wa.saveCustomer({ account: 'a1', name: 'Marie Leroy' });

@@ -10,6 +10,7 @@ const PARTITION = 'waswitch-ai-script'; // 只在内存里，不落盘
 const PAGE = `data:text/html,${encodeURIComponent("<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\"><title>script</title>")}`;
 
 const KEEP_MS = 30000;
+const STOPPED = { ok: false, error: '已停止' };
 const FRESH_MS = 500; // 重新加载超过这么久：上一段还在里面死循环，结束它的进程
 
 let ready = null;
@@ -47,11 +48,16 @@ function createSandbox({ uiDir, keepMs = KEEP_MS }) {
     wc.on('will-prevent-unload', (e) => e.preventDefault());
     wc.ipc.on('wa:new', (_e, id) => { b.id = String(id); });
     // 只有这个网页自己能调
-    wc.ipc.handle('wa:call', async (_e, id, name, args) => {
+    const done = async (use, name, args) => { try { return { ok: true, value: await use.call(String(name), JSON.parse(args)) }; } catch (e) { return { ok: false, error: String((e && e.message) || e) }; } };
+    wc.ipc.handle('wa:call', (_e, id, n, name, args) => {
       const use = mine(id);
-      if (!use) return { ok: false, error: '已停止' };
-      try { return { ok: true, value: await use.call(String(name), JSON.parse(args)) }; } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+      if (!use) return STOPPED;
+      const r = done(use, name, args);
+      use.done.set(n, r);
+      return r;
     });
+    // 没写 await 就用结果的：网页停着等，这一次做完才回话。同一个网页发来的按先后到，wa:call 一定在前
+    wc.ipc.on('wa:wait', (e, id, n) => { Promise.resolve(mine(id)?.done.get(n) || STOPPED).then((r) => { if (!wc.isDestroyed()) e.returnValue = r; }); });
     wc.ipc.on('wa:log', (_e, id, text) => mine(id)?.log(String(text)));
     wc.ipc.on('wa:flood', (_e, id) => mine(id)?.flood());
     fresh(b, () => wc.loadURL(PAGE).catch(() => {}));
@@ -97,7 +103,7 @@ function createSandbox({ uiDir, keepMs = KEEP_MS }) {
       const stop = new Promise((_r, reject) => { signal?.addEventListener('abort', () => reject(new Error('已停止')), { once: true }); });
       const late = new Promise((_r, reject) => { timer = setTimeout(() => reject(Object.assign(new Error(`脚本跑了 ${Math.round(timeoutMs / 1000)} 秒还没完，已停下。`), { timeout: true })), timeoutMs); });
       const gone = new Promise((_r, reject) => { b.fail = (why) => reject(new Error(why)); });
-      const work = b.ready.then(() => { b.use = { call, log, flood: () => b.fail('没等结果的调用堆了太多，已停下。每次 wa.xxx 前面加 await。') }; return wc.executeJavaScript(code, false); });
+      const work = b.ready.then(() => { b.use = { call, log, done: new Map(), flood: () => b.fail('没等结果的调用堆了太多，已停下。每次 wa.xxx 前面加 await。') }; return wc.executeJavaScript(code, false); });
       const r = await Promise.race([work, late, gone, stop]);
       stuck = false;
       if (r && r.missed) missed?.(r.missed);

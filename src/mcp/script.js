@@ -33,16 +33,19 @@ function table(rows) {
   return out.length < plain.length ? out : plain;
 }
 
-// 脚本里常见的两种写错，都不报错、结果却是空的，AI 会当成真的没有：忘了 await；字段名记错（c.name，其实叫 chat）。
-// 前一种报错；后一种记下来，跑完告诉 AI 有哪些字段。在脚本页面里跑，不能用外面的东西
+// 脚本里常见的两种写错，都不报错、结果却是空的，AI 会当成真的没有：忘了 await；字段名记错（c.unreadCount，其实叫 unread）。
+// 前一种照样能用（later）；后一种记下来，跑完告诉 AI 有哪些字段。在脚本页面里跑，不能用外面的东西
 function helpers() {
   const missed = new Map(); // 函数名.字段 -> 有的字段
   const protos = new WeakSet();
+  // 说的就是同一样东西的叫法：照样给，不算记错
+  const ALSO = { name: 'chat', phone: 'number', number: 'phone', body: 'text', message: 'text', content: 'text', fromMe: 'me' };
   const field = (k) => typeof k === 'string' && !/^\d+$/.test(k) && k !== 'then' && k !== 'toJSON';
   // 结果本身不包：它还是普通的对象，排序、放进 Set、复制、冻结都照常。只换它的原型：自己没有的字段才会问到原型，在那里记下来
   const proto = (base, name, list, have) => {
     const added = new Set(); // 脚本自己加的字段（c.done = true），再读不算记错
     const p = new Proxy(Object.create(base), { get: (t, k, self) => {
+      if (!list && !have.has(k) && !added.has(k) && Object.hasOwn(ALSO, k) && have.has(ALSO[k])) return self[ALSO[k]];
       if (field(k) && !(k in t) && !added.has(k) && (list || !have.has(k))) missed.set(`${name}.${k}`, { name, key: k, list, have: [...have] });
       return Reflect.get(t, k, self);
     }, set: (t, k, v, self) => {
@@ -65,11 +68,24 @@ function helpers() {
     return v;
   };
   const row = (x, name, p) => { for (const [k, y] of Object.entries(x)) watch(y, `${name}.${k}`); Object.setPrototypeOf(x, p); };
-  const later = (promise, name) => new Proxy(promise, { get: (t, k) => {
-    if (k === 'then' || k === 'catch' || k === 'finally') return t[k].bind(t);
-    if (k === 'constructor' || k === Symbol.toStringTag || k === Symbol.toPrimitive) return t[k];
-    throw new Error(`wa.${name}(…) 前面要加 await，不然拿到的还不是结果。`);
-  } });
+  // wa.xxx() 给的：写了 await 就是平常的 Promise；没写、直接用结果的（.length、.map、for…of、拼进字里），停下来等到结果（sync）再给
+  const later = (promise, sync) => {
+    const get = (_t, k) => {
+      if (k === 'then' || k === 'catch' || k === 'finally') return promise[k].bind(promise);
+      if (k === 'constructor' || k === Symbol.toStringTag) return promise[k];
+      const v = sync();
+      if (k === 'toJSON') return () => v;
+      if (k === Symbol.toPrimitive) return () => (v && typeof v === 'object' ? String(v) : v);
+      if (k === Symbol.isConcatSpreadable) return Array.isArray(v);
+      return typeof v[k] === 'function' ? v[k].bind(v) : v[k];
+    };
+    return new Proxy({}, {
+      get,
+      has: (_t, k) => k in Object(sync()),
+      ownKeys: () => Object.keys(Object(sync())),
+      getOwnPropertyDescriptor: (_t, k) => { const d = Object.getOwnPropertyDescriptor(Object(sync()), k); return d && { ...d, configurable: true }; },
+    });
+  };
   // 结果里还有没等的（return list.map(async …)）：等完再给
   const settle = async (v, depth = 0) => {
     const x = await v;
@@ -107,15 +123,33 @@ function compile(source) {
   const { missed, watch, later, settle } = (${helpers})();
   const notes = () => [...missed.values()].slice(0, 10);
   const print = (...a) => { box.log(a.map(show).join(' ')); };
-  const wa = new Proxy(Object.create(null), { get: (_t, name) => (typeof name !== 'string' || name === 'then' ? undefined : (...args) => later((async () => {
-    const r = await box.call(name, JSON.stringify(args));
-    if (!r.ok) throw new Error(r.error);
-    return watch(r.value, name);
-  })(), name)) });
+  const busy = new Set(); // 还没做完的调用
+  const lost = new Map(); // 没人接的错：wa.open(…) 前面没写 await，又没用它的结果
+  addEventListener('unhandledrejection', (e) => { lost.set(e.promise, e.reason); });
+  addEventListener('rejectionhandled', (e) => { lost.delete(e.promise); });
+  let n = 0;
+  const wa = new Proxy(Object.create(null), { get: (_t, name) => (typeof name !== 'string' || name === 'then' ? undefined : (...args) => {
+    const at = n += 1;
+    let got = null; // 只认第一次拿到的，同一次调用的结果是同一个
+    const open = (r) => { got ||= r.ok ? { v: watch(r.value, name) } : { e: new Error(r.error) }; if (got.e) throw got.e; return got.v; };
+    const raw = box.call(at, name, JSON.stringify(args));
+    const p = raw.then(open);
+    if (name !== 'waitFor') { busy.add(raw); raw.then(() => busy.delete(raw)); } // 等两样东西、先到的算（race）：另一样不用等
+    return later(p, () => { p.catch(() => {}); busy.delete(raw); return open(got ? null : box.wait(at)); });
+  }) });
   const console = { log: print, info: print, warn: print, error: print, debug: print, table: print };
   try {
     let v = await (${fn})();
     if (typeof v === 'function') v = await v();
+    // 脚本返回了，还有没等的调用：等它们做完，不能做到一半就丢下。forEach 里的 async 就是这样，返回的那句话里已经少了它们的结果。
+    // 返回以后还不停地调用的（定时器、死循环）不等
+    const loose = (x, d = 0) => !!x && typeof x === 'object' && (typeof x.then === 'function' || (d < 4 && Object.values(x).some((y) => loose(y, d + 1))));
+    const left = busy.size && !loose(v);
+    const from = n;
+    while (busy.size && n - from < 500) { await Promise.all(busy); await new Promise((r) => { setTimeout(r); }); }
+    if (left || lost.size) await new Promise((r) => { setTimeout(r, 20); }); // 浏览器过一会儿才说哪个错没人接、后来又接了
+    if (lost.size) throw [...lost.values()][0];
+    if (left && v !== undefined) print('注意：脚本返回时还有 wa 调用没做完，返回的结果里可能少了它们的。forEach 不等 async，改用 for…of。');
     const seen = notes(); // 下面写成文字时也会读字段，那时的不算
     v = await settle(v);
     return { ok: true, missed: seen, value: v === undefined ? undefined : Array.isArray(v) && v.length && v.every((x) => x && typeof x === 'object') ? cut(table(v)) : cut(show(v)) };

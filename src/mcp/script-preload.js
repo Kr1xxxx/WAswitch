@@ -31,22 +31,26 @@ function log(text) {
 let busy = 0;
 let flooded = false;
 const waiting = [];
-function next() {
-  while (busy < MAX_BUSY && waiting.length) {
-    const { name, args, done } = waiting.shift();
-    busy += 1;
-    ipcRenderer.invoke('wa:call', ID, name, args).then(done, (e) => done({ ok: false, error: String((e && e.message) || e) })).finally(() => { busy -= 1; next(); });
-  }
+function send({ n, name, args, done }) {
+  busy += 1;
+  ipcRenderer.invoke('wa:call', ID, n, name, args).then(done, (e) => done({ ok: false, error: String((e && e.message) || e) })).finally(() => { busy -= 1; next(); });
 }
-// args 是 JSON 文字
-function call(name, args) {
+function next() { while (busy < MAX_BUSY && waiting.length) send(waiting.shift()); }
+// n 是第几次调用；args 是 JSON 文字
+function call(n, name, args) {
   if (String(args).length > MAX_ARGS) return Promise.resolve({ ok: false, error: '参数太长。' });
   if (waiting.length >= MAX_WAITING) {
     if (!flooded) ipcRenderer.send('wa:flood', ID);
     flooded = true;
     return new Promise(() => {});
   }
-  return new Promise((done) => { waiting.push({ name: String(name), args: String(args), done }); next(); });
+  return new Promise((done) => { waiting.push({ n: Number(n), name: String(name), args: String(args), done }); next(); });
+}
+// 脚本没写 await 就用第 n 次调用的结果：停在这里等到它（script.js 的 later）。只卡住这个网页自己的进程
+function wait(n) {
+  const i = waiting.findIndex((x) => x.n === n);
+  if (i >= 0) send(...waiting.splice(i, 1)); // 还在排队：先发出去，不然等不到
+  return ipcRenderer.sendSync('wa:wait', ID, Number(n));
 }
 
-contextBridge.exposeInMainWorld('__wa', { call, log });
+contextBridge.exposeInMainWorld('__wa', { call, wait, log });
