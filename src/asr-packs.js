@@ -8,7 +8,8 @@ const path = require('path');
 const crypto = require('crypto');
 
 const COMMIT = 'c2e03f26442ab2e4b9e14c3919a85eede2f86d84'; // github.com/dkaraush/tinyasr，2026-12-29
-const BASE = `https://raw.githubusercontent.com/dkaraush/tinyasr/${COMMIT}/models/`;
+const ROOT = `https://raw.githubusercontent.com/dkaraush/tinyasr/${COMMIT}/`;
+const BASE = `${ROOT}models/`;
 const BUILTIN = 'en-es-it-pt.tzf.gz';
 const STALL_MS = 30000; // 这么久没收到新数据就断开，算没下成（网络半路卡住时不会一直「下载中」）
 
@@ -52,6 +53,15 @@ const PACKS = [
   ['vi.tzf.gz', 36794081, '3181dd5e2382c447fb09e204b90dd43f5cf93d44dab32ee20bb2b162cee139bb'],
   ['yue.tzf.gz', 39728127, '8e7cce5aed5c546930259bb7f0eb5073b72194c2a403775b5b30e00c32fec29e'],
   ['zh.tzf.gz', 37248441, '5c381dab6ed388ac485c957835e3fe0d67edaebf00c98163b0666dabab478eea'],
+];
+
+// 语言包以外、每次都要用的文件（安装包带着）：坏了或被删了，自检时从同一个提交再下一份放到 userDir。[文件名, 字节数, sha256, 在仓库里的文件夹]
+const CORE = [
+  ['tinylid.bin.gz', 3878012, '3c5a84e8ef21c8245f07a9fe1f3ea2c0bf1366b2a2db7ecc26668d491ecf8e79', 'models/'],
+  ['silero_vad.onnx.gz', 1936861, '4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13', 'models/'],
+  ['tinypar.tpar.gz', 714848, 'e8b35212b43fd673de7fd86ced813fe44a2b126132a52b1c394d227e04917f4c', 'models/'],
+  ['tinyasr.wasm', 885977, 'feaf674f85b66ff80243397f3c10f103d5eef92ffae277490601ea45af2eb0e7', 'web/'],
+  ['tinyasr-relaxed.wasm', 881201, '02f5b68c069a71596817992adfdfeb1657e979b39fdb9463c48ecbef7acf1e1d', 'web/'],
 ];
 
 const NAMES = {
@@ -151,6 +161,9 @@ function packOf(code) {
   return hit.length ? hit[0][0] : null;
 }
 const infoOf = (file) => PACKS.find((p) => p[0] === file) || null;
+// 语言包和每次都要用的文件都算（自检、修复用）
+const fileInfo = (file) => infoOf(file) || CORE.find((p) => p[0] === file) || null;
+const urlOf = (file) => { const c = CORE.find((p) => p[0] === file); return c ? ROOT + c[3] + file : BASE + file; };
 
 class AsrPacks {
   // opts: { builtinDir, userDir, fetch(url, init) -> Response, fallback?(url, init) -> Response（没有可借的代理时抛 no_proxy），
@@ -189,10 +202,11 @@ class AsrPacks {
   }
 
   // 点「下载」：已经在下的不重复下。-> { ok: true } 或 { error }
-  download(file) {
-    const info = infoOf(file);
+  // force（自检修复用）：内置的那份坏了也照样下一份放到 userDir，每次都要用的文件也能下
+  download(file, { force = false } = {}) {
+    const info = force ? fileInfo(file) : infoOf(file);
     if (!info) return Promise.resolve({ error: '没有这个语言包' });
-    if (this.has(file)) return Promise.resolve({ ok: true });
+    if (!force && this.has(file)) return Promise.resolve({ ok: true });
     const had = this.jobs.get(file);
     if (had) return had.promise;
     const job = { got: 0, size: info[1], ctl: new AbortController(), last: 0 };
@@ -239,7 +253,7 @@ class AsrPacks {
     const kick = () => { clearTimeout(timer); timer = setTimeout(() => { job.stalled = true; job.ctl.abort(); }, this.stallMs); };
     kick();
     let res;
-    try { res = await fetcher(BASE + file, { signal: job.ctl.signal, redirect: 'follow', cache: 'no-store' }); } catch (e) { clearTimeout(timer); throw e; }
+    try { res = await fetcher(urlOf(file), { signal: job.ctl.signal, redirect: 'follow', cache: 'no-store' }); } catch (e) { clearTimeout(timer); throw e; }
     if (!res || !res.ok || !res.body) { clearTimeout(timer); throw Object.assign(new Error(`HTTP ${res && res.status}`), { http: res && res.status }); }
     const hash = crypto.createHash('sha256');
     const out = fs.openSync(part, 'w');
@@ -273,6 +287,41 @@ class AsrPacks {
     }
   }
 
+  // 转文字的线程用的是哪一份：先找 userDir，再找内置的（和 local-asr-worker.js 的 find 一样）
+  where(file) {
+    for (const d of [this.userDir, this.builtinDir]) {
+      if (!d) continue;
+      const f = path.join(d, file);
+      if (fs.existsSync(f)) return f;
+    }
+    return '';
+  }
+
+  // 自检：这个文件（线程会用的那一份）对不对。-> 'ok' | 'bad'（大小或 sha256 对不上、读不出） | 'missing'
+  async verify(file) {
+    const info = fileInfo(file);
+    const f = this.where(file);
+    if (!info || !f) return 'missing';
+    try {
+      if (fs.statSync(f).size !== info[1]) return 'bad';
+      const hash = crypto.createHash('sha256');
+      await new Promise((ok, no) => fs.createReadStream(f).on('data', (c) => hash.update(c)).on('end', ok).on('error', no));
+      return hash.digest('hex') === info[2] ? 'ok' : 'bad';
+    } catch { return 'bad'; }
+  }
+
+  // 上次退出时没下完留下的 .part（正在下的不动）
+  clean() {
+    let names = [];
+    try { names = fs.readdirSync(this.userDir); } catch { return 0; }
+    let n = 0;
+    for (const f of names) {
+      if (!f.endsWith('.part') || this.jobs.has(f.slice(0, -5))) continue;
+      try { fs.unlinkSync(path.join(this.userDir, f)); n += 1; } catch {}
+    }
+    return n;
+  }
+
   // 删掉下载过的（只删 userDir 里的，内置的在安装文件夹里不动）
   remove(file) {
     if (!infoOf(file)) return false;
@@ -300,4 +349,4 @@ function downloadText(e) {
   return '网络不通，请检查网络后重试';
 }
 
-module.exports = { AsrPacks, STALL_MS, PACKS, NAMES, COMMON, BUILTIN, BASE, COMMIT, packOf, packName, nameOf, langsOf, mb };
+module.exports = { AsrPacks, STALL_MS, CORE, fileInfo, PACKS, NAMES, COMMON, BUILTIN, BASE, COMMIT, packOf, packName, nameOf, langsOf, mb };

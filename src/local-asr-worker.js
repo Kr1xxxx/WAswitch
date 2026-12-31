@@ -1,16 +1,18 @@
 // 本机语音转文字的后台线程（worker_threads，由 local-asr.js 起）：跑 TinyASR 的 WebAssembly 版，不联网。
 // 不 require 本仓库别的文件：主进程把这段代码读出来用 eval 起线程（打进 asar 也能读）。
-// 收：{ type: 'init', dirs, known（能下载到的所有语言） }（先内置的 asr/，再用户下载的）一次；{ type: 'run', id, pcm: Float32Array（16 kHz 单声道，[-1, 1]） }
+// 收：{ type: 'init', dirs, known（能下载到的所有语言）, plain（不用 relaxed SIMD 那份） }（先用户下载的，再内置的 asr/：
+//   内置的文件坏了时，修好的那份放在用户的文件夹里，先找到它）一次；{ type: 'run', id, pcm: Float32Array（16 kHz 单声道，[-1, 1]） }
 // 回：{ type: 'ready', langs } / { type: 'fail', error }；{ type: 'done', id, text, lang, ms } / { type: 'done', id, kind, error, lang? }
-// 模型：第一个文件夹里的 tinylid.bin.gz（听是哪种语言）、silero_vad.onnx.gz（哪里在说话）、tinypar.tpar.gz（分段）、
-// 每个语言包 <语言>-<语言>….tzf.gz（文件名就是它会的语言）。语言包第一次用到才解压载入，之后一直留着，线程关掉才放
+// 模型：tinylid.bin.gz（听是哪种语言）、silero_vad.onnx.gz（哪里在说话）、tinypar.tpar.gz（分段）、
+// 每个语言包 <语言>-<语言>….tzf.gz（文件名就是它会的语言）。每个文件按 dirs 的顺序找，用找到的第一份。
+// 语言包第一次用到才解压载入，一次只留一个
 const { parentPort } = require('worker_threads');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
 let ex = null; // WebAssembly 的导出
-let dir = ''; // 内置模型所在的文件夹
+let dirs = []; // 按顺序找模型文件的文件夹
 const packDir = new Map(); // 语言包文件名 -> 所在文件夹
 let vad = null; // silero_vad.onnx 的字节（每个语言包载入时要一份）
 let para = null;
@@ -45,23 +47,28 @@ function floats(a) {
   new Float32Array(ex.memory.buffer, p, a.length).set(a);
   return [p, a.length * 4];
 }
-const gz = (name) => zlib.gunzipSync(fs.readFileSync(path.join(dir, name)));
+// 一个文件在哪：按 dirs 的顺序，第一个有这个文件的
+function find(name) {
+  for (const d of dirs) { const f = path.join(d, name); if (fs.existsSync(f)) return f; }
+  return path.join(dirs[0] || '.', name);
+}
+const gz = (name) => zlib.gunzipSync(fs.readFileSync(find(name)));
 
-// 有 relaxed SIMD 的用快的那份（同样的结果），没有就用普通的
-function instantiate() {
+// 有 relaxed SIMD 的用快的那份（同样的结果），没有就用普通的；plain：反复出错后只用普通的那份（更稳）
+function instantiate(plain) {
   const imports = { env: { now: () => performance.now() / 1000 } };
-  for (const f of ['tinyasr-relaxed.wasm', 'tinyasr.wasm']) {
+  for (const f of plain ? ['tinyasr.wasm'] : ['tinyasr-relaxed.wasm', 'tinyasr.wasm']) {
     let mod;
-    try { mod = new WebAssembly.Module(fs.readFileSync(path.join(dir, f))); } catch { continue; }
+    try { mod = new WebAssembly.Module(fs.readFileSync(find(f))); } catch { continue; }
     return new WebAssembly.Instance(mod, imports).exports;
   }
   throw new Error('no_wasm');
 }
 
-function init(dirs, all) {
-  dir = dirs[0];
+function init(list, all, plain) {
+  dirs = list;
   for (const l of all) known.add(base(l));
-  ex = instantiate();
+  ex = instantiate(plain);
   vad = gz('silero_vad.onnx.gz');
   try { para = gz('tinypar.tpar.gz'); } catch { para = null; }
   const b = put(gz('tinylid.bin.gz'));
@@ -72,7 +79,7 @@ function init(dirs, all) {
   ex.tinylid_set_vad(lid, v[0], v[1]);
   free(v);
   const files = [];
-  for (const d of dirs) {
+  for (const d of list) {
     let names = [];
     try { names = fs.readdirSync(d); } catch { continue; }
     for (const f of names) if (/^[a-z]{2,3}(-[a-z]{2,3})*\.tzf\.gz$/i.test(f) && !packDir.has(f)) { packDir.set(f, d); files.push(f); }
@@ -191,7 +198,7 @@ function run({ id, pcm }) {
 parentPort.on('message', (msg) => {
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'init') {
-    try { parentPort.postMessage({ type: 'ready', langs: init((Array.isArray(msg.dirs) ? msg.dirs : []).map(String), Array.isArray(msg.known) ? msg.known : []) }); } catch (e) { parentPort.postMessage({ type: 'fail', error: String((e && e.message) || e) }); }
+    try { parentPort.postMessage({ type: 'ready', langs: init((Array.isArray(msg.dirs) ? msg.dirs : []).map(String), Array.isArray(msg.known) ? msg.known : [], msg.plain === true) }); } catch (e) { parentPort.postMessage({ type: 'fail', error: String((e && e.message) || e) }); }
     return;
   }
   if (msg.type === 'run') {
