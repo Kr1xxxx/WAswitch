@@ -1229,6 +1229,10 @@ const TR_CSS = (K) => [
   `[data-wasw-tr] { --hair: 1px; --fs-s: ${K.fsS}; --fs-m: ${K.fsM}; --r-s: ${K.rS}; display: block; margin-top: 6px; padding-top: 6px; border-top: var(--hair) solid ${K.line}; color: ${K.text}; font-size: var(--fs-m); font-weight: 400; line-height: 1.55; text-align: start; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }`,
   '@media (min-resolution: 2dppx) { [data-wasw-tr] { --hair: .5px; } }',
   `[data-wasw-tr] [data-wasw-bad] { color: ${K.bad}; }`,
+  // 语音：转出来的原文在上（和文字消息的正文一样深），下面一道细线，再下面是译文
+  '[data-wasw-tr][data-wasw-voice] { margin-top: 4px; padding-top: 0; border-top: 0; }',
+  `[data-wasw-tr] [data-wasw-src] { color: ${K.strong}; padding-bottom: 6px; margin-bottom: 6px; border-bottom: var(--hair) solid ${K.line}; }`,
+  '[data-wasw-tr] [data-wasw-src][data-wasw-solo] { padding-bottom: 0; margin-bottom: 0; border-bottom: 0; }',
   `[data-wasw-tr] [data-wasw-warn] { margin-top: 4px; padding: 3px 6px; border: var(--hair) solid ${K.warnLine}; border-radius: var(--r-s); background: ${K.warnBg}; color: ${K.warn}; font-size: var(--fs-s); line-height: 1.45; user-select: none; }`,
   `[data-wasw-tr] button { font-family: inherit; font-size: var(--fs-s); line-height: 16px; padding: 2px 8px; margin: 0; border: 0; border-radius: var(--r-s); cursor: pointer; vertical-align: baseline; white-space: nowrap; background: ${K.btn}; color: ${K.strong}; }`,
   `[data-wasw-tr] button:hover { background: ${K.btnHover}; }`,
@@ -1429,7 +1433,7 @@ const PAINT_CODE = (list, look) => `(() => {
     for (const c of anchor.parent.children) if (c.hasAttribute('data-wasw-tr')) { node = c; break; }
     // WhatsApp 换了正文块（比如展开「阅读更多」后重建）时，旧块可能还挂在这条消息的别处：只留一块
     for (const x of msg.querySelectorAll('[data-wasw-tr]')) if (x !== node) { x.remove(); changed = true; }
-    const sig = [e.k, e.t, e.b, e.h, e.c || 0, e.o ? 1 : 0, e.w || ''].join('|');
+    const sig = [e.k, e.t, e.b, e.h, e.c || 0, e.o ? 1 : 0, e.w || '', e.s || ''].join('|');
     if (node && node.getAttribute('data-sig') === sig) continue;
     if (!node) {
       node = document.createElement('div');
@@ -1438,8 +1442,17 @@ const PAINT_CODE = (list, look) => `(() => {
     }
     node.setAttribute('data-sig', sig);
     const kids = [];
+    // 语音转出来的原文（s）：先原文，再译文；只有原文（中文语音不用翻）时下面不画线
+    if (e.s) {
+      node.setAttribute('data-wasw-voice', '');
+      const src = document.createElement('div');
+      src.setAttribute('data-wasw-src', '');
+      if (e.k === 'done' && !e.t) src.setAttribute('data-wasw-solo', '');
+      src.textContent = String(e.s);
+      kids.push(src);
+    } else if (node.hasAttribute('data-wasw-voice')) node.removeAttribute('data-wasw-voice');
     if (e.k === 'done') {
-      kids.push(String(e.t || ''), pencil(e.h, !!e.o));
+      if (e.t) kids.push(String(e.t), pencil(e.h, !!e.o));
       if (e.w) {
         const wn = document.createElement('div');
         wn.setAttribute('data-wasw-warn', '');

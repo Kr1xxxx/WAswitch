@@ -124,7 +124,7 @@ function makeLitePage(id) {
   }
 
   // 一条消息下面的译文：done 译文；busy 翻译中；error 原因 + 重试；manual「翻译」按钮（点了和工作台里点一样）
-  const trSig = (e) => (e ? [e.k, e.t, e.b, e.w || ''].join('\u0001') : '');
+  const trSig = (e) => (e ? [e.k, e.t, e.b, e.w || '', e.s || ''].join('\u0001') : '');
   function trLine(mid, me) {
     const e = !me && trs.get(String(mid));
     if (!e) return null;
@@ -132,10 +132,14 @@ function makeLitePage(id) {
       class: 'lite-tr-btn', type: 'button',
       onclick: (ev) => { ev.currentTarget.disabled = true; clicked.add(String(mid)); window.wa.dockItem(e.h); },
     }, label);
-    if (e.k === 'done') return h('div', { class: 'lite-tr' }, e.t, liteTrPencil(id, String(mid), e.h), e.w ? h('div', { class: 'tr-warn lite-tr-warn' }, e.w) : null);
-    if (e.k === 'busy') return h('div', { class: 'lite-tr' }, e.t);
-    if (e.k === 'error') return h('div', { class: 'lite-tr' }, h('span', { class: 'bad' }, e.t), ' ', btn(e.b));
-    return h('div', { class: 'lite-tr' }, btn(e.b));
+    // 语音转出来的原文（s）：先原文，再译文；只有原文（中文语音不用翻）时下面不画线
+    const solo = e.k === 'done' && !e.t;
+    const src = e.s ? h('div', { class: solo ? 'lite-tr-src solo' : 'lite-tr-src' }, e.s) : null;
+    const cls = e.s ? 'lite-tr voice' : 'lite-tr';
+    if (e.k === 'done') return h('div', { class: cls }, src, e.t || null, e.t ? liteTrPencil(id, String(mid), e.h) : null, e.w ? h('div', { class: 'tr-warn lite-tr-warn' }, e.w) : null);
+    if (e.k === 'busy') return h('div', { class: cls }, src, e.t);
+    if (e.k === 'error') return h('div', { class: cls }, src, h('span', { class: 'bad' }, e.t), ' ', btn(e.b));
+    return h('div', { class: cls }, src, btn(e.b));
   }
 
   // 一张图下面的识图说明：一般的图是灰色小标签「图」+ 一句说明；付款截图是绿色小卡片，下面是有的几项

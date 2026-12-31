@@ -132,6 +132,8 @@ function viaOf(rec) {
 const noWords = (text) => !/\p{L}/u.test(String(text));
 // 不用翻的：没有字（时间、编号、号码、表情），或原文已经是中文（shen 2026-11-02「中文不翻译」）。状态 skip：不翻、不占额度、不显示翻译按钮，只显示原文
 const noTr = (text) => noWords(text) || isChinese(text);
+// 语音转出来的：只有中文才不翻。中文里夹着英文等别的语言的词（比如中英混说）照常翻成中文（shen 2026-12-31「语音必须先做出原文，再做成译文」）
+const noTrVoice = (text) => noWords(text) || (isChinese(text) && !/\p{L}/u.test(String(text).replace(/[\u3400-\u4dbf\u4e00-\u9fff]/g, '')));
 // 骨架：同一条消息两次读到的文字骨架一样，差的只是显示格式（方向符、空格、连字符、引号、表情、问号感叹号、大小写），译文照用。
 // 留字母、数字、货币和数学符号、%；两个数字中间的 - . , : / 也留（1.5 和 15、5:30 和 53:0 不是一回事），各种连字符先归成一种
 const skel = (t) => {
@@ -228,20 +230,23 @@ function inlineWarnText(list) {
 // 在转、在翻时显示的字：点了「下载××」的语音先下语言包
 const busyText = (it) => (typeof it.voice === 'number' && !it.text ? (it.wantBtn ? `${it.wantBtn}中…` : '转文字中…') : '翻译中…');
 
-// 一条消息下面显示什么：k = done（译文）| busy（翻译中）| error（原因 + 重试）| manual（「翻译」按钮）；不用翻的（skip）不显示
+// 一条消息下面显示什么：k = done（译文）| busy（翻译中）| error（原因 + 重试）| manual（「翻译」按钮）；不用翻的（skip）不显示。
+// 语音转出了文字的多带 s：转出来的原文，显示在译文上面（shen 2026-12-31「语音必须先做出原文，再做成译文」）
 function inlineEntry(it) {
   const voice = typeof it.voice === 'number' && !it.text;
+  const said = typeof it.voice === 'number' ? String(it.text || '').trim() : '';
+  const src = said ? { s: said } : {};
   const w = inlineWarnText(it.warn);
-  if (it.state === 'done') return it.tr ? { k: 'done', t: it.tr, ...(w ? { w } : {}) } : null;
+  if (it.state === 'done') return it.tr ? { k: 'done', t: it.tr, ...src, ...(w ? { w } : {}) } : null;
   // 已经有译文、正在纠错或纠错失败：气泡里照旧显示原来的译文（纠错的进度和报错在编辑小窗里）
-  if (it.tr && ['queued', 'running', 'error', 'wait'].includes(it.state)) return { k: 'done', t: it.tr, ...(w ? { w } : {}) };
-  // skip（不翻）：语音转出来的是中文时，直接显示转出来的字（不能看不到）；别的不显示
-  if (it.state === 'skip') return typeof it.voice === 'number' && String(it.text || '').trim() ? { k: 'done', t: it.text } : null;
-  if (it.state === 'queued' || it.state === 'running') return { k: 'busy', t: busyText(it) };
+  if (it.tr && ['queued', 'running', 'error', 'wait'].includes(it.state)) return { k: 'done', t: it.tr, ...src, ...(w ? { w } : {}) };
+  // skip（不翻）：语音转出来的是中文时，只显示转出来的原文（不能看不到）；别的不显示
+  if (it.state === 'skip') return said ? { k: 'done', t: '', s: said } : null;
+  if (it.state === 'queued' || it.state === 'running') return { k: 'busy', t: busyText(it), ...src };
   // 听出是没装的语言：按钮是「下载××」，点了就下，下完接着转（见 manual 的 want）
-  if (it.state === 'error') return { k: 'error', t: it.err || '翻译失败', b: it.errBtn || '重试' };
+  if (it.state === 'error') return { k: 'error', t: it.err || '翻译失败', b: it.errBtn || '重试', ...src };
   const label = voice ? (it.note === 'long' ? '转文字（太长，只转前 5 分钟）' : '转文字') : (it.note === 'long' ? '翻译（太长，不自动翻）' : '翻译');
-  return { k: 'manual', b: label };
+  return { k: 'manual', b: label, ...src };
 }
 
 class FloatCore {
@@ -544,7 +549,7 @@ class FloatCore {
           // 转过、还没翻成的：用存着的文字照常翻，不再转；以前没听出话的显示原因，用户点「重试」才再转
           const heard = this.deps.store && this.deps.store.getHeard ? this.deps.store.getHeard(accId, item.ck, item.k) : null;
           if (heard !== null && !heard.trim()) Object.assign(item, { state: 'error', err: '没听出说的话', errKind: 'empty' });
-          else if (heard !== null) Object.assign(item, { text: heard, state: noTr(heard) ? 'skip' : 'manual' });
+          else if (heard !== null) Object.assign(item, { text: heard, state: noTrVoice(heard) ? 'skip' : 'manual' });
         }
         st.items.set(h, item);
         fresh.push(item);
@@ -1074,7 +1079,7 @@ class FloatCore {
         }
         item.text = v.text.trim().slice(0, 4000);
         heard(item.text); // 先存转出来的文字：翻译失败、重启后不再重转
-        if (noTr(item.text)) { item.state = 'skip'; this.onChange(job.accId); continue; }
+        if (noTrVoice(item.text)) { item.state = 'skip'; this.onChange(job.accId); continue; }
         // 回到翻译队列：用户点的排最前
         item.state = 'queued';
         if (job.manual) this.queue.unshift(job); else this.queue.push(job);
@@ -1301,7 +1306,7 @@ class FloatCore {
       }
       const heard = store && store.getHeard ? store.getHeard(accId, item.ck, item.k) : null;
       if (heard !== null && !heard.trim()) return Object.assign(item, { state: 'error', err: '没听出说的话', errKind: 'empty' });
-      if (heard !== null) return Object.assign(item, { text: heard, state: noTr(heard) ? 'skip' : 'manual' });
+      if (heard !== null) return Object.assign(item, { text: heard, state: noTrVoice(heard) ? 'skip' : 'manual' });
       if (item.voice > VOICE_MAX_S) item.note = 'long';
       return item;
     }
@@ -1355,4 +1360,4 @@ function voiceText(store, accId, dataId) {
   return String((saved && saved.text) || store.getHeard(accId, ck, k) || '').trim();
 }
 
-module.exports = { FloatCore, voiceText, aiMsgs, inlineEntry, busyText, inlineClicks, viaOf, fromLite, liteText, hashOf, chatOf, msgKey, msgHash, noWords, dropGist, PER_MINUTE, BACKFILL, AUTO_MAX_CHARS, VOICE_MAX_S, VOICE_TRIP };
+module.exports = { FloatCore, noTrVoice, voiceText, aiMsgs, inlineEntry, busyText, inlineClicks, viaOf, fromLite, liteText, hashOf, chatOf, msgKey, msgHash, noWords, dropGist, PER_MINUTE, BACKFILL, AUTO_MAX_CHARS, VOICE_MAX_S, VOICE_TRIP };
