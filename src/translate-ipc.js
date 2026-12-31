@@ -13,6 +13,7 @@ const { cssVar } = require('./css-var');
 const webVoice = require('./web-voice');
 const { LocalAsr, asrDir } = require('./local-asr');
 const asrPacks = require('./asr-packs');
+const { AsrDoctor } = require('./asr-doctor');
 const { detectLang } = require('./langdetect');
 const { makeOutTranslate } = require('./outcache');
 const { DraftStore } = require('./drafts');
@@ -320,7 +321,7 @@ function setupTranslateIpc(ctx) {
   // （TinyASR，见 local-asr.js），不发到任何地方。音频只在内存里，不写盘
   const builtinAsr = asrDir({ packaged: app.isPackaged, resources: process.resourcesPath });
   const userAsr = path.join(app.getPath('userData'), 'asr');
-  const localAsr = new LocalAsr({ dirs: [builtinAsr, userAsr], known: asrPacks.PACKS.flatMap(([f]) => asrPacks.langsOf(f)), log: (t) => console.log(t) });
+  const localAsr = new LocalAsr({ dirs: [userAsr, builtinAsr], known: asrPacks.PACKS.flatMap(([f]) => asrPacks.langsOf(f)), log: (t) => console.log(t) });
   const packs = new asrPacks.AsrPacks({
     builtinDir: builtinAsr,
     userDir: userAsr,
@@ -336,6 +337,10 @@ function setupTranslateIpc(ctx) {
       if (floatCore.retryKeyErrors({ kinds: ['lang'], match: now, dailyCap: ctx.translator.load().dailyCap }).length) { pushFloat(); inlineSoon(); }
     },
   });
+  const doctor = new AsrDoctor({ packs, asr: localAsr, log: (t) => console.log(t) });
+  // 软件起来一阵后、空闲时核对一遍（只读文件；坏了才下载）
+  const doctorTimer = setTimeout(() => { doctor.startup().catch(() => {}); }, 90 * 1000);
+  if (doctorTimer.unref) doctorTimer.unref();
   handleShell('asr:packs', () => packs.list());
   // 点「下载」：马上开始下，不等下完就回（进度从 asr:packs 推过去）
   handleShell('asr:download', (file) => { if (typeof file === 'string') packs.download(file); return packs.list(); });
@@ -348,7 +353,8 @@ function setupTranslateIpc(ctx) {
   }
   // 转文字：听出是没装的语言时，告诉界面是哪种、给「下载××」（code 是语言代码）
   async function hear(pcm) {
-    const r = await localAsr.transcribe(pcm);
+    // 线程起不来、出错、卡住：自检（文件坏了重新下、换普通版），修好了再转一次（见 asr-doctor.js）
+    const r = await doctor.transcribe(pcm);
     if (r.kind !== 'lang') return r;
     const name = asrPacks.nameOf(r.lang);
     const pack = asrPacks.packOf(r.lang);

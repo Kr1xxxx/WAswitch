@@ -7,6 +7,8 @@
 //    （下载不占转文字的道），下好再转，没下成可以再点；下好后只重转这种语言的
 // 4) FloatCore 网页号语音：按 data-id 去拿、时长回填、重开不再转、连续 3 条读不到就不再自动读（成功一次恢复）、
 //    超过 5 分钟退回按钮并退额度、一条慢语音不挡后面的文字翻译
+// 5) asr-doctor.js：模型文件坏了、不见了，转文字失败时自己发现、重新下载、再转；文件都对就换普通版 WebAssembly；
+//    10 分钟内只修一次；没说话、没装的语言不算坏；启动后清掉 .part、核对一遍
 // 真的录音转得对不对见 scripts/check-voice.js（要 Electron 界面解码 OGG）。
 // 用法：node scripts/check-asr.js
 const fs = require('fs');
@@ -211,6 +213,10 @@ async function localAsr() {
   const r0 = await p;
   assert.strictEqual(r0.kind, 'empty', JSON.stringify(r0));
   assert(Date.now() - t0 < 15000, `没有干等：${Date.now() - t0} 毫秒`);
+  // 普通版的 WebAssembly（自检换过去的）也能用
+  asr.stop();
+  asr.plain = true;
+  assert.strictEqual((await asr.transcribe(tone(1))).kind, 'empty');
   asr.stop();
   // 模型文件夹不对：报「转文字失败」，不卡住
   const none = new LocalAsr({ dirs: [fs.mkdtempSync(path.join(os.tmpdir(), 'asr-none-'))], log: (t) => logs.push(t) });
@@ -218,6 +224,89 @@ async function localAsr() {
   assert.deepStrictEqual([r.kind, r.error], ['other', '转文字失败']);
   assert.strictEqual(none.worker, null);
   assert(logs.some((t) => t.startsWith('本机转文字起不来')), logs.join('\n'));
+}
+
+// 自检和自己修复（asr-doctor.js）：文件坏了、不见了，从同一个提交再下一份放到 userDir，重起再转；文件都对就换普通版
+async function doctor() {
+  const { AsrDoctor } = require('../src/asr-doctor');
+  const built = fs.mkdtempSync(path.join(os.tmpdir(), 'asr-built-'));
+  for (const f of fs.readdirSync(asrDir())) fs.copyFileSync(path.join(asrDir(), f), path.join(built, f));
+  const user = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'asr-user-')), 'asr');
+  const served = [];
+  const fetch = fakeFetch((u) => { served.push(u.split('/').pop()); return fs.readFileSync(path.join(asrDir(), u.split('/').pop())); });
+  const logs = [];
+  const log = (t) => logs.push(t);
+  const ps = new P.AsrPacks({ builtinDir: built, userDir: user, fetch });
+  const asr = new LocalAsr({ dirs: [user, built], known: P.PACKS.flatMap(([f]) => P.langsOf(f)), log });
+  let clock = 0;
+  const doc = new AsrDoctor({ packs: ps, asr, log, now: () => clock });
+  // 都好好的：核对完什么都不做
+  assert.deepStrictEqual(doc.files().sort(), [...P.CORE.map((c) => c[0]), P.BUILTIN].sort());
+  assert.deepStrictEqual(await doc.check(), []);
+  assert.strictEqual((await doc.transcribe(tone(1))).kind, 'empty');
+  // 语种识别模型坏了（被改了一个字节）：线程起不来 → 自检发现 → 下一份 → 重起再转，这一条照样有结果
+  const lidFile = path.join(built, 'tinylid.bin.gz');
+  const lid = fs.readFileSync(lidFile); lid[lid.length - 20] ^= 0xff; fs.writeFileSync(lidFile, lid);
+  asr.stop();
+  let r = await doc.transcribe(tone(1));
+  assert.strictEqual(r.kind, 'empty', `修好后照常转：${JSON.stringify(r)} ${logs.join('\n')}`);
+  assert.deepStrictEqual(served, ['tinylid.bin.gz'], '只下坏了的那个');
+  assert(served.length === 1 && fs.existsSync(path.join(user, 'tinylid.bin.gz')), '修好的放在 userDir');
+  assert.strictEqual(ps.where('tinylid.bin.gz'), path.join(user, 'tinylid.bin.gz'), '线程先用修好的那份');
+  assert(logs.some((t) => t.includes('tinylid.bin.gz 坏了')) && logs.some((t) => t.includes('修好了')), logs.join('\n'));
+  // 10 分钟内不再修：语言包被删了，这次只报错
+  served.length = 0;
+  fs.unlinkSync(path.join(built, P.BUILTIN));
+  asr.stop();
+  r = await doc.transcribe(tone(1));
+  assert.deepStrictEqual([r.kind, served.length], ['other', 0], '刚修过不再修');
+  // 过了 10 分钟：发现语言包不见了，重新下
+  clock += 11 * 60 * 1000;
+  r = await doc.transcribe(tone(1));
+  assert.strictEqual(r.kind, 'empty', JSON.stringify(r));
+  assert.deepStrictEqual(served, [P.BUILTIN]);
+  // 下不下来（断网）：报错，不重转
+  clock += 11 * 60 * 1000;
+  const vad = path.join(built, 'silero_vad.onnx.gz');
+  fs.writeFileSync(vad, Buffer.alloc(10));
+  const offline = new AsrDoctor({ packs: new P.AsrPacks({ builtinDir: built, userDir: path.join(user, 'x'), fetch: async () => { throw new TypeError('fetch failed'); } }), asr: new LocalAsr({ dirs: [path.join(user, 'x'), built], log }), log, now: () => clock });
+  const h = await offline.heal('start_failed');
+  assert.deepStrictEqual([h.retry, h.did, h.failed.map((f) => f.file).sort(), h.failed[0].error], [false, 'files', [P.BUILTIN, 'silero_vad.onnx.gz', 'tinylid.bin.gz'], '网络不通，请检查网络后重试'], '这个新文件夹里没有修好的 tinylid 和英语包');
+  // 文件都对还是失败：改用普通版的 WebAssembly 再试一次；再失败就不再折腾
+  clock += 11 * 60 * 1000;
+  const fakeAsr = { plain: false, stops: 0, stop() { this.stops += 1; }, reload() {}, n: 0, transcribe() { this.n += 1; return Promise.resolve(this.plain ? { text: 'Hello', seconds: 1, lang: 'en' } : { error: '转文字失败', kind: 'other', detail: 'worker_exit' }); } };
+  const good = new P.AsrPacks({ builtinDir: asrDir(), userDir: path.join(user, 'none'), fetch });
+  const doc2 = new AsrDoctor({ packs: good, asr: fakeAsr, log, now: () => clock });
+  r = await doc2.transcribe(tone(1));
+  assert.deepStrictEqual([r.text, fakeAsr.plain, fakeAsr.stops, fakeAsr.n], ['Hello', true, 1, 2]);
+  clock += 11 * 60 * 1000;
+  fakeAsr.transcribe = () => Promise.resolve({ error: '转文字失败', kind: 'other' });
+  assert.deepStrictEqual(await doc2.heal('again'), { retry: false, did: '' });
+  // 几条一起失败：只修一次
+  clock += 11 * 60 * 1000;
+  const doc3 = new AsrDoctor({ packs: good, asr: { ...fakeAsr, plain: false, stop() {}, transcribe: () => Promise.resolve({ error: '转文字失败', kind: 'other' }) }, log, now: () => clock });
+  const [h1, h2] = await Promise.all([doc3.heal('a'), doc3.heal('b')]);
+  assert.strictEqual(h1, h2, '同一次修复');
+  // 没说话、没装的语言这类不是坏了：不自检
+  const n0 = logs.length;
+  const doc4 = new AsrDoctor({ packs: good, asr: { transcribe: () => Promise.resolve({ error: '没听出说的话', kind: 'empty' }) }, log, now: () => clock });
+  assert.strictEqual((await doc4.transcribe(tone(1))).kind, 'empty');
+  assert.strictEqual(logs.length, n0);
+  // 启动后：清掉没下完的 .part；核对一遍，坏了就修
+  clock += 11 * 60 * 1000;
+  fs.writeFileSync(path.join(user, 'zh.tzf.gz.part'), 'half');
+  const tp = path.join(built, 'tinypar.tpar.gz');
+  fs.unlinkSync(tp);
+  fs.unlinkSync(path.join(user, 'tinylid.bin.gz')); // 修好的那份也删掉，内置的还是坏的
+  served.length = 0;
+  const reloads = [];
+  const doc5 = new AsrDoctor({ packs: new P.AsrPacks({ builtinDir: built, userDir: user, fetch }), asr: { reload: () => reloads.push(1) }, log, now: () => clock });
+  const st = await doc5.startup();
+  assert.deepStrictEqual(st.fixed.sort(), ['silero_vad.onnx.gz', 'tinylid.bin.gz', 'tinypar.tpar.gz']);
+  assert.deepStrictEqual(reloads, [1]);
+  assert(!fs.existsSync(path.join(user, 'zh.tzf.gz.part')), '清掉了 .part');
+  assert.deepStrictEqual(await doc5.check(), []);
+  asr.stop();
 }
 
 // 听出没装的语言：显示「暂不支持德语」和「下载德语」；点了先下语言包（不占转文字的道），下好再转，转好照常翻
@@ -612,5 +701,6 @@ async function webNewIds() {
   await webFlow();
   await webNewIds();
   await langFlow();
-  console.log(`语音转文字自检通过（语言包清单、下载和校验、本机转文字线程、转写后翻译 ${n} 次、存记录不重转、转了没翻成也不重转、额度、重试、补翻、网页号语音、没装的语言一键下载）`);
+  await doctor();
+  console.log(`语音转文字自检通过（语言包清单、下载和校验、本机转文字线程、转写后翻译 ${n} 次、存记录不重转、转了没翻成也不重转、额度、重试、补翻、网页号语音、没装的语言一键下载、自检和自己修复）`);
 })().catch((e) => { console.error(e); process.exit(1); });
