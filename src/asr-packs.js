@@ -153,9 +153,11 @@ function packOf(code) {
 const infoOf = (file) => PACKS.find((p) => p[0] === file) || null;
 
 class AsrPacks {
-  // opts: { builtinDir, userDir, fetch(url, init) -> Response, onChange?(), onReady?(file), log?, stallMs? }
-  constructor({ builtinDir, userDir, fetch, onChange, onReady, log, stallMs = STALL_MS } = {}) {
+  // opts: { builtinDir, userDir, fetch(url, init) -> Response, fallback?(url, init) -> Response（没有可借的代理时抛 no_proxy），
+  //         onChange?(), onReady?(file), log?, stallMs? }
+  constructor({ builtinDir, userDir, fetch, fallback, onChange, onReady, log, stallMs = STALL_MS } = {}) {
     this.stallMs = stallMs;
+    this.fallback = fallback;
     this.builtinDir = builtinDir;
     this.userDir = userDir;
     this.fetch = fetch;
@@ -195,7 +197,7 @@ class AsrPacks {
     if (had) return had.promise;
     const job = { got: 0, size: info[1], ctl: new AbortController(), last: 0 };
     this.errors.delete(file);
-    job.promise = this.fetchOne(file, info, job).then(
+    job.promise = this.attempts(file, info, job).then(
       () => { this.jobs.delete(file); this.onChange(); this.onReady(file); return { ok: true }; },
       (e) => {
         this.jobs.delete(file);
@@ -211,14 +213,33 @@ class AsrPacks {
     return job.promise;
   }
 
-  async fetchOne(file, [, size, sha], job) {
+  // 先走 fetch（系统代理，连不上改直连）；网络不通或卡住时，有 fallback（借一个号的代理）就再下一次
+  async attempts(file, info, job) {
+    let first = null;
+    for (const f of [this.fetch, this.fallback]) {
+      if (typeof f !== 'function') continue;
+      if (first) {
+        if (!retryable(first, job)) break;
+        Object.assign(job, { ctl: new AbortController(), got: 0, last: 0, stalled: false });
+        this.onChange();
+      }
+      try { await this.fetchOne(file, info, job, f); return; } catch (e) {
+        if (!first) { first = e; continue; }
+        if (e && e.message === 'no_proxy') break; // 没有设了代理的号：报第一次的原因
+        throw e;
+      }
+    }
+    throw first;
+  }
+
+  async fetchOne(file, [, size, sha], job, fetcher = this.fetch) {
     fs.mkdirSync(this.userDir, { recursive: true });
     const part = path.join(this.userDir, `${file}.part`);
     let timer = null;
     const kick = () => { clearTimeout(timer); timer = setTimeout(() => { job.stalled = true; job.ctl.abort(); }, this.stallMs); };
     kick();
     let res;
-    try { res = await this.fetch(BASE + file, { signal: job.ctl.signal, redirect: 'follow', cache: 'no-store' }); } catch (e) { clearTimeout(timer); throw e; }
+    try { res = await fetcher(BASE + file, { signal: job.ctl.signal, redirect: 'follow', cache: 'no-store' }); } catch (e) { clearTimeout(timer); throw e; }
     if (!res || !res.ok || !res.body) { clearTimeout(timer); throw Object.assign(new Error(`HTTP ${res && res.status}`), { http: res && res.status }); }
     const hash = crypto.createHash('sha256');
     const out = fs.openSync(part, 'w');
@@ -264,6 +285,13 @@ class AsrPacks {
 }
 
 const rank = (file) => { const i = COMMON.indexOf(file); return i < 0 ? 99 : i; };
+
+// 换一条路再下有没有用：网络不通、卡住才换；用户取消、文件不对、磁盘满、网站回了错误码都不换
+function retryable(e, job) {
+  if (job.ctl.signal.aborted && !job.stalled) return false;
+  if (job.stalled) return true;
+  return !(e && (e.http || e.code === 'ENOSPC' || e.message === 'bad_hash' || e.message === 'too_big'));
+}
 
 function downloadText(e) {
   if (e && e.code === 'ENOSPC') return '磁盘空间不足';

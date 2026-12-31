@@ -1,6 +1,6 @@
 // 语音转文字自检（不发真实请求）：
 // 1) asr-packs.js：语言清单（38 个包，每种语言找得到包和中文名）、下载（假的网络，流式写盘，核对大小和 sha256，
-//    对不上不留文件、同一个包不重复下、下着点删除就取消、半路卡住 30 秒没数据就断开）、设置页列表（内置、下载中、已下载、没下）、删除
+//    对不上不留文件、同一个包不重复下、下着点删除就取消、半路卡住 30 秒没数据就断开、连不上时借号的代理再下一次）、设置页列表（内置、下载中、已下载、没下）、删除
 // 2) local-asr.js：本机转文字的线程（空的语音、没有说话的声音 → 没听出说的话；一次一条；关掉后再转会重起；起到一半被关掉马上重起）
 // 3) FloatCore：轻量号语音行显示、自动转写后翻译、按「voice:+消息编号」存（重开不再转）、没开自动只给按钮、失败可重试、
 //    超过 5 分钟不自动转、更早的语音不在后台补、自己发的语音不显示；听出没装的语言给「下载××」，点了先下语言包
@@ -153,6 +153,34 @@ async function packs() {
     fetch: (url, init) => new Promise((ok, no) => init.signal.addEventListener('abort', () => no(Object.assign(new Error('aborted'), { name: 'AbortError' })))) });
   assert.deepStrictEqual(await silent.download(P.BUILTIN), { error: '网络不通，请检查网络后重试' });
   assert.strictEqual(P.STALL_MS, 30000);
+  // 系统代理和直连都连不上（国内连 GitHub 常见）：借号的代理再下一次
+  const viaCalls = [];
+  const via = fakeFetch(() => real);
+  const fb = new P.AsrPacks({ builtinDir: empty, userDir: user, fetch: async () => { throw new TypeError('fetch failed'); }, fallback: (u, o) => { viaCalls.push(u); return via(u, o); } });
+  assert.deepStrictEqual(await fb.download(P.BUILTIN), { ok: true });
+  assert.deepStrictEqual(viaCalls, [P.BASE + P.BUILTIN]);
+  assert.strictEqual(fb.has(P.BUILTIN), true);
+  fs.unlinkSync(path.join(user, P.BUILTIN));
+  // 卡住也换路
+  viaCalls.length = 0;
+  const fb2 = new P.AsrPacks({ builtinDir: empty, userDir: user, fetch: hang, stallMs: 200, fallback: (u, o) => { viaCalls.push(u); return via(u, o); } });
+  assert.deepStrictEqual(await fb2.download(P.BUILTIN), { ok: true });
+  assert.strictEqual(viaCalls.length, 1);
+  fs.unlinkSync(path.join(user, P.BUILTIN));
+  // 网站回了错误码、文件不对：不换路
+  viaCalls.length = 0;
+  for (const bad2 of [404, Buffer.from(bad)]) {
+    const fb3 = new P.AsrPacks({ builtinDir: empty, userDir: user, fetch: fakeFetch(() => bad2), fallback: (u, o) => { viaCalls.push(u); return via(u, o); } });
+    assert((await fb3.download(P.BUILTIN)).error);
+  }
+  assert.strictEqual(viaCalls.length, 0, '只在连不上时换路');
+  // 没有设了代理的号：报第一次的原因
+  const fb4 = new P.AsrPacks({ builtinDir: empty, userDir: user, fetch: async () => { throw new TypeError('fetch failed'); }, fallback: async () => { throw new Error('no_proxy'); } });
+  assert.deepStrictEqual(await fb4.download(P.BUILTIN), { error: '网络不通，请检查网络后重试' });
+  // 借的代理也不通
+  const fb5 = new P.AsrPacks({ builtinDir: empty, userDir: user, fetch: async () => { throw new TypeError('fetch failed'); }, fallback: async () => { throw new TypeError('proxy failed'); } });
+  assert.deepStrictEqual(await fb5.download(P.BUILTIN), { error: '网络不通，请检查网络后重试' });
+  assert.deepStrictEqual(fs.readdirSync(user), []);
   // 磁盘满了
   const full = new P.AsrPacks({ builtinDir: empty, userDir: user, fetch: async () => { throw Object.assign(new Error('nospace'), { code: 'ENOSPC' }); } });
   assert.deepStrictEqual(await full.download('zh.tzf.gz'), { error: '磁盘空间不足' });

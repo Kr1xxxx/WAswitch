@@ -325,6 +325,7 @@ function setupTranslateIpc(ctx) {
     builtinDir: builtinAsr,
     userDir: userAsr,
     fetch: (url, init) => ctx.cloudFetch(url, init),
+    fallback: ctx.proxyFetch ? (url, init) => ctx.proxyFetch(url, init) : undefined,
     log: (t) => console.warn(t),
     onChange: () => { const wc = ctx.shellView && ctx.shellView.webContents; if (wc && !wc.isDestroyed()) wc.send('asr:packs', packs.list()); },
     // 下好一个语言包：转文字的线程重新看有哪些语言；之前因为这种语言「暂不支持」的语音重转一次

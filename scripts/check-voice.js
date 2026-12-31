@@ -3,6 +3,7 @@
 //    界面解码成 16 kHz 单声道 16 位还回来（Int16Array 经 IPC 原样到主进程）
 // 1b) 真的录音（scripts/fixtures/asr）走完整条链路：界面解码 → 本机转文字（local-asr.js，Electron 主进程里的线程，只用安装包带的 asr/）：
 //    英语转对；德语没装，说「没有这种语言」并带上 de；单音不是说话，「没听出说的话」
+// 1c) 借号的代理下载语言包（proxy.fetchVia）：本机假代理要密码，下得完整；网站回 404 不算下好；下到一半能断开
 // 2) 翻译页语音行：「语音 0:23」「转文字」「转文字中…」、转好后译文和可展开的原文、报错和「重试」、没装的语言「下载德语」；350px 宽的工作台里不换行、不被裁
 // 用法：xvfb-run -a npx electron --no-sandbox scripts/check-voice.js
 const fs = require('fs');
@@ -11,6 +12,56 @@ const assert = require('assert');
 const { app, BrowserWindow, ipcMain } = require('electron');
 const { LocalAsr, asrDir } = require('../src/local-asr');
 const RATE = 16000;
+const http = require('http');
+const net = require('net');
+const crypto = require('crypto');
+app.commandLine.appendSwitch('host-resolver-rules', 'MAP asr-pack.test 127.0.0.1'); // 不走 <local> 直连，才会经过代理
+
+// 本机的「网站」和要密码的 HTTP 代理
+async function proxyCheck() {
+  const proxy = require('../src/proxy');
+  const data = crypto.randomBytes(3 * 1048576);
+  const site = http.createServer((req, res) => {
+    if (req.url === '/pack') { res.writeHead(200, { 'content-length': data.length }); res.end(data); return; }
+    if (req.url === '/slow') { res.writeHead(200, { 'content-length': data.length }); res.write(data.subarray(0, 65536)); return; } // 发一点就停
+    res.writeHead(404); res.end('no');
+  });
+  await new Promise((r) => site.listen(0, '127.0.0.1', r));
+  const used = [];
+  const auth = `Basic ${Buffer.from('lukas:s3cret').toString('base64')}`;
+  const px = http.createServer((req, res) => {
+    if (req.headers['proxy-authorization'] !== auth) { res.writeHead(407, { 'proxy-authenticate': 'Basic realm="t"' }); res.end(); return; }
+    used.push(req.url);
+    const u = new URL(req.url);
+    const up = http.request({ host: '127.0.0.1', port: site.address().port, path: u.pathname, method: req.method }, (r2) => { res.writeHead(r2.statusCode, r2.headers); r2.pipe(res); });
+    up.on('error', () => res.destroy());
+    up.end();
+  });
+  await new Promise((r) => px.listen(0, '127.0.0.1', r));
+  const raw = `http://lukas@127.0.0.1:${px.address().port}`;
+  const base = `http://asr-pack.test:${site.address().port}`;
+  const readAll = async (res) => { const rd = res.body.getReader(); const parts = []; for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(Buffer.from(value)); } return Buffer.concat(parts); };
+  try {
+    let res = await proxy.fetchVia('a1', raw, 's3cret', `${base}/pack`, {});
+    assert.strictEqual(res.ok, true);
+    const got = await readAll(res);
+    assert(got.equals(data), `经代理下得完整：${got.length}`);
+    assert.deepStrictEqual(used, [`${base}/pack`], '真的经过了代理');
+    res = await proxy.fetchVia('a1', raw, 's3cret', `${base}/missing`, {});
+    assert.deepStrictEqual([res.ok, res.status, res.body], [false, 404, null]);
+    const ctl = new AbortController();
+    res = await proxy.fetchVia('a1', raw, 's3cret', `${base}/slow`, { signal: ctl.signal });
+    const rd = res.body.getReader();
+    await rd.read();
+    setTimeout(() => ctl.abort(), 50);
+    let err = null;
+    try { for (;;) { const { done } = await rd.read(); if (done) break; } } catch (e) { err = e; }
+    assert(err && err.name === 'AbortError', `下到一半能断开：${err}`);
+    // 密码不对：代理不让过
+    res = await proxy.fetchVia('a2', raw, 'wrong', `${base}/pack`, {}).catch((e) => ({ err: e }));
+    assert(res.err || res.ok === false, '密码不对下不了');
+  } finally { site.close(); px.close(); }
+}
 
 
 async function decodeCheck() {
@@ -153,7 +204,8 @@ async function rowsCheck() {
 app.on('window-all-closed', () => {}); // 换窗口时不退出
 app.whenReady().then(async () => {
   const sec = await decodeCheck();
+  await proxyCheck();
   await rowsCheck();
-  console.log(`语音转文字界面自检通过（OGG/Opus 解码 ${sec.toFixed(2)} 秒 → 16 kHz Int16Array；语音行文字、按钮、报错，350px 工作台不换行）`);
+  console.log(`语音转文字界面自检通过（OGG/Opus 解码 ${sec.toFixed(2)} 秒 → 16 kHz Int16Array；借号的代理下载语言包；语音行文字、按钮、报错，350px 工作台不换行）`);
   app.exit(0);
 }).catch((e) => { console.error(e); app.exit(1); });
