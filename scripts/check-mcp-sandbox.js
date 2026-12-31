@@ -48,6 +48,14 @@ async function main() {
   check(many === '200', '排队排着的，用到时先去做，不会卡死');
   check(await run('const r = await wa.chats(account, page); return r.args') === '[null,null]' && await run('const page = 1; const account = 2; return page + account') === '3', '照着说明把参数名抄进来的当没写；脚本自己叫这个名字也行');
   check(await run("await wa.chats('Sales DE', @12); return (await wa.chats({ target: @m3 })).args[0].target") === '@m3', '编号忘了加引号：补上再跑');
+  const odd = [
+    ["return JSON.stringify((await wa.chats(query: 'Marie (VIP), a: b')).args)", [{ query: 'Marie (VIP), a: b' }]],
+    ["return JSON.stringify({ x: (await wa.chats(['MOQ', 'min'], account: 'Sales DE', limit=100)).args }.x)", [['MOQ', 'min'], { account: 'Sales DE', limit: 100 }]],
+    ["const n = 2; return JSON.stringify((await wa.chats(n > 1 ? 'a' : 'b', chat: `x=${n}, y: 1`, list=[1, 2])).args)", ['a', { chat: 'x=2, y: 1', list: [1, 2] }]],
+  ];
+  const wrong = [];
+  for (const [src, want] of odd) { const got = await run(src).catch((e) => e.message); if (got !== JSON.stringify(want)) wrong.push(`${src} -> ${got}`); }
+  check(!wrong.length, `参数写成 名字: 值、名字=值：当成一组参数（${wrong.join('；') || '3 种'}）`);
   const inner = await run('const out = []; [1, 2].forEach((i) => { const r = await wa.slow(i); out.push(r.args[0]); }); return [...out, ...[3, 4].filter((i) => (await wa.slow(i)).args[0] > 3)]');
   check(inner === '[1,2,4]' && /await is only valid/.test(await err(run('[1].forEach((i) => { await fetch(i); })'))), `不是 async 的函数里写了 await wa.xxx：照样按顺序等（${inner}）`);
   check(await run('await wa.slow(1); await wa.slow(2);') === '{"name":"slow","args":[2]}' && await run('wa.slow(1); wa.slow(2);') === '{"name":"slow","args":[2]}' && await run('await wa.slow(1); console.log("a");') === undefined, '忘了 return：给最后一步的结果；打印过的不给');

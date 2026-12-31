@@ -352,6 +352,13 @@ async function main() {
   // ---------- 在说过的话里找 ----------
   let found = await wa.search(['preis', 'hello|zzz']);
   check(found.length === 11 && found[0].text === 'Preis?' && eq(Object.keys(found[0]), ['account', 'chat', 'number', 'me', 'time', 'text']) && eq(last()[3], ['preis', 'hello', 'zzz']) && /找了 \d+ 个对话里已经载入的 \d+ 条消息/.test(notes.join()) && /没读到：「Sales DE 2」/.test(notes.join()), `在全部号里找字，最近的在前，写明找了多少（${found.length} 条）`);
+  notes = [];
+  await wa.search(['preis', 'hello']);
+  const both = notes.join();
+  notes = [];
+  await wa.search(['投诉', '不满意']);
+  check(!/客户各用各的语言/.test(both) && /只找了「投诉」「不满意」，都是中文，客户各用各的语言/.test(notes.join()), `只用中文找：说明客户写的不是中文（${notes.join()}）`);
+  check((await wa.search(['preis', 'hello'], 1)).length === 1 && /没有叫「100」/.test(await err(wa.search(['preis'], 100, 5))), '只写了要几条、没写账号：数字当成几条');
   found = await wa.search('hello', { account: 'Sales FR', limit: 1 });
   check(found.length === 1 && found[0].account === 'Sales FR' && /要写明找什么字/.test(await err(wa.search())) && /要写明找什么字/.test(await err(wa.search('  '))), '只找一个号、只要几条；没写找什么');
   st.noSearch = 'a1';

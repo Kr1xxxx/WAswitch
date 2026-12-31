@@ -342,7 +342,7 @@ class Api {
       if (!rows.length) return (await this.messages({ account: acc.id, chat: c.number || c.name, limit: 10 })).map((m) => ({ account: acc.name, chat: c.name, number: plus(c.number), ...m }));
     }
     this.seen.lists.add(`在聊天里找了「${list.slice(0, 5).join('、')}」`);
-    this.warn?.(`找了 ${chats} 个对话里已经载入的 ${read} 条消息${rows.length > max ? `，对得上的有 ${rows.length} 条，只给了最近的 ${max} 条` : ''}。更早没载入的找不到。${list.length === 1 ? `只找了「${list[0]}」这一种写法，客户各用各的语言：要找一个意思，把英、德、法、西几种说法一次给全，例如 wa.search(['MOQ', 'minimum', 'Mindest', 'mínimo'])。` : ''}`);
+    this.warn?.(`找了 ${chats} 个对话里已经载入的 ${read} 条消息${rows.length > max ? `，对得上的有 ${rows.length} 条，只给了最近的 ${max} 条` : ''}。更早没载入的找不到。${list.length === 1 || list.every((w) => /\p{Script=Han}/u.test(w)) ? `只找了「${list.slice(0, 3).join('」「')}」${list.length === 1 ? '这一种写法' : '，都是中文'}，客户各用各的语言：要找一个意思，把英、德、法、西几种说法一次给全，例如 wa.search(['MOQ', 'minimum', 'Mindest', 'mínimo'])。` : ''}`);
     return rows.slice(0, max).map(({ acc, chat: c, m }) => ({ account: acc.name, chat: c.name, number: plus(c.number), me: m.me, time: stamp(m.at), text: m.text }));
   }
 
@@ -885,6 +885,11 @@ function noField({ name, key, list, have }) {
 //   别的：返回空，照样报错
 function withoutAccount(api, m, given) {
   const [first, second] = m.params;
+  if (typeof given.account === 'number' && m.params.includes('limit') && given.limit === undefined) { // wa.search(['MOQ'], 100)：没有叫 100 的账号，说的是要几条
+    try { api.account(given.account); return null; } catch (e) { if (!e.noAccount) throw e; }
+    const { account: limit, ...rest } = given;
+    return { ...rest, limit };
+  }
   if (first !== 'account' || !['chat', 'query'].includes(second) || typeof given.account !== 'string') return null;
   try { api.account(given.account); return null; } catch (e) { if (!e.noAccount) throw e; }
   const { account, ...rest } = given;

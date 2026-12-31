@@ -104,9 +104,35 @@ function helpers() {
 
 // 语法错里 AI 常犯、改法只有一种的，改好再跑（只在本来就跑不了时才改）：
 //   编号没加引号：wa.click('Sales DE', @12)；
+//   参数写成别的语言的样子：wa.search(['MOQ'], account: 'Sales DE', limit=100)，换成 wa.search(['MOQ'], { account: 'Sales DE', limit: 100 })；
 //   在 forEach、map 这种不是 async 的函数里写 await wa.xxx()：换成停下来等的 waNow.xxx()，意思一样
+const NAMED = /^\s*([A-Za-z_]\w*)\s*(?::|=(?![=>]))/;
+function named(src) {
+  const call = /\bwa\s*\.\s*\w+\s*\(/g;
+  let [out, from] = ['', 0];
+  while (call.exec(src)) {
+    const open = call.lastIndex;
+    const args = [];
+    let [i, start, depth, quote] = [open, open, 0, ''];
+    for (; i < src.length; i += 1) {
+      const c = src[i];
+      if (quote) { if (c === '\\') i += 1; else if (c === quote) quote = ''; } else if (`'"\``.includes(c)) quote = c;
+      else if ('([{'.includes(c)) depth += 1;
+      else if (')]}'.includes(c)) { if (!depth) break; depth -= 1; } else if (c === ',' && !depth) { args.push(src.slice(start, i)); start = i + 1; }
+    }
+    args.push(src.slice(start, i));
+    const list = args.filter((a) => a.trim());
+    const at = list.findIndex((a) => NAMED.test(a));
+    if (at < 0 || !list.slice(at).every((a) => NAMED.test(a))) continue;
+    out += `${src.slice(from, open)}${[...list.slice(0, at), `{${list.slice(at).map((a) => a.replace(NAMED, ' $1:')).join(',')} }`].join(',')}`;
+    from = i;
+    call.lastIndex = i;
+  }
+  return out + src.slice(from);
+}
 const FIXES = [
   (s) => s.replace(/(?<=[(,[:]\s*)@m?\d+(?=\s*[,)\]}])/g, "'$&'"),
+  named,
   (s) => s.replace(/\bawait\s+wa\s*\./g, 'waNow.'),
 ];
 
