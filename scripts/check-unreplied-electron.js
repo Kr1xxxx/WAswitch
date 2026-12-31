@@ -203,6 +203,7 @@ app.whenReady().then(async () => {
     // ---- 4) 界面 ----
     const calls = [];
     const now = Date.now();
+    const midnight = new Date(now).setHours(0, 0, 0, 0); // 「昨天」从今天零点往前算：写死 26 小时的话，零点到两点之间跑会变成前天
     const accounts = [
       { id: 'a1', name: 'Sales DE', color: '#3b82f6', proxyLabel: '直连', mode: 'web', unread: 1 },
       { id: 'a2', name: 'Sales FR', color: '#16a34a', proxyLabel: '直连', mode: 'web' },
@@ -215,8 +216,8 @@ app.whenReady().then(async () => {
       { accountId: 'a1', key: 'Sophie Martin', kind: 'reply', name: 'Sophie Martin-Lefèvre (Lyon Beauty Supplies)', since: now - 45 * 60e3 - 20e3, what: '确认交期后回复客户并发送新的价目表和合同' },
     ];
     const doneItems = [
-      { accountId: 'a2', key: 'James Wilson', kind: 'reply', name: 'James Wilson', doneAt: now - 5 * 60e3 },
-      { accountId: 'a1', key: '‪+34 612 345 678‬', kind: 'reply', name: '‪+34 612 345 678‬', doneAt: now - 26 * 3600e3 },
+      { accountId: 'a2', key: 'James Wilson', kind: 'reply', name: 'James Wilson', doneAt: Math.max(now - 5 * 60e3, midnight) },
+      { accountId: 'a1', key: '‪+34 612 345 678‬', kind: 'reply', name: '‪+34 612 345 678‬', doneAt: midnight - 3600e3 },
     ];
     const preload = path.join(app.getPath('temp'), `ur-fake-preload-${process.pid}.js`);
     fs.writeFileSync(preload, `window.__cbs = {}; window.__calls = []; window.__next = null;
