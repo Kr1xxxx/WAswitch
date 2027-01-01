@@ -1,4 +1,4 @@
-// 自检：PR 2 后台按月完整同步 Electron 真实 Chromium 测试（W4 办法 1 IDB + WebCrypto，W5 办法 2 主世界只读回退）
+// 自检：PR 2 后台按月完整同步 Electron 真实 Chromium 测试（W4 办法 1 IDB + WebCrypto，W5 办法 2 主世界只读回退，W6 办法 3 真实结构的加密文字）
 // 运行：xvfb-run -a npx electron --no-sandbox scripts/check-full-sync-electron.js
 const { app, BrowserWindow } = require('electron');
 const assert = require('assert');
@@ -289,6 +289,239 @@ app.whenReady().then(async () => {
       await engEnc.tick();
       check(mainExecCount === 0 && gotEnc.length === 1 && gotEnc[0].text === `Encrypted hello ${keyKind}`, `W4.2 AES-GCM (${keyKind}) 隔离世界解密并提取成功（items=${gotEnc.length}, mainExec=${mainExecCount}）`);
     }
+
+    // =========================================================================
+    // W6 真实结构：消息没有 body，文字加密在 msgRowOpaqueData（AES-CBC，密钥由 HKDF 派生，盐只在页面内存里）。
+    //    办法 1 解不开 -> 换办法 3，借页面自己的 msgFindBefore 读。页面这边的函数真的去查库、真的解密
+    // =========================================================================
+    const DAY = 86400 * 1000;
+    const nowSec = Math.floor(NOW / 1000);
+    const realShape = async () => {
+      await page(dropAllDbs);
+      await page(`localStorage.setItem('last-wid-md', '"4915112345678:1@c.us"')`);
+      await page(`(async () => {
+        const root = await crypto.subtle.importKey('raw', crypto.getRandomValues(new Uint8Array(32)), 'HKDF', false, ['deriveKey']);
+        const serverSalt = crypto.getRandomValues(new Uint8Array(32)); // 服务器登录时给的，不落盘
+        const aes = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: serverSalt, info: new TextEncoder().encode('enc-salt') }, root, { name: 'AES-CBC', length: 128 }, false, ['encrypt', 'decrypt']);
+        const openDb = (name, up) => new Promise((ok, bad) => { const r = indexedDB.open(name, 1); r.onupgradeneeded = () => up(r.result); r.onsuccess = () => ok(r.result); r.onerror = () => bad(r.error); });
+        const keyDb = await openDb('wawc_db_enc', (d) => d.createObjectStore('keys', { keyPath: 'id' }));
+        await new Promise((ok) => { const tx = keyDb.transaction('keys', 'readwrite'); tx.objectStore('keys').put({ id: 1, key: root }); tx.oncomplete = ok; });
+        keyDb.close();
+
+        const rows = [];
+        const add = (jid, id, daysAgo, fromMe, type, text) => rows.push({ jid, id, t: ${nowSec} - Math.round(daysAgo * 86400), fromMe, type, text });
+        // 客户 1：130 条文字跨 200 天（要翻三页），另有近期和早期的图各一张
+        for (let i = 0; i < 130; i += 1) add('491510000001@c.us', 'AA' + String(i).padStart(6, '0'), 200 - i * 1.5, i % 3 === 0, 'chat', 'Bonjour ' + i + ' été €');
+        add('491510000001@c.us', 'IMGNEW01', 2, false, 'image', '');
+        add('491510000001@c.us', 'IMGOLD01', 90, false, 'image', '');
+        // 客户 2：对话编号是 @lid，对照表里有手机号
+        for (let i = 0; i < 20; i += 1) add('271828180001@lid', 'BB' + String(i).padStart(6, '0'), 100 - i, false, 'chat', 'Hallo ' + i);
+        // 客户 3：对照表里没有，页面自己查得到号码；只有一条消息
+        add('271828180003@lid', 'CC000001', 60, false, 'chat', 'Hola');
+        // 一分钟里同一秒发了很多条
+        for (let i = 0; i < 70; i += 1) add('491510000004@c.us', 'DD' + String(i).padStart(6, '0'), 40, false, 'chat', 'burst ' + i);
+        // 不该传的：两处对不上号的、查不到号的、自己和自己聊、群、系统消息
+        add('271828180002@lid', 'XX000001', 3, false, 'chat', 'ambiguous');
+        add('271828180009@lid', 'XX000002', 3, false, 'chat', 'unknown lid');
+        add('4915112345678@c.us', 'XX000003', 3, true, 'chat', 'note to self');
+        add('120363000000001@g.us', 'XX000004', 3, false, 'chat', 'group');
+        add('491510000001@c.us', 'XX000005', 1, false, 'e2e_notification', '');
+
+        for (const r of rows) {
+          r.iv = crypto.getRandomValues(new Uint8Array(16));
+          r.enc = await crypto.subtle.encrypt({ name: 'AES-CBC', iv: r.iv }, aes, new TextEncoder().encode(r.text || ' '));
+        }
+        const db = await openDb('model-storage', (d) => {
+          d.createObjectStore('chat', { keyPath: 'id' });
+          d.createObjectStore('message', { keyPath: 'id' });
+          d.createObjectStore('contact', { keyPath: 'id' });
+        });
+        await new Promise((ok, bad) => {
+          const tx = db.transaction(['chat', 'message', 'contact'], 'readwrite');
+          tx.objectStore('contact').put({ id: '491510000001@c.us', name: 'Claire Dubois' });
+          tx.objectStore('contact').put({ id: '271828180001@lid', phoneNumber: '491510000002@c.us', name: 'Jonas Weber' });
+          tx.objectStore('contact').put({ id: '271828180002@lid', phoneNumber: '491510000091@c.us' });
+          tx.objectStore('contact').put({ id: '4915559990002@c.us', lid: '271828180002@lid' });
+          for (const r of rows) tx.objectStore('message').put({ id: (r.fromMe ? 'true_' : 'false_') + r.jid + '_' + r.id, type: r.type, t: r.t, from: r.fromMe ? '4915112345678@c.us' : r.jid, to: r.fromMe ? r.jid : '4915112345678@c.us', msgRowOpaqueData: { _data: r.enc, iv: r.iv, _keyId: 1, _scheme: 1 } });
+          tx.oncomplete = ok; tx.onerror = () => bad(tx.error);
+        });
+        db.close();
+
+        // 新版的消息编号没有 _serialized，只有 toString()
+        class MsgKey {
+          constructor(s) { const m = /^(true|false)_([^_]+)_(.+)$/.exec(s); this.fromMe = m[1] === 'true'; this.remote = { _serialized: m[2] }; this.id = m[3]; this.$1 = s; }
+          toString() { return this.$1; }
+          static fromString(s) { const k = new MsgKey(s); k.fromText = true; return k; }
+        }
+        window.__calls = { find: 0, maxCount: 0, forbidden: [], lose: false };
+        const nope = (n) => () => { window.__calls.forbidden.push(n); throw new Error('forbidden ' + n); };
+        const readAll = async () => {
+          const d = await openDb('model-storage', () => {});
+          const all = await new Promise((ok) => { const r = d.transaction('message').objectStore('message').getAll(); r.onsuccess = () => ok(r.result); });
+          d.close();
+          return all;
+        };
+        const order = (a, b) => a.t - b.t || (String(a.id) < String(b.id) ? -1 : 1);
+        const msgFindBefore = async ({ anchor, count }) => {
+          window.__calls.find += 1;
+          window.__calls.maxCount = Math.max(window.__calls.maxCount, count);
+          if (!(anchor instanceof MsgKey)) throw new Error('anchor must be MsgKey');
+          if (window.__calls.lose && anchor.fromText) { window.__calls.lose = false; return { messages: [], status: 404 }; }
+          const all = (await readAll()).filter((r) => r.id.split('_')[1] === anchor.remote._serialized).sort(order);
+          const at = all.findIndex((r) => r.id === String(anchor));
+          if (at < 0) return { messages: [], status: 404 };
+          const messages = [];
+          for (const r of all.slice(Math.max(0, at - count), at)) {
+            const body = new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: r.msgRowOpaqueData.iv }, aes, r.msgRowOpaqueData._data));
+            messages.push({ id: new MsgKey(r.id), type: r.type, t: r.t, body: r.type === 'chat' ? body : undefined });
+          }
+          return { messages, status: 200 };
+        };
+        const last = new Map();
+        for (const r of [...rows].sort((a, b) => a.t - b.t || (a.id < b.id ? -1 : 1))) last.set(r.jid, r);
+        const chats = [...last.values()].map((r) => {
+          const key = new MsgKey((r.fromMe ? 'true_' : 'false_') + r.jid + '_' + r.id);
+          return { id: { _serialized: r.jid }, lastReceivedKey: key, msgs: { getModelsArray: () => [{ id: key, type: r.type, t: r.t, body: r.text }] }, loadEarlierMsgs: nope('loadEarlierMsgs') };
+        });
+        chats.push({ id: { _serialized: '491510000077@c.us' }, msgs: { getModelsArray: () => [] } }); // 空对话
+        const mods = {
+          WAWebDBMessageFindLocal: { msgFindBefore },
+          WAWebCollections: { Chat: { getModelsArray: () => chats, find: nope('Chat.find') }, Msg: { getMessagesById: nope('getMessagesById') } },
+          WAWebMsgKey: MsgKey,
+          WAWebApiContact: { getPhoneNumber: (w) => (w._serialized === '271828180003@lid' ? { _serialized: '491510000003@c.us' } : null) },
+        };
+        window.__mods = mods;
+        window.require = (n) => { if (mods[n]) return mods[n]; throw new Error('no module ' + n); };
+      })()`);
+    };
+    const makeReal = (dir, clockOf, got, lines, extra = {}) => {
+      const eng = fullSyncMod.createFullSync({
+        dir,
+        safeStorage: makeSafeStorage(),
+        team: {
+          enrolled: () => true,
+          tokenPlain: () => 'tok-w6',
+          handleAuthFailure: () => null,
+          post: async (_p, body) => { got.push(...body.items); return { status: 200, data: { ok: true, results: body.items.map(() => 'stored') } }; },
+        },
+        now: clockOf,
+        sleep: async () => {},
+        uptimeSec: () => 300,
+        getAccounts: () => [{ id: 'w6-1', mode: 'web', teamId: '66666666-6666-4666-8666-666666666666', teamCrm: true }],
+        crmOn: () => true,
+        isLite: () => false,
+        getLoginState: () => 'logged_in',
+        getWebContents: () => wc,
+        getSystemIdleTime: () => 120,
+        getMember: () => 'anna.koch@example.de',
+        getOwnPhone: () => '+4915112345678',
+        log: (l) => lines.push(l),
+        ...extra,
+      });
+      eng.setFullSyncDays(30);
+      return eng;
+    };
+    let clock6 = NOW;
+    const run6 = async (eng, steps) => { for (let i = 0; i < steps; i += 1) { await eng.tick(); clock6 += 15000; } };
+    const WANT = 130 + 20 + 1 + 70; // 客户 1 到 4 的文字
+
+    await realShape();
+    await page('Object.assign(window.__events, { clicks: 0, scrolls: 0, focus: 0, mutations: 0 })');
+    const keys6 = await page('Object.keys(window).sort().join()');
+    const html6 = await page('document.documentElement.outerHTML');
+    const dir6 = fs.mkdtempSync(path.join(testRoot, 'fs-w6-'));
+    const got6 = [];
+    const log6 = [];
+    let eng6 = makeReal(dir6, () => clock6, got6, log6);
+    await run6(eng6, 3);
+    eng6.stop();
+    eng6 = makeReal(dir6, () => clock6, got6, log6); // 读到一半关掉再开，接着读
+    await run6(eng6, 12);
+    const texts6 = got6.filter((x) => x.text !== '[非文字消息]');
+    const by = (peer) => texts6.filter((x) => x.peer === peer);
+    check(log6.some((l) => l.includes('why=text_locked')) && log6.some((l) => l.includes('method=m3 state=ok')), `W6 遇到加密的文字换办法 3 并读到头（${log6.join(' | ')}）`);
+    check(texts6.length === WANT && new Set(texts6.map((x) => x.k)).size === WANT, `W6 真实结构 ${WANT} 条文字全部传出、无重无漏，中途重启接着读（实测 ${texts6.length}）`);
+    check(by('491510000001').every((x) => x.text === `Bonjour ${Number(x.k.slice(2))} été €` && x.name === 'Claire Dubois'), 'W6 文字和名字对得上，每条都是它自己的正文');
+    check(by('491510000001').every((x) => x.out === (Number(x.k.slice(2)) % 3 === 0)), 'W6 谁发的没有弄反');
+    check(texts6.filter((x) => x.at < NOW - 31 * DAY).length > 150 && texts6.some((x) => x.at < NOW - 190 * DAY), `W6 31 天以前的文字也传了（${texts6.filter((x) => x.at < NOW - 31 * DAY).length} 条）`);
+    check(by('491510000002').length === 20 && by('491510000003').length === 1, 'W6 @lid 对话换成手机号：对照表里的、页面自己查到的都行');
+    check(by('491510000004').length === 70, `W6 同一秒 70 条跨页不漏（实测 ${by('491510000004').length}）`);
+    check(!got6.some((x) => /^XX/.test(x.k)), 'W6 对不上号的、自己和自己聊、群、系统消息都不传');
+    check(got6.filter((x) => x.text === '[非文字消息]').map((x) => x.k).join() === 'IMGNEW01', 'W6 图片照旧：近 31 天的发占位，更早的不发');
+    const calls6 = await page('window.__calls');
+    const ev6 = await page('window.__events');
+    check(calls6.forbidden.length === 0 && ev6.clicks + ev6.scrolls + ev6.focus + ev6.mutations === 0 && (await page('document.documentElement.outerHTML')) === html6 && (await page('Object.keys(window).sort().join()')) === keys6, `W6 没点、没滚、没改页面，没用会联网或改页面数据的函数（${calls6.forbidden.join()}）`);
+
+    // 满 30 天收尾一轮，之后再也不跑
+    const sent6 = got6.length;
+    const find6 = calls6.find;
+    clock6 = NOW + 29 * DAY;
+    await run6(eng6, 3);
+    check((await page('window.__calls.find')) === find6, 'W6 没满 30 天、这一轮也没到期：不重跑');
+    clock6 = NOW + 30 * DAY + 60000;
+    await run6(eng6, 15);
+    const find30 = await page('window.__calls.find');
+    check(find30 > find6 && got6.length === sent6, `W6 满 30 天收尾一轮：读了，没有新的就一条不发（${got6.length - sent6}）`);
+    for (const d of [61, 200, 400]) { clock6 = NOW + d * DAY; await run6(eng6, 3); }
+    eng6.setFullSyncDays(7);
+    await run6(eng6, 3);
+    eng6.stop();
+    eng6 = makeReal(dir6, () => clock6, got6, log6);
+    await run6(eng6, 3);
+    check((await page('window.__calls.find')) === find30, 'W6 补齐以后不再碰历史：过 400 天、来财改周期、重启软件都不再读');
+    eng6.stop();
+
+    // 断点那条消息被删了：这个对话从头再来，不漏
+    await realShape();
+    clock6 = NOW;
+    const gotLost = [];
+    const engLost = makeReal(fs.mkdtempSync(path.join(testRoot, 'fs-w6-lost-')), () => clock6, gotLost, []);
+    await run6(engLost, 2);
+    const beforeLost = gotLost.length;
+    await page('window.__calls.lose = true');
+    await run6(engLost, 15);
+    check(beforeLost > 0 && beforeLost < WANT && (await page('window.__calls.lose')) === false && gotLost.filter((x) => x.text !== '[非文字消息]').length === WANT, `W6 翻到一半断点那条没了，也补得全（实测 ${gotLost.filter((x) => x.text !== '[非文字消息]').length}）`);
+    engLost.stop();
+
+    // WhatsApp 改版、函数没了：占位照旧传，不算补齐，隔一天再试；函数回来就补上
+    await realShape();
+    await page(`window.__saved = window.__mods.WAWebDBMessageFindLocal; delete window.__mods.WAWebDBMessageFindLocal;`);
+    clock6 = NOW;
+    const gotNo = [];
+    const logNo = [];
+    const engNo = makeReal(fs.mkdtempSync(path.join(testRoot, 'fs-w6-no-')), () => clock6, gotNo, logNo);
+    await run6(engNo, 10);
+    check(logNo.some((l) => l.includes('method=m3 state=fail why=page_no_api')) && gotNo.map((x) => x.k).join() === 'IMGNEW01', `W6 页面的函数没了：日志写明，占位照旧传（${logNo.join(' | ')}）`);
+    const linesNo = logNo.length;
+    await run6(engNo, 5);
+    check(logNo.length === linesNo, 'W6 当天不反复试');
+    await page(`window.__mods.WAWebDBMessageFindLocal = window.__saved; delete window.__saved;`);
+    clock6 = NOW + DAY + 600000;
+    await run6(engNo, 15);
+    check(gotNo.filter((x) => x.text !== '[非文字消息]').length === WANT, `W6 隔一天再试，函数回来了就把文字补上（实测 ${gotNo.length}）`);
+    engNo.stop();
+
+    // 老版本跑完过一轮、只传了占位的号：升级后自动重来，占位不重传
+    await realShape();
+    clock6 = NOW;
+    const dirOld = fs.mkdtempSync(path.join(testRoot, 'fs-w6-old-'));
+    const gotOld = [];
+    const engOld = makeReal(dirOld, () => clock6, gotOld, [], { runM1Slice: async () => ({ ok: true, done: true, cursor: null, items: [{ mid: 'false_491510000001@c.us_IMGNEW01', peer: '491510000001', out: false, at: NOW - 2 * DAY, text: '[非文字消息]' }] }) });
+    await run6(engOld, 1);
+    engOld.stop();
+    const ss = makeSafeStorage();
+    const oldFile = path.join(dirOld, 'full-sync.bin');
+    const oldState = JSON.parse(ss.decryptString(fs.readFileSync(oldFile)));
+    for (const rec of Object.values(oldState.accounts)) {
+      for (const k of ['textVersion', 'since', 'historyDoneAt', 'textRetryAt', 'skipLocked', 'textGaps', 'textSeen', 'textRead']) delete rec[k];
+    }
+    fs.writeFileSync(oldFile, ss.encryptString(JSON.stringify(oldState)));
+    clock6 = NOW + 5 * DAY;
+    const engUp = makeReal(dirOld, () => clock6, gotOld, []);
+    await run6(engUp, 15);
+    check(gotOld.length === 1 + WANT && gotOld.filter((x) => x.k === 'IMGNEW01').length === 1, `W6 老版本只传过占位的号，升级后马上重跑、补上文字，占位不重传（实测 ${gotOld.length}）`);
+    engUp.stop();
+    await page('delete window.require; delete window.__mods; delete window.__calls;');
 
     // =========================================================================
     // W5 办法 1 失败 (no_db) -> 自动切换办法 2 主世界只读回退（零网络、零 getter、零 push、零全局残留、keyset 续扫超大对话 + mem_no_store 降级）

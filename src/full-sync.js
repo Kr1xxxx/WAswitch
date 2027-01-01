@@ -3,6 +3,9 @@
 // - 云端周期与紧急总闸控制（fullSyncDays 初始 null，收到 /sync 返回 7..90 激活，0 立即中止）
 // - 多网页号 Round-Robin 轮转（每步对当前指针账号抽并上传 1 小批 <= 150 条后立即推进指针）
 // - 办法 1（隔离世界 IDB + AES-GCM）优先，仅白名单结构/密钥失败回退办法 2（主世界只读快照）
+// - 办法 1 遇到加密的文字（真实的 WhatsApp 都是）换办法 3：借页面自己的代码读（full-sync-text.js，shen 2027-01-01）。
+//   办法 3 用不了时，这一轮照办法 1 传其余的，隔一天再试，不算补齐
+// - 补齐：从头到尾带文字读完一轮，且这一轮开始时离第一次跑已满 30 天；补齐后这个号不再碰历史（换号、换人登录除外）
 // - 8 字节本地 AES-256-GCM 加密已传指纹索引（userData/full-sync-idx-<slot>.bin，单号上限 250,000 条 FIFO）
 // - 实时上传绝对优先让路、空闲门控、429 退避、idb_err 三连错 24h 熔断
 // - safeStorage 加密断点状态（full-sync.bin，0o600 原子写、.unreadable 拒覆写、损坏改名 .bad-<ts>）
@@ -16,6 +19,7 @@ const { keyIdOf, hashOf } = require('./crm/queue');
 const waPage = require('./wa-page');
 const fullSyncPage = require('./full-sync-page');
 const fullSyncMem = require('./full-sync-mem');
+const fullSyncText = require('./full-sync-text');
 
 const STATE_FILE = 'full-sync.bin';
 const IDX_PREFIX = 'full-sync-idx-';
@@ -43,16 +47,20 @@ const TRANSIENT_BACKOFF_MS = 60 * 1000;
 const NET_BACKOFF_MS = 5 * 60 * 1000;
 const RESUME_COOLDOWN_MS = 60 * 1000;
 const WC_TIMEOUT_BACKOFF_MS = 60 * 1000;
+const TEXT_RETRY_MS = 24 * 3600 * 1000; // 办法 3 读不了文字：隔一天再试
+const SETTLE_MS = 30 * 24 * 3600 * 1000; // 满 30 天后再读完一轮，才算补齐
+const TEXT_VERSION = 1; // 存的进度是不是带文字读出来的；没有这一项的是老版本，只传过占位，从头再来
 const RETRY_AFTER_MAX_S = 2 * 24 * 3600;
 
 const M2_FALLBACK_WHYS = new Set(fullSyncPage.M2_FALLBACK_WHYS);
-const VALID_METHODS = new Set(['m1', 'm2', 'none']);
+const VALID_METHODS = new Set(['m1', 'm2', 'm3', 'none']);
 const VALID_STATES = new Set(['ok', 'partial', 'skip', 'fail']);
 const VALID_WHYS = new Set([
   'ok', 'no_db', 'bad_schema', 'no_key', 'key_locked', 'dec_fail', 'all_opaque',
   'idb_err', 'idb_err_cap', 'no_login', 'timeout', 'aborted', 'mem_no_store', 'mem_err',
   'history_paused', 'history_budget', 'history_peer_cap', 'rate', 'offline', 'paused',
   'auth', 'upgrade', 'bad_resp', 'mode_err',
+  'text_locked', 'page_no_api', 'page_no_text', 'page_err',
 ]);
 const SLOT_RE = /^[0-9a-f]{6}$/;
 const YMD_RE = /^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
@@ -150,6 +158,7 @@ function createFullSync(opts = {}) {
     runMainReadonly = waPage.runMainReadonly,
     runM1Slice = null,
     runM2Slice = null,
+    runM3Slice = null,
     log = (line) => console.log(line),
     tickMs = TICK_MS,
     sliceYieldMs = SLICE_YIELD_MS,
@@ -197,19 +206,30 @@ function createFullSync(opts = {}) {
     const idxKey = typeof r.idxKey === 'string' && r.idxKey.length >= 32
       ? r.idxKey
       : crypto.randomBytes(32).toString('base64');
-    const mode = r.mode === 'm2' ? 'm2' : 'm1';
-    const cursor = r.cursor && typeof r.cursor === 'object' ? r.cursor : null;
+    const old = raw && r.textVersion !== TEXT_VERSION;
+    const mode = !old && (r.mode === 'm2' || r.mode === 'm3') ? r.mode : 'm1';
+    const cursor = !old && r.cursor && typeof r.cursor === 'object' ? r.cursor : null;
     const stats = r.stats && typeof r.stats === 'object' ? r.stats : {};
     const num = (v) => (Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+    // 老版本跑过的号：已传的索引留着（占位不重传），进度清掉马上重跑；30 天从它第一次跑算起
+    const since = old ? (num(r.lastCycleCompletedAt) || num(r.cycleStartedAt)) : num(r.since);
     return {
+      textVersion: TEXT_VERSION,
+      since,
+      historyDoneAt: old ? 0 : num(r.historyDoneAt),
+      textRetryAt: old ? 0 : num(r.textRetryAt),
+      skipLocked: !old && r.skipLocked === true,
+      textGaps: old ? 0 : num(r.textGaps),
+      textSeen: old ? 0 : num(r.textSeen),
+      textRead: old ? 0 : num(r.textRead),
       slot,
       selfWidHash: typeof r.selfWidHash === 'string' && /^[0-9a-f]{16}$/.test(r.selfWidHash) ? r.selfWidHash : '',
       idxKey,
       mode,
       cursor,
-      inProgress: r.inProgress === true,
+      inProgress: !old && r.inProgress === true,
       cycleStartedAt: num(r.cycleStartedAt),
-      lastCycleCompletedAt: num(r.lastCycleCompletedAt),
+      lastCycleCompletedAt: old ? 0 : num(r.lastCycleCompletedAt),
       cooldownUntil: num(r.cooldownUntil),
       idbErrStreak: num(r.idbErrStreak),
       batchTimes: Array.isArray(r.batchTimes) ? r.batchTimes.filter((x) => Number.isFinite(x) && x > 0).slice(-20) : [],
@@ -319,7 +339,7 @@ function createFullSync(opts = {}) {
     const st = loadState();
     if (!st) return null;
     if (!st.accounts[teamId]) {
-      st.accounts[teamId] = sanitizeRec(teamId, {});
+      st.accounts[teamId] = sanitizeRec(teamId, null);
     }
     return st.accounts[teamId];
   }
@@ -404,6 +424,40 @@ function createFullSync(opts = {}) {
     return added;
   }
 
+  function resetTextCounts(rec) {
+    rec.skipLocked = false;
+    rec.textGaps = 0;
+    rec.textSeen = 0;
+    rec.textRead = 0;
+  }
+
+  // 一轮读到头了。文字都读得到的才算数；满 30 天后开始的那一轮读完，这个号就补齐了
+  function finishCycle(rec, method) {
+    const nowMs = now();
+    rec.cursor = null;
+    rec.inProgress = false;
+    rec.lastCycleCompletedAt = nowMs;
+    const noText = (method === 'm1' && rec.skipLocked) || (method === 'm3' && rec.textSeen > 0 && rec.textRead === 0);
+    rec.textRetryAt = noText ? nowMs + TEXT_RETRY_MS : 0;
+    // 办法 2 只读得到页面里已经载入的那一点，有对话没读到头的也不算
+    const whole = !noText && method !== 'm2' && rec.textGaps === 0;
+    if (whole && rec.cycleStartedAt - rec.since >= SETTLE_MS) rec.historyDoneAt = nowMs;
+  }
+
+  // 办法 3 用不了（WhatsApp 改版了）：占位这些照旧按办法 1 传；这个周期里已经传过一轮的，只等明天再试
+  function textUnavailable(rec) {
+    const nowMs = now();
+    rec.cursor = null;
+    rec.mode = 'm1';
+    rec.idbErrStreak = 0;
+    if (rec.lastCycleCompletedAt && nowMs - rec.lastCycleCompletedAt < fullSyncDays * 24 * 3600 * 1000) {
+      rec.inProgress = false;
+      rec.textRetryAt = nowMs + TEXT_RETRY_MS;
+    } else {
+      rec.skipLocked = true;
+    }
+  }
+
   function resetAccountForWidChange(teamId, rec, newWidHash, nowMs) {
     idxCache.delete(teamId);
     removeIdxFiles(rec.slot);
@@ -414,6 +468,10 @@ function createFullSync(opts = {}) {
     rec.inProgress = true;
     rec.cycleStartedAt = nowMs;
     rec.lastCycleCompletedAt = 0;
+    rec.since = nowMs;
+    rec.historyDoneAt = 0;
+    rec.textRetryAt = 0;
+    resetTextCounts(rec);
     rec.idbErrStreak = 0;
     rec.cooldownUntil = 0;
     rec.stats = { extracted: 0, stored: 0, dup: 0, skip_lid: 0, skip_media: 0 };
@@ -446,6 +504,7 @@ function createFullSync(opts = {}) {
 
   function isAccountDue(rec, nowMs) {
     if (fullSyncDays === null || fullSyncDays === 0) return false;
+    if (rec.historyDoneAt) return false;
     if (rec.cooldownUntil > nowMs) return false;
     if (rec.lastBatchAt > 0 && nowMs >= rec.lastBatchAt && (nowMs - rec.lastBatchAt) < batchCooldownMs) return false;
     const recentBatches = rec.batchTimes.filter((t) => nowMs >= t && (nowMs - t) < RATE_WINDOW_MS);
@@ -453,6 +512,8 @@ function createFullSync(opts = {}) {
     if (recentBatches.length >= maxBatchesPer10m) return false;
     if (rec.inProgress || rec.cursor !== null) return true;
     if (!rec.lastCycleCompletedAt) return true;
+    if (rec.textRetryAt) return nowMs >= rec.textRetryAt;
+    if (rec.cycleStartedAt - rec.since < SETTLE_MS && nowMs - rec.since >= SETTLE_MS) return true; // 满 30 天，收尾一轮
     return (nowMs - rec.lastCycleCompletedAt) >= fullSyncDays * 24 * 3600 * 1000;
   }
 
@@ -480,9 +541,9 @@ function createFullSync(opts = {}) {
     return true;
   }
 
-  async function execM1(acc, wc, { cursor, pageEpoch, nowMs, ownPhone, resetCache }) {
+  async function execM1(acc, wc, { cursor, pageEpoch, nowMs, ownPhone, resetCache, allowLocked = false, lookup = null }) {
     if (typeof runM1Slice === 'function') {
-      return runM1Slice({ acc, wc, cursor, pageEpoch, nowMs, ownPhone, resetCache });
+      return runM1Slice({ acc, wc, cursor, pageEpoch, nowMs, ownPhone, resetCache, allowLocked, lookup });
     }
     const code = fullSyncPage.buildFullSyncPageScript({
       cursor,
@@ -491,6 +552,8 @@ function createFullSync(opts = {}) {
       ownPhone,
       maxItems: BATCH_MAX_ITEMS,
       resetCache,
+      allowLocked,
+      lookup,
     });
     const res = await runIsolated(wc, code, { timeout: stepTimeoutMs, caller: 'fullSyncM1', observe: false });
     if (res && res.timeout) {
@@ -503,15 +566,54 @@ function createFullSync(opts = {}) {
     return res.value;
   }
 
-  async function execM2(acc, wc, { cursor, nowMs, ownPhone }) {
-    const hydrateSelfWidHash = (parsed) => {
-      if (parsed && typeof parsed === 'object' && typeof parsed.selfPhone === 'string') {
-        const h = selfWidHashOf(parsed.selfPhone);
-        if (h) parsed.selfWidHash = h;
-        delete parsed.selfPhone;
+  function hydrateSelfWidHash(parsed) {
+    if (parsed && typeof parsed === 'object' && typeof parsed.selfPhone === 'string') {
+      const h = selfWidHashOf(parsed.selfPhone);
+      if (h) parsed.selfWidHash = h;
+      delete parsed.selfPhone;
+    }
+    return parsed;
+  }
+
+  // 办法 3：页面自己的代码读出文字，再用办法 1 的对照表把对话编号换成手机号和名字
+  async function execM3(acc, wc, { cursor, pageEpoch, nowMs, ownPhone }) {
+    let slice;
+    if (typeof runM3Slice === 'function') {
+      slice = await runM3Slice({ acc, wc, cursor, pageEpoch, nowMs, ownPhone });
+    } else {
+      const code = fullSyncText.buildFullSyncTextScript({ cursor, nowMs, ownPhone, maxItems: BATCH_MAX_ITEMS });
+      const res = await runMainReadonly(wc, code, { timeout: stepTimeoutMs });
+      if (res && res.timeout) {
+        wcTimeoutUntil.set(wc, now() + WC_TIMEOUT_BACKOFF_MS);
+        return { ok: false, why: 'timeout', done: false, items: [] };
       }
-      return parsed;
-    };
+      try { slice = JSON.parse(res.value); } catch { slice = null; }
+    }
+    if (!slice || typeof slice !== 'object') return { ok: false, why: 'page_err', done: false, items: [] };
+    hydrateSelfWidHash(slice);
+    if (slice.ok !== true || !Array.isArray(slice.items) || !slice.items.length) return slice;
+
+    const jids = [...new Set(slice.items.map((x) => String(x.chat || '')))];
+    const found = await execM1(acc, wc, { cursor: null, pageEpoch, nowMs, ownPhone, resetCache: false, lookup: jids });
+    if (!found || found.ok !== true || !Array.isArray(found.peers) || found.peers.length !== jids.length) {
+      return { ok: false, why: (found && found.ok !== true && found.why) || 'idb_err', done: false, items: [], selfWidHash: slice.selfWidHash };
+    }
+    const byJid = new Map(jids.map((jid, i) => [jid, found.peers[i] || {}]));
+    const self = fullSyncPage.normalizeOwnPhoneDigits(ownPhone);
+    const items = [];
+    let skipLid = 0;
+    for (const x of slice.items) {
+      const p = byJid.get(String(x.chat || ''));
+      // 对照表里没有的，再用页面自己查到的号码；两处对不上号的（ambiguous）照旧跳过
+      const peer = p.peer || (p.ambiguous ? '' : fullSyncPage.normalizeOwnPhoneDigits(String((slice.phones || {})[x.chat] || '').split('@')[0]));
+      if (!peer) { skipLid += 1; continue; }
+      if (p.self || peer === self || (slice.selfWidHash && selfWidHashOf(peer) === slice.selfWidHash)) continue;
+      items.push({ mid: x.mid, peer, out: x.out === true, at: x.at, text: x.text, ...(p.name ? { name: p.name } : {}) });
+    }
+    return { ...slice, items, skip_lid: skipLid };
+  }
+
+  async function execM2(acc, wc, { cursor, nowMs, ownPhone }) {
     if (typeof runM2Slice === 'function') {
       return hydrateSelfWidHash(await runM2Slice({ acc, wc, cursor, nowMs, ownPhone }));
     }
@@ -572,6 +674,8 @@ function createFullSync(opts = {}) {
       rec.inProgress = true;
       rec.mode = 'm1';
       rec.cycleStartedAt = startNow;
+      if (!rec.since) rec.since = startNow;
+      resetTextCounts(rec);
       rec.stats = { extracted: 0, stored: 0, dup: 0, skip_lid: 0, skip_media: 0 };
       bumpEpoch(accId);
     }
@@ -624,11 +728,12 @@ function createFullSync(opts = {}) {
         }
         sliceLoops += 1;
 
-        const method = rec.mode === 'm2' ? 'm2' : 'm1';
+        const method = rec.mode;
         const curNow = now();
-        const slice = method === 'm1'
-          ? await execM1(acc, wc, { cursor: rec.cursor, pageEpoch: startEpoch, nowMs: curNow, ownPhone, resetCache })
-          : await execM2(acc, wc, { cursor: rec.cursor, nowMs: curNow, ownPhone });
+        let slice;
+        if (method === 'm1') slice = await execM1(acc, wc, { cursor: rec.cursor, pageEpoch: startEpoch, nowMs: curNow, ownPhone, resetCache, allowLocked: rec.skipLocked });
+        else if (method === 'm3') slice = await execM3(acc, wc, { cursor: rec.cursor, pageEpoch: startEpoch, nowMs: curNow, ownPhone });
+        else slice = await execM2(acc, wc, { cursor: rec.cursor, nowMs: curNow, ownPhone });
         resetCache = false;
 
         if (abortedOrDisowned()) return false;
@@ -649,7 +754,24 @@ function createFullSync(opts = {}) {
 
         // 错误分类与方法 1 -> 2 严格白名单回退
         if (!slice || slice.ok !== true) {
-          const why = (slice && typeof slice.why === 'string' && VALID_WHYS.has(slice.why)) ? slice.why : (method === 'm1' ? 'idb_err' : 'mem_err');
+          const why = (slice && typeof slice.why === 'string' && VALID_WHYS.has(slice.why)) ? slice.why : ({ m1: 'idb_err', m3: 'page_err' }[method] || 'mem_err');
+          if (method === 'm1' && why === 'text_locked') {
+            rec.mode = 'm3';
+            rec.cursor = null;
+            rec.idbErrStreak = 0;
+            saveState();
+            emitLog(rec, { method: 'm1', state: 'skip', why });
+            return true;
+          }
+          if (method === 'm3') {
+            const transient = why === 'timeout' || why === 'no_login' || why === 'aborted';
+            if (!transient) rec.idbErrStreak += 1;
+            if (why === 'page_no_api' || why === 'page_no_text' || rec.idbErrStreak >= IDB_ERR_CAP) textUnavailable(rec);
+            else rec.cooldownUntil = now() + TRANSIENT_BACKOFF_MS;
+            saveState();
+            emitLog(rec, { method: 'm3', state: transient ? 'skip' : 'fail', why });
+            return true;
+          }
           if (method === 'm1') {
             if (M2_FALLBACK_WHYS.has(why)) {
               rec.mode = 'm2';
@@ -697,6 +819,12 @@ function createFullSync(opts = {}) {
         const rawItems = Array.isArray(slice.items) ? slice.items : [];
         const sliceSkipLid = Math.max(0, Math.floor(Number(slice.skip_lid) || 0));
         const sliceSkipMedia = Math.max(0, Math.floor(Number(slice.skip_media) || 0));
+        // 这一片处理完、推进断点时一起记；没传成的片会重读，不能重复记
+        const countText = () => {
+          rec.textGaps += Math.max(0, Math.floor(Number(slice.gaps) || 0));
+          rec.textSeen += Math.max(0, Math.floor(Number(slice.text_seen) || 0));
+          rec.textRead += Math.max(0, Math.floor(Number(slice.text_read) || 0));
+        };
 
         // 归一化并经本地 8B 索引 O(1) 过滤跳过已传消息
         const pending = [];
@@ -729,10 +857,9 @@ function createFullSync(opts = {}) {
           rec.stats.dup += localDup;
           rec.stats.skip_lid += sliceSkipLid;
           rec.stats.skip_media += sliceSkipMedia;
+          countText();
           if (slice.done === true) {
-            rec.cursor = null;
-            rec.inProgress = false;
-            rec.lastCycleCompletedAt = now();
+            finishCycle(rec, method);
             saveState();
             emitLog(rec, {
               method,
@@ -904,11 +1031,10 @@ function createFullSync(opts = {}) {
         rec.stats.dup += dupTotal;
         rec.stats.skip_lid += sliceSkipLid;
         rec.stats.skip_media += sliceSkipMedia;
+        countText();
 
         if (slice.done === true) {
-          rec.cursor = null;
-          rec.inProgress = false;
-          rec.lastCycleCompletedAt = now();
+          finishCycle(rec, method);
         } else {
           rec.cursor = slice.cursor || null;
         }
@@ -1121,6 +1247,8 @@ module.exports = {
   BATCH_MAX_ITEMS,
   TICK_MS,
   UPTIME_MIN_S,
+  SETTLE_MS,
+  TEXT_RETRY_MS,
   M2_FALLBACK_WHYS,
   fmtCount,
   slotOf,
