@@ -211,7 +211,7 @@ function createFullSync(opts = {}) {
     const cursor = !old && r.cursor && typeof r.cursor === 'object' ? r.cursor : null;
     const stats = r.stats && typeof r.stats === 'object' ? r.stats : {};
     const num = (v) => (Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
-    // 老版本跑过的号：已传的索引留着（占位不重传），进度清掉马上重跑；30 天从它第一次跑算起
+    // 老版本跑过的号：已传的索引留着（占位不重传），进度清掉马上重跑；30 天从它上次跑完算起（没跑完过的从那一轮开始算起）
     const since = old ? (num(r.lastCycleCompletedAt) || num(r.cycleStartedAt)) : num(r.since);
     return {
       textVersion: TEXT_VERSION,
