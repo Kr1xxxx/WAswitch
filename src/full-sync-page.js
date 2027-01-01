@@ -60,6 +60,8 @@ function buildFullSyncPageScript({
   ownPhone = '',
   maxItems = BATCH_MAX_ITEMS,
   resetCache = false,
+  allowLocked = false, // true：遇到加密的文字不停下，跳过并计数（办法 3 用不了时，其余的照传）
+  lookup = null, // 一组对话编号：只查它们的手机号和名字，不读消息（办法 3 用）
 } = {}) {
   const serializedCursor = (cursor === null || cursor === undefined)
     ? null
@@ -71,6 +73,8 @@ function buildFullSyncPageScript({
     ownPhoneDigits: normalizeOwnPhoneDigits(ownPhone),
     maxItems: Math.max(1, Math.min(BATCH_MAX_ITEMS, Math.floor(Number(maxItems) || BATCH_MAX_ITEMS))),
     resetCache: resetCache === true,
+    allowLocked: allowLocked === true,
+    lookup: Array.isArray(lookup) ? lookup.map(String) : null,
     deadlineMs: HARD_DEADLINE_MS,
     sliceRecords: SLICE_RECORDS,
     sliceMs: SLICE_MS,
@@ -569,6 +573,23 @@ function buildFullSyncPageScript({
       globalThis.__wsFullSyncLid = cache;
     }
 
+    // 办法 3 只要对照表：编号换成手机号和名字。自己和自己聊、对不上号的写明，由主进程跳过
+    if (CFG.lookup) {
+      const peers = CFG.lookup.map((jid) => {
+        const pn = DM_PN_RE.exec(jid);
+        const lid = pn ? null : DM_LID_RE.exec(jid);
+        const mapped = pn ? pn[1] : (lid ? cache.lidMap.get(lid[1] + '@lid') || '' : '');
+        const peer = mapped === '__ambiguous__' ? '' : mapped;
+        return {
+          peer,
+          ambiguous: mapped === '__ambiguous__',
+          self: Boolean(peer) && selfPhones.has(peer),
+          name: cleanName(cache.names.get(peer) || cache.names.get(jid) || ''),
+        };
+      });
+      return { ok: true, why: 'ok', done: true, cursor: null, selfWidHash, items: [], peers, skip_lid: 0, skip_media: 0 };
+    }
+
     // Stage B: 键类型安全游标分片读取（事务内同步读 <= 200 条 / <= 20ms，事务外异步解密与过滤）
     let startAfterKey = null;
     if (CFG.cursor !== null) {
@@ -611,6 +632,7 @@ function buildFullSyncPageScript({
     let decOk = 0;
     let plainSeen = 0;
     let opaqueCount = 0;
+    let lockedCount = 0;
     let lastProcessedKey = null;
     let stoppedEarly = false;
 
@@ -688,6 +710,13 @@ function buildFullSyncPageScript({
         if (typeof rec.body === 'string' && rec.body.trim().length > 0) {
           text = Array.from(rec.body).slice(0, CFG.maxTextLen).join('');
         } else {
+          // 真实的 WhatsApp 库里文字都在这里面，是加密的，这个办法解不开：换办法 3 从头读
+          if (rec.msgRowOpaqueData && typeof rec.msgRowOpaqueData === 'object') {
+            if (!CFG.allowLocked) {
+              return { ok: false, why: 'text_locked', done: true, items: [], selfWidHash, skip_lid: skipLid, skip_media: skipMedia };
+            }
+            lockedCount += 1;
+          }
           continue;
         }
       } else if (msgType) {
@@ -743,6 +772,7 @@ function buildFullSyncPageScript({
       cursor: nextCursor,
       selfWidHash,
       items,
+      locked: lockedCount,
       skip_lid: skipLid,
       skip_media: skipMedia,
     };
@@ -765,6 +795,7 @@ module.exports = {
   LID_CACHE_TTL_MS,
   RECENT_MEDIA_WINDOW_MS,
   MEDIA_PLACEHOLDER,
+  MAX_TEXT_LEN,
   M2_FALLBACK_WHYS,
   EXCLUDED_MSG_TYPES,
   normalizeOwnPhoneDigits,

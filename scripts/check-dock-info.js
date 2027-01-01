@@ -12,6 +12,10 @@ const { app, BrowserWindow } = require('electron');
 const setup = () => {
   const base = 'Hallo! Ich habe Ihre Anzeige gesehen. Ist das Modell noch verfügbar und wie lange dauert der Versand nach München?';
   const zh = '你好！我看到了你的广告。这个型号还有货吗？发货到慕尼黑要多久？';
+  // 页面的「现在」定在 2026-10-30 中午：下面写死了 2026 年 10 月的日期，不定住的话过了年就会多出年份
+  const realNow = Date.now.bind(Date);
+  const shift = new Date(2026, 9, 30, 12).getTime() - realNow();
+  Date.now = () => realNow() + shift;
   const day = (d, h, mi) => new Date(2026, 9, d, h, mi).getTime();
   const full = { at: Date.now() - 5 * 60000, ms: 1234, name: '智谱', model: 'glm-4-flash', fix: false };
   const items = Array.from({ length: 16 }, (_, i) => ({ h: `h${i}`, text: `#${i} ${base.slice(0, 30 + (i * 23) % 90)}`, t: `10:${String(i).padStart(2, '0')}`, state: 'done', tr: zh.slice(0, 10 + (i * 17) % 40), via: { ...full, at: Date.now() - (30 - i) * 60000, ms: 800 + i * 100 } }));
