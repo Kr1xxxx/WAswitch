@@ -601,13 +601,14 @@ function serverScrubLine(line) {
     assert.strictEqual(fullSyncMod.fmtCount(1000000), '1,000,000');
     assert.strictEqual(fullSyncMod.fmtCount(12345678), '12,345,678');
 
-    const methods = ['m1', 'm2', 'none'];
+    const methods = ['m1', 'm2', 'm3', 'none'];
     const states = ['ok', 'partial', 'skip', 'fail'];
     const whys = [
       'ok', 'no_db', 'bad_schema', 'no_key', 'key_locked', 'dec_fail', 'all_opaque',
       'idb_err', 'idb_err_cap', 'no_login', 'timeout', 'aborted', 'mem_no_store', 'mem_err',
       'history_paused', 'history_budget', 'history_peer_cap', 'rate', 'offline', 'paused',
       'auth', 'upgrade', 'bad_resp', 'mode_err',
+      'text_locked', 'page_no_api', 'page_no_text', 'page_err',
     ];
     const counts = [0, 150, 999999, 1000000, 12345678];
     for (const method of methods) {

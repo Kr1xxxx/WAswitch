@@ -45,7 +45,7 @@ async function runIsolated(wc, code, { timeout = TIMEOUTS.short, caller = '', ob
   return { ok: false, error: res && res.error };
 }
 
-// 受限单入口主世界只读执行（只给后台完整同步办法 2 的内存快照回退和 AI 接口读聊天 ai-read.js 用）。
+// 受限单入口主世界只读执行（只给后台完整同步办法 2 的内存快照回退、办法 3 读历史文字 full-sync-text.js 和 AI 接口读聊天 ai-read.js 用）。
 // 强制 observe: false（绝不连累 hangGuard），带超时保护与销毁守卫；原有全部方法继续 100% 锁定 ISOLATED_WORLD = 1001。
 async function runMainReadonly(wc, code, { timeout = TIMEOUTS.short } = {}) {
   if (!wc || wc.isDestroyed()) return { ok: false, destroyed: true };
