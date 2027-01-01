@@ -2,16 +2,18 @@
 // WhatsApp 网页版存在本机的文字是加密的（msgRowOpaqueData），解密要用的一个值只在页面内存里，
 // 办法 1 在隔离世界里拿不到，所以它遇到加密的文字就换到这里（shen 2027-01-01 定的：借页面自己的代码读）。
 //
-// 用的是页面自己「往上翻旧消息」时查本机库的函数 WAWebDBMessageFindLocal.msgFindBefore({ anchor, count })：
-// 给一条消息，返回它前面的 count 条，正文已经解好。从每个对话最新一条开始，一页一页往前，直到前面没有了。
-// 只查本机库：不向手机或服务器要消息，不打开对话，不标已读，不把旧消息放进页面的列表里，也不改页面的任何东西。
+// 用的是页面自己「往上翻旧消息」时查本机库的函数 WAWebDBMessageFindLocal.msgFindBefore({ anchor, count })
+// （2027-01-01 用网页版 1061312001 的真实代码加假聊天跑过）：anchor 给一条消息的编号，返回它前面的 count 条，正文已经解好，
+// 旧的在前；anchor 只给 { remote: 对话编号 } 就从这个对话最新一条开始；编号在本机库里找不到返回 404。
+// 从每个对话最新一条开始，一页一页往前，直到前面没有了。
+// 只查本机库：不向手机或服务器要消息，不打开对话，不标已读，不把旧消息放进页面的列表里。
+// 这个函数自己会顺手整理本机库（补上引用的原文、更新送达状态、重新解析以前认不出的消息），和人往上翻聊天时一样。
 // 号码和名字不在这里查，由 full-sync.js 用办法 1 的对照表（src/full-sync-page.js 的 lookup）换成手机号。
 const probePage = require('./sync-probe-page');
 const fullSyncPage = require('./full-sync-page');
 
 const BATCH_MAX_ITEMS = fullSyncPage.BATCH_MAX_ITEMS;
 const PAGE_COUNT = 50; // 一次往前翻几条，和 WhatsApp 自己翻页差不多
-const START_KEYS = 5; // 起点最多试这几条最新的（最新那条可能刚被删）
 const DEADLINE_MS = 3500; // 到点就带着断点回来；full-sync.js 最多等 5 秒
 const MIN_TEXT_SAMPLE = 5; // 看到这么多条文字消息、却一条正文都没有，才算这条路读不出文字
 
@@ -28,9 +30,8 @@ function buildFullSyncTextScript({
     restarted: c.restarted === true,
     nowMs: Number.isFinite(nowMs) ? Math.floor(nowMs) : Date.now(),
     ownPhoneDigits: fullSyncPage.normalizeOwnPhoneDigits(ownPhone),
-    maxItems: Math.max(PAGE_COUNT + START_KEYS, Math.min(BATCH_MAX_ITEMS, Math.floor(Number(maxItems) || BATCH_MAX_ITEMS))),
+    maxItems: Math.max(PAGE_COUNT, Math.min(BATCH_MAX_ITEMS, Math.floor(Number(maxItems) || BATCH_MAX_ITEMS))),
     pageCount: PAGE_COUNT,
-    startKeys: START_KEYS,
     deadlineMs: DEADLINE_MS,
     minTextSample: MIN_TEXT_SAMPLE,
     recentMediaWindowMs: fullSyncPage.RECENT_MEDIA_WINDOW_MS,
@@ -153,56 +154,41 @@ function buildFullSyncTextScript({
       if (!list) throw new Error('bad_result');
       return { list, lost: !Array.isArray(r) && r.status === 404 };
     };
-    const oldestOf = (list) => list.reduce((a, b) => (tsOf(b) && (!tsOf(a) || tsOf(b) < tsOf(a)) ? b : a));
 
     let idx = CFG.chat ? jids.findIndex((j) => j >= CFG.chat) : 0;
     if (idx < 0) idx = jids.length;
     let anchorText = idx < jids.length && jids[idx] === CFG.chat ? CFG.anchor : '';
     let restarted = Boolean(anchorText) && CFG.restarted;
-    const room = () => items.length + CFG.pageCount + CFG.startKeys <= CFG.maxItems && performance.now() < deadline;
+    const room = () => items.length + CFG.pageCount <= CFG.maxItems && performance.now() < deadline;
 
     while (idx < jids.length && room()) {
       const jid = jids[idx];
-      const chat = chats.get(jid);
-      let page = null;
-      let anchor = '';
-
-      if (anchorText) {
-        anchor = anchorText;
-        page = await before(KeyClass.fromString(anchor));
-        if (page.lost) {
-          // 断点那条被删了：这个对话从最新一条重来一次，再丢就记成没补全，接着下一个对话
-          anchorText = '';
-          if (restarted) { gaps += 1; restarted = false; idx += 1; } else restarted = true;
-          continue;
-        }
-      } else {
-        // 从最新一条开始。最新一条页面里本来就有（对话列表要显示它），它前面的去本机库里查
-        const loaded = (modelsOf(chat.msgs) || []).filter((m) => keyText(m && m.id) && tsOf(m)).sort((a, b) => tsOf(b) - tsOf(a)).slice(0, CFG.startKeys);
-        const starts = loaded.map((m) => m.id);
-        if (chat.lastReceivedKey && !starts.some((k) => keyText(k) === keyText(chat.lastReceivedKey))) starts.push(chat.lastReceivedKey);
-        for (const key of starts) {
-          const got = await before(typeof key === 'string' ? KeyClass.fromString(key) : key);
-          if (!got.lost) { page = got; anchor = keyText(key); break; }
-        }
-        if (DM_LID_RE.test(jid) && typeof phoneOf === 'function') {
-          try { const pn = jidOf(phoneOf(chat.id)); if (DM_PN_RE.test(pn)) phones[jid] = pn; } catch {}
-        }
-        for (const m of loaded) take(m, jid);
-        if (!page) {
-          if (starts.length) gaps += 1; // 有消息却找不到起点
-          restarted = false;
-          idx += 1;
-          continue;
-        }
+      const chatId = chats.get(jid).id;
+      // 每次都查：断点可能落在这个对话中间，接着读时也要有它的手机号
+      if (DM_LID_RE.test(jid) && !phones[jid] && typeof phoneOf === 'function') {
+        try { const pn = jidOf(phoneOf(chatId)); if (DM_PN_RE.test(pn)) phones[jid] = pn; } catch {}
       }
 
+      const anchor = anchorText;
+      const page = await before(anchor ? KeyClass.fromString(anchor) : { remote: chatId });
+      if (page.lost) {
+        // 断点那条被删了：这个对话从最新一条重来一次，再丢就记成没补全，接着下一个对话
+        anchorText = '';
+        if (anchor && !restarted) { restarted = true; continue; }
+        gaps += 1;
+        restarted = false;
+        idx += 1;
+        continue;
+      }
+
+      // 页面不显示的消息不算在 count 里，一页可能多出几条：这一批装不下就留给下一批
+      if (items.length && items.length + page.list.length > CFG.maxItems) break;
       for (const m of page.list) take(m, jid);
-      const next = page.list.length ? keyText(oldestOf(page.list).id) : '';
+      const next = page.list.length ? keyText(page.list[0].id) : ''; // 第一条最旧
       if (next && next !== anchor) {
         anchorText = next;
       } else {
-        if (next) gaps += 1; // 有消息却没往前走，别原地打转
+        if (page.list.length) gaps += 1; // 有消息却没往前走，别原地打转
         anchorText = '';
         restarted = false;
         idx += 1;

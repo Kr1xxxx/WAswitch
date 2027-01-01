@@ -316,8 +316,10 @@ app.whenReady().then(async () => {
         add('491510000001@c.us', 'IMGOLD01', 90, false, 'image', '');
         // 客户 2：对话编号是 @lid，对照表里有手机号
         for (let i = 0; i < 20; i += 1) add('271828180001@lid', 'BB' + String(i).padStart(6, '0'), 100 - i, false, 'chat', 'Hallo ' + i);
-        // 客户 3：对照表里没有，页面自己查得到号码；只有一条消息
-        add('271828180003@lid', 'CC000001', 60, false, 'chat', 'Hola');
+        // 客户 3：对照表里没有，页面自己查得到号码；160 条，一批装不下，要从断点接着读
+        for (let i = 0; i < 160; i += 1) add('271828180003@lid', 'CC' + String(i).padStart(6, '0'), 60 - i * 0.1, false, 'chat', 'Hola ' + i);
+        // 客户 5：只有一条消息
+        add('491510000005@c.us', 'EE000001', 60, false, 'chat', 'Ciao');
         // 一分钟里同一秒发了很多条
         for (let i = 0; i < 70; i += 1) add('491510000004@c.us', 'DD' + String(i).padStart(6, '0'), 40, false, 'chat', 'burst ' + i);
         // 不该传的：两处对不上号的、查不到号的、自己和自己聊、群、系统消息
@@ -349,9 +351,9 @@ app.whenReady().then(async () => {
 
         // 新版的消息编号没有 _serialized，只有 toString()
         class MsgKey {
-          constructor(s) { const m = /^(true|false)_([^_]+)_(.+)$/.exec(s); this.fromMe = m[1] === 'true'; this.remote = { _serialized: m[2] }; this.id = m[3]; this.$1 = s; }
+          constructor(s) { if (typeof s !== 'string') throw new Error('bad key'); const m = /^(true|false)_([^_]+)_(.+)$/.exec(s); this.fromMe = m[1] === 'true'; this.remote = { _serialized: m[2] }; this.id = m[3]; this.$1 = s; }
           toString() { return this.$1; }
-          static fromString(s) { const k = new MsgKey(s); k.fromText = true; return k; }
+          static fromString(s) { return new MsgKey(s); }
         }
         window.__calls = { find: 0, maxCount: 0, forbidden: [], lose: false };
         const nope = (n) => () => { window.__calls.forbidden.push(n); throw new Error('forbidden ' + n); };
@@ -361,14 +363,17 @@ app.whenReady().then(async () => {
           d.close();
           return all;
         };
-        const order = (a, b) => a.t - b.t || (String(a.id) < String(b.id) ? -1 : 1);
+        // 真实的函数按对话里的先后（internalId）排，不按时间；写入的先后就是对话里的先后
+        const seq = new Map(rows.map((r, i) => [(r.fromMe ? 'true_' : 'false_') + r.jid + '_' + r.id, i]));
+        const order = (a, b) => seq.get(a.id) - seq.get(b.id);
         const msgFindBefore = async ({ anchor, count }) => {
           window.__calls.find += 1;
           window.__calls.maxCount = Math.max(window.__calls.maxCount, count);
-          if (!(anchor instanceof MsgKey)) throw new Error('anchor must be MsgKey');
-          if (window.__calls.lose && anchor.fromText) { window.__calls.lose = false; return { messages: [], status: 404 }; }
+          const byKey = anchor instanceof MsgKey; // 不是消息编号、只有 remote：从这个对话最新一条开始
+          if (!anchor.remote) return { messages: [], status: 200 };
+          if (window.__calls.lose && byKey) { window.__calls.lose = false; return { messages: [], status: 404 }; }
           const all = (await readAll()).filter((r) => r.id.split('_')[1] === anchor.remote._serialized).sort(order);
-          const at = all.findIndex((r) => r.id === String(anchor));
+          const at = byKey ? all.findIndex((r) => r.id === anchor.toString()) : all.length;
           if (at < 0) return { messages: [], status: 404 };
           const messages = [];
           for (const r of all.slice(Math.max(0, at - count), at)) {
@@ -377,17 +382,13 @@ app.whenReady().then(async () => {
           }
           return { messages, status: 200 };
         };
-        const last = new Map();
-        for (const r of [...rows].sort((a, b) => a.t - b.t || (a.id < b.id ? -1 : 1))) last.set(r.jid, r);
-        const chats = [...last.values()].map((r) => {
-          const key = new MsgKey((r.fromMe ? 'true_' : 'false_') + r.jid + '_' + r.id);
-          return { id: { _serialized: r.jid }, lastReceivedKey: key, msgs: { getModelsArray: () => [{ id: key, type: r.type, t: r.t, body: r.text }] }, loadEarlierMsgs: nope('loadEarlierMsgs') };
-        });
-        chats.push({ id: { _serialized: '491510000077@c.us' }, msgs: { getModelsArray: () => [] } }); // 空对话
+        // 对话列表里不放消息：补历史不靠页面里已经载入的那几条
+        const chats = [...new Set(rows.map((r) => r.jid))].map((jid) => ({ id: { _serialized: jid, toString: () => jid }, msgs: { getModelsArray: nope('chat.msgs') }, loadEarlierMsgs: nope('loadEarlierMsgs') }));
+        chats.push({ id: { _serialized: '491510000077@c.us' } }); // 空对话
         const mods = {
           WAWebDBMessageFindLocal: { msgFindBefore },
-          WAWebCollections: { Chat: { getModelsArray: () => chats, find: nope('Chat.find') }, Msg: { getMessagesById: nope('getMessagesById') } },
-          WAWebMsgKey: MsgKey,
+          WAWebCollections: { default: { Chat: { getModelsArray: () => chats, find: nope('Chat.find') }, Msg: { getMessagesById: nope('getMessagesById') } } },
+          WAWebMsgKey: { default: MsgKey },
           WAWebApiContact: { getPhoneNumber: (w) => (w._serialized === '271828180003@lid' ? { _serialized: '491510000003@c.us' } : null) },
         };
         window.__mods = mods;
@@ -423,7 +424,7 @@ app.whenReady().then(async () => {
     };
     let clock6 = NOW;
     const run6 = async (eng, steps) => { for (let i = 0; i < steps; i += 1) { await eng.tick(); clock6 += 15000; } };
-    const WANT = 130 + 20 + 1 + 70; // 客户 1 到 4 的文字
+    const WANT = 130 + 20 + 160 + 70 + 1; // 客户 1 到 5 的文字
 
     await realShape();
     await page('Object.assign(window.__events, { clicks: 0, scrolls: 0, focus: 0, mutations: 0 })');
@@ -444,7 +445,7 @@ app.whenReady().then(async () => {
     check(by('491510000001').every((x) => x.text === `Bonjour ${Number(x.k.slice(2))} été €` && x.name === 'Claire Dubois'), 'W6 文字和名字对得上，每条都是它自己的正文');
     check(by('491510000001').every((x) => x.out === (Number(x.k.slice(2)) % 3 === 0)), 'W6 谁发的没有弄反');
     check(texts6.filter((x) => x.at < NOW - 31 * DAY).length > 150 && texts6.some((x) => x.at < NOW - 190 * DAY), `W6 31 天以前的文字也传了（${texts6.filter((x) => x.at < NOW - 31 * DAY).length} 条）`);
-    check(by('491510000002').length === 20 && by('491510000003').length === 1, 'W6 @lid 对话换成手机号：对照表里的、页面自己查到的都行');
+    check(by('491510000002').length === 20 && by('491510000003').length === 160, `W6 @lid 对话换成手机号：对照表里的、页面自己查到的都行，从断点接着读也不丢（实测 ${by('491510000003').length}）`);
     check(by('491510000004').length === 70, `W6 同一秒 70 条跨页不漏（实测 ${by('491510000004').length}）`);
     check(!got6.some((x) => /^XX/.test(x.k)), 'W6 对不上号的、自己和自己聊、群、系统消息都不传');
     check(got6.filter((x) => x.text === '[非文字消息]').map((x) => x.k).join() === 'IMGNEW01', 'W6 图片照旧：近 31 天的发占位，更早的不发');
