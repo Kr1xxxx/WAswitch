@@ -51,6 +51,7 @@ updated: 2027-01-01
 ## 说明文件
 | 文件 | 什么时候读 | 里面有 |
 | --- | --- | --- |
+| [docs/requirements/README.md](docs/requirements/README.md) | 做任何事之前 | 负责人的长期要求: 每次都要守的, 做哪类事再读哪篇 |
 | [AGENTS.md](AGENTS.md) | 改任何东西之前 | 界面规则, 公开仓库的规矩, 做完先自查, 提交前 |
 | [docs/PRODUCT.md](docs/PRODUCT.md) | 加功能, 改做法之前 | 给谁用, 解决什么, 定过不做的 |
 | [docs/SECURITY.md](docs/SECURITY.md) | 改登录, 代理, 密钥, 发送, 外链, 更新之前 | 最怕的事和靠什么挡, 聊天内容会去哪, 已经接受的风险 |
@@ -62,7 +63,7 @@ updated: 2027-01-01
 | [RELEASES.md](RELEASES.md) | 发版, 合并会进下一版的改动, 查某版有什么时 | 下一版, 已发版本 |
 
 ## 还没定的
-待补 (库里没有待定清单).
+见 [docs/requirements/to-confirm.md](docs/requirements/to-confirm.md).
 
 ## 不要动
 - `src/colors/radix.css`, `server/public/admin/radix.css`, `server/public/admin/radix.js`: 自动生成, 改 `src/colors/radix.js` 再跑 `npm run make:colors` (试过).
