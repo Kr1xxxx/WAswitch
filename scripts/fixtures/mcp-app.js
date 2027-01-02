@@ -8,6 +8,7 @@ const net = require('net');
 const https = require('https');
 const electron = require('electron');
 const { startCloud, teamOn } = require('./cloud-team');
+const { writeFileAtomic } = require('../../src/atomic');
 const { page } = require('./wa-live');
 
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
@@ -68,7 +69,8 @@ async function openApp({ accounts, mainFile = path.join(__dirname, 'mcp-app-main
   app.page = async (part) => { const t = await app.until(async () => (await app.targets()).find((x) => x.type === 'page' && x.url.includes(part))); if (!t) throw new Error(`没打开 ${part}`); return cdp(t.webSocketDebuggerUrl); };
   app.pages = async (part) => Promise.all((await app.targets()).filter((x) => x.url.includes(part)).map((t) => cdp(t.webSocketDebuggerUrl)));
   app.asked = () => { try { return fs.readFileSync(path.join(dir, 'asked.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } };
-  app.answer = (...list) => fs.writeFileSync(path.join(dir, 'answers.json'), JSON.stringify(list));
+  // 整份换上去：软件那头每 50 毫秒读一次（mcp-app-main.js），直接写会让它读到写了一半的，报错后软件提示重启，后面全卡住
+  app.answer = (...list) => writeFileAtomic(path.join(dir, 'answers.json'), JSON.stringify(list));
   app.start = async () => {
     app.port = await freePort();
     app.child = spawn(electron, ['--no-sandbox', `--remote-debugging-port=${app.port}`, '--ignore-certificate-errors', `--host-resolver-rules=MAP web.whatsapp.com:443 127.0.0.1:${waPort}`, mainFile], { env, stdio: ['ignore', 'pipe', 'pipe'] });
