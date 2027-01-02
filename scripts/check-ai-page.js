@@ -431,7 +431,6 @@ async function main() {
 
   // ---------- 手速 ----------
   await reset('b');
-  await wait(3500); // 上一段刚在这个号里换过对话：等「换人要隔几秒」（ai-page.js 的 SWITCH_MS，最多 3.5 秒）过完，量到的才是发一条本身要多久
   t = Date.now();
   await ai.send('b', await chat('b', 'Anna Müller'), 'One');
   const one = Date.now() - t;
