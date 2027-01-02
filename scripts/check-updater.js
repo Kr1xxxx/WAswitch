@@ -648,11 +648,48 @@ const tried = () => { try { return JSON.parse(fs.readFileSync(triedFile, 'utf8')
   const oldApp = path.join(sdir, 'Applications', 'WAswitch.app');
   const newApp = path.join(sdir, 'staging', 'WAswitch.app');
   fs.mkdirSync(oldApp, { recursive: true }); fs.writeFileSync(path.join(oldApp, 'v'), 'old');
+  // 模拟上次异常中断留下的残留目录，验证替换脚本会自动清干净
+  fs.mkdirSync(path.join(sdir, 'Applications', '.WAswitch-old-12345.app'), { recursive: true });
   fs.mkdirSync(newApp, { recursive: true }); fs.writeFileSync(path.join(newApp, 'v'), 'new');
   const res = path.join(sdir, 'failed.txt');
   execFileSync('bash', [sh, '999999', oldApp, newApp, res]); // 这个 pid 不存在 = 旧版已退出
   check(fs.readFileSync(path.join(oldApp, 'v'), 'utf8') === 'new' && !fs.existsSync(newApp) && !fs.existsSync(res)
-    && fs.readdirSync(path.dirname(oldApp)).length === 1 && fs.readFileSync(path.join(sdir, 'opened'), 'utf8').trim() === oldApp, '替换脚本：换成新版、不留备份、重新打开');
+    && fs.readdirSync(path.dirname(oldApp)).length === 1 && fs.readFileSync(path.join(sdir, 'opened'), 'utf8').trim() === oldApp, '替换脚本：换成新版、清理历史残留且不留备份、重新打开');
+  // Mac 瞬时网络波动（503）自动短重试一次后成功
+  {
+    let n503 = 0;
+    const origReq = fakeNet.request;
+    fakeNet.request = (opts) => {
+      if (opts.url === ymlUrl && n503 === 0) {
+        n503 += 1;
+        const req = new EventEmitter();
+        req.setHeader = () => {};
+        req.abort = () => {};
+        req.end = () => setImmediate(() => {
+          const r = new EventEmitter();
+          r.statusCode = 503;
+          r.headers = {};
+          r.resume = () => {};
+          req.emit('response', r);
+          setImmediate(() => r.emit('end'));
+        });
+        return req;
+      }
+      return origReq(opts);
+    };
+    try {
+      fakeApp = { CFBundleIdentifier: 'com.waswitch.app', CFBundleShortVersionString: '0.3.0' };
+      serve();
+      const rt = new Updater({
+        onChange() {}, idleReason: () => '窗口开着', beforeInstall: async () => {}, installFailed: async () => {},
+        notify: () => {}, idleMs: 200, retryDelayMs: 5, macOps: fakeOps, deviceToken: () => token,
+      });
+      await rt.check();
+      check(n503 === 1 && rt.state.status === 'downloaded', `Mac 下载遇瞬时 503 自动重试成功（${rt.state.status}）`);
+    } finally {
+      fakeNet.request = origReq;
+    }
+  }
   // 新版不见了：旧版原样留着，记下失败，照样重新打开
   fs.rmSync(path.join(sdir, 'opened'));
   try { execFileSync('bash', [sh, '999999', oldApp, newApp, res]); } catch { /* 脚本按失败退出 */ }

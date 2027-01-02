@@ -19,6 +19,18 @@ const { TOOLS, INSTRUCTIONS, GUIDE } = require('../src/mcp/text');
 
 // 比 AI 软件自己的 180 秒短一点：第一次用要等用户点「允许」（最多 2 分钟）
 const CALL_TIMEOUT_MS = 175 * 1000;
+// WAswitch 升级重启或热重载 MCP 端口的短暂窗口：对肯定未送达的连接类错误做短退避重连，避免 Agy/Codex 直接报错
+const RECONNECT_BACKOFF_MS = [300, 700, 1500];
+
+function waitAbortable(ms, signal) {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(new Error('已停止。')); return; }
+    const t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    const onAbort = () => { clearTimeout(t); reject(new Error('已停止。')); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 // 没指定时按 Electron 的默认 userData 位置找
 function candidates() {
@@ -69,15 +81,21 @@ async function main() {
     return connecting;
   }
 
-  async function withRetry(fn) {
-    const used = getClient();
-    try { return await fn(await used); } catch (e) {
-      // 只有请求肯定没送到（会话失效：WAswitch 重启 → 404，换了 token → 401；WAswitch 关着 → 连不上）时才重连重试一次。
-      // 其他错误不重试，避免同一个操作执行两次。
-      const refused = e.cause && e.cause.code === 'ECONNREFUSED';
-      if (e.code !== 404 && e.code !== 401 && !refused) throw e.cause ? new Error('和 WAswitch 的连接断了，不知道刚才做到哪一步，先用 look 看一眼。') : e;
-      if (connecting === used) connecting = null;
-      return fn(await getClient());
+  async function withRetry(fn, signal) {
+    for (let attempt = 0; ; attempt += 1) {
+      const used = getClient();
+      try {
+        return await fn(await used);
+      } catch (e) {
+        // 只有请求肯定没送到（会话失效：WAswitch 重启 → 404，换了 token → 401；WAswitch 正在重启/刚重载端口 → ECONNREFUSED）时才重连重试。
+        // 其他错误绝不重试，避免同一个发消息操作执行两次。
+        const refused = e.cause && e.cause.code === 'ECONNREFUSED';
+        const retryable = e.code === 404 || e.code === 401 || refused;
+        if (!retryable) throw e.cause ? new Error('和 WAswitch 的连接断了，不知道刚才做到哪一步，先用 look 看一眼。') : e;
+        if (connecting === used) connecting = null;
+        if (attempt >= RECONNECT_BACKOFF_MS.length) throw e;
+        await waitAbortable(RECONNECT_BACKOFF_MS[attempt], signal);
+      }
     }
   }
 
@@ -86,7 +104,7 @@ async function main() {
     if (req.params.name === 'guide') return { content: [{ type: 'text', text: GUIDE }] };
     const { name, arguments: args } = req.params;
     try {
-      return await withRetry((c) => c.callTool({ name, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal: extra.signal }));
+      return await withRetry((c) => c.callTool({ name, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal: extra.signal }), extra.signal);
     } catch (e) {
       return { content: [{ type: 'text', text: e.message }], isError: true };
     }

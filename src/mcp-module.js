@@ -21,9 +21,22 @@ const FILE = 'waswitch-mcp.js';
 const INFO = 'installed.json';
 const BRIDGE_ARG = '--waswitch-mcp-bridge';
 const MAX_BYTES = 30 * 1024 * 1024;
-const AUTO_RETRY_MS = 30 * 60 * 1000; // 软件更新后自动下载失败：过这么久再试
+const AUTO_RETRY_STEPS_MS = [30 * 1000, 2 * 60 * 1000, 10 * 60 * 1000, 30 * 60 * 1000]; // 软件更新后自动补下失败：阶梯退避快速自愈
 const TOKEN_WAIT_MS = 5 * 60 * 1000; // 软件更新后要补下，但还没登录团队：过这么久再看
 const NO_TOKEN_TEXT = '登录团队后才能下载';
+
+// Windows 上外部 AI 桥接刚读取旧 waswitch-mcp.js 时偶发 EPERM/EBUSY：短重试避免升级落盘失败
+async function renameWithRetry(from, to, retries = 5, gapMs = 100) {
+  for (let i = 0; ; i += 1) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (e) {
+      if (i >= retries || !['EPERM', 'EBUSY', 'EACCES'].includes(e?.code)) throw e;
+      await new Promise((r) => setTimeout(r, gapMs));
+    }
+  }
+}
 
 // 下载失败的原因说人话；自己写的中文原样用
 function downloadErrorText(e) {
@@ -110,6 +123,7 @@ class McpModule {
     this.percent = 0;
     this.error = '';
     this.updating = false; // 软件更新后在补下配套的新文件
+    this.autoRetryIndex = 0; // 自动补下阶梯退避游标
     this.abort = null;
     this.retryTimer = null;
     this.sig = '';
@@ -263,12 +277,13 @@ class McpModule {
       await completed;
       if (hash.digest('base64') !== expected.sha512) throw new Error('下载的文件校验不通过（sha512 不一致），已删除');
       if (this._uninstalled || this.abort?.signal.aborted) throw Object.assign(new Error('已取消'), { cancelled: true });
-      fs.renameSync(part, this.file);
+      await renameWithRetry(part, this.file);
       // 第一次下载：开关一律从关开始，要用户自己打开（旧版本开着的也一样）
       if (fresh) this.resetEnabled();
       writeJsonAtomic(this.infoFile, { version: expected.version, sha512: expected.sha512, at: Date.now() }, 2);
       this.hasInstalled = true;
       this.percent = 100;
+      this.autoRetryIndex = 0;
       // 软件更新后补下的：原来开着就接着开；第一次下载的开关是关的，先不加载
       if (this.configEnabled()) await this._runOp(() => (this._uninstalled ? null : this._load()));
       else this.status = 'ready';
@@ -286,9 +301,13 @@ class McpModule {
         this.error = `没下载成功：${downloadErrorText(e)}`;
         this.o.log?.(`MCP 模块下载失败：${this.error}（${errtext.rawOf(e) || e.message}）`);
         if (this.updating) {
-          this.retryTimer = setTimeout(() => this.download().catch(() => {}), AUTO_RETRY_MS);
+          const delay = AUTO_RETRY_STEPS_MS[Math.min(this.autoRetryIndex, AUTO_RETRY_STEPS_MS.length - 1)];
+          this.autoRetryIndex += 1;
+          this.retryTimer = setTimeout(() => this.download().catch(() => {}), delay);
           this.retryTimer.unref?.();
         }
+      } else {
+        this.autoRetryIndex = 0;
       }
     } finally {
       this.abort = null;

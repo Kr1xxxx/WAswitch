@@ -220,6 +220,28 @@ async function checkLoader(bundleFile, expected, tmp) {
   }
   state.token = 'tok-1';
 
+  // 软件更新后补下失败：阶梯退避（首轮 30 秒，次轮 2 分钟），不再傻等 30 分钟；成功后归零
+  {
+    fs.writeFileSync(path.join(dir, 'installed.json'), JSON.stringify({ version: '0.0.1', sha512: 'old' }));
+    const delays = [];
+    const origSetTimeout = global.setTimeout;
+    global.setTimeout = (fn, ms) => { delays.push(ms); return { unref() {} }; };
+    try {
+      state.status = 503;
+      const w = makeModule(dataDir, expected, state).m;
+      await w.init();
+      await w._downloading;
+      await w.download();
+      state.status = 0;
+      await w.download();
+      check(delays[0] === 30 * 1000 && delays[1] === 2 * 60 * 1000 && w.autoRetryIndex === 0 && w.status === 'ready',
+        `升级后补下失败按阶梯退避（${delays.slice(0, 2).join(' -> ')}ms），成功后归零`);
+    } finally {
+      state.status = 0;
+      global.setTimeout = origSetTimeout;
+    }
+  }
+
   // 软件更新后：版本对不上，自动补下，开关状态不变
   fs.writeFileSync(path.join(dataDir, 'mcp.json'), JSON.stringify({ ...conf, enabled: true }));
   fs.writeFileSync(path.join(dir, 'installed.json'), JSON.stringify({ version: '0.0.1', sha512: 'old' }));

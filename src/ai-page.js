@@ -17,7 +17,7 @@ const { showCode, GLIDE_MS } = require('./ai-show');
 const { jidNumber, looksLikePhone } = require('./chat-match');
 
 const MENU_MS = 2000; // AI 点了以后，这么久以内弹出来的菜单算它点出来的
-const REST_MS = 1500; // 停手多久以后把页面还原成后台
+const REST_MS = 6000; // 停手多久以后把页面还原成后台（截屏流 300ms 就停了不费电，多留几秒让连续工具调用免重复冷唤醒）
 const DIM_MS = 300; // 停手多久以后不再画。最费电的就是藏着的页面一直在画（页面上有动画时占一个核的三成）
 const NAP_MS = 800; // 换对话前、连着发之间按人的速度等，等得比这久就先不画，动手前再接着画
 const LATE_MS = 800; // 点中了但页面没变：再等这么久，还没变才说没变化。软件自己的窗口画得快，等 300
@@ -31,6 +31,8 @@ const WAIT_USER_MS = 18 * 1000;
 const OPEN_MS = 5000; // 点了对话那一行，最多等这么久打开（一半的时候还没开就再点一次）
 const CONFIRM_MS = 8000; // 按了发送，最多等这么久看到它发出去
 const PREVIEW_MS = 10 * 1000; // 文件放进对话，最多等这么久看到预览
+const DRAG_PREVIEW_MS = 2500; // 拖放后先等这么久出预览；没出就切到 CDP input[type=file] 兜底
+const MEDIA_EXT_RE = /\.(?:jpe?g|png|gif|webp|bmp|heic|heif|mp4|mov|m4v|webm|3gp)$/i;
 const CALL_MS = 4000;
 const DRAW_MS = 8000; // 页面还没画出第一帧时，最多等这么久
 const KEYS = { enter: 'Enter', escape: 'Escape', esc: 'Escape', tab: 'Tab', arrowup: 'Up', arrowdown: 'Down', arrowleft: 'Left', arrowright: 'Right', up: 'Up', down: 'Down', left: 'Left', right: 'Right', pageup: 'PageUp', pagedown: 'PageDown', home: 'Home', end: 'End', backspace: 'Backspace', delete: 'Delete', space: 'Space' };
@@ -247,10 +249,21 @@ function createAiPages(deps) {
   }
   const S = deps.waPage.SELECTORS;
   const cfg = (id) => ({ wa: !!id, from: counts.get(id) || 0, composeBox: S.composeBox, chatMain: S.chatMain, chatTitle: S.chatTitle, msgIn: S.messageIn, msgOut: S.messageOut, msgTick: S.messageTick, msgSkip: S.messageSkip });
+  const PAGE_LIB_SRC = String(pageLib);
   async function call(id, wc, fn, ...args) {
-    const code = `(() => { const A = globalThis.__waswAi || (globalThis.__waswAi = (${pageLib})(${JSON.stringify(cfg(id))})); const v = A.${fn}(${args.map((a) => JSON.stringify(a ?? null)).join(',')}); return { v, n: A.count() }; })()`;
-    const r = await deps.waPage.runIsolated(wc, code, { timeout: CALL_MS, caller: 'aiPage', observe: false });
-    if (r.ok) { counts.set(id, Math.max(counts.get(id) || 0, r.value.n)); return r.value.v; }
+    const argList = args.map((a) => JSON.stringify(a ?? null)).join(',');
+    // 热路径只传极短调用，避免每次 call 重复向渲染进程传输并编译约 25KB 的 pageLib 源码
+    const fast = `(() => { const A = globalThis.__waswAi; return A ? { ok: true, v: A.${fn}(${argList}), n: A.count() } : { ok: false }; })()`;
+    let r = await deps.waPage.runIsolated(wc, fast, { timeout: CALL_MS, caller: 'aiPage', observe: false });
+    if (r.ok && r.value && r.value.ok) {
+      counts.set(id, Math.max(counts.get(id) || 0, r.value.n));
+      return r.value.v;
+    }
+    if (r.ok && r.value && r.value.ok === false) {
+      const init = `(() => { const A = globalThis.__waswAi || (globalThis.__waswAi = (${PAGE_LIB_SRC})(${JSON.stringify(cfg(id))})); const v = A.${fn}(${argList}); return { v, n: A.count() }; })()`;
+      r = await deps.waPage.runIsolated(wc, init, { timeout: CALL_MS, caller: 'aiPage', observe: false });
+      if (r.ok) { counts.set(id, Math.max(counts.get(id) || 0, r.value.n)); return r.value.v; }
+    }
     throw new Error(r.timeout ? `${nameOf(id)}没有响应，过几秒再试。` : `${nameOf(id)}读不到，可能正在重新加载，过几秒再试。`);
   }
 
@@ -352,7 +365,7 @@ function createAiPages(deps) {
   async function settle(id, wc, ms = 1500) {
     await call(id, wc, 'quiet');
     const until = Date.now() + ms;
-    const [first, still, again] = id ? [80, 120, 40] : [40, 60, 15];
+    const [first, still, again] = id ? [50, 90, 30] : [30, 50, 15];
     await wait(first);
     while (Date.now() < until && !wc.isDestroyed()) {
       if (await call(id, wc, 'quiet') >= still) break;
@@ -561,7 +574,7 @@ function createAiPages(deps) {
         if (await isOpen(id, wc, chat)) return true;
       }
       if (Date.now() > until) return false;
-      await wait(60);
+      await wait(35);
     }
   }
   // 在左侧列表里点那一行；不在这一屏就从头往下翻
@@ -643,8 +656,8 @@ function createAiPages(deps) {
     await step();
     if (old) await clearOwn(id, wc, chat, who, replaced);
     await type(wc, text);
-    for (let i = 0; i < 20; i += 1) {
-      await wait(50);
+    for (let i = 0; i < 32; i += 1) {
+      if (i > 0) await wait(25);
       b = await call(id, wc, 'box');
       if (b && squash(b.text) === squash(text)) { keepDraft(id, chat, text); return chat; }
     }
@@ -690,19 +703,20 @@ function createAiPages(deps) {
 
   // 自己发过的、和这段一样的有几条，最新一条发出去没有。text 是 null：数自己发的图片、文件（读出来是「[文件] 名字」这样）
   async function mine(id, chat, text) {
-    const r = await deps.reader.messages(id, chat, 30).catch(() => null);
+    const r = await deps.reader.messages(id, chat, 12).catch(() => null);
     if (!r || !r.ok) return null;
-    const list = r.messages.filter((m) => m.me && (text === null ? /^\[(?:图片|视频|动图|音频|文件|其他消息)\]/.test(m.text) : squash(m.text) === squash(text)));
+    const list = r.messages.filter((m) => m.me && (text === null ? /^\[(?:图片|视频|动图|音频|文档|文件|其他消息)\]/.test(m.text) : squash(m.text) === squash(text)));
     const last = list[list.length - 1];
     return { n: list.length, at: last ? last.at : 0, ack: last ? last.ack : undefined };
   }
   // 按了发送以后等它出现。没看到返回 ''
   async function confirm(id, wc, chat, text, before) {
     sentAt.set(id, Date.now());
-    const until = Date.now() + CONFIRM_MS;
+    const start = Date.now();
+    const until = start + CONFIRM_MS;
     let seenIt = false;
     while (Date.now() < until && !wc.isDestroyed()) {
-      await wait(80);
+      await wait(Date.now() - start < 400 ? 50 : 100);
       const now = await mine(id, chat, text);
       seenIt = !!now && !!before && (now.n > before.n || now.at > before.at);
       if (seenIt && (now.ack === undefined || now.ack >= 1)) return 'sent';
@@ -710,9 +724,53 @@ function createAiPages(deps) {
     }
     return seenIt ? 'queued' : '';
   }
+  // 通过 CDP 直接往隐藏 <input type="file"> 塞文件（不弹系统文件选择框），作为拖放未出预览时的稳定兜底
+  async function injectFileInput(id, wc, chat, file, step) {
+    const kind = MEDIA_EXT_RE.test(file) ? 'media' : 'doc';
+    let openedMenu = false;
+    let ok = false;
+    try {
+      let marked = await call(id, wc, 'markFileInput', kind).catch(() => false);
+      if (!marked) {
+        const attach = await call(id, wc, 'attachButton').catch(() => null);
+        if (!attach) return { ok: false, openedMenu };
+        await step();
+        if (!await stillOpen(id, wc, chat)) throw new Error('对话刚被切走了，没有发。');
+        await tap(id, wc, attach);
+        openedMenu = true;
+        for (let i = 0; i < 10 && !marked; i += 1) {
+          await step();
+          await wait(50);
+          marked = await call(id, wc, 'markFileInput', kind).catch(() => false);
+        }
+      }
+      if (!marked) return { ok: false, openedMenu };
+      await step();
+      if (!await stillOpen(id, wc, chat)) throw new Error('对话刚被切走了，没有发。');
+      try {
+        const doc = await Promise.race([wc.debugger.sendCommand('DOM.getDocument', { depth: 1, pierce: true }), wait(1500)]);
+        const rootId = doc && doc.root && doc.root.nodeId;
+        if (!rootId) return { ok: false, openedMenu };
+        const hit = await Promise.race([wc.debugger.sendCommand('DOM.querySelector', { nodeId: rootId, selector: 'input[type="file"][data-wasw-file-input="1"]' }), wait(1500)]);
+        const nodeId = hit && hit.nodeId;
+        if (!nodeId) return { ok: false, openedMenu };
+        await Promise.race([wc.debugger.sendCommand('DOM.setFileInputFiles', { nodeId, files: [file] }), wait(1500)]);
+        stateOf(wc).lastAt = Date.now();
+        ok = true;
+        return { ok: true, openedMenu };
+      } catch {
+        return { ok: false, openedMenu };
+      }
+    } finally {
+      await cdp(wc, 'DOM.disable');
+      await call(id, wc, 'clearFileInputMark').catch(() => {});
+      // 仅在没能塞进文件时收起附件菜单，避免在 PDF/大图预览异步加载时误按 Escape 关掉预览
+      if (openedMenu && !ok && !wc.isDestroyed()) key(wc, 'Escape');
+    }
+  }
   // 同一个号连着发几条，中间隔一会儿
   const gap = async (id, rest = wait) => { const left = (sentAt.get(id) || 0) + random(BETWEEN_SENDS_MS) - Date.now(); if (left > 0) await rest(left); };
-  // 发「WAswitch 资料」里的一个文件：和用户从「常用资料」拖进对话一样，放下、等 WhatsApp 出预览、按预览上的发送。返回同 send
+  // 发「WAswitch 资料」里的一个文件：和用户从「常用资料」拖进对话一样，放下、等 WhatsApp 出预览、按预览上的发送；拖放未出预览时自动走 CDP 文件输入框兜底。返回同 send
   async function sendFile(id, chat0, file, { signal, replaced } = {}) {
     if (deps.isLite(deps.findAcc(id))) throw new Error('轻量号还不能发文件，只能发文字。');
     return hold(id, signal, async ({ wc, step }) => {
@@ -735,21 +793,32 @@ function createAiPages(deps) {
       if (!at || !await isOpen(id, wc, chat)) throw new Error('对话刚被切走了，没有发。');
       // 这里的坐标是页面自己的，不用乘缩放（tap 用的 sendInputEvent 才要）
       const drag = async (type, { x, y } = at) => { await Promise.race([wc.debugger.sendCommand('Input.dispatchDragEvent', { type, x, y, data: { items: [], files: [file], dragOperationsMask: 1 } }), wait(1500)]); };
+      // 拖到一半不放了：先拖出对话区再 cancel，页面才收得到 dragleave，避免残留「将文件拖放到此处」蒙层
+      const clearDrag = async () => { try { await drag('dragOver', { x: 1, y: 1 }); await drag('dragCancel'); } catch { /* 页面已经关了 */ } };
       try {
         for (const type of ['dragEnter', 'dragOver']) { await drag(type); await wait(120); }
         await step();
         if (!await stillOpen(id, wc, chat)) throw new Error('对话刚被切走了，没有发。');
       } catch (e) {
-        // 拖到一半不放了：先拖出对话区再取消。只取消的话页面收不到 dragleave，「放在这里」那一层会一直盖着
-        try { await drag('dragOver', { x: 1, y: 1 }); await drag('dragCancel'); } catch { /* 页面已经关了 */ }
+        await clearDrag();
         throw e;
       }
       await drag('drop');
       await wait(120);
       stateOf(wc).lastAt = Date.now();
-      const until = Date.now() + PREVIEW_MS;
+      const startWait = Date.now();
+      const dragUntil = startWait + (deps.pace === 0 ? 400 : DRAG_PREVIEW_MS);
+      const until = startWait + PREVIEW_MS;
       let btn = null;
-      while (!btn && Date.now() < until) { await step(); await wait(100); btn = await call(id, wc, 'previewSend'); }
+      while (!btn && Date.now() < dragUntil) { await step(); await wait(80); btn = await call(id, wc, 'previewSend'); }
+      if (!btn) {
+        if (!await stillOpen(id, wc, chat)) throw new Error('对话刚被切走了，没有发。');
+        const injected = await injectFileInput(id, wc, chat, file, step);
+        if (injected.ok) {
+          while (!btn && Date.now() < until) { await step(); await wait(80); btn = await call(id, wc, 'previewSend'); }
+          if (!btn && injected.openedMenu && !wc.isDestroyed()) key(wc, 'Escape');
+        }
+      }
       if (!btn) throw new Error(`文件放进「${who}」的对话了，没等到预览，没有发。先看一眼 wa.page。`);
       point(id, wc, '发送', btn);
       await step(BEFORE_SEND_MS);
@@ -758,6 +827,9 @@ function createAiPages(deps) {
       await step();
       await tap(id, wc, btn);
       const r = await confirm(id, wc, chat, null, before);
+      // 确认预览彻底收起，避免连续发多个文件时下一个撞上尚未关闭的旧预览
+      const closeUntil = Date.now() + 1200;
+      while (!wc.isDestroyed() && Date.now() < closeUntil && await call(id, wc, 'previewSend').catch(() => null)) await wait(80);
       if (r) return r;
       if (!wc.isDestroyed() && await call(id, wc, 'previewSend').catch(() => null)) throw new Error('按了发送，但预览还开着，没有发出去。请用户看一眼。');
       return 'unknown';

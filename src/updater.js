@@ -86,23 +86,23 @@ function replaceBlocker(bundle, home) {
 }
 
 // App 退出后替换的脚本。参数：旧进程 pid、要替换的 WAswitch.app、新的 WAswitch.app、失败记录文件
-// 先把新版复制到同一文件夹，再两次改名对调，中途失败就把旧版放回去；最后都会重新打开 WAswitch
+// 先把新版复制到同一文件夹，再两次改名对调，中途失败就把旧版放回去；最后都会重新打开 WAswitch（清理旧备份不阻断拉起新版）
 const MAC_INSTALL_SCRIPT = `#!/bin/bash
 PID="$1"; OLD="$2"; NEW="$3"; RESULT="$4"
 PARENT="$(dirname "$OLD")"
 TMP="$PARENT/.WAswitch-new-$$.app"
 BAK="$PARENT/.WAswitch-old-$$.app"
-fail() { echo "$1" > "$RESULT"; rm -rf "$TMP"; /usr/bin/open "$OLD"; exit 1; }
+fail() { echo "$1" > "$RESULT"; rm -rf "$TMP" 2>/dev/null || true; /usr/bin/open "$OLD" || true; exit 1; }
 for i in $(seq 1 ${MAC_QUIT_WAIT_S * 2}); do kill -0 "$PID" 2>/dev/null || break; sleep 0.5; done
 if kill -0 "$PID" 2>/dev/null; then echo "旧版本没有退出" > "$RESULT"; exit 1; fi
-rm -rf "$TMP"
+rm -rf "$PARENT"/.WAswitch-new-*.app "$PARENT"/.WAswitch-old-*.app 2>/dev/null || true
 /usr/bin/ditto "$NEW" "$TMP" || fail "复制新版本失败"
-/usr/bin/xattr -cr "$TMP" 2>/dev/null
+/usr/bin/xattr -cr "$TMP" 2>/dev/null || true
 mv "$OLD" "$BAK" || fail "移走旧版本失败"
-if ! mv "$TMP" "$OLD"; then mv "$BAK" "$OLD"; fail "放入新版本失败"; fi
-rm -rf "$BAK" "$NEW"
+if ! mv "$TMP" "$OLD"; then mv "$BAK" "$OLD" 2>/dev/null || true; fail "放入新版本失败"; fi
 rm -f "$RESULT"
-/usr/bin/open "$OLD"
+rm -rf "$BAK" "$NEW" 2>/dev/null || true
+if ! /usr/bin/open "$OLD"; then sleep 1; /usr/bin/open "$OLD" || { echo "重新打开新版本失败" > "$RESULT"; exit 1; }; fi
 `;
 
 function run(cmd, args) {
@@ -272,6 +272,7 @@ class Updater {
     this.timers = [];
     this.installing = false;
     this.idleMs = hooks.idleMs || IDLE_TIMEOUT_MS; // 测试时调小
+    this.retryDelayMs = hooks.retryDelayMs ?? 1500; // Mac 下载遇到瞬时网络抖动时短退避重试间隔
     this.busySince = 0; // 进入 checking / downloading，或下载进度最近一次变化的时间
     this.pendingTimer = null;
     this.waitTimer = null;
@@ -562,6 +563,26 @@ class Updater {
     try { fs.rmSync(this.autoTriedFile(), { force: true }); } catch { /* 删不掉就留着 */ }
   }
 
+  // Mac 瞬时网络抖动/网关波动（非 401/403/404/重定向/校验失败/取消/磁盘满）自动短退避重试 1 次
+  isTransientMacError(e) {
+    if (!e || e.cancelled || e.syscall) return false;
+    const status = Number(e.statusCode) || 0;
+    if (status === 502 || status === 503 || status === 504) return true;
+    if (status) return false;
+    const msg = String(e.message || e);
+    return /ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_NETWORK_CHANGED|ECONNRESET|EPIPE/i.test(msg);
+  }
+
+  async withMacRetry(fn) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!this.isTransientMacError(e)) throw e;
+      if (this.retryDelayMs > 0) await new Promise((r) => setTimeout(r, this.retryDelayMs));
+      return fn();
+    }
+  }
+
   // ---------- macOS：自己下载 zip 并校验 ----------
 
   async checkMac(token) {
@@ -569,7 +590,7 @@ class Updater {
     const headers = { authorization: `Bearer ${token}` };
     let yml;
     try {
-      yml = (await request(feedUrl('latest-mac.yml'), { maxBytes: 256 * 1024, idleMs, headers })).toString('utf8');
+      yml = (await this.withMacRetry(() => request(feedUrl('latest-mac.yml'), { maxBytes: 256 * 1024, idleMs, headers }))).toString('utf8');
     } catch (e) {
       if (e.statusCode === 404) throw new PendingError('新版本还在上传');
       throw e;
@@ -590,39 +611,42 @@ class Updater {
     }
     this.set({ status: 'downloading', version: info.version, percent: 0 });
     const part = `${dest}.part`;
-    // 写盘出错（磁盘满、没权限）要走 fail()，不能变成没人接的 error 事件把软件弄崩（照 mcp-module.js 的写法）
-    const out = fs.createWriteStream(part);
-    const written = finished(out);
-    const stop = new AbortController();
-    const hash = crypto.createHash('sha512');
-    try {
-      await Promise.race([written, request(feedUrl(name), {
-        idleMs,
-        headers,
-        signal: stop.signal,
-        onData: (c, got, total) => {
-          hash.update(c);
-          if (!out.destroyed) out.write(c);
-          const all = total || file.size || 0;
-          const percent = all ? Math.min(99, Math.floor((got / all) * 100)) : 0;
-          if (percent !== this.state.percent) this.set({ percent });
-        },
-      })]);
-      out.end();
-      await written;
-    } catch (e) {
-      stop.abort();
-      out.destroy();
-      await written.catch(() => {});
-      fs.rmSync(part, { recursive: true, force: true });
-      // 写文件流的错（带 syscall）不是网络问题
-      if (e && e.syscall && !e.cancelled) throw new Error('安装包存不下来，磁盘满了或没有写入权限');
-      throw e;
-    }
-    if (hash.digest('base64') !== file.sha512) {
-      fs.rmSync(part, { force: true });
-      throw new Error('安装包校验不通过（sha512 不一致），已删除');
-    }
+    const downloadOnce = async () => {
+      // 写盘出错（磁盘满、没权限）要走 fail()，不能变成没人接的 error 事件把软件弄崩（照 mcp-module.js 的写法）
+      const out = fs.createWriteStream(part);
+      const written = finished(out);
+      const stop = new AbortController();
+      const hash = crypto.createHash('sha512');
+      try {
+        await Promise.race([written, request(feedUrl(name), {
+          idleMs,
+          headers,
+          signal: stop.signal,
+          onData: (c, got, total) => {
+            hash.update(c);
+            if (!out.destroyed) out.write(c);
+            const all = total || file.size || 0;
+            const percent = all ? Math.min(99, Math.floor((got / all) * 100)) : 0;
+            if (percent !== this.state.percent) this.set({ percent });
+          },
+        })]);
+        out.end();
+        await written;
+      } catch (e) {
+        stop.abort();
+        out.destroy();
+        await written.catch(() => {});
+        fs.rmSync(part, { recursive: true, force: true });
+        // 写文件流的错（带 syscall）不是网络问题
+        if (e && e.syscall && !e.cancelled) throw new Error('安装包存不下来，磁盘满了或没有写入权限');
+        throw e;
+      }
+      if (hash.digest('base64') !== file.sha512) {
+        fs.rmSync(part, { force: true });
+        throw new Error('安装包校验不通过（sha512 不一致），已删除');
+      }
+    };
+    await this.withMacRetry(downloadOnce);
     fs.renameSync(part, dest);
     await this.macDownloaded(info.version, dest);
   }

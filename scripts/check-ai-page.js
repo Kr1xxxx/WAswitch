@@ -258,6 +258,18 @@ async function main() {
   s = JSON.stringify(await sent(b));
   check(how.join() === 'sent,sent' && s === JSON.stringify([['Lukas Weber', '[文件] Price list 2026.pdf (13)'], ['Emma 🌸 Schneider', '[文件] Lash tray.png (3)']]), `文件放进对的对话、看到预览再发，内容没变（${s}）`);
   check(!(await js(b, 'document.hasFocus()')), '发文件也没有让藏着的页面拿到焦点');
+  // 新版 WhatsApp 预览页按钮变成「发送 1 项所选内容」且无 send 图标：仍能认出并发送，不误认旁边的「发送反馈」
+  await reset('b', { fault: 'countedSend' });
+  const c1 = await ai.sendFile('b', await chat('b', 'Lukas Weber'), pdf);
+  check(c1 === 'sent' && JSON.stringify(await sent(b)) === JSON.stringify([['Lukas Weber', '[文件] Price list 2026.pdf (13)']]), `新版计数发送按钮「发送 1 项所选内容」也能识别并发送（${c1}）`);
+  // 拖放未触发预览时，自动清掉拖放层并走 CDP DOM.setFileInputFiles 兜底，同一对话连续发图 + PDF 都成功
+  await reset('b', { fault: 'inputFallback' });
+  a.webContents.focus();
+  await until(() => js(b, '!document.hasFocus()'), 2000);
+  const fb = [await ai.sendFile('b', await chat('b', 'Lukas Weber'), png), await ai.sendFile('b', await chat('b', 'Lukas Weber'), pdf)];
+  const fbSent = JSON.stringify(await sent(b));
+  check(fb.join() === 'sent,sent' && fbSent === JSON.stringify([['Lukas Weber', '[文件] Lash tray.png (3)'], ['Lukas Weber', '[文件] Price list 2026.pdf (13)']]), `拖放失效时自动走文件输入兜底，同一对话连续发图片和 PDF 都成功（${fbSent}）`);
+  check(!(await js(b, "!!document.querySelector('#over')")) && !(await js(b, 'document.hasFocus()')), '兜底发完不残留拖放蒙层、也不抢焦点');
   r = await deps.reader.messages('b', await chat('b', 'Lukas Weber'), 5);
   check(r.messages.at(-1).text === '[文件] Price list 2026.pdf', '发出去的文件读得到名字');
   await ai.draft('b', await chat('b', 'Anna Müller'), 'half');
