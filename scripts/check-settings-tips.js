@@ -88,7 +88,9 @@ app.whenReady().then(async () => {
     const times = await js(() => {
       const now = new Date();
       const at = (d) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + d, 16, 48, 23).getTime();
-      return [setWhen(at(0)), setWhen(at(-1)), setWhen(new Date(now.getFullYear(), 0, 1, 9, 5).getTime() > at(-1) ? at(-1) : new Date(now.getFullYear(), 0, 1, 9, 5).getTime()), setWhen(new Date(2025, 11, 13, 16, 48).getTime())];
+      // 今年更早用 1 月 1 日。1 月 1 日、2 日跑的时候没有「今年更早」的日子（1 月 2 日那天，1 月 1 日就是昨天），改用昨天
+      const early = now.getMonth() === 0 && now.getDate() <= 2 ? at(-1) : new Date(now.getFullYear(), 0, 1, 9, 5).getTime();
+      return [setWhen(at(0)), setWhen(at(-1)), setWhen(early), setWhen(new Date(2025, 11, 13, 16, 48).getTime())];
     });
     assert.strictEqual(times[0], '今天 16:48');
     assert.strictEqual(times[1], '昨天 16:48');
