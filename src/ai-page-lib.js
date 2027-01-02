@@ -358,12 +358,13 @@ module.exports = function pageLib(cfg) {
     return { error: cover ? `被「${cut(clean(cover.getAttribute('aria-label') || cover.textContent) || cover.tagName.toLowerCase(), 40)}」挡住了，先关掉它` : '点不到，它里面全是别的按钮' };
   }
   const typing = (el) => !!el.closest(EDIT);
-  // 发送按钮：图标名带 send，或者软件自己标了 data-ai-send
+  // 发送按钮：图标名带 send，软件标了 data-ai-send，或者新版 WhatsApp 预览页带计数的发送按钮（「发送 1 项所选内容」/「Send 1 selected item」），排除「发送反馈 / Send feedback」
+  const SEND_LABEL = /^(?:send(?:\s+\d+\s+selected\b.*)?|发送(?:\s*\d+\s*项.*)?|傳送(?:\s*\d+\s*項.*)?)$/i;
   const isSend = (el) => {
     const box = el.closest('[data-ai-send]') || el.querySelector('[data-ai-send]');
     if (box) return true;
     const btn = el.closest('button,[role="button"]') || el;
-    return [btn, ...btn.querySelectorAll('[data-icon]')].some((x) => /(^|-)send(-|$)/i.test(x.getAttribute('data-icon') || '')) || /^(send|发送|傳送)$/i.test(clean(btn.getAttribute('aria-label')));
+    return [btn, ...btn.querySelectorAll('[data-icon]')].some((x) => /(^|-)send(-|$)/i.test(x.getAttribute('data-icon') || '')) || SEND_LABEL.test(clean(btn.getAttribute('aria-label')));
   };
 
   function aim(what) {
@@ -473,7 +474,41 @@ module.exports = function pageLib(cfg) {
   function previewSend() {
     const b = [...document.querySelectorAll('button,[role="button"]')].find((x) => shown(x) && isSend(x) && !x.closest(`${cfg.chatMain} footer`) && !x.closest('#side'));
     const at = b && point(b);
+    if (!at || at.error) return null;
+    const m = /(?:send\s+(\d+)\s+selected\b|发送\s*(\d+)\s*项|傳送\s*(\d+)\s*項)/i.exec(clean(b.getAttribute('aria-label')));
+    return { ...at, count: m ? Number(m[1] || m[2] || m[3]) : 1 };
+  }
+  // 对话底部「附加 / Attach」按钮：拖放未触发预览时，点开它让 WhatsApp 挂载隐藏 <input type="file">，再由主进程 CDP 灌文件（不点菜单项、不弹系统窗）
+  function attachButton() {
+    const f = document.querySelector(`${cfg.chatMain} footer`);
+    if (!f) return null;
+    const b = [...f.querySelectorAll('button,[role="button"]')].find((x) => {
+      if (!shown(x)) return false;
+      const lbl = clean(x.getAttribute('aria-label') || x.getAttribute('title') || '');
+      if (/^(?:附加|添加文件|附加檔案|attach)$/i.test(lbl)) return true;
+      return [x, ...x.querySelectorAll('[data-icon]')].some((n) => /(^|-)(?:plus|clip|attach)(-|$)/i.test(n.getAttribute('data-icon') || ''));
+    });
+    const at = b && point(b);
     return at && !at.error ? at : null;
+  }
+  function clearFileInputMark() {
+    for (const el of document.querySelectorAll('input[type="file"][data-wasw-file-input]')) el.removeAttribute('data-wasw-file-input');
+  }
+  // kind: 'media'（图/视频）| 'doc'（PDF/文档/压缩包等其他文件）。排除侧栏 #side 且绝不跨类型兜底，挑最匹配的 <input type="file"> 打标记供 CDP 灌入
+  function markFileInput(kind) {
+    clearFileInputMark();
+    const list = [...document.querySelectorAll('input[type="file"]')].filter((el) => !el.closest('#side'));
+    if (!list.length) return false;
+    const acc = (el) => String(el.getAttribute('accept') || '').toLowerCase();
+    const isMedia = (el) => /image|video/.test(acc(el));
+    const isPhotoVideo = (el) => /image/.test(acc(el)) && /video/.test(acc(el));
+    const isWild = (el) => !acc(el) || acc(el).includes('*');
+    const picked = kind === 'media'
+      ? (list.find(isPhotoVideo) || list.find(isMedia) || list.find(isWild) || null)
+      : (list.find((el) => !isMedia(el) && isWild(el)) || list.find((el) => !isMedia(el)) || null);
+    if (!picked) return false;
+    picked.setAttribute('data-wasw-file-input', '1');
+    return true;
   }
 
   // 画出来没有。没画过的页面收得到鼠标移动，点击和按键会被浏览器直接丢掉。
@@ -535,5 +570,5 @@ module.exports = function pageLib(cfg) {
     return performance.now() - watch.at;
   }
 
-  return { snapshot, aim, count: () => seq, focused, value, keySends, choose, scroll, has, blank, row, list, box, sendButton, dropAt, previewSend, drawn, state, quiet, landed };
+  return { snapshot, aim, count: () => seq, focused, value, keySends, choose, scroll, has, blank, row, list, box, sendButton, dropAt, previewSend, attachButton, markFileInput, clearFileInputMark, drawn, state, quiet, landed };
 };

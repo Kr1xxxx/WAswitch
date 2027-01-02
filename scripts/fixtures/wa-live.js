@@ -105,6 +105,17 @@ function run({ chats, openPhone, fault, isNew }) {
     box().addEventListener('input', () => { foot(); if (window.__fault === 'jump') setTimeout(() => show(chats.find((x) => x !== c)), 0); });
     box().addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
     document.querySelector('#main [aria-label="Menu"]').onclick = () => menu(c);
+    document.querySelector('#main [aria-label="Attach"]').onclick = () => {
+      if (window.__fault !== 'inputFallback' || document.querySelector('#attach-menu')) return;
+      document.querySelector('#app').insertAdjacentHTML('beforeend', '<div id="attach-menu" style="position:absolute;left:320px;bottom:70px;background:white"><span>照片和视频</span><input type="file" accept="image/*,video/mp4"><input type="file" accept="*"></div>');
+      for (const inp of document.querySelectorAll('#attach-menu input[type="file"]')) {
+        inp.addEventListener('change', () => {
+          const f = inp.files && inp.files[0];
+          document.querySelector('#attach-menu')?.remove();
+          if (f) openPreview(f);
+        });
+      }
+    };
     document.querySelector('#main .scroll').scrollTop = 1e6;
     redraw();
   }
@@ -137,25 +148,32 @@ function run({ chats, openPhone, fault, isNew }) {
   });
   addEventListener('dragover', (e) => e.preventDefault());
   addEventListener('dragleave', (e) => { if (over && !e.relatedTarget?.closest?.('#main')) { over.remove(); over = null; } }); // 拖出对话区才收掉
-  addEventListener('drop', async (e) => {
-    e.preventDefault();
-    const f = e.target === over && e.dataTransfer.files[0];
-    over?.remove();
-    over = null;
-    if (!f || window.__fault === 'nofile') return;
+  async function openPreview(f) {
     if (window.__fault === 'dropjump') jump();
     const c = open;
     const body = await f.text();
     const cover = ['cover', 'blind', 'dropjump'].includes(window.__fault);
     if (cover) document.querySelectorAll('#main header, #main [role="application"]').forEach((x) => x.remove());
-    const close = () => { document.querySelector('#preview').remove(); if (cover) show(c); };
-    document.querySelector('#app').insertAdjacentHTML('beforeend', `<div id="preview" style="position:absolute;inset:0 0 0 300px;background:white"><button aria-label="Close">x</button><span>${esc(f.name)}</span><div role="button" tabindex="0" aria-label="Send" style="position:absolute;right:20px;bottom:20px"><span data-icon="wds-ic-send-filled"><svg width="24" height="24"></svg></span></div></div>`);
+    const close = () => { document.querySelector('#preview')?.remove(); if (cover) show(c); };
+    const counted = window.__fault === 'countedSend' || window.__fault === 'countedSend2';
+    const sendLabel = window.__fault === 'countedSend2' ? '发送 2 项所选内容' : counted ? '发送 1 项所选内容' : 'Send';
+    const sendIcon = counted ? '<svg width="24" height="24"></svg>' : '<span data-icon="wds-ic-send-filled"><svg width="24" height="24"></svg></span>';
+    const decoy = counted ? '<button aria-label="发送反馈" style="position:absolute;left:20px;bottom:20px">反馈</button>' : '';
+    document.querySelector('#app').insertAdjacentHTML('beforeend', `<div id="preview" style="position:absolute;inset:0 0 0 300px;background:white"><button aria-label="Close">x</button><span>${esc(f.name)}</span>${decoy}<div role="button" tabindex="0" aria-label="${sendLabel}" style="position:absolute;right:20px;bottom:20px">${sendIcon}</div></div>`);
     document.querySelector('#preview [aria-label="Close"]').onclick = close;
-    document.querySelector('#preview [aria-label="Send"]').onclick = () => {
+    document.querySelector(`#preview [aria-label="${sendLabel}"]`).onclick = () => {
       if (window.__fault === 'stuck') return;
       close();
       add(c, `[文件] ${f.name} (${body.length})`, { type: /^image\//.test(f.type) ? 'image' : 'document', filename: f.name });
     };
+  }
+  addEventListener('drop', async (e) => {
+    e.preventDefault();
+    const f = e.target === over && e.dataTransfer.files[0];
+    over?.remove();
+    over = null;
+    if (!f || window.__fault === 'nofile' || window.__fault === 'inputFallback') return;
+    await openPreview(f);
   });
   // 右上角菜单：归档、转发最后一条（弹窗里选人，再按发送）
   function menu(c) {

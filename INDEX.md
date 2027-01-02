@@ -61,6 +61,7 @@ updated: 2027-01-01
 | [docs/clash.md](docs/clash.md) | 有人问怎么用 Clash 给每个号配不同线路时 | 配置, 填端口, 常见问题 |
 | [README.md](README.md) | 要知道某个功能现在怎么用时, 搜 `## ` 找到那一节再读 | 安装和自动更新, 每个功能的用法, AI 接口, 打包 |
 | [RELEASES.md](RELEASES.md) | 发版, 合并会进下一版的改动, 查某版有什么时 | 下一版, 已发版本 |
+| [docs/HANDOFF.md](docs/HANDOFF.md) | 跨 AI 协作者接手修改或查看历史交接时 | 非 Claude Code 协作者（如 Antigravity / Codex）的改动记录与交接说明 |
 
 ## 还没定的
 见 [docs/requirements/to-confirm.md](docs/requirements/to-confirm.md).

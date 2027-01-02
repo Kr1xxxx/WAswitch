@@ -324,8 +324,33 @@ async function main() {
   check((await b3.listTools()).tools.length === 5 && !(await b3.callTool({ name: 'guide', arguments: {} })).isError, 'WAswitch 没开着时，AI 软件照样能启动、列得出工具');
   await ctl2.setEnabled(true);
   check(ctl2.status().token !== token1 && !(await look(b3)).isError, '重新开启换了新 token，桥接自动用新的，不用改 AI 软件的配置');
+
+  // 重启窗口（> 300ms）：关闭服务端但保留 token 文件模拟重启，桥接按阶梯退避自动重连成功
+  await ctl2.close();
+  const reconnecting = look(b3);
+  await wait(450);
+  const ctl3 = make();
+  await ctl3.init();
+  r = await reconnecting;
+  check(!r.isError && /Anna Müller/.test(text(r)), '重启窗口（450ms）内桥接按阶梯退避自动重连成功');
+
+  // 请求已送达服务端后中途断连（TCP reset）：绝不重试，避免发消息执行两次
+  let dropCalls = 0;
+  const origHandle = ctl3.handle.bind(ctl3);
+  ctl3.handle = async (req, res) => {
+    if (req.method === 'POST' && dropCalls === 0) {
+      dropCalls += 1;
+      req.socket.destroy();
+      return;
+    }
+    return origHandle(req, res);
+  };
+  r = await send(b3, [{ account: 'Sales DE', chat: 'Anna Müller', text: 'Send strictly once' }]);
+  ctl3.handle = origHandle;
+  check(r.isError && /连接断了/.test(text(r)) && dropCalls === 1, `请求已送达后断连绝不重试（calls=${dropCalls}：${text(r)}）`);
+
   await b1.close(); await b3.close();
-  await ctl2.setEnabled(false);
+  await ctl3.setEnabled(false);
   fs.rmSync(dir, { recursive: true, force: true });
   console.log(failures ? `\n${failures} 项失败` : '\n全部通过');
   process.exit(failures ? 1 : 0);
