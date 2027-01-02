@@ -242,6 +242,41 @@ async function checkLoader(bundleFile, expected, tmp) {
     }
   }
 
+  // renameWithRetry：遇 EBUSY 自动短重试后成功；取消信号可立即中止
+  {
+    const { renameWithRetry } = require('../src/mcp-module');
+    const origRename = fs.renameSync;
+    const srcF = path.join(dir, 'tmp-a.part');
+    const dstF = path.join(dir, 'tmp-a.js');
+    fs.writeFileSync(srcF, 'ok');
+    let tries = 0;
+    fs.renameSync = (...args) => {
+      tries += 1;
+      if (tries < 3) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return origRename(...args);
+    };
+    try {
+      await renameWithRetry(srcF, dstF, { retries: 4, gapMs: 5 });
+      check(tries === 3 && fs.readFileSync(dstF, 'utf8') === 'ok', `renameWithRetry 遇瞬时 EBUSY 重试成功（${tries} 次）`);
+    } finally {
+      fs.renameSync = origRename;
+      try { fs.unlinkSync(dstF); } catch { /* ok */ }
+    }
+    const ac = new AbortController();
+    fs.renameSync = () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); };
+    let cancelled = false;
+    try {
+      const p = renameWithRetry(srcF, dstF, { signal: ac.signal, retries: 5, gapMs: 500 });
+      setTimeout(() => ac.abort(), 15);
+      await p;
+    } catch (e) {
+      cancelled = !!e.cancelled;
+    } finally {
+      fs.renameSync = origRename;
+    }
+    check(cancelled, 'renameWithRetry 重试等待期间可响应取消信号立即中止');
+  }
+
   // 软件更新后：版本对不上，自动补下，开关状态不变
   fs.writeFileSync(path.join(dataDir, 'mcp.json'), JSON.stringify({ ...conf, enabled: true }));
   fs.writeFileSync(path.join(dir, 'installed.json'), JSON.stringify({ version: '0.0.1', sha512: 'old' }));

@@ -4,7 +4,7 @@
 // 能操作的页面：WAswitch 自己的窗口（id 填 ''）、每个网页号的 WhatsApp 页面（id 填账号 id）。轻量号的聊天在软件自己的窗口里。
 // 怎么点：和人一样，用浏览器自己的鼠标、键盘输入（sendInputEvent），打字用浏览器自己的「插入文字」，不改 WhatsApp 的代码、不替它发事件。
 //   藏在后台的号也能操作，不切过去、不抢键盘焦点、不碰剪贴板（2026-12-29 用真的 Lexical 输入框试过，WhatsApp 用的就是它）。
-//   后台的页面平时不画，列表翻不动：操作这一会儿不让它节流，再开一路极小的截屏流，它就照常画（缩在托盘里也行），停手 1.5 秒后还原。
+//   后台的页面平时不画，列表翻不动：操作这一会儿不让它节流，再开一路极小的截屏流，它就照常画（缩在托盘里也行），停手 6 秒后还原（截屏流 300 毫秒即停）。
 //   这时页面看得见，但一直没有焦点：正开着的对话不会因为 AI 在这个号里做别的事变成已读。所以不模拟焦点。
 // 封号风险（shen 2026-12-29「正常在可接受范围内的点击就行了」）：同一个号一次一下，两下之间像人一样隔零点几秒，
 //   连着发几条中间停一两秒；不做群发功能。
@@ -703,7 +703,7 @@ function createAiPages(deps) {
 
   // 自己发过的、和这段一样的有几条，最新一条发出去没有。text 是 null：数自己发的图片、文件（读出来是「[文件] 名字」这样）
   async function mine(id, chat, text) {
-    const r = await deps.reader.messages(id, chat, 12).catch(() => null);
+    const r = await deps.reader.messages(id, chat, 30).catch(() => null);
     if (!r || !r.ok) return null;
     const list = r.messages.filter((m) => m.me && (text === null ? /^\[(?:图片|视频|动图|音频|文档|文件|其他消息)\]/.test(m.text) : squash(m.text) === squash(text)));
     const last = list[list.length - 1];
@@ -730,23 +730,28 @@ function createAiPages(deps) {
     let openedMenu = false;
     let ok = false;
     try {
+      if (await call(id, wc, 'previewSend').catch(() => null)) { ok = true; return { ok: true, openedMenu }; }
       let marked = await call(id, wc, 'markFileInput', kind).catch(() => false);
       if (!marked) {
         const attach = await call(id, wc, 'attachButton').catch(() => null);
         if (!attach) return { ok: false, openedMenu };
         await step();
         if (!await stillOpen(id, wc, chat)) throw new Error('对话刚被切走了，没有发。');
+        if (await call(id, wc, 'previewSend').catch(() => null)) { ok = true; return { ok: true, openedMenu }; }
         await tap(id, wc, attach);
         openedMenu = true;
         for (let i = 0; i < 10 && !marked; i += 1) {
           await step();
           await wait(50);
+          if (await call(id, wc, 'previewSend').catch(() => null)) { ok = true; return { ok: true, openedMenu }; }
           marked = await call(id, wc, 'markFileInput', kind).catch(() => false);
         }
       }
       if (!marked) return { ok: false, openedMenu };
       await step();
       if (!await stillOpen(id, wc, chat)) throw new Error('对话刚被切走了，没有发。');
+      // 慢机上大文件拖放预览可能正好在此时弹出：已有预览就绝不再塞第二份，防重复发送
+      if (await call(id, wc, 'previewSend').catch(() => null)) { ok = true; return { ok: true, openedMenu }; }
       try {
         const doc = await Promise.race([wc.debugger.sendCommand('DOM.getDocument', { depth: 1, pierce: true }), wait(1500)]);
         const rootId = doc && doc.root && doc.root.nodeId;
@@ -764,8 +769,12 @@ function createAiPages(deps) {
     } finally {
       await cdp(wc, 'DOM.disable');
       await call(id, wc, 'clearFileInputMark').catch(() => {});
-      // 仅在没能塞进文件时收起附件菜单，避免在 PDF/大图预览异步加载时误按 Escape 关掉预览
-      if (openedMenu && !ok && !wc.isDestroyed()) key(wc, 'Escape');
+      // 仅在没能塞进文件、未触发停止/锁屏/用户接管且仍在原对话时收起附件菜单，避免误关用户弹窗或异步加载中的预览
+      if (openedMenu && !ok && !wc.isDestroyed()) {
+        let canEsc = true;
+        try { step.guard(); } catch { canEsc = false; }
+        if (canEsc && await stillOpen(id, wc, chat).catch(() => false)) key(wc, 'Escape');
+      }
     }
   }
   // 同一个号连着发几条，中间隔一会儿
@@ -816,7 +825,11 @@ function createAiPages(deps) {
         const injected = await injectFileInput(id, wc, chat, file, step);
         if (injected.ok) {
           while (!btn && Date.now() < until) { await step(); await wait(80); btn = await call(id, wc, 'previewSend'); }
-          if (!btn && injected.openedMenu && !wc.isDestroyed()) key(wc, 'Escape');
+          if (!btn && injected.openedMenu && !wc.isDestroyed()) {
+            let canEsc = true;
+            try { step.guard(); } catch { canEsc = false; }
+            if (canEsc && await stillOpen(id, wc, chat).catch(() => false)) key(wc, 'Escape');
+          }
         }
       }
       if (!btn) throw new Error(`文件放进「${who}」的对话了，没等到预览，没有发。先看一眼 wa.page。`);
@@ -824,6 +837,7 @@ function createAiPages(deps) {
       await step(BEFORE_SEND_MS);
       btn = await call(id, wc, 'previewSend');
       if (!btn || !await stillOpen(id, wc, chat)) throw new Error('发之前核对，对话或预览变了，没有发。先看一眼 wa.page。');
+      if (btn.count > 1) throw new Error('发之前核对，预览里不止一个文件，没有发。先看一眼 wa.page。');
       await step();
       await tap(id, wc, btn);
       const r = await confirm(id, wc, chat, null, before);

@@ -262,14 +262,15 @@ async function main() {
   await reset('b', { fault: 'countedSend' });
   const c1 = await ai.sendFile('b', await chat('b', 'Lukas Weber'), pdf);
   check(c1 === 'sent' && JSON.stringify(await sent(b)) === JSON.stringify([['Lukas Weber', '[文件] Price list 2026.pdf (13)']]), `新版计数发送按钮「发送 1 项所选内容」也能识别并发送（${c1}）`);
-  // 拖放未触发预览时，自动清掉拖放层并走 CDP DOM.setFileInputFiles 兜底，同一对话连续发图 + PDF 都成功
+  // 拖放未触发预览时，自动走 CDP DOM.setFileInputFiles 兜底；侧栏 #side 里的无关文件框不会被误选，同一对话连续发图 + PDF 都成功
   await reset('b', { fault: 'inputFallback' });
+  await js(b, `document.querySelector('#side').insertAdjacentHTML('beforeend', '<input id="side-avatar-in" type="file" accept="image/*" style="display:none">'); window.__sideInputChanged = 0; document.querySelector('#side-avatar-in').addEventListener('change', () => { window.__sideInputChanged += 1; });`);
   a.webContents.focus();
   await until(() => js(b, '!document.hasFocus()'), 2000);
   const fb = [await ai.sendFile('b', await chat('b', 'Lukas Weber'), png), await ai.sendFile('b', await chat('b', 'Lukas Weber'), pdf)];
   const fbSent = JSON.stringify(await sent(b));
   check(fb.join() === 'sent,sent' && fbSent === JSON.stringify([['Lukas Weber', '[文件] Lash tray.png (3)'], ['Lukas Weber', '[文件] Price list 2026.pdf (13)']]), `拖放失效时自动走文件输入兜底，同一对话连续发图片和 PDF 都成功（${fbSent}）`);
-  check(!(await js(b, "!!document.querySelector('#over')")) && !(await js(b, 'document.hasFocus()')), '兜底发完不残留拖放蒙层、也不抢焦点');
+  check(!(await js(b, "!!document.querySelector('#over')")) && !(await js(b, 'document.hasFocus()')) && (await js(b, 'window.__sideInputChanged')) === 0, '兜底发完不残留拖放蒙层、不抢焦点、也不误触侧栏文件框');
   r = await deps.reader.messages('b', await chat('b', 'Lukas Weber'), 5);
   check(r.messages.at(-1).text === '[文件] Price list 2026.pdf', '发出去的文件读得到名字');
   await ai.draft('b', await chat('b', 'Anna Müller'), 'half');
@@ -281,6 +282,10 @@ async function main() {
   r = await ai.sendFile('b', await chat('b', 'Anna Müller'), pdf, { replaced: (x) => { old2 = x; } });
   s = JSON.stringify((await sent(b)).at(-1));
   check(r === 'sent' && old2 === 'Here it is.' && s === JSON.stringify(['Anna Müller', '[文件] Price list 2026.pdf (13)']), `是 AI 自己填的字：先拿掉再发文件，不会带上（${s}）`);
+  // 预览里不止一个文件（例如「发送 2 项所选内容」）：发单个文件时拒绝发送，防止误双发
+  await reset('b', { fault: 'countedSend2' });
+  r = await fails(ai.sendFile('b', await chat('b', 'Lukas Weber'), pdf));
+  check(r.ok && /不止一个文件/.test(r.text) && !(await sent(b)).length, `预览里不止一个文件时拒发防双发（${r.text}）`);
   await reset('b', { fault: 'stuck' });
   r = await fails(ai.sendFile('b', await chat('b', 'Anna Müller'), pdf));
   check(r.ok && /预览还开着，没有发出去/.test(r.text) && !(await sent(b)).length, `按发送没反应：${r.text}`);

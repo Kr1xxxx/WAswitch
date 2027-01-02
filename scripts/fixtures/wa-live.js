@@ -155,8 +155,8 @@ function run({ chats, openPhone, fault, isNew }) {
     const cover = ['cover', 'blind', 'dropjump'].includes(window.__fault);
     if (cover) document.querySelectorAll('#main header, #main [role="application"]').forEach((x) => x.remove());
     const close = () => { document.querySelector('#preview')?.remove(); if (cover) show(c); };
-    const counted = window.__fault === 'countedSend';
-    const sendLabel = counted ? '发送 1 项所选内容' : 'Send';
+    const counted = window.__fault === 'countedSend' || window.__fault === 'countedSend2';
+    const sendLabel = window.__fault === 'countedSend2' ? '发送 2 项所选内容' : counted ? '发送 1 项所选内容' : 'Send';
     const sendIcon = counted ? '<svg width="24" height="24"></svg>' : '<span data-icon="wds-ic-send-filled"><svg width="24" height="24"></svg></span>';
     const decoy = counted ? '<button aria-label="发送反馈" style="position:absolute;left:20px;bottom:20px">反馈</button>' : '';
     document.querySelector('#app').insertAdjacentHTML('beforeend', `<div id="preview" style="position:absolute;inset:0 0 0 300px;background:white"><button aria-label="Close">x</button><span>${esc(f.name)}</span>${decoy}<div role="button" tabindex="0" aria-label="${sendLabel}" style="position:absolute;right:20px;bottom:20px">${sendIcon}</div></div>`);

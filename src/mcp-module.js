@@ -25,15 +25,21 @@ const AUTO_RETRY_STEPS_MS = [30 * 1000, 2 * 60 * 1000, 10 * 60 * 1000, 30 * 60 *
 const TOKEN_WAIT_MS = 5 * 60 * 1000; // 软件更新后要补下，但还没登录团队：过这么久再看
 const NO_TOKEN_TEXT = '登录团队后才能下载';
 
-// Windows 上外部 AI 桥接刚读取旧 waswitch-mcp.js 时偶发 EPERM/EBUSY：短重试避免升级落盘失败
-async function renameWithRetry(from, to, retries = 5, gapMs = 100) {
+// Windows 上外部 AI 桥接刚读取旧 waswitch-mcp.js 时偶发 EPERM/EBUSY：短重试避免升级落盘失败，支持取消信号
+async function renameWithRetry(from, to, { signal, retries = 5, gapMs = 100 } = {}) {
   for (let i = 0; ; i += 1) {
+    if (signal?.aborted) throw Object.assign(new Error('已取消'), { cancelled: true });
     try {
       fs.renameSync(from, to);
       return;
     } catch (e) {
       if (i >= retries || !['EPERM', 'EBUSY', 'EACCES'].includes(e?.code)) throw e;
-      await new Promise((r) => setTimeout(r, gapMs));
+      await new Promise((resolve, reject) => {
+        if (signal?.aborted) { reject(Object.assign(new Error('已取消'), { cancelled: true })); return; }
+        const t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, gapMs);
+        const onAbort = () => { clearTimeout(t); reject(Object.assign(new Error('已取消'), { cancelled: true })); };
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
     }
   }
 }
@@ -277,7 +283,8 @@ class McpModule {
       await completed;
       if (hash.digest('base64') !== expected.sha512) throw new Error('下载的文件校验不通过（sha512 不一致），已删除');
       if (this._uninstalled || this.abort?.signal.aborted) throw Object.assign(new Error('已取消'), { cancelled: true });
-      await renameWithRetry(part, this.file);
+      await renameWithRetry(part, this.file, { signal: this.abort?.signal });
+      if (this._uninstalled || this.abort?.signal.aborted) throw Object.assign(new Error('已取消'), { cancelled: true });
       // 第一次下载：开关一律从关开始，要用户自己打开（旧版本开着的也一样）
       if (fresh) this.resetEnabled();
       writeJsonAtomic(this.infoFile, { version: expected.version, sha512: expected.sha512, at: Date.now() }, 2);
@@ -420,4 +427,4 @@ if (require.main === module && process.argv.includes(BRIDGE_ARG)) {
   }
 }
 
-module.exports = { McpModule, loadExpected, loadVerifiedBundle, runVerifiedBridge, FILE, BRIDGE_ARG };
+module.exports = { McpModule, loadExpected, loadVerifiedBundle, runVerifiedBridge, renameWithRetry, FILE, BRIDGE_ARG };

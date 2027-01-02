@@ -67,7 +67,11 @@ async function main() {
       requestInit: { headers: { Authorization: `Bearer ${t.token}`, ...(process.env.WASWITCH_CLIENT ? { 'x-waswitch-client': process.env.WASWITCH_CLIENT } : {}) } },
     });
     try { await c.connect(transport); } catch (e) {
-      throw new Error(`连不上 WAswitch，请用户打开它再试。${e.cause && e.cause.code === 'ECONNREFUSED' ? '' : `（${e.message}）`}`);
+      const refused = e.cause && e.cause.code === 'ECONNREFUSED';
+      throw Object.assign(
+        new Error(`连不上 WAswitch，请用户打开它再试。${refused ? '' : `（${e.message}）`}`),
+        { cause: e.cause, code: e.code, friendly: true },
+      );
     }
     transport.onclose = () => { connecting = null; };
     return c;
@@ -91,9 +95,11 @@ async function main() {
         // 其他错误绝不重试，避免同一个发消息操作执行两次。
         const refused = e.cause && e.cause.code === 'ECONNREFUSED';
         const retryable = e.code === 404 || e.code === 401 || refused;
-        if (!retryable) throw e.cause ? new Error('和 WAswitch 的连接断了，不知道刚才做到哪一步，先用 look 看一眼。') : e;
+        if (!retryable) throw (!e.friendly && e.cause) ? new Error('和 WAswitch 的连接断了，不知道刚才做到哪一步，先用 look 看一眼。') : e;
         if (connecting === used) connecting = null;
-        if (attempt >= RECONNECT_BACKOFF_MS.length) throw e;
+        if (attempt >= RECONNECT_BACKOFF_MS.length) {
+          throw (refused && !e.friendly) ? new Error('连不上 WAswitch，请用户打开它再试。') : e;
+        }
         await waitAbortable(RECONNECT_BACKOFF_MS[attempt], signal);
       }
     }

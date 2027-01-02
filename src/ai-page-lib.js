@@ -474,7 +474,9 @@ module.exports = function pageLib(cfg) {
   function previewSend() {
     const b = [...document.querySelectorAll('button,[role="button"]')].find((x) => shown(x) && isSend(x) && !x.closest(`${cfg.chatMain} footer`) && !x.closest('#side'));
     const at = b && point(b);
-    return at && !at.error ? at : null;
+    if (!at || at.error) return null;
+    const m = /(?:send\s+(\d+)\s+selected\b|发送\s*(\d+)\s*项|傳送\s*(\d+)\s*項)/i.exec(clean(b.getAttribute('aria-label')));
+    return { ...at, count: m ? Number(m[1] || m[2] || m[3]) : 1 };
   }
   // 对话底部「附加 / Attach」按钮：拖放未触发预览时，点开它让 WhatsApp 挂载隐藏 <input type="file">，再由主进程 CDP 灌文件（不点菜单项、不弹系统窗）
   function attachButton() {
@@ -492,17 +494,18 @@ module.exports = function pageLib(cfg) {
   function clearFileInputMark() {
     for (const el of document.querySelectorAll('input[type="file"][data-wasw-file-input]')) el.removeAttribute('data-wasw-file-input');
   }
-  // kind: 'media'（图/视频）| 'doc'（PDF/文档/压缩包等其他文件）。挑最匹配的 <input type="file"> 打标记供 CDP 灌入
+  // kind: 'media'（图/视频）| 'doc'（PDF/文档/压缩包等其他文件）。排除侧栏 #side 且绝不跨类型兜底，挑最匹配的 <input type="file"> 打标记供 CDP 灌入
   function markFileInput(kind) {
     clearFileInputMark();
-    const list = [...document.querySelectorAll('input[type="file"]')];
+    const list = [...document.querySelectorAll('input[type="file"]')].filter((el) => !el.closest('#side'));
     if (!list.length) return false;
     const acc = (el) => String(el.getAttribute('accept') || '').toLowerCase();
     const isMedia = (el) => /image|video/.test(acc(el));
+    const isPhotoVideo = (el) => /image/.test(acc(el)) && /video/.test(acc(el));
     const isWild = (el) => !acc(el) || acc(el).includes('*');
     const picked = kind === 'media'
-      ? (list.find(isMedia) || list.find(isWild) || list[0])
-      : (list.find((el) => !isMedia(el) && isWild(el)) || list.find((el) => !isMedia(el)) || list[0]);
+      ? (list.find(isPhotoVideo) || list.find(isMedia) || list.find(isWild) || null)
+      : (list.find((el) => !isMedia(el) && isWild(el)) || list.find((el) => !isMedia(el)) || null);
     if (!picked) return false;
     picked.setAttribute('data-wasw-file-input', '1');
     return true;

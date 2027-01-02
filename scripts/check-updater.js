@@ -690,6 +690,16 @@ const tried = () => { try { return JSON.parse(fs.readFileSync(triedFile, 'utf8')
       fakeNet.request = origReq;
     }
   }
+  // 替换脚本：/usr/bin/open 首次失败时等 1 秒重试一次并成功打开
+  {
+    const openFlag = path.join(sdir, 'open-once');
+    fs.writeFileSync(path.join(bin, 'open'), `#!/bin/bash\nif [ ! -f "${openFlag}" ]; then touch "${openFlag}"; exit 1; fi\necho "$1" > "${sdir}/opened"\n`, { mode: 0o755 });
+    fs.rmSync(path.join(sdir, 'opened'));
+    fs.mkdirSync(newApp, { recursive: true }); fs.writeFileSync(path.join(newApp, 'v'), 'new');
+    execFileSync('bash', [sh, '999999', oldApp, newApp, res]);
+    check(fs.readFileSync(path.join(oldApp, 'v'), 'utf8') === 'new' && fs.readFileSync(path.join(sdir, 'opened'), 'utf8').trim() === oldApp && !fs.existsSync(res), '替换脚本：open 首次失败自动重试一次并成功打开');
+    fs.writeFileSync(path.join(bin, 'open'), `#!/bin/bash\necho "$1" > "${sdir}/opened"\n`, { mode: 0o755 });
+  }
   // 新版不见了：旧版原样留着，记下失败，照样重新打开
   fs.rmSync(path.join(sdir, 'opened'));
   try { execFileSync('bash', [sh, '999999', oldApp, newApp, res]); } catch { /* 脚本按失败退出 */ }
